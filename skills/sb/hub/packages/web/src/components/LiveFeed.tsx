@@ -1,7 +1,8 @@
 /**
  * Live: what a running worker is doing, read from its log as it writes it, and a box to steer it.
  * Its sentences read as text, each tool call is one line that opens on its result, a failure is red. A message goes
- * to the worker at its next step (the hub's hook hands it over); its line says when it was read.
+ * to the worker at its next step (the hub's hook hands it over); its line says when it was read. While it runs, its
+ * session map sits under the Now line (ticket 199): open on a wide screen, folded on a phone.
  */
 import { IconSend } from "@tabler/icons-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -9,10 +10,14 @@ import type * as React from "react";
 import type { Message } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
+import { sessionOf } from "@/lib/board.ts";
 import { headlineOf, rowsOf, useFeed, type FeedRow } from "@/lib/feed.ts";
+import { useTrail } from "@/lib/hub.ts";
 import { say } from "@/lib/notice.ts";
 import { cn } from "@/lib/utils";
 import { useBoard } from "./context.tsx";
+import { useWide } from "./MapView.tsx";
+import { SessionMap } from "./SessionPanel.tsx";
 
 const clock = (sec: number): string => new Date(sec * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
@@ -62,6 +67,11 @@ export function LiveFeed({ itemKey, paths, running }: { itemKey: string; paths: 
   const pinned = useRef(true);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  // the session that does the work: the item's key for a queue worker, the chat's id for a chat
+  const item = state.queue.items.find((i) => i.key === itemKey);
+  const trail = useTrail(item === undefined ? itemKey : sessionOf(item), running).data;
+  const wide = useWide();
+  const [mapOpen, setMapOpen] = useState<boolean | null>(null); // null: as the screen says, until you toggle it
   const mine = Object.entries(state.messages)
     .filter(([, m]) => m.to === itemKey)
     .sort(([, a], [, b]) => a.at - b.at)
@@ -94,6 +104,18 @@ export function LiveFeed({ itemKey, paths, running }: { itemKey: string; paths: 
           <span className="text-muted-foreground">Now: </span>
           {headline}
         </p>
+      )}
+      {running && trail != null && trail.actions.length > 0 && (
+        <details
+          data-testid="live-map"
+          open={mapOpen ?? wide}
+          onToggle={(ev) => {
+            setMapOpen(ev.currentTarget.open);
+          }}
+        >
+          <summary className="cursor-pointer text-xs text-muted-foreground">Map of what it is doing</summary>
+          <SessionMap trail={trail} className="mt-1.5 overflow-hidden rounded-lg border [&>svg]:max-h-72" />
+        </details>
       )}
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{feed.failed ? "The hub did not answer for its log." : feed.log === null ? "No log yet: it is starting." : "Nothing yet."}</p>

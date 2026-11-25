@@ -28,3 +28,26 @@ test("a running ticket's panel shows its worker live, and a steer is sent and sh
   await expect(feed).toContainText("Leave the CSS alone.");
   expect(errors).toEqual([]);
 });
+
+test("the Live block shows the worker's session map: open on a wide screen, folded on a phone until tapped", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto("/next/?t=demo%2Fboard%235");
+  const live = page.getByRole("dialog").getByRole("region", { name: "Live" });
+  const map = live.getByTestId("live-map");
+  await expect(map).toHaveAttribute("open", "");
+  await expect(map.getByRole("img", { name: "What the session is doing, as a map" }).locator("svg")).toBeVisible();
+  // the map sits between the Now line and the feed
+  const [now, drawn, feed] = await Promise.all([live.getByText("Now:", { exact: true }).boundingBox(), map.boundingBox(), live.getByRole("log", { name: "Live feed" }).boundingBox()]);
+  expect(now && drawn && feed && now.y < drawn.y && drawn.y < feed.y).toBe(true);
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.reload();
+  const folded = page.getByRole("dialog").getByRole("region", { name: "Live" }).getByTestId("live-map");
+  await expect(folded).not.toHaveAttribute("open");
+  await folded.locator("summary").click();
+  await expect(folded.getByRole("img", { name: "What the session is doing, as a map" }).locator("svg")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await page.getByRole("dialog").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath("live-map-375.png") });
+  expect(errors).toEqual([]);
+});

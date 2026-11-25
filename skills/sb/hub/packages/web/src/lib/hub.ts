@@ -97,8 +97,9 @@ export const useMapRoutes = (maps: readonly string[]) => {
 };
 
 /** One session's last actions, every 2 s; null when the hub has none for it (a session that has not acted yet). */
-export const useTrail = (agent: string) =>
+export const useTrail = (agent: string, enabled = true) =>
   useQuery({
+    enabled,
     queryKey: ["trail", agent],
     queryFn: () => get("GET /api/trail", { agent }).catch((e: unknown) => (e instanceof HubError && e.status === 404 ? null : Promise.reject(e as Error))),
     refetchInterval: TRAIL_MS,

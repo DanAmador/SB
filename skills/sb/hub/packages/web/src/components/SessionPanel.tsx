@@ -40,7 +40,8 @@ const failedLately = (t: Trail | null | undefined, now: number): boolean => (t?.
 
 const EMPTY: Trail = { agent: "", ctx: null, ended: null, actions: [] };
 
-function Map_({ trail, className }: { trail: Trail | null | undefined; className?: string }): React.JSX.Element {
+/** The session's map: where its recent actions went (lot-map's drawing of its trail). Also in a ticket's Live block. */
+export function SessionMap({ trail, className }: { trail: Trail | null | undefined; className?: string }): React.JSX.Element {
   const { state } = useBoard();
   const dark = useDark();
   return <div role="img" aria-label="What the session is doing, as a map" className={cn("w-full [&>svg]:h-auto [&>svg]:w-full", className)} dangerouslySetInnerHTML={{ __html: mapSvg(trail ?? EMPTY, state.now, dark) }} />;
@@ -131,7 +132,7 @@ function SessionPanel({ c }: { c: SessionCard }): React.JSX.Element {
         </div>
       </SheetHeader>
       <div className="flex flex-col gap-5 px-6 py-4">
-        <Map_ trail={trail} />
+        <SessionMap trail={trail} />
         {item?.checks !== undefined && <Checks checks={item.checks} />}
         <section className="flex flex-col gap-1.5">
           <h3 className="text-xs font-medium text-muted-foreground">{`Last ${String(FEED_ROWS)} actions`}</h3>
