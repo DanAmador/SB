@@ -21,6 +21,12 @@ const panel = async (page: Page, key: string): Promise<ReturnType<Page["getByRol
 const today = new Date().toLocaleDateString("sv");
 /** A save runs the real sbmap: on a loaded machine (2026-11-20, load ~48) one took over 5 s, so wait longer for its result. */
 const SAVED = { timeout: 20_000 };
+/** The panel draws a save at once and sbmap writes the note after: wait for the note on disk, not for the page
+ * (2026-11-27: under load the page showed the new Done when while the note still had the old one). */
+const settled = async (page: Page, num: number, done: (note: string) => boolean): Promise<string> => {
+  await expect.poll(async () => done(await noteOf(page, num)), SAVED).toBe(true);
+  return noteOf(page, num);
+};
 
 test("Done when, files and what it comes after change from the panel and the note on disk shows each", async ({ page }) => {
   // Three real sbmap writes: the 30 s default ran out under load, and a retry cannot help, as the first try already
@@ -37,7 +43,7 @@ test("Done when, files and what it comes after change from the panel and the not
   await steer.getByRole("button", { name: "Save…" }).click();
   await steer.getByRole("button", { name: "Yes, save it" }).click();
   await expect(steer.getByTestId("steer-done_when")).toContainText("The wall stands", SAVED);
-  let note = await noteOf(page, 1);
+  let note = await settled(page, 1, (n) => n.includes("Owner changed Done when"));
   expect(note).toContain("## Done when\n\nThe wall stands\nand the test passes.\n");
   expect(note).toContain(`- **${today}**: Owner changed Done when from the hub; it was: It stands.`);
 
@@ -47,7 +53,7 @@ test("Done when, files and what it comes after change from the panel and the not
   await steer.getByRole("button", { name: "Save…" }).click();
   await steer.getByRole("button", { name: "Yes, save it" }).click();
   await expect(steer.getByTestId("steer-paths")).toContainText("docs/", SAVED);
-  note = await noteOf(page, 1);
+  note = await settled(page, 1, (n) => n.includes("Owner changed files"));
   expect(note).toMatch(/paths:\n\s+- src\/a\.py\n\s+- docs\//);
   expect(note).toContain("Owner changed files from the hub; it was: src/");
 
@@ -57,7 +63,7 @@ test("Done when, files and what it comes after change from the panel and the not
   await steer.getByRole("button", { name: "Save…" }).click();
   await steer.getByRole("button", { name: "Yes, save it" }).click();
   await expect(steer.getByTestId("steer-after")).toHaveText("Build the wall", SAVED);
-  note = await noteOf(page, 1);
+  note = await settled(page, 1, (n) => n.includes("Owner changed what it comes after"));
   expect(note).toContain("blocked_by:");
   expect(note).toContain("Owner changed what it comes after from the hub; it was: empty");
   expect(errors).toEqual([]);

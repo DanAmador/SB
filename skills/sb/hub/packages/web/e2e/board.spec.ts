@@ -222,11 +222,17 @@ test.describe("The run's graph", () => {
     const clock = night(page).getByTestId("night-clock").first();
     const band = night(page).getByTestId("night-band").first().getByText("demo", { exact: true });
     await expect(night(page).getByTestId("night-bar")).toHaveCount(8);
-    const top = (await clock.boundingBox())?.y ?? 0;
-    const left = (await band.boundingBox())?.x ?? 0;
+    // measured from the graph's own box: a line drawn above it later (a slow poll, under load) moves the whole graph,
+    // not the clocks inside it (2026-11-27: off by 24 px on a page that drew late, twice in a row)
+    const at = async (): Promise<{ y: number; x: number }> => {
+      const [c, b, g] = await Promise.all([clock.boundingBox(), band.boundingBox(), night(page).boundingBox()]);
+      return { y: (c?.y ?? 0) - (g?.y ?? 0), x: (b?.x ?? 0) - (g?.x ?? 0) };
+    };
+    const { y: top, x: left } = await at();
     await night(page).evaluate((el) => { el.scrollTo({ top: 1000, left: 1000 }); });
-    await expect.poll(async () => Math.abs(((await clock.boundingBox())?.y ?? 0) - top)).toBeLessThan(2);
-    await expect.poll(async () => Math.abs(((await band.boundingBox())?.x ?? 0) - left)).toBeLessThan(2);
+    await expect.poll(async () => night(page).evaluate((el) => el.scrollLeft > 0)).toBe(true); // it scrolled: the graph is wider than its box
+    await expect.poll(async () => Math.abs((await at()).y - top)).toBeLessThan(2);
+    await expect.poll(async () => Math.abs((await at()).x - left)).toBeLessThan(2);
   });
 
   test("picking a project leaves only its frames", async ({ page }) => {

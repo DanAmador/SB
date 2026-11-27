@@ -957,6 +957,37 @@ class WholeMapsTest(unittest.TestCase):
         self.sup._start()
         self.assertEqual(self.started, ["r/a#1", "r/a#1"])
 
+    def test_a_chain_held_on_a_down_unity_stays_queued_and_goes_on_when_it_answers(self):
+        """The 2026-11-27 drop: the first ticket's landing could not reach Unity, the repo is marked down by the hub's
+        own editor_status ask, and the two tickets after it stay queued; once the Editor answers, the chain goes on."""
+        self.h.queue_map("r/a", self.v())
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1"])
+        silent = "the Editor did not answer editor_status in 30 s"
+        with mock.patch.object(sbhub, "notify", lambda title, text: None), \
+                mock.patch.object(sbhub, "editor_answers", lambda repo, run=None: silent):
+            self.sup._unity_ask(self.r1)  # what the hub does when a landing reports Unity was not reached
+        self.sup._update("r/a#1", state="recheck", ended=None, pid=None, started=None, recheck_at=None,
+                         unity_down=str(self.r1), note="Unity does not answer; it lands when Unity answers")
+        self.assertEqual(self.h.state()["queue"]["unity_down"][str(self.r1)]["why"], silent)
+        for _ in range(3):  # poll after poll while it is down
+            self.sup._start()
+        items = self.items()
+        self.assertEqual({k: items[k]["state"] for k in ("r/a#1", "r/a#2", "r/a#3")},
+                         {"r/a#1": "recheck", "r/a#2": "queued", "r/a#3": "queued"})
+        self.assertNotIn("stuck", items["r/a#2"].get("note") or "")
+        self.assertEqual(self.h.state()["queue"]["maps"], ["r/a"])
+        self.assertEqual(self.started, ["r/a#1"])
+        with mock.patch.object(sbhub, "editor_answers", lambda repo, run=None: ""):  # the Editor answers again
+            self.sup._unity_ask(self.r1)
+        self.sup._unity_watch()  # the next poll frees what it held
+        self.assertNotIn("unity_down", self.h.state()["queue"])
+        a1 = self.items()["r/a#1"]
+        self.assertNotIn("unity_down", a1)
+        self.assertIsNotNone(a1.get("recheck_at"))  # it lands now, its worker not run again
+        self.land("r/a#1")
+        self.assertEqual(self.run_all(), ["r/a#1", "r/a#2", "r/a#3"])
+
     def test_a_down_unity_does_not_hide_a_real_failure(self):
         self.h.queue_map("r/a", self.v())
         self.sup._start()

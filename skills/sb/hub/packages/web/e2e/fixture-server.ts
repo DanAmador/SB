@@ -197,6 +197,11 @@ const FEED: FeedEvent[] = [
   { k: "result", id: "t2", ok: true, text: "The file /demo/src/board.ts has been updated successfully." },
 ];
 const MORE: FeedEvent[] = [{ k: "tool", id: "t3", name: "Bash", arg: "pnpm vitest run" }];
+/** What each worker's log gained from its messages: every reader is shown each once, as a real log reads (2026-11-27:
+ * a parallel spec's page polling demo/board#5 took the reply live.spec waits for, when it was handed out only once). */
+const replies: Record<string, FeedEvent[]> = {};
+/** A feed cursor holds the reads done (each read adds the next of MORE) and the replies seen: reads * READ + seen. */
+const READ = 1000;
 const seen: string[] = [];
 
 // ---- History: runs the queue and the vault's run folders know of, and the pictures of two of them ----
@@ -295,16 +300,20 @@ createServer((req, res) => {
       const key = u.get("key") ?? "";
       if (!queue.items.some((i) => i.key === key)) { send(res, 404, { ok: false, error: "no such item" }); return; }
       const after = u.get("log") === "5.log" ? Number(u.get("after") ?? "0") : 0;
-      const events: FeedEvent[] = after === 0 ? [...FEED] : [];
-      const more = after > 0 ? MORE[after - 1] : undefined;
+      const reads = Math.floor(after / READ);
+      const shown = after % READ;
+      const events: FeedEvent[] = reads === 0 ? [...FEED] : [];
+      const more = reads > 0 ? MORE[reads - 1] : undefined;
       if (more) events.push(more);
+      const log = (replies[key] ??= []);
       for (const m of Object.values(messages)) {
         if (m.to !== key || m.delivered !== null) continue;
         m.delivered = now();
         m.how = "PostToolUse";
-        events.push({ k: "owner", text: m.text }, { k: "say", text: "Got it: wrapping up after this test run." });
+        log.push({ k: "owner", text: m.text }, { k: "say", text: "Got it: wrapping up after this test run." });
       }
-      send(res, 200, ItemFeed.parse({ log: "5.log", offset: after + 1, events, live: true, cut: false }));
+      events.push(...log.slice(shown));
+      send(res, 200, ItemFeed.parse({ log: "5.log", offset: (reads + 1) * READ + log.length, events, live: true, cut: false }));
       return;
     }
     if (req.method === "GET" && path === "/api/runs") {

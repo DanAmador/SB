@@ -21,6 +21,10 @@ export default defineConfig({
   // One more go for a test that fails once: on 2026-11-16 the map view's box-drag test failed two unrelated hub
   // tickets while Unity and three workers loaded the machine, and passed on main. A real break fails twice.
   retries: 1,
+  // One worker: every spec shares the one fixture hub, and a spec's __restore or __between rewrites the queue under
+  // another file's test (2026-11-27: live.spec's restore made a run live under now.spec's "no run is live", and a
+  // parallel page took the reply live.spec waited for). One worker took 7.4 min at load 37 against 5.6 in parallel.
+  workers: 1,
   reporter: "list",
   use: { baseURL: `http://127.0.0.1:${String(WEB)}`, trace: "retain-on-failure", ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
   webServer: [
