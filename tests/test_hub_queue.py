@@ -936,6 +936,36 @@ class WholeMapsTest(unittest.TestCase):
             self.assertEqual(items[k]["note"], "blocked: after r/a 1 (r/a#1, failed): the map is stuck on it")
         self.assertEqual(self.h.state()["queue"]["maps"], ["r/b"])
 
+    def test_a_unity_outage_holds_a_maps_queue_instead_of_skipping_it(self):
+        self.h.queue_map("r/a", self.v())
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1"])
+        self.land("r/a#1", "failed")  # its Unity check could not run: failed, but only because Unity was away
+        with self.h._lock:
+            q = self.h._data["queue"]
+            next(i for i in q["items"] if i["key"] == "r/a#1")["note"] = sbhub.NO_UNITY
+            q["unity_down"] = {str(self.r1): {"since": 1, "at": 1, "why": "x"}}
+        self.sup._start()
+        items = self.items()
+        for k in ("r/a#2", "r/a#3"):
+            self.assertEqual(items[k]["state"], "queued")
+        self.assertEqual(self.started, ["r/a#1"])
+        with self.h._lock:  # Unity answers again and the failed ticket is queued afresh
+            q = self.h._data["queue"]
+            del q["unity_down"]
+            next(i for i in q["items"] if i["key"] == "r/a#1").update(state="queued")
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1", "r/a#1"])
+
+    def test_a_down_unity_does_not_hide_a_real_failure(self):
+        self.h.queue_map("r/a", self.v())
+        self.sup._start()
+        self.land("r/a#1", "failed")
+        with self.h._lock:
+            self.h._data["queue"]["unity_down"] = {str(self.r1): {"since": 1, "at": 1, "why": "x"}}
+        self.sup._start()
+        self.assertEqual(self.items()["r/a#2"]["state"], "skipped")
+
     def test_two_repos_run_side_by_side(self):
         self.h.queue_map("r/a", self.v())
         self.h.queue_map("r/b", self.v())

@@ -7060,9 +7060,18 @@ class Supervisor:
             # whole maps first: in each repo only the first queued map with work or something to start runs; a map
             # with neither is stuck, and what is left of it is skipped naming the ticket it is stuck on
             current, stuck = sbqueue.current_maps(q["items"], mine, q["maps"], live)
+            downs = q.get("unity_down") or {}
+
+            def unity_held(k, repo):  # its repo's Unity does not answer and the ticket it waits on did not really fail
+                if str(repo) not in downs:
+                    return False
+                root, why = sbqueue.stuck_on(k, mine, live, q["items"])
+                return why != "failed" or unity_unjudged(next((i.get("note") for i in q["items"] if i["key"] == root), ""))
             for m, ks in stuck.items():
                 for k in ks:
                     root, why = sbqueue.stuck_on(k, mine, live, q["items"])
+                    if unity_held(k, repo_of(next(i for i in q["items"] if i["key"] == k))):
+                        continue  # Unity does not answer for its repo: the map waits for it, it is not stuck
                     title = (by.get(root) or {}).get("title") or next(
                         (i.get("title") for i in q["items"] if i["key"] == root and i.get("title")), "")
                     item = next(i for i in q["items"] if i["key"] == k)
@@ -7138,6 +7147,8 @@ class Supervisor:
                     skip = "no longer open: " + (why or "resolved or out of scope since it was queued")
                 else:
                     state, reason = sbqueue.classify(mine[item["key"]], live, rows)
+                    if state == "blocked" and unity_held(item["key"], repo):
+                        continue  # the map waits for its repo's Unity: nothing is skipped
                     if state != "ready":
                         skip = "{}: {}".format(state, reason)
                     elif not usable_project(t.get("repo")):
