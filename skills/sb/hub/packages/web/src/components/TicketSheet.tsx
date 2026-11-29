@@ -5,7 +5,8 @@
 import { IconArrowBackUp, IconChevronDown, IconChevronUp, IconListNumbers, IconMail, IconNotebook, IconPlayerStop } from "@tabler/icons-react";
 import { useState } from "react";
 import type * as React from "react";
-import type { TicketAction } from "@sb-hub/contract";
+import type { TicketAction, TicketDetail } from "@sb-hub/contract";
+import { IN_WIDGET, READONLY } from "@/lib/api.ts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -16,6 +17,7 @@ import { setLink, useLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
 import { cn } from "@/lib/utils";
 import { Checks, Pictures, StateIcon } from "./bits.tsx";
+import { AnswerBox } from "./QuestionCard.tsx";
 import { LiveFeed } from "./LiveFeed.tsx";
 import { SteerBlock } from "./SteerBlock.tsx";
 import { AccountPicker } from "./AccountPicker.tsx";
@@ -117,10 +119,61 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
         {t?.checks.length === 0 && <p className="text-sm text-warn">It has no checks, so it cannot be queued until its map has some.</p>}
         {i !== null && (i.state === "running" || i.state === "review") && <LiveFeed itemKey={itemKey} paths={t?.paths ?? []} running={i.state === "running"} />}
         <QueueActions itemKey={itemKey} />
+        {d !== undefined && d.asks.length > 0 && !isJob && <AsksBlock itemKey={itemKey} asks={d.asks} open={d.open} />}
         {t && !isJob && <SteerBlock t={t} running={i?.state === "running" || i?.state === "review"} />}
         {!isJob && <TicketActions itemKey={itemKey} mapChecks={d?.map_checks ?? null} />}
       </div>
     </>
+  );
+}
+
+/** A talk ticket's questions: each with its ➡️ default, the owner's ruling or a box for one, and one button for every default. */
+export function AsksBlock({ itemKey, asks, open }: { itemKey: string; asks: TicketDetail["asks"]; open: boolean }): React.JSX.Element {
+  const { writes, down } = useBoard();
+  const still = asks.filter((a) => a.answer === null);
+  const off = down || !open || (READONLY && !IN_WIDGET);
+  return (
+    <Block title="Questions on this ticket">
+      <ul className="flex flex-col gap-3">
+        {asks.map((a) => (
+          <li key={a.q} className="flex flex-col gap-1.5 rounded-lg border bg-card p-3">
+            <p className="text-sm leading-snug text-pretty">{a.q}</p>
+            <p className="text-xs text-muted-foreground">➡️ default: {a.default}</p>
+            {a.answer !== null ? (
+              <p className="text-sm">
+                <span className="font-medium">R:</span> {a.answer}
+              </p>
+            ) : (
+              <AnswerBox
+                label={`Your answer to: ${a.q}`}
+                off={off}
+                onSend={async (words) => {
+                  const out = await writes.ticketAnswer(itemKey, a.q, words);
+                  say(out);
+                  return out.ok;
+                }}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {still.length === 0 ? (
+        <p className="text-sm text-ok">Every question is answered. The answers are on the ticket, as R: comments.</p>
+      ) : (
+        <div>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={off}
+            onClick={() => {
+              void writes.ticketDefaults(itemKey).then(say);
+            }}
+          >
+            Take all the defaults
+          </Button>
+        </div>
+      )}
+    </Block>
   );
 }
 
@@ -280,6 +333,8 @@ function RunningActions({ itemKey }: { itemKey: string }): React.JSX.Element {
 /** A ticket action: the button that picks it, what the confirmation says, and the yes button. */
 const ACTS: Readonly<Record<TicketAction, readonly [string, string, string]>> = {
   comment: ["Comment", "Add this comment", "Yes, add it"],
+  answer: ["Answer", "Save this as your answer to the question", "Yes, answer"],
+  defaults: ["Take the defaults", "Answer every open question with its default", "Yes, take them"],
   rule: ["Answer", "Save this as your answer", "Yes, answer"],
   done: ["Done", "Mark it done with this line", "Yes, mark it done"],
   drop: ["Drop", "Drop it, out of scope, with this reason", "Yes, drop it"],

@@ -31,6 +31,7 @@ export const ROUTES = {
   "GET /api/media": { kind: "media" as const, answers: { 200: s.MediaType, 206: s.MediaType, 404: z.literal(""), 416: z.literal("") } },
   "GET /api/question/:id": json({ 200: s.Question, 404: s.ApiError }),
 
+  "POST /api/answer/defaults": post(s.AnswerDefaultsBody, { 200: s.AnswerDefaultsOut }),
   "POST /api/report": post(s.ReportBody, { 200: s.ReportAnswer }),
   "POST /api/lock": post(s.LockBody, { 200: s.Ok, 409: s.LockHeld }),
   "POST /api/unlock": post(s.LockBody, { 200: s.Ok }),

@@ -1,0 +1,13 @@
+{
+  "body": {
+    "ok": true
+  },
+  "contentType": "application/json",
+  "request": {
+    "answer": "green, please",
+    "qid": "00000007",
+    "typed": true
+  },
+  "route": "POST /api/answer",
+  "status": 200
+}

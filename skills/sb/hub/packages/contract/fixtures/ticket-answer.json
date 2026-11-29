@@ -1,0 +1,19 @@
+{
+  "body": {
+    "answered": [
+      {
+        "answer": "yes, until the phone page moves",
+        "q": "Keep the old route?"
+      }
+    ],
+    "ok": true
+  },
+  "contentType": "application/json",
+  "request": {
+    "key": "repo/two#7",
+    "question": "Keep the old route?",
+    "text": "yes, until the phone page moves"
+  },
+  "route": "POST /api/ticket/answer",
+  "status": 200
+}

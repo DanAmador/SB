@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type * as React from "react";
 import type { Question } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { agentLabel, agentOf, dur, folder } from "@/lib/board.ts";
 import { say } from "@/lib/notice.ts";
 import { cn } from "@/lib/utils";
@@ -26,6 +27,70 @@ export function useNow(): number {
   return now;
 }
 
+/**
+ * A box for the owner's own answer, under a question's options: Enter or the button sends what was typed to
+ * `onSend`, which answers with whether it went through (a refusal keeps the text). Shared by the question cards and
+ * the talk ticket's questions, so there is one way to type an answer.
+ */
+export function AnswerBox({ label, off, onSend }: { label: string; off: boolean; onSend: (text: string) => Promise<boolean> }): React.JSX.Element {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async (): Promise<void> => {
+    const said = text.trim();
+    if (said === "" || busy) return;
+    setBusy(true);
+    const sent = await onSend(said);
+    setBusy(false);
+    if (sent) setText("");
+  };
+  return (
+    <form
+      className="flex gap-1.5"
+      onSubmit={(ev) => {
+        ev.preventDefault();
+        void send();
+      }}
+    >
+      <Input
+        aria-label={label}
+        value={text}
+        maxLength={4000}
+        disabled={off || busy}
+        placeholder="Or type your own answer"
+        className="min-w-0 flex-1"
+        onChange={(ev) => {
+          setText(ev.currentTarget.value);
+        }}
+      />
+      <Button type="submit" size="xs" variant="outline" disabled={off || busy || text.trim() === ""} className="h-9 shrink-0">
+        {busy ? "Sending…" : "Send"}
+      </Button>
+    </form>
+  );
+}
+
+/** One button: every question still open gets its default, and the notice says which ones. */
+export function TakeDefaults(): React.JSX.Element {
+  const { writes, down } = useBoard();
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      disabled={down || busy || (READONLY && !IN_WIDGET)}
+      onClick={() => {
+        setBusy(true);
+        void writes.answerDefaults().then((out) => {
+          setBusy(false);
+          say(out);
+        });
+      }}
+    >
+      {busy ? "Answering…" : "Take all the defaults"}
+    </Button>
+  );
+}
+
 export function QuestionCard({ id, q }: { id: string; q: Question }): React.JSX.Element {
   const { state, ix, writes, down } = useBoard();
   const now = useNow();
@@ -41,6 +106,11 @@ export function QuestionCard({ id, q }: { id: string; q: Question }): React.JSX.
     const out = await writes.answer(id, o);
     setSending(null);
     if (!out.ok) say(out);
+  };
+  const type = async (words: string): Promise<boolean> => {
+    const out = await writes.answer(id, words, true);
+    if (!out.ok) say(out);
+    return out.ok;
   };
   return (
     <article
@@ -91,6 +161,8 @@ export function QuestionCard({ id, q }: { id: string; q: Question }): React.JSX.
           );
         })}
       </div>
+      {!decided && <AnswerBox label="Your own answer" off={off} onSend={type} />}
+      {decided && q.options.every((o) => o !== q.answer) && <p className="text-sm">You wrote: {q.answer}</p>}
     </article>
   );
 }

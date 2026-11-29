@@ -1,18 +1,18 @@
 {
   "body": {
-    "id": "00000001",
+    "id": "00000007",
     "ok": true
   },
   "contentType": "application/json",
   "request": {
-    "agent": "sess-3",
-    "default": "5173",
+    "agent": "sess-1",
+    "default": "red",
     "options": [
-      "5173",
-      "5174"
+      "red",
+      "blue"
     ],
-    "q": "Which port?",
-    "wait": 3600
+    "q": "Which colour?",
+    "wait": 600
   },
   "route": "POST /api/ask",
   "status": 200

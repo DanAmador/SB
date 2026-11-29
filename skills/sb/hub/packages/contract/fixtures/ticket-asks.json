@@ -1,0 +1,32 @@
+{
+  "body": {
+    "asks": [
+      {
+        "answer": null,
+        "default": "5173",
+        "q": "Which port?"
+      },
+      {
+        "answer": "yes, until the phone page moves",
+        "default": "no",
+        "q": "Keep the old route?"
+      }
+    ],
+    "comments": [
+      "- **2026-11-13**: R: yes, until the phone page moves (re: Keep the old route?)"
+    ],
+    "file": "/fixture/Vault/wayfinder/repo/two/issues/007 G.md",
+    "key": "repo/two#7",
+    "map_checks": [
+      "true"
+    ],
+    "map_uri": "obsidian://open?path=%2Ffixture%2FVault%2Fwayfinder%2Frepo%2Ftwo%2Fmap.md",
+    "open": true,
+    "title": "G",
+    "trail": [],
+    "uri": "obsidian://open?path=%2Ffixture%2FVault%2Fwayfinder%2Frepo%2Ftwo%2Fissues%2F007%20G.md"
+  },
+  "contentType": "application/json",
+  "route": "GET /api/ticket",
+  "status": 200
+}

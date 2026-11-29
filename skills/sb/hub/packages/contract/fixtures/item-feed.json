@@ -22,7 +22,7 @@
     ],
     "live": false,
     "log": "1.log",
-    "offset": 1109
+    "offset": 1127
   },
   "contentType": "application/json",
   "route": "GET /api/item/feed",

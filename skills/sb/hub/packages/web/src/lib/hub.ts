@@ -126,6 +126,11 @@ export const useNights = () =>
 export const useNight = (id: string) =>
   useQuery({ queryKey: ["night", id], queryFn: () => get("GET /api/night", { id }), enabled: id !== "", refetchInterval: TICKETS_MS, retry: 1 });
 
+/** The questions a default answered, in words: `“Q” (A), “Q” (A)`. */
+function listOf(done: readonly { q: string; answer: string }[]): string {
+  return done.map((d) => `“${d.q}” (${d.answer})`).join(", ");
+}
+
 /** The outcome of a write, in the words the page shows. */
 export type Outcome = { ok: true; words: string } | { ok: false; words: string };
 
@@ -140,7 +145,14 @@ export interface Writes {
   /** Rename the live run, or stop it after what runs. */
   night: <K extends NightRoute>(route: K, body: RouteBody<K>, done: string) => Promise<Outcome>;
   ticket: (action: TicketAction, body: RouteBody<"POST /api/ticket/:action">, done: string) => Promise<Outcome>;
-  answer: (qid: string, answer: string) => Promise<Outcome>;
+  /** Answer a question card: one of its options, or with `typed` the owner's own words. */
+  answer: (qid: string, answer: string, typed?: boolean) => Promise<Outcome>;
+  /** Take all the defaults: every card still open gets its default; the words list what it answered. */
+  answerDefaults: () => Promise<Outcome>;
+  /** The same for one talk ticket's open questions. */
+  ticketDefaults: (key: string) => Promise<Outcome>;
+  /** The owner's words under one question of a talk ticket, written as its ruling. */
+  ticketAnswer: (key: string, question: string, text: string) => Promise<Outcome>;
   send: (to: string, text: string) => Promise<Outcome>;
   unsend: (id: string) => Promise<Outcome>;
   dismiss: (agent: string) => Promise<Outcome>;
@@ -217,10 +229,31 @@ export function useWrites(): Writes {
       if (guess !== null) void qc.invalidateQueries({ queryKey: ["map", guess.map] });
       return out.ok ? { ok: true, words: done } : { ok: false, words: out.error };
     },
-    async answer(qid, answer) {
-      const out = await post("POST /api/answer", { qid, answer });
+    async answer(qid, answer, typed = false) {
+      const out = await post("POST /api/answer", typed ? { qid, answer, typed: true } : { qid, answer });
       refresh(false);
       return out.ok ? { ok: true, words: "Answered." } : { ok: false, words: out.error };
+    },
+    async answerDefaults() {
+      const out = await post("POST /api/answer/defaults", {});
+      refresh(false);
+      if (!out.ok) return { ok: false, words: out.error };
+      const done = out.data.answered;
+      return { ok: true, words: done.length === 0 ? "Nothing was open." : `Took the default on ${listOf(done)}.` };
+    },
+    async ticketDefaults(key) {
+      const out = await post("POST /api/ticket/:action", { key }, ticketPath("defaults"));
+      refresh(true);
+      void qc.invalidateQueries({ queryKey: ["ticket", key] });
+      if (!out.ok) return { ok: false, words: out.error };
+      const done = out.data.answered ?? [];
+      return { ok: true, words: done.length === 0 ? "Nothing was open." : `Took the default on ${listOf(done)}.` };
+    },
+    async ticketAnswer(key, question, text) {
+      const out = await post("POST /api/ticket/:action", { key, question, text }, ticketPath("answer"));
+      refresh(true);
+      void qc.invalidateQueries({ queryKey: ["ticket", key] });
+      return out.ok ? { ok: true, words: "Your answer is on the ticket." } : { ok: false, words: out.error };
     },
     async send(to, text) {
       const out = await post("POST /api/send", { to, text });

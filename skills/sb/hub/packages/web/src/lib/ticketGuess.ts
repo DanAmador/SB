@@ -93,6 +93,8 @@ export function guessTicket(action: TicketAction, body: RouteBody<"POST /api/tic
       };
     }
     case "comment":
+    case "answer":
+    case "defaults":
     case "recheck":
     case "after":
       return null;

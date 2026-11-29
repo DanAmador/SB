@@ -148,6 +148,48 @@ MESSAGE_MAX = 4000
 _KEEP = object()  # an argument the caller left out, as against None, which clears it
 
 
+TALK_PICK = "\u27a1\ufe0f"
+TALK_DEFAULT_NOTE = "; the {} default".format(TALK_PICK)
+
+
+def talk_questions(question):
+    """The questions a talk ticket's `## Question` lists, each with its ➡️ default: [{q, default}]. A list item
+    reads `question ➡️ default`; a line under an item that starts with ➡️ is that item's default. Items with no
+    ➡️ are not questions of the list."""
+    out, last = [], None
+    for line in str(question or "").splitlines():
+        item = re.match(r"\s*(?:[-*]|\d+[.)])\s+(.*\S)", line)
+        text = item.group(1) if item else line.strip()
+        if item and TALK_PICK in text:
+            q, _, d = text.partition(TALK_PICK)
+            last = {"q": " ".join(q.split()), "default": " ".join(d.split())}
+            if last["q"] and last["default"]:
+                out.append(last)
+            else:
+                last = None
+        elif item:
+            last = {"q": " ".join(text.split()), "default": ""}
+        elif text.startswith(TALK_PICK) and last is not None and not last["default"]:
+            last["default"] = " ".join(text[len(TALK_PICK):].split())
+            if last["q"] and last["default"]:
+                out.append(last)
+        elif text and last is not None and not last["default"] and not text.startswith(TALK_PICK):
+            last["q"] += " " + " ".join(text.split())
+    return out
+
+
+def talk_asks(text, comments):
+    """A talk ticket's questions with what the owner ruled: [{q, default, answer}], answer None while open. The
+    ruling is the latest `R: <words> (re: <question>)` comment naming that question."""
+    m = re.search(r"^## Question[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    asks = talk_questions(m.group(1) if m else "")
+    for a in asks:
+        pat = re.compile(r"\bR: (.*) \(re: {}(?:{})?\)\s*$".format(re.escape(a["q"]), re.escape(TALK_DEFAULT_NOTE)), re.S)
+        found = [mm.group(1).strip() for c in comments for mm in [pat.search(c.strip())] if mm]
+        a["answer"] = found[-1] if found else None
+    return asks
+
+
 class Hub:
     def __init__(self, home, now=time.time, run=None, launcher=None):
         self.home = Path(home)
@@ -796,16 +838,38 @@ class Hub:
             self._save()
         return {"ok": True, "id": qid}
 
-    def answer(self, qid, answer, by="you"):
+    def answer(self, qid, answer, by="you", typed=False):
+        """One answer to a question card: one of its options, or with `typed` the owner's own words (the asking
+        session reads them as it reads an option)."""
         with self._lock:
             self._settle()
             q = self._data["questions"][qid]
-            if answer not in q["options"]:
+            if typed:
+                if not isinstance(answer, str) or not answer.strip():
+                    raise ValueError("type an answer first")
+                if len(answer) > MESSAGE_MAX:
+                    raise ValueError("an answer is at most {} characters".format(MESSAGE_MAX))
+                answer = answer.strip()
+            elif answer not in q["options"]:
                 raise ValueError("the answer must be one of the options")
             if q["answer"] is None:
                 q["answer"], q["by"], q["answered"] = answer, by, self.now()
                 self._save()
             return {"ok": True}
+
+    def answer_defaults(self, by="you"):
+        """Take all the defaults: every question card still open gets its default. Answered ones stay as they are.
+        `answered` lists what it answered: [{id, q, answer}]."""
+        with self._lock:
+            self._settle()
+            now, done = self.now(), []
+            for qid, q in self._data["questions"].items():
+                if q["answer"] is None:
+                    q["answer"], q["by"], q["answered"] = q["default"], by, now
+                    done.append({"id": qid, "q": q["q"], "answer": q["default"]})
+            if done:
+                self._save()
+            return {"ok": True, "answered": done}
 
     def send(self, to, text):
         """Queue a message from the owner for one session or worker; its hook delivers it."""
@@ -1540,14 +1604,20 @@ class Hub:
                               "uri": obsidian_uri(f)})
         comments = re.search(r"^## Comments[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
         named = re.search(r"^title:\s*[\"']?(.+?)[\"']?\s*$", text.split("\n---", 1)[0] if text.startswith("---\n") else "", re.M)
+        listed = [c.strip() for c in re.split(r"\n(?=- )", comments.group(1).strip()) if c.strip()] if comments else []
         return {"key": key, "title": (row or {}).get("title") or (named.group(1) if named else _first_words(path, heading=True)),
                 "file": str(path),
-                "open": row is not None, "comments": [c.strip() for c in re.split(r"\n(?=- )", comments.group(1).strip())
-                                                       if c.strip()] if comments else [],
+                "open": row is not None, "comments": listed, "asks": talk_asks(text, listed),
                 "map_checks": checks, "trail": trail, "uri": obsidian_uri(path),
                 "map_uri": obsidian_uri(_vault() / "wayfinder" / name / "map.md")}
 
-    def ticket_action(self, action, key, text=None, commit=None):
+    def _asks_of(self, path):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        comments = re.search(r"^## Comments[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+        return talk_asks(text, [c.strip() for c in re.split(r"\n(?=- )", comments.group(1).strip()) if c.strip()]
+                         if comments else [])
+
+    def ticket_action(self, action, key, text=None, commit=None, question=None):
         """Done, Drop, Release, Comment, Tier or Checks on one ticket through sbmap. While a queue worker runs it, only
         WHILE_RUNNING is taken: saved as at any time, then sent to the worker as a message naming the change (the
         answer's `told`: the message id, or None when it could not be queued); the rest is refused, and everything
@@ -1569,7 +1639,7 @@ class Hub:
         except KeyError:
             raise ValueError("no such ticket") from None
         words = " ".join(str(text or "").split())
-        if action in ("done", "drop", "comment", "rule", "checks", "tier", "done_when") and not words:
+        if action in ("done", "drop", "comment", "rule", "answer", "checks", "tier", "done_when") and not words:
             raise ValueError("type a line first")
         if action != "comment" and row is None:
             raise ValueError("the ticket is no longer open")
@@ -1591,6 +1661,21 @@ class Hub:
             calls = [["comment", name, nnn, "--text", words]]
         elif action == "rule":
             calls = [["rule", name, nnn, "--text", words]]
+        elif action in ("answer", "defaults"):
+            if path is None:
+                raise ValueError("no such ticket")
+            asks = self._asks_of(path)
+            if action == "answer":
+                ask = next((a for a in asks if a["q"] == " ".join(str(question or "").split())), None)
+                if ask is None:
+                    raise ValueError("the ticket lists no such question")
+                calls = [["comment", name, nnn, "--text", "R: {} (re: {})".format(words, ask["q"])]]
+                taken = [{"q": ask["q"], "answer": words}]
+            else:
+                open_asks = [a for a in asks if a["answer"] is None]
+                calls = [["comment", name, nnn, "--text", "R: {} (re: {}{})".format(a["default"], a["q"], TALK_DEFAULT_NOTE)]
+                         for a in open_asks]
+                taken = [{"q": a["q"], "answer": a["default"]} for a in open_asks]
         elif action == "tier":
             calls = [["set", name, nnn, "tier=" + words]]
         elif action in STEER:
@@ -1617,6 +1702,8 @@ class Hub:
         self._fresh_tickets()
         if busy:
             return {"ok": True, "told": self._tell_worker(key, action, text)}
+        if action in ("answer", "defaults"):
+            return {"ok": True, "answered": taken}
         return {"ok": True}
 
     def _tell_worker(self, key, action, text):
@@ -1931,7 +2018,7 @@ def hub_checks_section(passed, reason, sha, checks, report_text, stamp):
     return "\n".join(lines)
 
 
-TICKET_ACTIONS = ("done", "drop", "release", "comment", "rule", "tier", "checks", "recheck", "done_when", "paths", "after")
+TICKET_ACTIONS = ("done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after")
 # the steering fields: action -> (what the comment calls it, the ticket row's key for its old value)
 STEER = {"done_when": ("Done when", "done_when"), "paths": ("files", "paths"), "after": ("what it comes after", "blocked_by")}
 WHILE_RUNNING = ("comment", "done_when", "paths")  # saved while its worker runs, and the worker is told (ticket 197)
@@ -7745,7 +7832,9 @@ def make_handler(hub):
                     out = hub.ask(d["agent"], d["q"], d["options"], d["default"], d["wait"])
                     alert = ("sb hub: question", "{}: {}".format(d["agent"], d["q"]))
                 elif path == "/api/answer":
-                    out = hub.answer(d["qid"], d["answer"], d.get("by", "you"))
+                    out = hub.answer(d["qid"], d["answer"], d.get("by", "you"), d.get("typed") is True)
+                elif path == "/api/answer/defaults":
+                    out = hub.answer_defaults(d.get("by", "you"))
                 elif path == "/api/send":
                     out = hub.send(d["to"], d["text"])
                 elif path == "/api/unsend":
@@ -7804,7 +7893,7 @@ def make_handler(hub):
                 elif path == "/api/review/now":
                     out = hub.review_now()
                 elif path.startswith("/api/ticket/") and path[len("/api/ticket/"):] in TICKET_ACTIONS:
-                    out = hub.ticket_action(path[len("/api/ticket/"):], d["key"], d.get("text"), d.get("commit"))
+                    out = hub.ticket_action(path[len("/api/ticket/"):], d["key"], d.get("text"), d.get("commit"), d.get("question"))
                 elif path == "/api/queue/item_agent":
                     out = hub.queue_item_agent(d["key"], d["name"] if "name" in d else _KEEP, d["model"] if "model" in d else _KEEP)
                 elif path == "/api/agents/scan":

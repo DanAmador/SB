@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { setLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
 import { Markdown } from "./Markdown.tsx";
-import { QuestionCard } from "./QuestionCard.tsx";
+import { QuestionCard, TakeDefaults } from "./QuestionCard.tsx";
 import { Checks, Empty, FileLinks, Fold, MapName, Pictures, ProjectChips, SectionTitle, TicketTitle, ToneIcon } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 
@@ -45,7 +45,7 @@ export function WaitsView({ w, projects }: { w: Waits; projects: readonly [strin
       </div>
       {nothing && <Empty>Nothing waits for you.</Empty>}
       {w.questions.length > 0 && (
-        <Part id="questions" title="Questions">
+        <Part id="questions" title="Questions" aside={<TakeDefaults />}>
           <div className="grid gap-3 md:grid-cols-2">
             {w.questions.map(([id, q]) => (
               <QuestionCard key={id} id={id} q={q} />

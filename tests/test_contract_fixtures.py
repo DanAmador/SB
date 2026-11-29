@@ -91,7 +91,8 @@ class ContractFixturesTest(unittest.TestCase):
             self.sb("new", "repo/two", "--title", title, "--why", "Because.", "--done-when", "It works.", "--paths", "five/",
                     "--no-sync")
         self.sb("new", "repo/two", "--title", "G", "--why", "Because.", "--type", "grilling", "--option", "Yes",
-                "--option", "No", "--default", "1", "--no-sync")
+                "--option", "No", "--default", "1", "--no-sync",
+                "--question", "- Which port? ➡️ 5173\n- Keep the old route? ➡️ no")  # a talk ticket: real ➡️ lines
         (self.vault / "wayfinder" / "repo" / "one" / "handoff.md").write_text(
             "---\ntitle: Handoff\n---\n# Handoff\n\nPick up at B.\n", encoding="utf-8")
         self.clock = Clock(START)
@@ -353,6 +354,11 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("map-unknown", "/api/map?map=repo/nowhere", status=404)
         self.sb("comment", "repo/one", "003", "--text", "Look at the queue first.")
         self.record("ticket", "/api/ticket?key=" + quote("repo/one#3"))
+        # a talk ticket (repo/two#7, written with real ➡️ lines): one answer typed, then every open question's default
+        self.record("ticket-answer", "/api/ticket/answer", {"key": "repo/two#7", "question": "Keep the old route?",
+                                                             "text": "yes, until the phone page moves"})
+        self.record("ticket-asks", "/api/ticket?key=" + quote("repo/two#7"))
+        self.record("ticket-defaults", "/api/ticket/defaults", {"key": "repo/two#7"})
         self.record("ticket-unknown", "/api/ticket?key=" + quote("repo/one#99"), status=404)
         self.record("item-report", "/api/item/report?key=" + quote("repo/one#1"))
         self.record("item-log", "/api/item/log?key=" + quote("repo/one#1"))
@@ -436,6 +442,10 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("ticket-release", "/api/ticket/release", {"key": "repo/one#3"})
         self.record("ticket-drop", "/api/ticket/drop", {"key": "repo/one#4", "text": "Not needed."})
         self.record("ticket-done", "/api/ticket/done", {"key": "repo/one#3", "text": "Done by hand."})
+        # the box and the button on a question card: typed, then all defaults
+        typed = r("ask", {"agent": "sess-1", "q": "Which colour?", "options": ["red", "blue"], "default": "red", "wait": 600})["id"]
+        self.record("answer-typed", "/api/answer", {"qid": typed, "answer": "green, please", "typed": True})
+        self.record("answer-defaults", "/api/answer/defaults", {})
 
         stale = sorted(p.name for p in FIXTURES.glob("*.json") if p.name not in self.written)
         self.assertEqual(stale, [], "fixtures no route writes any more: delete them")

@@ -695,6 +695,8 @@ export const TicketDetail = z.strictObject({
   file: z.string(),
   open: z.boolean(),
   comments: z.array(z.string()),
+  /** A talk ticket's questions (its `## Question` list, each with a ➡️ default) and the owner's ruling on each, null while open. */
+  asks: z.array(z.strictObject({ q: z.string(), default: z.string(), answer: z.string().nullable() })),
   map_checks: z.array(z.string()),
   trail: z.array(TrailFile),
   uri: z.string(),
@@ -780,7 +782,10 @@ export const AskBody = z.strictObject({
   /** Seconds before the default applies. */
   wait: z.number().nonnegative(),
 });
-export const AnswerBody = z.strictObject({ qid: z.string(), answer: z.string(), by: z.string().optional() });
+/** `typed`: the answer is the owner's own words, not one of the options. */
+export const AnswerBody = z.strictObject({ qid: z.string(), answer: z.string(), by: z.string().optional(), typed: z.boolean().optional() });
+/** Take all the defaults on the question cards still open. */
+export const AnswerDefaultsBody = z.strictObject({ by: z.string().optional() });
 export const SendBody = z.strictObject({ to: z.string().min(1), text: z.string().min(1).max(4000) });
 export const UnsendBody = z.strictObject({ id: z.string() });
 export const TakeBody = z.strictObject({ agent: z.string(), how: z.string().nullable().optional() });
@@ -824,7 +829,7 @@ export const QueueItemAgentBody = z.strictObject({ key: z.string(), name: z.stri
 export const RunSeenBody = z.strictObject({ key: z.string().min(1) });
 export const AgentsDismissBody = z.strictObject({ agent: z.string() });
 export const EmptyBody = z.strictObject({});
-export const TICKET_ACTIONS = ["done", "drop", "release", "comment", "rule", "tier", "checks", "recheck", "done_when", "paths", "after"] as const;
+export const TICKET_ACTIONS = ["done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after"] as const;
 export const TicketAction = z.enum(TICKET_ACTIONS);
 export type TicketAction = z.infer<typeof TicketAction>;
 export const TicketActionBody = z.strictObject({
@@ -834,6 +839,8 @@ export const TicketActionBody = z.strictObject({
   text: z.string().optional(),
   /** done only: the commit to stamp on the ticket. */
   commit: z.string().optional(),
+  /** answer only: the talk-ticket question `text` answers, as the ticket's `asks` list it. */
+  question: z.string().optional(),
 });
 
 // ---- POST answers ----
@@ -841,7 +848,9 @@ export const TicketActionBody = z.strictObject({
 export const Ok = z.strictObject({ ok: z.literal(true) });
 /** POST /api/ticket/:action: ok; `told` only for Comment, Done when or Files on a ticket whose worker runs: the id of
  * the message that tells the worker, or null when the worker had not joined the hub yet (the edit is saved anyway). */
-export const TicketActionOut = z.strictObject({ ok: z.literal(true), told: z.string().nullable().optional() });
+export const TicketActionOut = z.strictObject({ ok: z.literal(true), told: z.string().nullable().optional(), answered: z.array(z.strictObject({ q: z.string(), answer: z.string() })).optional() });
+/** POST /api/answer/defaults: the cards it answered with their default. */
+export const AnswerDefaultsOut = z.strictObject({ ok: z.literal(true), answered: z.array(z.strictObject({ id: z.string(), q: z.string(), answer: z.string() })) });
 /** Every 400, 403, 404 and 500 with a body. */
 export const ApiError = z.strictObject({ ok: z.literal(false), error: z.string() });
 export type ApiError = z.infer<typeof ApiError>;

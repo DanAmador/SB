@@ -12,7 +12,7 @@ const BASE = phone?.[0] ?? "";
 export const IN_WIDGET = typeof window !== "undefined" && "__SB_WIDGET__" in window;
 /** The phone page and the widget change nothing on the hub; the widget alone may answer a question. */
 export const READONLY = phone !== null || IN_WIDGET;
-const mayPost = (route: string): boolean => !READONLY || (IN_WIDGET && route === "POST /api/answer");
+const mayPost = (route: string): boolean => !READONLY || (IN_WIDGET && (route === "POST /api/answer" || route === "POST /api/answer/defaults"));
 
 export class HubError extends Error {
   constructor(

@@ -1,0 +1,17 @@
+{
+  "body": {
+    "answered": [
+      {
+        "answer": "5173",
+        "q": "Which port?"
+      }
+    ],
+    "ok": true
+  },
+  "contentType": "application/json",
+  "request": {
+    "key": "repo/two#7"
+  },
+  "route": "POST /api/ticket/defaults",
+  "status": 200
+}
