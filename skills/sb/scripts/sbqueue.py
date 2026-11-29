@@ -674,12 +674,28 @@ def _clean_copy(repo, sha, run):
     return d
 
 
+def _package_dirs(tree):
+    """The folders of `tree` (relative) holding a package.json git tracks, at any depth: where a node_modules
+    belongs. Empty when `tree` is not a git checkout."""
+    try:
+        r = subprocess.run(["git", "-C", str(tree), "ls-files", "-z", "--", "package.json", "*/package.json"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if r.returncode != 0:
+        return []
+    return [Path(f).parent for f in r.stdout.split("\0") if f and Path(f).name == "package.json"]
+
+
 def link_modules(src, dst):
-    """Link `src`'s installed packages (node_modules up to two levels down, none inside another node_modules) into
-    the tree `dst` where its folder exists and nothing is there yet: checks and hooks run with no install. The links
-    made, as paths relative to `dst`."""
+    """Link `src`'s installed packages (node_modules up to two levels down, and beside every package.json `dst`
+    tracks at any depth, as a hub at skills/sb/hub/packages/*; none inside another node_modules) into the tree
+    `dst` where its folder exists and nothing is there yet: checks and hooks run with no install. The links made,
+    as paths relative to `dst`."""
     src, dst, made = Path(src), Path(dst), []
-    for nm in [src / "node_modules", *src.glob("*/node_modules"), *src.glob("*/*/node_modules")]:
+    found = [src / "node_modules", *src.glob("*/node_modules"), *src.glob("*/*/node_modules")]
+    found += [src / d / "node_modules" for d in _package_dirs(dst)]
+    for nm in dict.fromkeys(found):
         rel = nm.relative_to(src)
         if "node_modules" in rel.parts[:-1]:
             continue

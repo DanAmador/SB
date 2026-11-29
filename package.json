@@ -2,6 +2,6 @@
   "name": "sb-workflow",
   "private": true,
   "scripts": {
-    "typecheck": "pnpm --dir skills/sb/hub typecheck"
+    "typecheck": "(test -d skills/sb/hub/node_modules || pnpm --dir skills/sb/hub install --offline --frozen-lockfile) && pnpm --dir skills/sb/hub typecheck"
   }
 }
