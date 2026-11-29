@@ -8,13 +8,21 @@
    "kind": "claude",
    "limited_until": null,
    "model": null,
+   "models": {
+    "opus": "opus",
+    "sonnet": "sonnet"
+   },
    "probed": 1794528000.0
   },
   "spare": {
    "dir": "/tmp/sb/.claude-spare",
    "kind": "claude",
    "limited_until": null,
-   "model": null
+   "model": null,
+   "models": {
+    "opus": "opus",
+    "sonnet": "sonnet"
+   }
   }
  },
  "locks": {},

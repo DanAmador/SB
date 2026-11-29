@@ -534,7 +534,7 @@ class CodexRunTest(RunnerCase):
         argv = self.printed(log, 1)[0]
         self.assertEqual(argv[:6], ["--json", "-C", str(self.repos["repo/one"]), "--skip-git-repo-check", "-c",
                                     'approval_policy="never"'])
-        self.assertNotIn("-m", argv)  # no model named: the account's own default, never sonnet
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.6-terra")  # a Sonnet-tier ticket, in Codex's own model
         self.assertEqual(argv[argv.index("-s") + 1], "workspace-write")
         roots = [b for a, b in zip(argv, argv[1:]) if a == "--add-dir"]
         self.assertIn(str(self.repos["repo/one"] / ".git"), roots)
@@ -557,7 +557,7 @@ class CodexRunTest(RunnerCase):
         self.assertEqual(self.state_of("repo/one#1"), "queued")
         self.assertEqual(len(self.launched), 1)
 
-    def test_failed_tries_on_codex_come_back_with_no_model_never_sonnet_or_opus(self):
+    def test_failed_tries_on_codex_move_up_to_its_own_opus_tier_model(self):
         script = self.root / "fails.sh"  # exits 1 twice, then 0
         script.write_text('n=$(cat "{c}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{c}"; [ $n -le 2 ] && exit 1; '
                           'exit 0\n'.format(c=self.root / "fails"))
@@ -565,8 +565,9 @@ class CodexRunTest(RunnerCase):
         self.only(1)
         self.until(lambda: self.state_of("repo/one#1") == "done")
         runs = [x for x in self.launched if x["key"] == "repo/one#1"]
-        self.assertEqual([x["model"] for x in runs], [None, None, None])
-        self.assertNotIn("-m", self.printed(runs[2]["log"], 3)[2])
+        self.assertEqual([x["model"] for x in runs], ["sonnet", "sonnet", "opus"])  # OPUS_FROM, as a Claude worker
+        argv = self.printed(runs[2]["log"], 3)[2]
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.6-sol")
 
 
 class TicketLoopTest(RunnerCase):
@@ -2162,6 +2163,22 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(os.getpgid(p.pid), p.pid)
         self.assertEqual(p.wait(timeout=10), 1)
         self.assertIn('argv: ["--model", "gemini-x", "--output-format", "json"]', log.read_text(encoding="utf-8"))
+
+    def test_launch_runs_each_agent_on_its_own_model_for_the_tier(self):
+        env = {"SB_HUB_AGENT": "m#1", "SB_HUB_PARENT": "queue", "SB_HUB_PORT": "1", "FAKE_WORKER_MODE": "nothing"}
+        for agent, tier, want in (({"kind": "agy"}, "sonnet", "gemini-4-neon-high"),
+                                  ({"kind": "agy"}, "opus", "claude-opus-5-5-high"),
+                                  ({"kind": "agy"}, None, "gemini-4-neon-high"),
+                                  ({"kind": "agy", "models": {"sonnet": "gemini-4-carbon-high"}}, "sonnet",
+                                   "gemini-4-carbon-high"),  # its own models win; the other tier stays its kind's
+                                  ({"kind": "agy"}, "gpt-oss-120b-medium", "gpt-oss-120b-medium")):  # a model id as is
+            log = self.root / "agy-{}.log".format(want)
+            log.unlink(missing_ok=True)
+            p = sbhub.launch(agent, "Ticket: m/001\n", str(self.repos["repo/one"]), tier, env, str(log))
+            p.wait(timeout=10)
+            self.assertIn('"--model", "{}"'.format(want), log.read_text(encoding="utf-8"), (agent, tier))
+        self.assertEqual(sbhub.model_for({"kind": "claude"}, "opus"), "opus")
+        self.assertEqual(sbhub.model_for({"kind": "codex"}, "opus"), "gpt-5.6-sol")
 
     def test_serve_finds_the_agents_runs_the_queue_and_kills_its_workers_when_stopped(self):
         cfg = self.root / "home" / ".claude-x"

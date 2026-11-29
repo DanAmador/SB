@@ -570,9 +570,28 @@ class ScanTest(unittest.TestCase):
         out = self.h.agents_scan(home=self.home, which=lambda n: "/bin/agy" if n == "agy" else None)
         self.assertEqual(set(out), {"main", "personal", "agy"})
         self.assertEqual(out["main"], {"kind": "claude", "dir": str(self.home / ".claude"), "model": None,
-                                       "limited_until": None})
+                                       "limited_until": None, "models": {"sonnet": "sonnet", "opus": "opus"}})
+        self.assertEqual(out["agy"]["models"], {"sonnet": "gemini-4-neon-high", "opus": "claude-opus-5-5-high"})
         self.assertEqual(out["agy"]["kind"], "agy")
         self.assertEqual(self.h.state()["installed"], out)
+
+    def test_each_agent_s_model_for_a_tier_is_set_kept_and_put_back(self):
+        self.h.agents_scan(home=self.home, which=lambda n: "/bin/agy" if n == "agy" else None)
+        out = self.h.agents_model("agy", "opus", "claude-opus-5-5-medium")
+        self.assertEqual(out["installed"]["agy"]["models"], {"sonnet": "gemini-4-neon-high", "opus": "claude-opus-5-5-medium"})
+        self.assertEqual(Hub(self.h.home).state()["installed"]["agy"]["models"]["opus"], "claude-opus-5-5-medium")  # kept
+        self.h.agents_scan(home=self.home, which=lambda n: "/bin/agy" if n == "agy" else None)  # a scan never resets it
+        self.assertEqual(self.h.state()["installed"]["agy"]["models"]["opus"], "claude-opus-5-5-medium")
+        self.assertEqual(self.h.agents_model("agy", "opus", None)["installed"]["agy"]["models"]["opus"], "claude-opus-5-5-high")
+        with self.assertRaises(ValueError):
+            self.h.agents_model("agy", "haiku", "x")
+        with self.assertRaises(ValueError):
+            self.h.agents_model("nobody", "opus", "x")
+
+    def test_an_entry_from_before_per_agent_models_gets_its_kind_s(self):
+        self.h._data["installed"]["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None}
+        self.h._save()
+        self.assertEqual(Hub(self.h.home).state()["installed"]["agy"]["models"]["opus"], "claude-opus-5-5-high")
 
     def test_signed_in_codex_accounts_are_found_only_with_the_cli_on_path(self):
         for name, signed in ((".codex", True), (".codex-work", True), (".codex-out", False), (".codexy", True)):
@@ -583,7 +602,8 @@ class ScanTest(unittest.TestCase):
         out = self.h.agents_scan(home=self.home, which=lambda n: "/bin/codex" if n == "codex" else None)
         self.assertEqual(set(out), {"codex", "codex-work"})
         self.assertEqual(out["codex-work"], {"kind": "codex", "dir": str(self.home / ".codex-work"), "model": None,
-                                             "limited_until": None})
+                                             "limited_until": None,
+                                             "models": {"sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}})
         self.assertIsNone(self.h.state()["queue"]["agent"])  # never the default
         self.h.queue_agents(["codex-work"], self.h.state()["queue"]["version"])
         self.assertEqual(self.h.state()["queue"]["agents"], ["codex-work"])

@@ -114,6 +114,8 @@ export const Installed = z.strictObject({
   sandbox: z.string().optional(),
   dir: z.string().nullable(),
   model: z.string().nullable(),
+  /** The model this agent runs for each tier a ticket asks for (Antigravity: Gemini Neon and Opus; Codex: GPT). */
+  models: z.strictObject({ sonnet: z.string(), opus: z.string() }).optional(),
   limited_until: Seconds.nullable(),
   usage: Usage.optional(),
   costs: z.record(z.string(), z.strictObject({ avg: z.number(), n: z.number().int() })).optional(),
@@ -828,6 +830,8 @@ export const QueueItemAgentBody = z.strictObject({ key: z.string(), name: z.stri
 /** `<run key>@<ended>`: one ended run, once. */
 export const RunSeenBody = z.strictObject({ key: z.string().min(1) });
 export const AgentsDismissBody = z.strictObject({ agent: z.string() });
+/** One agent's model for one tier; null puts back its kind's model. */
+export const AgentsModelBody = z.strictObject({ name: z.string(), tier: z.enum(["sonnet", "opus"]), model: z.string().min(1).nullable() });
 export const EmptyBody = z.strictObject({});
 export const TICKET_ACTIONS = ["done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after"] as const;
 export const TicketAction = z.enum(TICKET_ACTIONS);

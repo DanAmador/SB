@@ -1,0 +1,47 @@
+{
+  "body": {
+    "installed": {
+      "agy": {
+        "dir": null,
+        "kind": "agy",
+        "limited_until": null,
+        "model": null,
+        "models": {
+          "opus": "claude-opus-5-5-high",
+          "sonnet": "gemini-4-neon-high"
+        }
+      },
+      "codex": {
+        "dir": "/fixture/home/.codex",
+        "kind": "codex",
+        "limited_until": null,
+        "model": null,
+        "models": {
+          "opus": "gpt-5.6-sol",
+          "sonnet": "gpt-5.6-terra"
+        }
+      },
+      "main": {
+        "dir": "/fixture/.claude-main",
+        "kind": "claude",
+        "limited_until": null,
+        "model": null
+      },
+      "spare": {
+        "dir": "/fixture/.claude-spare",
+        "kind": "claude",
+        "limited_until": null,
+        "model": null
+      }
+    },
+    "ok": true
+  },
+  "contentType": "application/json",
+  "request": {
+    "model": null,
+    "name": "agy",
+    "tier": "opus"
+  },
+  "route": "POST /api/agents/model",
+  "status": 200
+}

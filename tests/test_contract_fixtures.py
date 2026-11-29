@@ -253,6 +253,7 @@ class ContractFixturesTest(unittest.TestCase):
 
         # the installed agents and the pool
         r("agents_scan", {})
+        r("agents_model", {"name": "agy", "tier": "opus", "model": None})  # back to Antigravity's own Opus model
         r("queue_agent", {"name": "main"})
         v = self.hub.state()["queue"]["version"]
         r("queue_agents", {"names": ["main", "spare"], "version": v})

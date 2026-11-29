@@ -73,13 +73,21 @@
         "dir": null,
         "kind": "agy",
         "limited_until": null,
-        "model": null
+        "model": null,
+        "models": {
+          "opus": "claude-opus-5-5-high",
+          "sonnet": "gemini-4-neon-high"
+        }
       },
       "codex": {
         "dir": "/fixture/home/.codex",
         "kind": "codex",
         "limited_until": null,
         "model": null,
+        "models": {
+          "opus": "gpt-5.6-sol",
+          "sonnet": "gpt-5.6-terra"
+        },
         "no_sandbox": null,
         "probed": 1794528000.0,
         "sandbox_tried": 1794528000.0

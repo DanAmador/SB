@@ -83,8 +83,10 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   checkout, for example one judged short because nobody could play it. No worker runs: the integrator takes the
   lock on the checkout as it stands, plays what the review found short and fixes it, and the review judges the
   ticket again. A pass that cannot fix it backs out only its own fixes, and the ticket goes back to the owner.
-- **Tier**: `sbmap set <map> <NNN> tier=opus` on a complex ticket; Sonnet when absent. A failed
-  Sonnet ticket retries once on Opus.
+- **Tier**: `sbmap set <map> <NNN> tier=opus` on a complex ticket; Sonnet when absent. Each agent runs
+  its own model for a tier (`agents`): Claude `sonnet`/`opus`, Antigravity `gemini-4-neon-high`/
+  `claude-opus-5-5-high`, Codex `gpt-5.6-terra`/`gpt-5.6-sol`. A failed ticket's third try and later run on
+  its agent's Opus-tier model, whatever the agent.
 - **Order**, fixed: after its blockers; then priority S→F; then the ticket that unblocks the most
   queued or available tickets; then map order.
 - **Verdict**, in code: a commit with the `Ticket:` trailer and every check green. The ticket's paths
@@ -204,7 +206,8 @@ Commands (`scripts/sbhub.py`):
 | `queue agents <name>...` | the night's pool, in preference order |
 | `queue job --project P --agent A [--model M] [--name N] (--prompt T \| --prompt-file F)` | a one-off job |
 | `review-now` | start the review of every map with landed, unreviewed tickets, now |
-| `agents [--scan]` | installed agents; `--scan` finds `~/.claude*` configs and `agy` |
+| `agents [--scan]` | installed agents and each one's model per tier; `--scan` finds `~/.claude*` configs, `agy` and `~/.codex*` |
+| `agents --model NAME:TIER=MODEL` | the model an agent runs for a tier, e.g. `agy:opus=claude-opus-5-5-medium`; `agy:opus=` puts back its default |
 
 In chat: `sb_queue(add=["<map>#<num>"], remove=[…])` returns the queue as a few lines;
 `sb_board`'s text carries `queue: N queued, M running, ends about HH:MM`.

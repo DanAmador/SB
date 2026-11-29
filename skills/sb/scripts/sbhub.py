@@ -51,7 +51,9 @@ and never fail a session when it is down.
   sbhub.py queue agent <name>         the agent that runs the night's items (an installed one)
   sbhub.py queue agents <name>...     the night's pool of agents: each item goes to the one where its likely
                                       usage fits with the most room left (an item's own agent still wins)
-  sbhub.py agents [--scan]            the installed agents; --scan finds ~/.claude* configs, agy and ~/.codex* accounts
+  sbhub.py agents [--scan]            the installed agents and the model each runs per tier; --scan finds ~/.claude*
+                                      configs, agy and ~/.codex* accounts
+  sbhub.py agents --model agy:opus=claude-opus-5-5-high   the model an agent runs for a tier (`agy:opus=` resets it)
   sbhub.py trust  <project path>      let the hub run that project's own .sb/providers scripts
   sbhub.py untrust <project path>     stop doing so (both work with the hub stopped)
   sbhub.py run-ticket <map>#<num> [--agent A] [--model M] [--item JSON] [--limit SECONDS]
@@ -231,6 +233,8 @@ class Hub:
         if isinstance(saved, dict):
             self._data.update(saved)
         self._migrate_nights()
+        for e in self._data["installed"].values():
+            e.setdefault("models", models_of(e))  # an entry from before per-agent models
         self._sync_maps(self._data["queue"])  # a queue saved before maps: its maps in their first tickets' order
         with self._lock:
             self._end_rows()  # rows of items that ended while no hub was watching
@@ -1448,6 +1452,18 @@ class Hub:
             self._save()
             return {"ok": True}
 
+    def agents_model(self, name, tier, model):
+        """Agent `name` runs `model` for `tier` from now on; None puts back its kind's model (MODELS)."""
+        if tier not in TIERS:
+            raise ValueError("unknown tier: {} (sonnet or opus)".format(tier))
+        with self._lock:
+            e = self._data["installed"].get(name)
+            if e is None:
+                raise ValueError("unknown agent: {}".format(name))
+            e["models"] = {**models_of(e), tier: model or MODELS.get(e.get("kind"), MODELS["claude"])[tier]}
+            self._save()
+            return {"ok": True, "installed": json.loads(json.dumps(self._data["installed"]))}
+
     def agents_dismiss(self, agent):
         """Take one session row (and its workers) off the board; the session itself is never stopped or told,
         and its next hook event brings its row back."""
@@ -1926,17 +1942,17 @@ class Hub:
             if not ((d / ".credentials.json").is_file() or _signed_in(d / ".claude.json")):
                 continue
             found["main" if d.name == ".claude" else d.name[len(".claude-"):]] = {
-                "kind": "claude", "dir": str(d), "model": None, "limited_until": None}
+                "kind": "claude", "dir": str(d), "model": None, "limited_until": None, "models": dict(MODELS["claude"])}
         if which("agy"):
-            found["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None}
+            found["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None, "models": dict(MODELS["agy"])}
         if which("codex"):
             for d in sorted(home.glob(".codex*")):
                 if (d.name == ".codex" or d.name.startswith(".codex-")) and (d / "auth.json").is_file():
-                    found[d.name[1:]] = {"kind": "codex", "dir": str(d), "model": None, "limited_until": None}
+                    found[d.name[1:]] = {"kind": "codex", "dir": str(d), "model": None, "limited_until": None, "models": dict(MODELS["codex"])}
         with self._lock:
             inst = self._data["installed"]
             for name, entry in found.items():
-                inst.setdefault(name, entry)
+                inst.setdefault(name, entry).setdefault("models", dict(MODELS.get(entry["kind"], MODELS["claude"])))
             q = self._data["queue"]
             claudes = sorted(n for n, e in inst.items() if e.get("kind") == "claude")
             if q["agent"] is None and claudes:
@@ -2148,8 +2164,25 @@ IDLE_FLOOR = 0.10  # an account running nothing and under this much 5-hour use a
 READING_OLD = 1800  # a reading older than this counts as none (one worker; the probe is due long before)
 STOPS_MAX = 3  # an item cut off by a limit or a logout this many times ends failed
 TRIES_MAX = 5  # a ticket whose try failed is queued again, from its kept work, up to this many tries in all
-OPUS_FROM = 3  # ...the first tries on its own tier, this one and later on Opus (an agy or Codex agent keeps its model)
-OWN_MODEL = ("agy", "codex")  # agents that run their own model: never told sonnet or opus, never a Claude session
+OPUS_FROM = 3  # ...the first tries on the ticket's own tier, this one and later on its agent's Opus-tier model
+NO_SESSION = ("agy", "codex")  # agents that keep no Claude session: never resumed, never the integrator
+TIERS = ("sonnet", "opus")  # what a ticket and a queue item ask for; each agent runs its own model for each
+# the model each kind of agent runs for a tier; an installed entry keeps its own copy in `models` (`agents --model`)
+MODELS = {"claude": {"sonnet": "sonnet", "opus": "opus"},
+          "agy": {"sonnet": "gemini-4-neon-high", "opus": "claude-opus-5-5-high"},
+          "codex": {"sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}}
+
+
+def models_of(agent):
+    """The {tier: model} an installed agent runs: its own `models` over its kind's MODELS."""
+    return {**MODELS.get(agent.get("kind") or "claude", MODELS["claude"]), **(agent.get("models") or {})}
+
+
+def model_for(agent, tier):
+    """The model `agent` runs for `tier` ("sonnet" or "opus"; None is sonnet). Any other value is a model id
+    already and is passed as is."""
+    tier = tier or "sonnet"
+    return models_of(agent)[tier] if tier in TIERS else tier
 SAME_MAX = 3  # the same failure this many tries in a row with no new commit: it waits for the owner sooner
 AUTH_PATTERNS = ("authentication_failed", "failed to authenticate", "oauth session expired",
                  "access token could not be refreshed", "401 unauthorized")  # the last two are Codex's
@@ -2456,17 +2489,18 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     (None for agy and Codex). A Codex worker runs `codex exec` under its account's CODEX_HOME in the `sandbox` its
     entry names (default workspace-write, with the network, the repo's git folder and the run folder writable)."""
     full = worker_env(repo, env)
+    model = model_for(agent, model)  # the tier the hub picked, in this agent's own model
     brief += GIT_RULE_CODEX if agent.get("kind") == "codex" else GIT_RULE
     brief += NARRATE
     session = None
     if agent.get("kind") == "agy":
-        cmd = [_exe("agy", full), "-p", brief] + (["--model", model] if model else []) + ["--output-format", "json"]
+        cmd = [_exe("agy", full), "-p", brief, "--model", model, "--output-format", "json"]
     elif agent.get("kind") == "codex":
         if agent.get("dir"):
             full["CODEX_HOME"] = agent["dir"]
         cmd = [_exe("codex", full), "exec", brief, "--json", "-C", str(repo), "--skip-git-repo-check",
                "-c", 'approval_policy="never"'] + (
-            ["-m", model] if model else []) + _codex_sandbox(agent.get("sandbox") or "workspace-write", repo, env)
+            ["-m", model]) + _codex_sandbox(agent.get("sandbox") or "workspace-write", repo, env)
     else:
         if agent.get("dir"):
             full["CLAUDE_CONFIG_DIR"] = agent["dir"]
@@ -2523,7 +2557,7 @@ def resumable(item, agent, cwd, now=time.time):
     session kept, an agy or Codex agent, its file missing or older than SESSION_DAY, or it could not be copied into this
     agent's account (a session lives in one account's folder)."""
     sid, was = item.get("session"), item.get("session_dir")
-    if not sid or not was or agent.get("kind") in OWN_MODEL:
+    if not sid or not was or agent.get("kind") in NO_SESSION:
         return None
     src = session_file(was, cwd, sid)
     try:
@@ -4390,19 +4424,17 @@ class TicketRun:
         after the last, or once the same failure came SAME_MAX tries in a row with no new commit. A stop at a limit
         or a logout never gets here: it is no try."""
         t = run["t"]
-        own = (run.get("inst") or {}).get("kind") in OWN_MODEL  # keeps its own model: never sonnet or opus
-        fails = list(item.get("fails") or []) + [{"model": item.get("model") or (
-                                                       "its default model" if own else t.get("tier") or "sonnet"),
+        fails = list(item.get("fails") or []) + [{"model": item.get("model") or t.get("tier") or "sonnet",
                                                    "why": firstline(reason)[:300], "commit": sha}]
         last = [(_fail_class(f["why"]) or f["why"], f["commit"]) for f in fails[-SAME_MAX:]]
         same = len(last) == SAME_MAX and len(set(last)) == 1
         stuck = UNDO_FAILED in reason  # its work is still in the checkout: another try would land on top of it
         setup = sbqueue.SETUP_WRONG in reason  # the check can never reach Unity from here: no try changes that (ticket 188)
         if len(fails) < TRIES_MAX and not same and not stuck and not setup:
-            model = item.get("model") if own else "opus" if len(fails) + 1 >= OPUS_FROM else fails[-1]["model"]
+            model = "opus" if len(fails) + 1 >= OPUS_FROM else fails[-1]["model"]
             self.release(item["key"])
             return self.result(item, "retry", "try {} of {} failed, try {} {}: {}".format(
-                len(fails), TRIES_MAX, len(fails) + 1, "on " + (model or fails[-1]["model"]), firstline(reason)), run, sha, checks,
+                len(fails), TRIES_MAX, len(fails) + 1, "on " + model, firstline(reason)), run, sha, checks,
                 retry={"model": model, "reason": reason, "fails": fails})
         why = ("its landing could not be backed out" if stuck else
                "its check is set up wrong, so another try cannot pass" if setup else
@@ -5997,7 +6029,7 @@ class Supervisor:
                "branch": stage["branch"], "integrate": stage}
         repo, nnn = stage["repo"], "{:03d}".format(num)
         try:
-            if inst.get("kind") in OWN_MODEL or not inst:
+            if inst.get("kind") in NO_SESSION or not inst:
                 raise OSError("its agent cannot run the integrator")
             landed = ("Its work landed earlier and is in this folder. The Opus review judged it short: read its findings "
                       "in `{}` and play each one it marks not met or not played. Fix what is really broken, or "
@@ -7246,8 +7278,7 @@ class Supervisor:
                     continue
                 if any(sbqueue._blocker_key(t, b) not in landed for b in t["blocked_by_open"]):
                     continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
-                model = (item.get("model") if item.get("tries") or item.get("model") else
-                         inst.get("model") if inst.get("kind") in OWN_MODEL else t.get("tier") or "sonnet")
+                model = item.get("model") or t.get("tier") or "sonnet"
                 layer = sbqueue.layer_of(t)
                 if layer or parallel(t["repo"]) > 1 or is_unity(t["repo"]) or item.get("from_chat"):  # its own worktree; a later
                     # try keeps it, and so does one a chat left, which goes on from the chat's work
@@ -7416,7 +7447,7 @@ class Supervisor:
         sess = {"session": run["session"], "session_dir": run["session_dir"]} if run.get("session") else {}
         self._update(key, drop=() if sess else ("session", "session_dir"), base_sha=base,
                      first_base=run.get("first_base") or base, log=run["log"], log_start=run["start"], run=run["folder"],
-                     pid=p.pid, pid_start=_proc_start(p.pid), note="running on {} ({})".format(name, item["model"]),
+                     pid=p.pid, pid_start=_proc_start(p.pid), note="running on {} ({})".format(name, model_for(inst, item["model"])),
                      **sess)
 
     def _launch_job(self, item, name, inst):
@@ -7435,7 +7466,7 @@ class Supervisor:
             r = item["resume"]
             brief += ("\nAn earlier try on {} stopped {}. What it wrote may already be in that folder; its log: {}. "
                       "Continue from there, do not redo finished work.\n").format(r["agent"], r["why"], log)
-        model = item.get("model") or (inst.get("model") if inst.get("kind") in OWN_MODEL else "sonnet")
+        model = item.get("model") or "sonnet"
         env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
                "SB_HUB_RUN": str(folder)}
         try:
@@ -7898,6 +7929,8 @@ def make_handler(hub):
                     out = hub.queue_item_agent(d["key"], d["name"] if "name" in d else _KEEP, d["model"] if "model" in d else _KEEP)
                 elif path == "/api/agents/scan":
                     out = {"ok": True, "installed": hub.agents_scan()}
+                elif path == "/api/agents/model":
+                    out = hub.agents_model(d["name"], d["tier"], d.get("model"))
                 else:
                     code, out = 404, {"ok": False, "error": "not found"}
                 if out.get("stale"):
@@ -8544,7 +8577,15 @@ def cmd_done(a):
 
 
 def cmd_agents(a):
-    if a.scan:
+    if a.model:
+        name, _, setting = a.model.partition(":")
+        tier, _, model = setting.partition("=")
+        code, out = call(a.port, "/api/agents/model", {"name": name, "tier": tier, "model": model or None})
+        if code != 200:
+            print("sbhub: {}".format(out.get("error") or "not running"), file=sys.stderr)
+            return 2
+        found = out.get("installed", {})
+    elif a.scan:
         code, out = call(a.port, "/api/agents/scan", {}, timeout=30)
         found = out.get("installed", {})
     else:
@@ -8554,7 +8595,8 @@ def cmd_agents(a):
         print("sbhub: not running", file=sys.stderr)
         return 2
     for name, e in sorted(found.items()):
-        print("{}  {}  {}  {}".format(name, e["kind"], e.get("dir") or "-", e.get("model") or "-"))
+        m = models_of(e)
+        print("{}  {}  {}  sonnet={} opus={}".format(name, e["kind"], e.get("dir") or "-", m["sonnet"], m["opus"]))
     return 0
 
 
@@ -8614,8 +8656,7 @@ def run_ticket(key, agent=None, model=None, item=None, home=None, port=None, lim
     skip = "{}: {}".format(state, reason) if state != "ready" else None
     if not skip and not usable_project(t.get("repo")):
         skip = "its map's repo is not a folder here: {}".format(t.get("repo") or "none")
-    item["model"] = model or (item.get("model") if item.get("tries") else None) or (
-        inst.get("model") if inst.get("kind") in OWN_MODEL else t.get("tier") or "sonnet")  # agy, Codex: never a tier
+    item["model"] = model or (item.get("model") if item.get("tries") else None) or t.get("tier") or "sonnet"
     if skip:
         return runner.result(item, "skipped", skip, {"t": t, "agent": name, "inst": inst})
     run, res = runner.start(item, t, name, inst)
@@ -8783,7 +8824,7 @@ def main(argv=None):
     add("night", ("action", {"nargs": "?", "default": "show"}), ("--name", {}), ("--by", {}),
         ("--mode", {"default": "after"}), ("--drain", {"action": "store_true"}), ("--agent", {}),
         ("--role", {"default": "integrator", "choices": JOIN_ROLES}))
-    add("agents", ("--scan", {"action": "store_true"}))
+    add("agents", ("--scan", {"action": "store_true"}), ("--model", {"metavar": "NAME:TIER=MODEL"}))
     add("watch", ("--chat", {}), ("--every", {"type": float, "default": 5.0}), ("--timeout", {"type": float}))
     add("integrate", ("key", {}), ("action", {"choices": ("land", "back")}), ("--agent", {}), ("--note", {}))
     add("take", ("key", {}), ("--agent", {}))

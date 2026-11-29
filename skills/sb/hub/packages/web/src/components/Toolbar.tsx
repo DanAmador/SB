@@ -90,9 +90,18 @@ function Accounts(): React.JSX.Element {
                         toggle(n, ev.currentTarget.checked);
                       }}
                     />
-                    <span className="font-medium">{n}</span>
-                    {e.kind === "agy" && <span className="text-xs text-muted-foreground">emergencies</span>}
-                    {e.kind === "codex" && <span className="text-xs text-muted-foreground">Codex</span>}
+                    <span className="flex min-w-0 flex-col">
+                      <span>
+                        <span className="font-medium">{n}</span>
+                        {e.kind === "agy" && <span className="ml-1.5 text-xs text-muted-foreground">Antigravity</span>}
+                        {e.kind === "codex" && <span className="ml-1.5 text-xs text-muted-foreground">Codex</span>}
+                      </span>
+                      {e.models && (
+                        <span className="truncate text-xs text-muted-foreground" title={`Sonnet-tier tickets: ${e.models.sonnet}\nOpus-tier tickets and retries: ${e.models.opus}`}>
+                          {e.models.sonnet} · {e.models.opus}
+                        </span>
+                      )}
+                    </span>
                     <span className={cn("ml-auto text-xs", st.tone === "out" ? "text-destructive" : st.tone === "lim" ? "text-warn" : st.tone === "run" ? "text-brand" : "text-muted-foreground")}>
                       {u ? `${String(u.pct)}% · ` : ""}
                       {st.words}
