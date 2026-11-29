@@ -2522,9 +2522,52 @@ def _exe(name, env):
 
 
 GUARD = Path(__file__).resolve().parent.parent / "hooks" / "guard_git.py"
+GUARD_COMMAND = "{} {}".format(shlex.quote(sys.executable), shlex.quote(str(GUARD)))
 # every Claude worker gets this PreToolUse hook: it refuses what a worker must never do (see hooks/guard_git.py)
 GUARD_SETTINGS = {"hooks": {"PreToolUse": [{"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [
-    {"type": "command", "command": "{} {}".format(shlex.quote(sys.executable), shlex.quote(str(GUARD)))}]}]}}
+    {"type": "command", "command": GUARD_COMMAND}]}]}}
+# the same hook for an Antigravity worker, on agy's own tool names (the guard reads agy's event shape too)
+AGY_GUARD_TOOLS = ("run_command", "write_to_file", "write_file", "edit_file", "replace_file_content",
+                   "multi_replace_file_content", "sed_file", "notebook_edit")
+AGY_GUARD_PLUGIN = "sb-worker-guard"
+AGY_GUARD_HOOKS = {AGY_GUARD_PLUGIN: {"PreToolUse": [{"matcher": "|".join(AGY_GUARD_TOOLS), "hooks": [
+    {"type": "command", "command": GUARD_COMMAND, "timeout": 5}]}]}}
+
+
+def _agy_hooks_guard(path):
+    """True when this agy hooks.json runs guard_git.py on PreToolUse for every tool of AGY_GUARD_TOOLS."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    groups = [data] + list(data.values()) if isinstance(data, dict) else []  # a plugin's {name: {event: [...]}}
+    for g in groups:
+        for entry in (g.get("PreToolUse") if isinstance(g, dict) else None) or []:
+            if not isinstance(entry, dict) or not set(AGY_GUARD_TOOLS) <= set(str(entry.get("matcher", "")).split("|")):
+                continue
+            if any(isinstance(h, dict) and "guard_git.py" in str(h.get("command", "")) for h in entry.get("hooks") or []):
+                return True
+    return False
+
+
+def agy_guard(home):
+    """The hooks.json that gives an Antigravity worker the guard, written when none does. agy takes no hook for one
+    launch (its `--settings` refuses `hooks`), so it reads the guard from a plugin under <home>/.gemini/config:
+    hub-report's (install.sh puts the guard in it) or, when no plugin there runs the guard, the hub's own
+    sb-worker-guard plugin, written here. The guard enforces only for a hub worker (SB_HUB_AGENT), so the owner's
+    own agy sessions are as before. Raises OSError when it cannot be written: the worker does not start unguarded.
+    ponytail: a plugin turned off with `agy plugin disable` still counts as guarding."""
+    config = Path(home) / ".gemini" / "config"
+    for f in sorted((config / "plugins").glob("*/hooks.json")) + [config / "hooks.json"]:
+        if _agy_hooks_guard(f):
+            return f
+    folder = config / "plugins" / AGY_GUARD_PLUGIN
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "plugin.json").write_text(json.dumps({"name": AGY_GUARD_PLUGIN, "description": "The sb hub's worker "
+                                                    "guard: refuses what a hub worker must never do"}, indent=2) + "\n",
+                                        encoding="utf-8")
+    (folder / "hooks.json").write_text(json.dumps(AGY_GUARD_HOOKS, indent=2) + "\n", encoding="utf-8")
+    return folder / "hooks.json"
 GIT_RULE = ("\n\nGit rule: never run git stash, stash pop/apply, checkout or restore of tracked files, reset --hard, "
             "switch or rebase in a shared checkout; a hook refuses them, as it refuses sbmap resolve/close/new/set/claim and the "
             "like, an empty or amended commit, push, tag, reset, rm or mv inside .git, and a Write or Edit outside the repo, "
@@ -2564,6 +2607,7 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     brief += NARRATE
     session = None
     if agent.get("kind") == "agy":
+        agy_guard(full.get("HOME") or Path.home())  # the agy it starts reads its plugins from this HOME
         cmd = [_exe("agy", full), "-p", brief, "--model", model, "--output-format", "stream-json",
                "--dangerously-skip-permissions"]
         if resume:
