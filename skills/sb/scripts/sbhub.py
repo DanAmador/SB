@@ -2157,6 +2157,9 @@ def hub_checks_section(passed, reason, sha, checks, report_text, stamp):
     worker's own `## Self-checks` section (or "none reported")."""
     lines = ["", "## Hub checks", "", "Checked by the sb hub at {}: {}{}.".format(
         stamp, "passed" if passed else firstline(reason) if passed is None else "failed: " + firstline(reason), ", commit " + sha[:9] if sha else "")]
+    more = (reason or "").split("\n", 1)[1].strip() if passed and "\n" in (reason or "") else ""
+    if more:  # a layer ticket's landing: where it was merged up, and what the merge fixer settled (ticket 200)
+        lines += ["", more]
     if not checks:
         lines.append("No check ran ({}).".format("the ticket has no check commands: the Opus review of its Done when "
                                                  "is its only check" if passed and reason.startswith("commit and checks")
@@ -3554,13 +3557,87 @@ def move_layer(repo, layer, old, sha):
     return MOVED if layer_tip(repo, layer) != old else "git update-ref of {} failed: {}".format(layer, firstline(err or out))
 
 
-def merge_up(repo, branches):
+# ---- a merge up that conflicts goes to a merge fixer (ticket 200): Opus, in a hub worktree detached at the upper
+# branch with the merge left open, merge commits only (templates/merge-up.md). Its merge stands only once it is one
+# merge commit of the two tips and the ticket's checks pass on it; then the upper branch is moved to it as a layer is.
+MERGE_FIX = Path(__file__).resolve().parents[1] / "templates" / "merge-up.md"
+MERGE_FIX_MODEL = "opus"
+MERGE_FIX_MINUTES = 30
+
+
+def merge_fixed(repo, low, up, lt, ut, files, tree, checks, fixer, report, run=subprocess.run):
+    """Merge `lt` (the tip of `low`) into `ut` (the tip of `up`) in a hub worktree `tree` detached at `ut`: None once
+    `up` was moved to a merge commit of the two whose `checks` (shell lines) all exited 0 there, else why not, naming
+    the conflict's files and the fixer's `report`. A conflict goes to `fixer(tree, files)` (None when it ran to its
+    end, else why not); a clean merge (a branch above a fixed one) needs no fixer and is checked the same. The
+    worktree goes in every case; the main folder never changes."""
+    def named(fs):
+        return ", ".join(fs[:5]) + (" and {} more".format(len(fs) - 5) if len(fs) > 5 else "")
+    what = "merging {} into {}".format(low, up) + (" conflicts in " + named(files) if files else "")
+    if Path(tree).exists():
+        _git_run(repo, "worktree", "remove", "--force", tree)
+        shutil.rmtree(tree, ignore_errors=True)
+    _git_run(repo, "worktree", "prune")
+    Path(tree).parent.mkdir(parents=True, exist_ok=True)
+    rc, out, err = _git_run(repo, "worktree", "add", "--detach", "--quiet", tree, ut)
+    if rc != 0:
+        return "{}; the hub could not make a worktree for the merge fixer: {}".format(what, firstline(err or out))
+    try:
+        ready_tree(repo, tree)
+        msg = "Merge branch '{}' into {}".format(low, up)
+        rc, out, err = _git_run(tree, "merge", "--no-ff", "--no-edit", "-m", msg, lt, timeout=600)
+        if rc != 0:
+            files = _git(tree, "diff", "--name-only", "--diff-filter=U").split() or files
+            what = "merging {} into {} conflicts in {}".format(low, up, named(files) or "its files")
+            if _git_run(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] != 0:
+                return "{}: git merge failed: {}".format(what, firstline(err or out))
+            ended = fixer(tree, files)
+            told = "; the merge fixer's report: {}".format(report) if Path(report).is_file() else \
+                "; the merge fixer wrote no report (looked for {})".format(report)
+            if ended:
+                return "{}; the merge fixer {}{}".format(what, ended, told)
+            left = _git(tree, "diff", "--name-only", "--diff-filter=U").split()
+            if left or _git_run(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
+                return "{}; the merge fixer left the merge unfinished{}{}".format(
+                    what, " (still conflicting: {})".format(named(left)) if left else "", told)
+            head = _git(tree, "rev-parse", "HEAD")
+            if _git(tree, "rev-list", "--parents", "-n", "1", head).split()[1:] != [ut, lt]:
+                return "{}; the merge fixer's last commit is not one merge commit of {} and {}{}".format(
+                    what, up, low, told)
+            dirty = _git(tree, "status", "--porcelain", "--untracked-files=no")
+            if dirty:
+                return "{}; the merge fixer left unsaved changes{}".format(what, told)
+            what += ", settled by the merge fixer"
+        else:
+            told = ""
+        new = _git(tree, "rev-parse", "HEAD")
+        changed = _git(tree, "diff", "--name-only", ut, new)
+        failed = sbqueue._run_checks(checks, tree, run, changed)
+        if failed:
+            return "{}, but its checks do not pass on {}: {}{}".format(what, up, "\n".join(failed.splitlines()[:6]), told)
+        why = move_layer(repo, up, ut, new)
+        if why == MOVED:
+            return "{}; {} gained commits while it was merged".format(what, up)
+        if isinstance(why, list):
+            return "{}; the worktree {} of {} has unsaved changes to {}".format(what, checked_out(repo, up), up,
+                                                                                named(why))
+        return "{}; {}".format(what, why) if why else None
+    finally:
+        _git_run(repo, "worktree", "remove", "--force", tree)
+        shutil.rmtree(tree, ignore_errors=True)
+        _git_run(repo, "worktree", "prune")
+
+
+def merge_up(repo, branches, fix=None):
     """Merge each branch of `branches` (bottom to top) into the next with a merge commit: ([upper branches it merged
     into], None), or (those, why) at the first that could not be merged, naming it. A branch that already holds the
     one below is left as it is. A branch checked out in a worktree is merged there (its hooks run); one checked out
     nowhere gets its merge commit written without a checkout (`git merge-tree`) and its ref moved after a check;
-    one checked out in the main folder stops it, as a conflict does (a merge in a worktree is aborted)."""
-    merged, root = [], project_root(repo)
+    one checked out in the main folder stops it, as a conflict does (a merge in a worktree is aborted).
+    `fix(low, up, lt, ut, files)` (ticket 200): a conflict goes to it instead of stopping, and so does every merge
+    above one it made (with files []), since that merge carries its resolution; it answers None once `up` holds a
+    merge commit of `lt` whose checks passed, else why not, which stops it as a conflict did."""
+    merged, root, fixed = [], project_root(repo), False
     for low, up in zip(branches, branches[1:]):
         lt, ut = layer_tip(repo, low), layer_tip(repo, up)
         if not lt or not ut:
@@ -3572,17 +3649,37 @@ def merge_up(repo, branches):
         if where and _same_dir(where, root):
             return merged, "could not merge {} into {}: {} is checked out in the main folder {}, which the hub never " \
                            "changes".format(low, up, up, where)
+        if fix and fixed:  # above a fixed merge: merged and checked in the fixer's way, no fixer when it is clean
+            why = fix(low, up, lt, ut, [])
+            if why:
+                return merged, why
+            merged.append(up)
+            continue
         if where:
             rc, out, err = _git_run(where, "merge", "--no-ff", "--no-edit", "-m", msg, low, timeout=600)
             if rc != 0:
                 clash = _git(where, "diff", "--name-only", "--diff-filter=U").split()
                 _git_run(where, "merge", "--abort")
+                if clash and fix:
+                    why = fix(low, up, lt, ut, clash)
+                    if why:
+                        return merged, why
+                    merged.append(up)
+                    fixed = True
+                    continue
                 return merged, ("merging {} into {} conflicts in {}".format(low, up, ", ".join(clash[:5])) if clash else
                                 "could not merge {} into {} in {}: {}".format(low, up, where, firstline(err or out)))
             merged.append(up)
             continue
         rc, out, err = _git_run(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", ut, lt, timeout=600)
         lines = out.splitlines()
+        if rc == 1 and fix:
+            why = fix(low, up, lt, ut, lines[1:] or [])
+            if why:
+                return merged, why
+            merged.append(up)
+            fixed = True
+            continue
         if rc == 1:
             return merged, "merging {} into {} conflicts in {}".format(low, up, ", ".join(lines[1:6]) or "its files")
         if rc != 0 or not lines:
@@ -5056,8 +5153,9 @@ class TicketRun:
         """(passed, reason, sha, checks) of a layer ticket (ticket 194), under its layer's lock: its commits rebased
         onto the layer's tip and judged there by its checks, then the layer branch moved to them (move_layer) and
         merged up the stack (merge_up). The main folder never changes; after-landing and Unity check lines, which
-        run in the main folder, are not run. A merge up that fails sets run["stack_failed"]: the ticket's work is on
-        its layer, so it fails for the owner with the branch named, never tried again."""
+        run in the main folder, are not run. A merge up that conflicts goes to the merge fixer (_merge_fixer, ticket
+        200); one that still fails sets run["stack_failed"]: the ticket's work is on its layer, so it fails for the
+        owner with the branch, files and fixer's report named, never tried again."""
         repo, layer = t["repo"], sbqueue.layer_of(t)
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
         first = {**t, "checks": sbqueue.before_landing(t["checks"])}
@@ -5088,9 +5186,13 @@ class TicketRun:
                 if sha:
                     run["landed_on"] = tip
                 above = sbqueue.layers_above(t)
-                merged, why = merge_up(repo, [layer] + above) if sha else ([], None)
+                fixed = []
+                merged, why = merge_up(repo, [layer] + above, fix=self._merge_fixer(t, run, checks, fixed)) \
+                    if sha else ([], None)
                 note = "landed on its layer {}".format(layer) + (
                     "; merged up into " + ", ".join(merged) if merged else "") + (
+                    "; the merge fixer settled the conflict merging into {} and the checks passed there ({})".format(
+                        ", ".join(u for u, _ in fixed), "; ".join(str(r) for _, r in fixed)) if fixed else "") + (
                     "; its after-landing check lines were not run (they run in the main folder, which a layer "
                     "ticket never changes): " + "; ".join(skipped) if skipped else "")
                 drop_tree(repo, tree, run.get("branch") or "")
@@ -5100,6 +5202,62 @@ class TicketRun:
                                   "then resolve the ticket.".format(note, why), sha, checks
                 return passed, "{}\n{}".format(reason, note), sha, checks
         return False, "could not land: the layer {} kept gaining commits ({} tries)".format(layer, LAND_TRIES), sha, checks
+
+    def _merge_fixer(self, t, run, checks, fixed):
+        """merge_up's `fix` for a layer ticket (ticket 200): each merge goes through merge_fixed in its own hub
+        worktree, its conflict to the merge fixer (templates/merge-up.md, Opus, MERGE_FIX_MINUTES at most, waited
+        for here, under the layer's lock), its checks the ticket's before-landing lines, recorded in `checks`.
+        `fixed` gets (branch, report) for each merge the fixer settled."""
+        repo, num = t["repo"], int(t["num"])
+        folder = Path(run["log"]).parent if run.get("log") else Path(self.hub.home)
+        lines = sbqueue.before_landing(t["checks"])
+
+        def fix(low, up, lt, ut, files):
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "-", up).strip("-")
+            report = folder / "{}-merge-{}.md".format(num, safe)
+            tree = str(Path(tree_of(self.hub.home, repo, t["map"], num)[0]).parent / "merge-{}-{:03d}".format(safe, num))
+            ran = []
+
+            def fixer(where, clash):
+                ran.append(True)
+                return self._run_merge_fixer(t, run, low, up, lt, ut, clash, where, report, lines)
+            why = merge_fixed(repo, low, up, lt, ut, files, tree, lines, fixer, report, run=_recording(checks))
+            if not why and ran:
+                fixed.append((up, report))
+            return why
+        return fix
+
+    def _run_merge_fixer(self, t, run, low, up, lt, ut, files, tree, report, lines):
+        """Start the merge fixer in `tree` and wait for it: None when it ended by itself, else why not."""
+        inst = dict(run.get("inst") or {})
+        if not inst and run.get("agent"):  # a recheck's run names its agent only
+            with self.hub._lock:
+                inst = dict(self.hub._data["installed"].get(run["agent"]) or {})
+        if not inst or inst.get("kind") in NO_SESSION:
+            return "could not start: the ticket's agent cannot run it"
+        if self.stopping():
+            return "could not start: the hub is stopping"
+        nnn = "{:03d}".format(int(t["num"]))
+        base = _git(t["repo"], "merge-base", lt, ut) or ut
+        brief = MERGE_FIX.read_text(encoding="utf-8").format(
+            low=low, up=up, repo_name=Path(t["repo"]).name, tree=tree, repo=t["repo"], title=t["title"],
+            sbmap="python3 " + shlex.quote(str(SBMAP)), map=t["map"], num3=nnn, layer=sbqueue.layer_of(t),
+            files=", ".join("`{}`".format(f) for f in files) or "(git named none)", low_sha=lt, up_sha=ut,
+            base_sha=base, checks="\n".join("   - `{}`".format(c) for c in lines) or
+            "   - (none: the ticket names no checks; it must still build)", minutes=MERGE_FIX_MINUTES, out=report)
+        env = {"SB_HUB_AGENT": sbqueue.key(t), "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
+               "SB_HUB_RUN": str(Path(report).parent)}
+        log = str(Path(report).with_suffix(".log"))
+        try:
+            p = self.hub.launcher(inst, brief, tree, MERGE_FIX_MODEL, env, log)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            return "could not start: {}".format(e)
+        try:
+            p.wait(timeout=MERGE_FIX_MINUTES * 60)
+        except subprocess.TimeoutExpired:
+            _kill_group(p)
+            return "ran past {} minutes and was stopped".format(MERGE_FIX_MINUTES)
+        return None
 
     def _land(self, t, run, tree):
         """(passed, reason, sha, checks) of a worktree ticket: its commits rebased onto the checkout's newest commit,

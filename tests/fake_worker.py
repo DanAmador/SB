@@ -28,6 +28,12 @@ A brief that opens `# Mend ` (templates/fix-build.md) makes it the fake build fi
 what it does: `commit` writes base/fix.txt and commits it, `slow` sleeps 3 seconds and commits nothing, anything else
 commits nothing. Each exits 0 with a one-line result.
 
+A brief that opens `# Merge ` (templates/merge-up.md) makes it the fake merge fixer, whatever the mode: it appends its
+cwd to FAKE_MERGE_CALLS when set, then does what FAKE_MERGE says: `merged` settles every conflicting file for the
+lower branch's side (`git rm` where it deleted the file), finishes the merge with `git commit --no-edit` and writes
+its report with `VERDICT: merged`; `break` does the same and also puts broken.txt in the merge commit; anything else
+(default) commits nothing and writes `VERDICT: stuck`. Each exits 0.
+
 A brief that opens the integrator's (templates/integrate.md) makes it the fake integrator, whatever the mode: it
 appends a JSON line to FAKE_INTEGRATE_CALLS (cwd, env, start and end time, the hub's locks from FAKE_COMPILE_STATE),
 then does what FAKE_INTEGRATE says (default works): `works` commits a fix (fix.txt), appends a line to the tracked
@@ -71,6 +77,35 @@ CODEX_LIMIT = ("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com
                "https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Nov 15th, 2026 3:04 AM.")
 CODEX_AUTH = ("Your access token could not be refreshed because your refresh token has expired. "
               "Please log out and sign in again.")
+
+
+def merge_fixer(brief):
+    """The fake merge fixer (templates/merge-up.md): see the module's docstring."""
+    if os.environ.get("FAKE_MERGE_CALLS"):
+        with open(os.environ["FAKE_MERGE_CALLS"], "a", encoding="utf-8") as f:
+            f.write(os.getcwd() + "\n")
+    mode = os.environ.get("FAKE_MERGE", "stuck")
+    out = re.search(r"^Write it to `(.+?)`", brief, re.M).group(1)
+    if mode in ("merged", "break"):
+        clash = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], capture_output=True, text=True,
+                               check=True).stdout.split()
+        for f in clash:
+            stages = subprocess.run(["git", "ls-files", "-u", "--", f], capture_output=True, text=True).stdout
+            if not any(line.split()[2] == "3" for line in stages.splitlines()):  # the lower branch deleted it
+                subprocess.run(["git", "rm", "-q", "--", f], check=True)
+            else:
+                subprocess.run(["git", "checkout", "--theirs", "--", f], check=True)
+                subprocess.run(["git", "add", "--", f], check=True)
+        if mode == "break":
+            with open("broken.txt", "w", encoding="utf-8") as f:
+                f.write("the merge broke the build\n")
+            subprocess.run(["git", "add", "broken.txt"], check=True)
+        subprocess.run(["git", "commit", "-q", "--no-edit"], check=True)
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("## In plain words\nFake merge fixer, mode {}.\n\nVERDICT: {}\n".format(
+            mode, "merged" if mode in ("merged", "break") else "stuck"))
+    result({"type": "result", "subtype": "success", "is_error": False, "result": "merge fixer: " + mode})
+    return 0
 
 
 def event(five, status="allowed"):
@@ -249,6 +284,8 @@ def main():
         return reviewer([r.strip() for r in review], brief)
     if os.environ.get("FAKE_WORKER_USAGE"):
         event(float(os.environ["FAKE_WORKER_USAGE"].split(">")[0]))
+    if brief.startswith("# Merge "):
+        return merge_fixer(brief)
     if brief.startswith("# Mend "):
         fix = os.environ.get("FAKE_FIX", "")
         if fix == "slow":
