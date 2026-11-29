@@ -1890,6 +1890,96 @@ class OwnerStopTest(RunnerCase):
             self.hub.queue_stop("repo/one#1", "  ", v)
 
 
+class StopKeepsWorkTest(RunnerCase):
+    """Ticket 102: Stop keeps the work for the next try, ends a child that called setsid, and does not wait for the
+    checks that run inline."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.repos["repo/one"], "config", "sb.parallel", "2")  # each ticket in its own worktree and branch
+
+    def gone(self, *pids, within=10):
+        end = time.time() + within
+        while any(map(alive, pids)) and time.time() < end:
+            time.sleep(0.05)
+        return not any(map(alive, pids))
+
+    def ticket_status(self):
+        return self.open_tickets()[1]["status"]
+
+    def stop(self, key="repo/one#1", why="not like this"):
+        self.assertTrue(self.hub.queue_stop(key, why, self.hub.state()["queue"]["version"])["ok"])
+
+    def launches(self, n, key="repo/one#1"):
+        self.until(lambda: len([x for x in self.launched if x["key"] == key]) >= n)
+
+    def test_a_ticket_queued_again_after_stop_starts_from_its_kept_worktree_and_branch_every_time(self):
+        self.modes = {"repo/one#1": "work-hang"}
+        self.only(1)
+        self.launches(1)
+        item = self.items()["repo/one#1"]
+        tree = Path(item["tree"])
+        end = time.time() + 30
+        while not (tree / "kept-loose.txt").exists() and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue((tree / "kept-loose.txt").exists())
+        sha = git(tree, "rev-parse", "HEAD")
+        self.stop()
+        self.until(lambda: self.state_of("repo/one#1") == "skipped")
+        self.modes = {"repo/one#1": "hang"}
+        for n in (2, 3):  # the second try, stopped again, then a third
+            self.only(1)
+            self.launches(n)
+            again = self.items()["repo/one#1"]
+            self.assertEqual((again["tree"], again["branch"]), (item["tree"], item["branch"]))
+            self.assertEqual((tree / "kept-loose.txt").read_text(), "not committed\n")  # the uncommitted file
+            self.assertEqual(git(tree, "rev-parse", "HEAD"), sha)  # and the commit, on the same branch
+            self.assertEqual(git(tree, "rev-parse", "--abbrev-ref", "HEAD"), item["branch"])
+            self.assertEqual(again["base_sha"], item["base_sha"])
+            self.assertIn("resume", again)
+            self.stop()
+            self.until(lambda: self.state_of("repo/one#1") == "skipped")
+        self.assertEqual((tree / "kept-loose.txt").read_text(), "not committed\n")
+
+    def test_a_child_that_called_setsid_is_gone_after_stop(self):
+        self.modes = {"repo/one#1": "hang-setsid"}
+        self.only(1)
+        self.sup.tick()
+        leader, child = self.pids()
+        pgid = lambda pid: subprocess.run(["ps", "-o", "pgid=", "-p", str(pid)], capture_output=True,
+                                          text=True).stdout.strip()
+        self.assertNotEqual(pgid(child), pgid(leader), "the child kept the group")
+        self.stop()
+        self.sup.tick()
+        self.assertTrue(self.gone(leader, child), "the worker or its setsid child still runs")
+        self.assertEqual(self.state_of("repo/one#1"), "skipped")
+
+    def test_stop_during_a_long_check_ends_the_run_within_ten_seconds(self):
+        marker = self.root / "check-pids"
+        script = self.root / "long.sh"
+        script.write_text('echo $$ > "{m}"\nsleep 120 &\necho $! >> "{m}"\nwait\n'.format(m=marker))
+        self.sb("set", "repo/one", "001", "checks=sh " + str(script), "--no-sync")
+        self.only(1)
+        ticking = threading.Thread(target=lambda: [self.sup.tick() for _ in range(40)
+                                                   if self.state_of("repo/one#1") in ("running", "queued")])
+        ticking.start()
+        end = time.time() + 30
+        while not (marker.exists() and len(marker.read_text().split()) == 2) and time.time() < end:
+            time.sleep(0.05)
+        pids = list(map(int, marker.read_text().split()))
+        self.assertEqual(len(pids), 2, "the check never started")
+        t0 = time.time()
+        self.stop("repo/one#1", "the check hangs")
+        ticking.join(timeout=10)
+        self.assertFalse(ticking.is_alive(), "the tick is still held by the check")
+        self.assertLess(time.time() - t0, 10)
+        self.assertTrue(self.gone(*pids))
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "skipped")
+        self.assertIn("stopped by you: the check hangs", item["note"])
+        self.assertEqual(self.ticket_status(), "open")
+
+
 class ConcurrencyTest(RunnerCase):
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/")),
             ("repo/two", "repoB", ("C", "three/")))

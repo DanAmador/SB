@@ -1160,7 +1160,7 @@ class Hub:
         titles = {sbqueue.key(t): t.get("title") for t in rows if t.get("title")}
         fresh = lambda k: {**self._item(k), "note": "frees %d" % freed[k] if freed.get(k) else "",
                            **({"title": titles[k]} if k in titles else {})}  # the row reads its title, not "map ticket 354"
-        q["items"] = keep + [self._afresh(have.get(k)) or fresh(k) for k in seq]
+        q["items"] = keep + [self._afresh(have.get(k)) or self._after_stop(k, fresh(k)) for k in seq]
 
     @staticmethod
     def _sync_maps(q):
@@ -1176,14 +1176,37 @@ class Hub:
         for n, i in zip(at, ranked):
             items[n] = i
 
+    @staticmethod
+    def _kept_by_stop(item):
+        """The fields a ticket Stop ended keeps for its next try: its base, its worktree and branch, and a resume. Stop
+        leaves the work where it is (its worktree and branch, or the checkout's files), so the next try goes on from
+        it as a resumed one does, and never starts the worktree over (the morning review's Fix first 2). {} for an
+        item Stop did not end."""
+        if item.get("kind") != "ticket" or not item.get("stop_asked") or not item.get("base_sha"):
+            return {}
+        kept = {f: item[f] for f in ("base_sha", "first_base", "tree", "branch") if item.get(f)}
+        kept["resume"] = {"agent": item.get("runner"), "log": item.get("log"), "why": "when you stopped it"}
+        return kept
+
+    def _after_stop(self, key, fresh):
+        """`fresh`, the new item of ticket `key`, with what Stop kept when its newest run ended stopped by you (that
+        run's night ended, so the item left the line)."""
+        for night in reversed(self._data.get("nights") or []):
+            last = next((i for i in night.get("items") or [] if i["key"] == key), None)
+            if last is not None:
+                return {**fresh, **(self._kept_by_stop(last) if last.get("state") == "skipped" else {})}
+        return fresh
+
     def _afresh(self, item):
         """A failed or skipped item queued again: its last try's outcome is cleared; the owner's agent stays."""
         if item is None or item["state"] == "queued":
             return item
+        _STOP_ASKED.discard(item["key"])
+        kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
                   "log_start", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look"):
             item.pop(f, None)
-        item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None)
+        item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
 
     def _queue_write(self, version, change, needs_tickets=False, by=None):
@@ -1541,7 +1564,10 @@ class Hub:
                 raise ValueError("not a running item: {}".format(key))
             item["stop_asked"] = {"reason": words, "at": self.now()}
             item["note"] = "stopping, by you: " + words
-        return self._queue_write(version, change)
+        got = self._queue_write(version, change)
+        if got.get("ok"):
+            stop_checks(key)  # checks running inline hold the tick: they end now, not at the tick after them
+        return got
 
     def run_seen(self, key):
         """Mark one ended run looked at (`<key>@<ended>`). It leaves Waits for you and stays in History;
@@ -2094,6 +2120,60 @@ def next_clock(hhmm, now):
     return at.timestamp()
 
 
+class StopAsked(BaseException):
+    """The owner pressed Stop while this ticket's checks ran: they were ended and nothing more of the try runs. A
+    BaseException, so no `except Exception` of the checks' callers turns it into a failed check."""
+
+
+_STOP_ASKED = set()  # keys of tickets Stop was pressed for, until their worker's end is dealt with
+_LIVE_CHECKS = {}  # key -> the check processes running now for that ticket
+_CHECK_LOCK = threading.Lock()
+_CHECKING = threading.local()  # .key: the ticket whose try the calling thread is judging
+
+
+def stop_checks(key):
+    """Stop was pressed for `key`: its checks that run now end at once, and one that would start raises StopAsked."""
+    with _CHECK_LOCK:
+        _STOP_ASKED.add(key)
+        procs = list(_LIVE_CHECKS.get(key, ()))
+    for p in procs:
+        kids = _descendants(p.pid)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        _signal_all(kids, signal.SIGKILL)
+
+
+def _stoppable_run(cmd, timeout=None, capture_output=False, input=None, check=False, **kw):
+    """subprocess.run for a ticket's check: in its own process group, so Stop (stop_checks) can end it and what it
+    started; plain subprocess.run for a thread judging no ticket."""
+    key = getattr(_CHECKING, "key", None)
+    if key is None:
+        return subprocess.run(cmd, timeout=timeout, capture_output=capture_output, input=input, check=check, **kw)
+    if capture_output:
+        kw["stdout"] = kw["stderr"] = subprocess.PIPE
+    with _CHECK_LOCK:
+        if key in _STOP_ASKED:
+            raise StopAsked(key)
+        p = subprocess.Popen(cmd, start_new_session=True, **kw)
+        _LIVE_CHECKS.setdefault(key, set()).add(p)
+    try:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(p, grace=1)
+            p.communicate()
+            raise
+    finally:
+        with _CHECK_LOCK:
+            _LIVE_CHECKS.get(key, set()).discard(p)
+            asked = key in _STOP_ASKED
+    if asked:
+        raise StopAsked(key)
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
+
+
 def _recording(checks):
     """A `run` for sbqueue.verdict that also keeps each check (the shell commands) as {cmd, code, secs, tail}:
     code None when it timed out, tail its last CHECK_TAIL output lines."""
@@ -2102,7 +2182,7 @@ def _recording(checks):
             return subprocess.run(cmd, **kw)
         began = time.time()
         try:
-            r = subprocess.run(cmd, **kw)
+            r = _stoppable_run(cmd, **kw)
         except subprocess.TimeoutExpired:
             checks.append({"cmd": cmd, "code": None, "secs": round(time.time() - began, 1),
                            "tail": "timed out after 20 minutes"})
@@ -2972,13 +3052,47 @@ def resume_failed(run):
     return not any(d.has_turn(tail) for d in DRIVERS.values())
 
 
+def _descendants(pid):
+    """The pids of every process below `pid`, whatever group or session it moved to (a child that called setsid
+    leaves the worker's process group but still has its parent until that ends: read before anything is killed)."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    kids = {}
+    for line in out.splitlines():
+        try:
+            child, parent = map(int, line.split())
+        except ValueError:
+            continue
+        kids.setdefault(parent, []).append(child)
+    found, todo = [], [pid]
+    while todo:
+        for c in kids.get(todo.pop(), ()):
+            if c not in found:
+                found.append(c)
+                todo.append(c)
+    return found
+
+
+def _signal_all(pids, sig):
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+
 def _kill_group(p, grace=3.0):
-    """Kill a worker's whole process group: TERM, `grace` seconds, then KILL for whatever is left."""
+    """Kill a worker's whole process group and every descendant that left it: TERM, `grace` seconds, then KILL for
+    whatever is left."""
+    kids = _descendants(p.pid)
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
         try:
             os.killpg(p.pid, sig)
         except OSError:
             pass
+        _signal_all(kids, sig)
         try:
             p.wait(timeout=wait)
         except subprocess.TimeoutExpired:
@@ -4668,6 +4782,7 @@ class TicketRun:
         """(run, None) once the worker runs, or (None, result) when it could not start: the board, the base
         commit, the worktree, the claim or the launch failed. `item["model"]` is the model it runs on."""
         key, nnn = item["key"], "{:03d}".format(int(t["num"]))
+        _STOP_ASKED.discard(key)
         layer = sbqueue.layer_of(t)
         tree, branch = item.get("tree"), item.get("branch")
         if layer and not tree:  # a layer ticket always gets its own worktree (`run-ticket` too)
@@ -6126,6 +6241,7 @@ class Supervisor:
                     self._release(item["key"])
                     self._end(item["key"], "skipped", note="stopped by you: {}. {}".format(
                         item["stop_asked"]["reason"], self._work_left(item)))
+                    _STOP_ASKED.discard(item["key"])
                 continue
             if item.get("stop_asked"):  # the owner's Stop, before a restart's recovery could queue it again
                 self._stop_asked(item)
@@ -6142,14 +6258,23 @@ class Supervisor:
                 _kill_group(run["p"], grace=3 if over else 0)  # also whatever it left running
             del self.procs[item["key"]]
             self._consume(run, final=True)
+            _CHECKING.key = item["key"]
             try:
                 (self._finish_job if item["kind"] == "job" else self._finish)(item, run, over)
+            except StopAsked:  # Stop ended its checks: it ends as stopped by you, its work where it is
+                with self.hub._lock:
+                    asked = next((dict(i) for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), None)
+                if asked is not None and asked.get("stop_asked"):
+                    self._stop_asked({**asked, "pid": None})  # its worker ended already: only its checks ran
+                continue
             except Exception as e:  # the item still ends, never resolved
                 why = "the hub could not check it: {}: {}".format(type(e).__name__, e)
                 if item["kind"] == "job" or run.get("t") is None:
                     self._end(item["key"], "failed", note=why)
                 else:
                     self._apply(item, self.runner.fail(item, run, why, None))
+            finally:
+                _CHECKING.key = None
             with self.hub._lock:
                 now_item = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), {})
             # only finished work says what an item costs: a worker whose checks passed (it landed, or waits to) counts
@@ -6195,6 +6320,7 @@ class Supervisor:
                        "Stopped by you from the hub page: {}. {}".format(asked["reason"].rstrip("."), where))
             self._release(key)
         self._end(key, "skipped", note=note + ". " + where)
+        _STOP_ASKED.discard(key)
 
     def _work_left(self, item):
         """Where a stopped worker's work is, in words: its branch and worktree, else the checkout's changed files."""

@@ -18,6 +18,8 @@ and `auth` print Codex's JSON events instead):
   job      a prompt, not a ticket: print a result naming the prompt's first line and the folder it was told, exit 0
   resolve  try `sbmap resolve` on its ticket the way the worker's PreToolUse hook (the launch's --settings) sees it:
            run only if the hook allows it, commit nothing, exit 1
+  hang-setsid  as hang, the child called setsid (it left the worker's process group)
+  work-hang  commit kept-commit.txt, leave kept-loose.txt uncommitted, then as hang
   hang     start a child that sleeps, write both pids to FAKE_WORKER_PIDS, sleep past any limit
 
 `codex sandbox -- true` exits 0, or fails as bubblewrap does with FAKE_CODEX_SANDBOX=broken.
@@ -274,8 +276,15 @@ def main():
             {"type": "text", "text": AUTH}]}, "error": "authentication_failed"}))
         print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": AUTH}))
         return 1
-    if mode == "hang":
-        child = subprocess.Popen(["sleep", "60"])
+    if mode in ("hang", "hang-setsid", "work-hang"):
+        if mode == "work-hang":  # a commit and an uncommitted file, then it hangs: what Stop keeps
+            with open("kept-commit.txt", "a", encoding="utf-8") as f:
+                f.write("committed by {}\n".format(ticket))
+            subprocess.run(["git", "add", "kept-commit.txt"], check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "feat: work\n\nTicket: " + ticket], check=True)
+            with open("kept-loose.txt", "a", encoding="utf-8") as f:
+                f.write("not committed\n")
+        child = subprocess.Popen(["sleep", "60"], start_new_session=mode == "hang-setsid")
         with open(os.environ["FAKE_WORKER_PIDS"], "w", encoding="utf-8") as f:
             f.write("{} {}\n".format(os.getpid(), child.pid))
         time.sleep(60)
