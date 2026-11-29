@@ -570,6 +570,129 @@ class CodexRunTest(RunnerCase):
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.6-sol")
 
 
+AGY_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "agy"  # captured from this machine's agy 1.5.20
+
+
+class AgyUsageTest(unittest.TestCase):
+    """What the real agy CLI prints: tokens on its `result` event, and its 429 and logout wording."""
+
+    def test_the_real_stream_json_of_one_run_is_read_as_its_tokens(self):
+        text = (AGY_FIXTURES / "stream.jsonl").read_text(encoding="utf-8")
+        self.assertEqual(sbhub.agy_usage(text), {"tokens_in": 25157, "tokens_out": 20, "cache_read": 0, "runs": 1})
+        self.assertEqual(sbhub.agy_usage(text + text), {"tokens_in": 50314, "tokens_out": 40, "cache_read": 0, "runs": 2})
+        self.assertIsNone(sbhub.agy_usage("argv: []\n" + text.splitlines()[0]))  # no result yet: nothing used
+        self.assertEqual(sbhub.log_spend(str(AGY_FIXTURES / "stream.jsonl")),
+                         {"tokens_in": 25157, "tokens_out": 20, "cache_read": 0, "cost_usd": 0.0})
+        self.assertEqual(sbhub._agy_conversation_id(text), "6eb0d47d-007b-4501-ba2a-b9cc758d1f48")
+
+    def test_the_real_quota_message_parks_agy_for_the_time_it_names(self):
+        text = (AGY_FIXTURES / "quota.log").read_text(encoding="utf-8")
+        self.assertEqual(sbhub.limited_until(text, START), START + 95 * 3600 + 53 * 60 + 12)
+        self.assertEqual(sbhub.limited_until("RESOURCE_EXHAUSTED (code 429): try later", START), START + 3600)
+        self.assertIsNone(sbhub.limited_until("it resets in 5m, nothing hit", START))
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "w.log"
+            log.write_text("argv: []\n" + text, encoding="utf-8")
+            self.assertEqual(sbhub.stop_of({"log": str(log), "agent": "agy"}, START),
+                             {"kind": "limit", "agent": "agy", "until": START + 345192})
+            log.write_text((AGY_FIXTURES / "logged-out.log").read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(sbhub.stop_of({"log": str(log), "agent": "agy"}, START)["kind"], "auth")
+            log.write_text((AGY_FIXTURES / "stream.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertIsNone(sbhub.stop_of({"log": str(log), "agent": "agy"}, START))  # a run that went well
+
+    def test_agy_models_real_listing_reads_as_signed_in(self):
+        listing = (AGY_FIXTURES / "models.txt").read_text(encoding="utf-8")
+        done = subprocess.CompletedProcess([], 0, listing, "")
+        with mock.patch.object(sbhub.subprocess, "run", return_value=done):
+            self.assertTrue(sbhub.agy_signed_in({"kind": "agy"}))
+        out = (AGY_FIXTURES / "logged-out.log").read_text(encoding="utf-8")
+        with mock.patch.object(sbhub.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", out)):
+            self.assertFalse(sbhub.agy_signed_in({"kind": "agy"}))
+
+
+class AgyRunTest(RunnerCase):
+    """An agy agent in the pool: its tokens go on installed['agy'] and the board, its ticket's spend on the note, and
+    its 429 parks it while the ticket goes on another account."""
+
+    def setUp(self):
+        super().setUp()
+        with self.hub._lock:
+            self.hub._data["installed"]["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None,
+                                                  "models": dict(sbhub.MODELS["agy"])}
+            self.hub._data["queue"]["agents"] = ["agy", "main"]
+        os.environ.pop("FAKE_AGY_MODE", None)
+
+    def api_state(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), sbhub.make_handler(self.hub))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            code, body = sbhub.call(server.server_address[1], "/api/state")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(code, 200)
+        return body
+
+    def test_an_agy_ticket_puts_its_tokens_on_the_board_learns_a_ticket_and_its_spend_goes_on_the_note(self):
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(self.launched[0]["agent"]["kind"], "agy")
+        t = self.api_state()["installed"]["agy"]["tokens"]
+        self.assertEqual({k: t[k] for k in ("day", "tokens_in", "tokens_out", "cache_read", "runs", "at", "per_ticket")},
+                         {"day": datetime.fromtimestamp(START).strftime("%Y-%m-%d"), "tokens_in": 25157, "tokens_out": 20,
+                          "cache_read": 0, "runs": 1, "at": START, "per_ticket": {"avg": 25177, "n": 1}})
+        self.assertNotIn("usage", self.hub.state()["installed"]["agy"])  # no window share: never paced
+        f = next((self.vault / "wayfinder" / "repo/one" / "issues").glob("**/001*.md"))
+        props = dict(l.split(": ", 1) for l in f.read_text(encoding="utf-8").split("---")[1].splitlines() if ": " in l)
+        self.assertEqual((props["tokens_in"], props["tokens_out"], props["account"]), ("25157", "20", "agy"))
+        self.clock.t += 86400  # a new day starts today's totals at 0; the ticket's average stays
+        self.only(2)
+        self.until(lambda: self.state_of("repo/one#2") == "done")
+        t = self.hub.state()["installed"]["agy"]["tokens"]
+        self.assertEqual((t["runs"], t["tokens_in"], t["per_ticket"]), (1, 25157, {"avg": 25177, "n": 2}))
+
+    def test_an_agy_quota_stop_parks_agy_until_its_reset_and_the_ticket_lands_on_another_account(self):
+        os.environ["FAKE_AGY_MODE"] = "limit"
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual([x["agent"]["kind"] for x in self.launched], ["agy", "claude"])
+        self.assertEqual(self.hub.state()["installed"]["agy"]["limited_until"], START + 345192)
+        self.assertEqual(self.items()["repo/one#1"]["runner"], "main")
+        self.assertIn("at its usage limit until", self.sup._fit("agy", self.hub.state()["installed"]["agy"], "sonnet",
+                                                                {}, self.clock())[2])
+
+    def test_a_signed_out_agy_is_asked_to_sign_in_and_is_back_once_agy_models_lists(self):
+        os.environ["FAKE_AGY_MODE"] = "auth"
+        asked, signed = [], [False]
+        self.sup.agy_signed_in = lambda e: asked.append(e["kind"]) or signed[0]
+        self.hub._data["queue"]["agents"] = ["agy"]
+        self.only(1)
+        self.until(lambda: self.hub.state()["installed"]["agy"].get("login") == "expired")
+        self.assertEqual(self.state_of("repo/one#1"), "queued")
+        self.assertIn("run `agy` in a terminal", self.hub.state()["agents"]["sign-in:agy"]["note"])
+        os.environ["FAKE_AGY_MODE"] = "commit"
+        n = len(asked)
+        for _ in range(3):
+            self.sup.tick()  # once per USAGE_STALE, not every tick
+        self.assertEqual((len(asked), self.hub.state()["installed"]["agy"]["login"]), (n, "expired"))
+        signed[0] = True
+        self.clock.t += sbhub.USAGE_STALE
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(len(asked), n + 1)
+        self.assertEqual(self.launched[-1]["agent"]["kind"], "agy")
+        self.assertNotIn("sign-in:agy", self.hub.state()["agents"])
+
+    def test_agy_usage_is_off_with_sb_hub_agy_usage_0(self):
+        with mock.patch.dict(os.environ, {"SB_HUB_AGY_USAGE": "0"}):
+            sup = Supervisor(self.hub, port=4321)
+        self.addCleanup(sup.stop)
+        self.assertFalse(sup.agy_usage)
+        self.sup.agy_usage = False
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertNotIn("tokens", self.hub.state()["installed"]["agy"])
+
+
 class TicketLoopTest(RunnerCase):
     def test_a_new_queue_starts_nothing_until_the_owner_resumes_it(self):
         self.sup.tick()

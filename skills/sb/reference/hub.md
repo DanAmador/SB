@@ -117,7 +117,19 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
   /etc/apparmor.d/bwrap && apparmor_parser -r /etc/apparmor.d/bwrap`. A signed-out Codex account is back once
-  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. An
+  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. Antigravity (`agy`) shows no quota
+  share and no reset time anywhere outside a refused call: `agy -p --output-format stream-json` ends each
+  run with a `result` event whose `usage` has `input_tokens`, `output_tokens`, `thinking_tokens`,
+  `cache_read_tokens` and `total_tokens`; `agy models` lists models only; its quota is fetched inside the CLI
+  (`retrieveUserQuotaSummary`) and never written to `~/.gemini`. So agy is shown, not paced: as its workers
+  run, the hub adds each run's tokens to the agent's `tokens` (today's totals, the last run's, and the
+  average per finished ticket), the Usage panel shows them, and each ticket's tokens go on its note with the
+  rest of its spend (agy names no dollar cost). `SB_HUB_AGY_USAGE=0` turns the token totals off. An agy
+  agent still runs one worker at a time (no reading to pace by). Its quota stop, `RESOURCE_EXHAUSTED (code
+  429): Individual quota reached ... Resets in 95h53m12s`, parks it until now plus that time (an hour when
+  none is named) and the ticket goes back to the front for another pool account; `You are not logged into
+  Antigravity` signs it out, Waits for you asks the owner to run `agy` and sign in, and every 10 minutes the
+  hub runs `agy models` (no model call) until it lists models again. An
   item starts on the pool agent where it fits whose week resets soonest (then whose five hours reset
   soonest, then the most room), so what is about to expire is spent first: the account's use, plus what its
   running items still need, plus this item's cost (learned per account and tier from finished

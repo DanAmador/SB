@@ -4,7 +4,7 @@ import type * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { hm } from "@/lib/board.ts";
-import { GATE_5H, GATE_7D, poolPace, type AccountPace, type PoolPace, type WeekPace } from "@/lib/pace.ts";
+import { GATE_5H, GATE_7D, poolPace, type AccountPace, type AgyPace, type PoolPace, type WeekPace } from "@/lib/pace.ts";
 import { cn } from "@/lib/utils";
 import { useBoard } from "./context.tsx";
 
@@ -78,7 +78,9 @@ function Account({ a, now }: { a: AccountPace; now: number }): React.JSX.Element
         <span className="text-xs text-muted-foreground">{a.inPool ? "in the run" : a.running > 0 ? "not one of the run's, but running" : "not in the run's accounts"}</span>
         {a.running > 0 && <span className="ml-auto text-xs text-brand">{String(a.running)} running</span>}
       </div>
-      {f === null ? (
+      {a.tokens !== null ? (
+        <Tokens t={a.tokens} />
+      ) : f === null ? (
         <p className="text-xs text-muted-foreground">No usage reading.</p>
       ) : (
         <>
@@ -102,6 +104,29 @@ function Account({ a, now }: { a: AccountPace; now: number }): React.JSX.Element
         </>
       )}
     </div>
+  );
+}
+
+/** A count as people say it: 25k, 1.2M. */
+const count = (n: number): string =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${String(Math.round(n / 1e3))}k` : String(n);
+
+function Tokens({ t }: { t: AgyPace }): React.JSX.Element {
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        {t.runs === 0 ? (
+          "No run today."
+        ) : (
+          <>
+            <span className="text-foreground">Today: {count(t.tokensIn + t.tokensOut)} tokens</span> over {String(t.runs)} run{t.runs === 1 ? "" : "s"} ({count(t.tokensIn)} in, {count(t.tokensOut)} out)
+            {t.at !== null && <>, last {hm(t.at)}</>}.
+          </>
+        )}{" "}
+        {t.perTicket === null ? "No ticket estimate yet." : `About ${count(t.perTicket)} tokens a ticket.`}
+      </p>
+      <p className="text-xs text-muted-foreground">Antigravity shows no quota share, so it is not paced: a quota stop parks it until the reset its message names.</p>
+    </>
   );
 }
 

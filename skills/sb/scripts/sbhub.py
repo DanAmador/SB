@@ -2151,17 +2151,27 @@ REVIEW_MODEL = "opus"  # the second pass runs on Opus, whichever model did the w
 LOG_TAIL = 65536  # the end of a worker's log that is searched for a limit message
 # what an agent prints when its plan's usage runs out (case-insensitive); any other failure is just `failed`
 LIMIT_PATTERNS = ("usage limit reached", "hit your session limit", "hit your weekly limit", "spend limit",
-                  "hit your usage limit")  # the last is Codex's
+                  "hit your usage limit",  # Codex's
+                  # Antigravity's 429, as its CLI prints it: `RESOURCE_EXHAUSTED (code 429): Individual quota
+                  # reached. Please upgrade your subscription to increase your limits. Resets in 95h53m12s.`
+                  "individual quota reached", "resource_exhausted")
 RESET = re.compile(r"\b(?:resets|try again)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?", re.I)
+RESET_IN = re.compile(r"\bresets in\s+(?=\d)(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?", re.I)  # agy, a Go duration
 RESET_ON = re.compile(r"\btry again at\s+([a-z]{3} \d{1,2})(?:st|nd|rd|th)?,\s+(\d{4} \d{1,2}:\d{2} [ap]m)", re.I)  # Codex, a later day
 
 
 def limited_until(text, now):
     """When an agent whose output is `text` may run again: None when it hit no limit; the next time the
     message's reset clock time (`resets 4:40am`, `resets 23:10`, Codex's `try again at 9:31 PM`) comes round; the
-    date and time Codex names for a later day (`try again at Nov 21st, 2026 3:04 AM`); else an hour from now."""
+    date and time Codex names for a later day (`try again at Nov 21st, 2026 3:04 AM`); now plus the time agy names
+    (`Resets in 95h53m12s`); else an hour from now."""
     if not any(p in text.lower() for p in LIMIT_PATTERNS):
         return None
+    m = RESET_IN.search(text)
+    if m:
+        secs = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3) or 0)
+        if secs > 0:
+            return now + secs
     m = RESET_ON.search(text)
     if m:
         try:
@@ -2230,7 +2240,8 @@ def model_for(agent, tier):
     return models_of(agent)[tier] if tier in TIERS else tier
 SAME_MAX = 3  # the same failure this many tries in a row with no new commit: it waits for the owner sooner
 AUTH_PATTERNS = ("authentication_failed", "failed to authenticate", "oauth session expired",
-                 "access token could not be refreshed", "401 unauthorized")  # the last two are Codex's
+                 "access token could not be refreshed", "401 unauthorized",  # these two are Codex's
+                 "not logged into antigravity", "unauthenticated (code 401)")  # agy's
 RESUME = ("\n## An earlier try stopped\n\nAn earlier try on {agent} stopped {why}. Its changes may already be in "
           "the tree, committed or not: read `git log {base}..HEAD` and {diff} first, continue from there, do not "
           "redo finished work. Its log: {log}.\n")
@@ -2384,6 +2395,50 @@ def codex_run_cost(home, log_text):
     if not got or not _same_window(got[0], got[-1]):
         return None
     return max(0.0, got[-1]["five_hour"] - got[0]["five_hour"])
+
+
+AGY_TOKENS = ("tokens_in", "tokens_out", "cache_read")
+
+
+def _agy_result_usage(d):
+    """The token counts of one agy stream-json `result` event ({event: result, result: {usage: {input_tokens,
+    output_tokens, cache_read_tokens, ...}}}), as log_spend names them; None for any other line."""
+    if not isinstance(d, dict) or d.get("event") != "result" or not isinstance(d.get("result"), dict):
+        return None
+    u = d["result"].get("usage")
+    if not isinstance(u, dict):
+        return None
+    return {"tokens_in": int(_num(u.get("input_tokens")) or 0), "tokens_out": int(_num(u.get("output_tokens")) or 0),
+            "cache_read": int(_num(u.get("cache_read_tokens")) or 0)}
+
+
+def agy_usage(text):
+    """What the agy runs in a stream-json log slice used: {tokens_in, tokens_out, cache_read, runs} summed over their
+    `result` events (one per `agy -p` run), or None with none. All agy exposes: it prints no quota share and no
+    reset (its quota is fetched from Google inside the CLI and never written out); its 429 names the reset alone."""
+    out, runs = dict.fromkeys(AGY_TOKENS, 0), 0
+    for line in text.splitlines():
+        if '"result"' not in line:
+            continue
+        try:
+            got = _agy_result_usage(json.loads(line))
+        except ValueError:
+            continue
+        if got:
+            runs += 1
+            for k in AGY_TOKENS:
+                out[k] += got[k]
+    return {**out, "runs": runs} if runs else None
+
+
+def agy_signed_in(agent):
+    """Whether agy is signed in: `agy models` lists the account's models (no model call) and fails signed out."""
+    try:
+        r = subprocess.run([_exe("agy", os.environ), "models"], cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and "\t" in r.stdout and not logged_out(r.stdout + r.stderr)
 
 
 def codex_sandbox_ok(agent):
@@ -2735,7 +2790,8 @@ def _result_ok(text):
 def log_spend(path, start=0):
     """{tokens_in, tokens_out, cache_read, cost_usd} summed over the `result` lines of a worker log from byte
     `start` (one try's output), read from each line's per-model usage (modelUsage, or
-    model_usage_since_last_result); None when the log has no result line or cannot be read."""
+    model_usage_since_last_result), or an agy `result` event's `usage` (agy names no cost: cost_usd stays 0);
+    None when the log has no result line or cannot be read."""
     try:
         with open(path, "rb") as f:
             f.seek(start)
@@ -2747,6 +2803,12 @@ def log_spend(path, start=0):
         try:
             d = json.loads(line)
         except ValueError:
+            continue
+        agy = _agy_result_usage(d)
+        if agy:
+            seen = True
+            for k in AGY_TOKENS:
+                out[k] += agy[k]
             continue
         if not isinstance(d, dict) or d.get("type") != "result":
             continue
@@ -5312,6 +5374,8 @@ class Supervisor:
         self.probe_async, self.probing = True, []  # probes run in their own thread (tests may run them inline)
         self.codex_usage = os.environ.get("SB_HUB_CODEX_USAGE") != "0"  # read Codex accounts' session files
         self.codex_sandbox = codex_sandbox_ok  # (agent entry) -> (ok, why); tests hand in their own
+        self.agy_usage = os.environ.get("SB_HUB_AGY_USAGE") != "0"  # total agy workers' tokens for the board
+        self.agy_signed_in = agy_signed_in  # (agent entry) -> bool; tests hand in their own
         self.idle_usage = os.environ.get("SB_HUB_IDLE_USAGE") != "0"  # probe the pool with nothing to start
         self.close_off = True  # the daily morning close-off job (tests of other things turn it off)
         # item key -> {p, t (the ticket row it started from), agent, inst, base, log, start, pos (log read up to),
@@ -5412,6 +5476,7 @@ class Supervisor:
             self._probe()
             self._codex_usage()
             self._codex_checks()
+            self._agy_checks()
             self._settle_night(False)  # a redo or retry the steps above queued for a stopping night never starts
             self._start()
         self._set_waits()
@@ -5511,6 +5576,10 @@ class Supervisor:
         text = data[:end].decode("utf-8", "replace")
         if logged_out(_said(text)):
             run["auth"] = True
+        if (run.get("inst") or {}).get("kind") == "agy" and self.agy_usage:
+            used = agy_usage(text)
+            if used:
+                self._agy_tokens(run["agent"], used)
         got = readings(text)
         for u, _ in got:
             run.setdefault("u0", u)
@@ -5548,6 +5617,19 @@ class Supervisor:
         both are in one window and no other worker of that agent overlapped it. With one reading only, the
         next reading of the agent (the probe that follows) closes it."""
         u0, u1 = run.get("u0"), run.get("u1")
+        if (run.get("inst") or {}).get("kind") == "agy":  # no window share: what it learns is tokens per ticket
+            used = agy_usage(_tail(run["log"], run.get("start") or 0)) if self.agy_usage else None
+            if used:
+                with self.hub._lock:
+                    inst = self.hub._data["installed"].get(run["agent"])
+                    if inst is not None:
+                        t = inst.setdefault("tokens", {})
+                        c = t.get("per_ticket") or {"avg": 0, "n": 0}
+                        n = c["n"] + 1
+                        t["per_ticket"] = {"avg": round((c["avg"] * c["n"] + used["tokens_in"] + used["tokens_out"]) / n),
+                                           "n": n}
+                        self.hub._save()
+            return
         if (run.get("inst") or {}).get("kind") == "codex":  # no readings in its stream: its session file has them
             cost = codex_run_cost(run["inst"].get("dir"), _head(run["log"], run.get("start") or 0)) if run.get(
                 "alone") else None
@@ -5647,6 +5729,38 @@ class Supervisor:
             if u:
                 self._usage(n, [(u, None)])
 
+    def _agy_tokens(self, name, used):
+        """Add what an agy worker's run used ({tokens_in, tokens_out, cache_read, runs}, agy_usage) to its agent's
+        `tokens`: today's totals (a new local day starts them at 0) and the last run's. For the board only: agy
+        exposes no quota share, so it is not paced; its 429 parks it (stop_of)."""
+        now = self.hub.now()
+        day = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+        with self.hub._lock:
+            inst = self.hub._data["installed"].get(name)
+            if inst is None:
+                return
+            t = inst.setdefault("tokens", {})
+            if t.get("day") != day:
+                t.update({"day": day, "runs": 0, **dict.fromkeys(AGY_TOKENS, 0)})
+            for k in AGY_TOKENS + ("runs",):
+                t[k] = (t.get(k) or 0) + used[k]
+            t["last"] = {k: used[k] for k in AGY_TOKENS}
+            t["at"] = now
+            self.hub._save()
+
+    def _agy_checks(self):
+        """A signed-out agy agent is tried with `agy models` (no model call) at most once per USAGE_STALE; once it
+        lists models it is signed in again."""
+        now = self.hub.now()
+        with self.hub._lock:
+            todo = [(n, dict(e)) for n, e in self.hub._data["installed"].items() if e.get("kind") == "agy"
+                    and e.get("login") == "expired" and now - (e.get("probed") or 0) >= USAGE_STALE]
+            for n, _ in todo:
+                self.hub._data["installed"][n]["probed"] = now
+        for n, e in todo:
+            if self.agy_signed_in(e):
+                self._signed_in(n)
+
     def _codex_checks(self):
         """Each installed Codex account: its sandbox is tried every CODEX_SANDBOX_CHECK (unless its entry runs
         unsandboxed); one that cannot start takes nothing and the owner is asked once, until it starts again. A
@@ -5704,6 +5818,8 @@ class Supervisor:
             self.hub._save()
         if inst.get("kind") == "codex":
             text = "Sign in to {}: run `CODEX_HOME={} codex login`".format(name, inst.get("dir") or "~/.codex")
+        elif inst.get("kind") == "agy":
+            text = "Sign in to {}: run `agy` in a terminal and sign in with your Google account".format(name)
         else:
             text = "Sign in to {}: run `CLAUDE_CONFIG_DIR={} claude`, type /login".format(name, inst.get("dir") or "~/.claude")
         self.hub.report({"agent": "sign-in:" + name, "name": "Sign in to " + name, "role": "orchestrator",

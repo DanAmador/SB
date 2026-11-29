@@ -108,6 +108,19 @@ export const UsageReading = z.strictObject({
 export const Usage = UsageReading.extend({ at: Seconds });
 export type Usage = z.infer<typeof Usage>;
 
+const AgyRun = z.strictObject({ tokens_in: z.number().int(), tokens_out: z.number().int(), cache_read: z.number().int() });
+/** What an Antigravity agent's workers used (sbhub.py agy_usage): agy prints tokens only, no quota share or reset. */
+export const AgyTokens = AgyRun.partial().extend({
+  /** The local day the totals are for: a new day starts them at 0. */
+  day: z.string().optional(),
+  runs: z.number().int().optional(),
+  last: AgyRun.optional(),
+  at: Seconds.optional(),
+  /** Tokens (in + out) one finished ticket took, averaged. */
+  per_ticket: z.strictObject({ avg: z.number(), n: z.number().int() }).optional(),
+});
+export type AgyTokens = z.infer<typeof AgyTokens>;
+
 export const Installed = z.strictObject({
   kind: z.enum(["claude", "agy", "codex"]),
   /** A Codex agent's `codex exec` sandbox: workspace-write (default), read-only, danger-full-access or bypass. */
@@ -118,6 +131,8 @@ export const Installed = z.strictObject({
   models: z.strictObject({ haiku: z.string().optional(), sonnet: z.string(), opus: z.string() }).optional(),
   limited_until: Seconds.nullable(),
   usage: Usage.optional(),
+  /** An Antigravity agent's token totals (no window to pace by: shown, not paced). */
+  tokens: AgyTokens.optional(),
   costs: z.record(z.string(), z.strictObject({ avg: z.number(), n: z.number().int() })).optional(),
   pending: z.strictObject({ tier: z.string(), u0: UsageReading }).optional(),
   probed: Seconds.optional(),

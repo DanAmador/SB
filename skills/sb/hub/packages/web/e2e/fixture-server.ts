@@ -22,6 +22,10 @@ const steerRows = (): unknown[] => (JSON.parse(py("rows")) as Record<string, unk
 
 const PORT = Number(process.env.FIXTURE_PORT ?? "8799");
 const now = (): number => Date.now() / 1000;
+const localDay = (): string => {
+  const d = new Date();
+  return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 
 type Raw<T> = Omit<T, "links">;
 const ticket = (num: number, title: string, more: Partial<Raw<TicketRow>> = {}): Raw<TicketRow> => ({
@@ -254,6 +258,8 @@ function state(): State {
     installed: {
       main: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.42, five_hour_resets: now() + 7200, seven_day: 0.3, seven_day_resets: now() + 3 * 86400, at: now() } },
       spare: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.9, five_hour_resets: now() + 3600, seven_day: 0.7, seven_day_resets: now() + 2 * 86400, at: now() } },
+      // an Antigravity agent: tokens only (sbhub.py _agy_tokens), today's local day
+      agy: { kind: "agy", dir: null, model: null, limited_until: null, tokens: { day: localDay(), tokens_in: 1_284_300, tokens_out: 41_200, cache_read: 0, runs: 3, last: { tokens_in: 25157, tokens_out: 20, cache_read: 0 }, at: now() - 300, per_ticket: { avg: 441_800, n: 3 } } },
     },
     seen: [...seen],
     now: now(),
