@@ -32,7 +32,7 @@ card-grammar") and run it. Two intents run in the order given.
 | the owner says something like | verb |
 |---|---|
 | "where are we", "what's open", "what were agents doing", *(nothing)* | board: `sbmap info --repo <repo path>`, any checkpoint; name the verb that fits |
-| "chart / draft / plan / let's think about X", a brain-dump | [chart](verbs/chart.md) |
+| "chart / draft / plan / let's think about X", a brain-dump | [chart](verbs/chart.md): design questions one at a time, Challenge each structural choice (step 3), Shape one route plan the owner approves in one tap (steps 6–7) |
 | "add these as todos", playtest notes, "I noticed…" | [capture](verbs/capture.md) |
 | "run it", "start a run", "let's work through the queue together", "I'll stay" | [run](verbs/run.md) |
 | "tonight", "overnight", "enqueue", "I'm going to bed" | [tonight](verbs/tonight.md) |

@@ -5,10 +5,19 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
 
 1. **Scan existing context:** other maps' Decisions (`sbmap maps --repo <path>`) and the repo's
    ADRs. Say in one line what bears on it.
-2. **Grill:** destination first, then breadth-first. Every question carries ➡️ a recommendation; ask
-   in rounds of ≤5.
-3. **Initialize the map:** `sbmap init <repo>/<effort> --title "<title>" --why "<why, in the owner's words>" --said "<owner's dictation, verbatim>" --destination "<dest>" --done-when "<dw>"`. Its `--why` becomes the map's `## In plain words`.
-4. **Author tickets:**
+2. **Grill:** destination first, then breadth-first. Every question carries ➡️ a recommendation.
+   A question that shapes the design (what it is for, what it touches, what it leaves out) is
+   asked **one at a time**, and the next waits for its answer. Plain facts (a path, a name, a
+   number) may still go in rounds of ≤5.
+3. **Challenge:** for each structural choice the grill turned up (a new file or module, a new
+   state, a new seam between parts), offer 2 or 3 clean alternatives taken from the
+   [Build-the-least ladder](../reference/architecture.md#build-the-least), **the cheapest first**
+   (skip it, a tool the repo has, the stdlib, one line, then new code), each with what the owner
+   gets and what it costs. Ask it live when the owner is here; otherwise it becomes an
+   `architecture` ticket in step 5, one `--option` per alternative, cheapest first, and `--default`
+   on the one you recommend. Say in one line which choices were challenged and which rung won.
+4. **Initialize the map:** `sbmap init <repo>/<effort> --title "<title>" --why "<why, in the owner's words>" --said "<owner's dictation, verbatim>" --destination "<dest>" --done-when "<dw>"`. Its `--why` becomes the map's `## In plain words`.
+5. **Author tickets:**
    `sbmap new <map> --title "<title>" --why "<problem → what changes, plain words>" --type <type> --question "<question>" --done-when "<done-when>" [--out "<what it leaves alone>"] [--said "<owner's words>"] [--blocked-by 624,625] [--paths a,b] [--tier opus] [--check owner]`
    - **Title**: one sentence on what is true once it is done, about 60 characters; the rest goes in `--why`.
    - `--why`, `--said` and `--out` follow [SKILL.md](../SKILL.md#every-ticket-and-map-says-why-in-the-owners-words).
@@ -57,10 +66,36 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
      hub never gives it to a worker and lists it under Waits for you.
    - **Model** (`--tier`): `sonnet` (the default) or `opus` for a ticket judged hard. It is always
      written, so the board shows it.
-5. **Verify:** `sbmap check <map>` clean, `sbmap verify <map>`. With Obsidian running,
+6. **Shape:** once the tickets are drafted, look for a shorter route before showing it:
+   - `sbmap bundle <map> --suggest`: tickets one worker should run together (same files, or a
+     blocker chain), each with its one-line why.
+   - The lookalike search across the repo's open maps: `semantra related "<ticket path>" --vault
+     "$SB_VAULT" --limit 5` for each new ticket. A hit on another open map's ticket at cosine ≥ 0.5
+     ([search.md](../reference/search.md)) is a ticket to merge or move.
+   - `sbmap maps --repo <path>`, then `sbmap info <map>` on each open map whose Destination
+     overlaps this one's: a map to fold in, or tickets to move.
+
+   Draft **one route plan** from what they found: the bundles (`sbmap bundle <map> <NNN,NNN> --name
+   <n>`, each with its why), the order (`sbmap block <map> <NNN> <refs>` for each new blocker), the
+   tickets to move (`sbmap move <map> <NNN> --to <other map>`), and the merges and folds worth
+   making, in plain words. sbmap has no merge or fold command yet, so a merge or fold is listed for
+   the owner and left undone. File the plan as one `grilling` ticket (step 5's `sbmap new`) titled
+   **Route plan for \<map\>**: `--question` holds the plan in 1–4 sentences ending "Apply it?", and
+   it has exactly these options, the first the default (`--default 1`):
+   1. Apply all of it: the bundles, the order and the moves.
+   2. Apply it without the merges, folds or moves: bundles and order only.
+   3. Let me change it: I say what in a comment.
+
+   Nothing found: say so in one line and file no plan.
+7. **Apply the ruling:** once the owner taps (`sbmap show <map> <NNN>` reads its ruling), run the
+   plan's commands for the option picked: `sbmap bundle`, `sbmap block`, `sbmap move`. Option 3
+   waits for the owner's comment, then a new plan. Rewrite the map's plain words for the route it
+   now takes (`sbmap summary <map> --text "<why; where it stands; what they decide next>"`) and
+   note what ran on the plan ticket (`sbmap comment <map> <NNN> --text "Applied: <what ran>"`).
+8. **Verify:** `sbmap check <map>` clean, `sbmap verify <map>`. With Obsidian running,
    `obsidian open path="wayfinder/<repo>/<effort>/map.md"`.
-6. **Read it back (plain-reader check).** Read the map's plain-words section and each ticket's
-   title + why (`sbmap info <map>`), nothing else, and fix what fails before step 7:
+9. **Read it back (plain-reader check).** Read the map's plain-words section and each ticket's
+   title + why (`sbmap info <map>`), nothing else, and fix what fails before step 10:
    - [ ] The owner's words are quoted (`--said`) wherever they gave a reason.
    - [ ] Each why says the problem and what the owner will see, in plain words: no class names, internal codes or bare ticket numbers (a measurement with its unit is fine).
    - [ ] Each Done-when is a numbered list a worker can check by running something; an Editor check
@@ -71,7 +106,7 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    - [ ] Every ticket serves the Destination.
 
    Report one line: `✅ plain-reader check passed`, or `⚠️ fixed: <what>`. Only then ask the owner.
-7. **Readiness check.** For each frontier ticket: could an agent start it tonight with no question?
+10. **Readiness check.** For each frontier ticket: could an agent start it tonight with no question?
    Chat: "<N> tickets, <R> ready for `/sb tonight`, <G> need a talk first", the map's link, and
    the open questions with their ➡️ defaults.
 
