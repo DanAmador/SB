@@ -7,7 +7,23 @@ import type { ZodType } from "zod";
  */
 export type Lenient =
   | { readonly ok: true; readonly value: unknown; readonly unknown: readonly string[] }
-  | { readonly ok: false; readonly error: { readonly issues: readonly { readonly path: readonly PropertyKey[]; readonly message: string }[] } };
+  | {
+      readonly ok: false;
+      readonly error: { readonly issues: readonly { readonly path: readonly PropertyKey[]; readonly message: string }[] };
+      /** Each field the strict read refused, as a dotted path ("lock.tree"); a key it does not know counts too. */
+      readonly fields: readonly string[];
+    };
+
+/** The dotted path of every fault in `issues`; an unknown key is named under its parent. */
+function fieldsOf(issues: readonly { path: readonly PropertyKey[]; code: string; keys?: readonly string[] }[]): string[] {
+  const out = new Set<string>();
+  for (const i of issues) {
+    const base = i.path.map(String);
+    if (i.code === "unrecognized_keys" && i.keys !== undefined) for (const k of i.keys) out.add([...base, k].join("."));
+    else out.add(base.join(".") || "(answer)");
+  }
+  return [...out];
+}
 
 export function lenient(schema: ZodType, input: unknown): Lenient {
   const first = schema.safeParse(input);
@@ -29,5 +45,5 @@ export function lenient(schema: ZodType, input: unknown): Lenient {
     }
     r = schema.safeParse(value);
   }
-  return r.success ? { ok: true, value, unknown: dropped } : { ok: false, error: first.error };
+  return r.success ? { ok: true, value, unknown: dropped } : { ok: false, error: first.error, fields: fieldsOf(first.error.issues) };
 }

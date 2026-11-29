@@ -65,3 +65,28 @@ describe("the board's first state read", () => {
     await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 10000 });
   }, 20000);
 });
+
+describe("a field the page does not expect", () => {
+  /** The hub's own recorded state with one lock's holder changed to null, as the server passes it on. */
+  const odd = (): unknown => {
+    const s = real("state.json") as { locks: Record<string, object> };
+    return { ...s, locks: { "port:5173": { at: 1794528000, by: null } } };
+  };
+
+  it("with the header: the board still draws and a quiet banner names the field", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: string) => Promise.resolve(input.startsWith("/api/state")
+      ? new Response(JSON.stringify(odd()), { status: 200, headers: { "Content-Type": "application/json", "X-Hub-Problem": "locks.port:5173.by" } })
+      : json({ ok: false }, 404))));
+    app();
+    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
+    expect(screen.getByText("the hub sent something this page does not know: locks.port:5173.by")).not.toBeNull();
+    expect(screen.queryByText(/The hub is not answering/)).toBeNull();
+  });
+
+  it("with no header: no banner", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: string) => Promise.resolve(input.startsWith("/api/state") ? json(real("state.json")) : json({ ok: false }, 404))));
+    app();
+    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
+    expect(screen.queryByText(/this page does not know/)).toBeNull();
+  });
+});

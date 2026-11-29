@@ -12,6 +12,7 @@ import { READONLY } from "@/lib/api.ts";
 import { useHubState, useTickets, useWrites, type Outcome } from "@/lib/hub.ts";
 import { setLink, useLink, VIEWS, type View } from "@/lib/link.ts";
 import { say, useNotices } from "@/lib/notice.ts";
+import { useProblem } from "@/lib/problem.ts";
 import { cn } from "@/lib/utils";
 import { CommandMenu, JobDialog, MessageDialog, type Dialogs } from "./CommandMenu.tsx";
 import { tally } from "./bits.tsx";
@@ -183,6 +184,7 @@ function Loaded({ state, tickets, down, lastOk }: { state: State; tickets: Board
         }}
         className="min-h-dvh"
       >
+        <ProblemBanner />
         <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
           <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6">
             <div className="flex items-center gap-2">
@@ -305,5 +307,16 @@ function Notices(): React.JSX.Element {
         </div>
       ))}
     </div>
+  );
+}
+
+/** A quiet line when the hub sent a field this page does not know: the board still draws what it can. */
+function ProblemBanner(): React.JSX.Element | null {
+  const words = useProblem();
+  if (words === null) return null;
+  return (
+    <p role="status" className="border-b bg-muted px-4 py-1 text-center text-xs text-muted-foreground">
+      {words}
+    </p>
   );
 }

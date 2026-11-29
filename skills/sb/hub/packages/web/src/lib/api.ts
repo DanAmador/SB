@@ -2,6 +2,7 @@
  * The typed client: every call names a contract route, sends the body that route takes and parses the answer with
  * the route's own schema, so a field the hub renames fails here, loudly, instead of drawing nothing.
  */
+import { noteProblem, PROBLEM_HEADER } from "./problem.ts";
 import { ROUTES, addLinks, answerSchema, lenient, type RouteAnswer, type RouteBody, type RouteName } from "@sb-hub/contract";
 
 /** The phone page lives under /v/<token>/ and the API under /v/<token>/api/; at /next/ the API is at /api/. */
@@ -58,7 +59,16 @@ export async function get<K extends JsonGet>(route: K, query?: Record<string, st
   const qs = query ? `?${new URLSearchParams(query).toString()}` : "";
   const r = await fetch(`${BASE}${pathOf(route)}${qs}`, { cache: "no-store" });
   if (!r.ok) throw await errorOf(r);
-  return parse(route, r.status, await r.json()) as RouteAnswer<K>;
+  const body: unknown = await r.json();
+  const problem = r.headers.get(PROBLEM_HEADER);
+  noteProblem(route, problem);
+  // the server passed on an answer the contract refuses: draw what the hub sent, and the banner names the field
+  if (problem === null) return parse(route, r.status, body) as RouteAnswer<K>;
+  try {
+    return parse(route, r.status, body) as RouteAnswer<K>;
+  } catch {
+    return body as RouteAnswer<K>;
+  }
 }
 
 /** What a POST answered: its 200 body, or the other answer the route lists for a status it gives (a stale 409). */

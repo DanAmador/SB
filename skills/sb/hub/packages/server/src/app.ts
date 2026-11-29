@@ -21,6 +21,8 @@ export interface AppOptions {
   readonly phone?: Phone | undefined;
   /** Where a mismatch with the contract is written. */
   readonly log: (line: string) => void;
+  /** The clock for the once-an-hour log; tests move it. */
+  readonly now?: () => number;
 }
 
 const SAFETY = { "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff" } as const;
@@ -33,6 +35,15 @@ function answer(status: number, body: Buffer | string, contentType: string, extr
 
 const error = (status: number, text: string): Response =>
   answer(status, JSON.stringify({ ok: false, error: text }), "application/json");
+
+/** The header that tells the page the hub's answer did not match the contract, and which fields. */
+export const PROBLEM = "X-Hub-Problem";
+
+/** Field names for a header value: printable ASCII only, at most five, so a hub's odd key cannot break the answer. */
+function problemHeader(fields: readonly string[]): string {
+  const names = fields.slice(0, 5).map((f) => f.replace(/[^\x20-\x7e]/g, "?").slice(0, 80));
+  return names.join(", ") + (fields.length > 5 ? ` (+${String(fields.length - 5)} more)` : "");
+}
 
 const COOKIE = "sbhub";
 const digest = (s: string): Buffer => createHash("sha256").update(s).digest();
@@ -87,7 +98,17 @@ export function createApp(o: AppOptions): Hono {
     }
   }
 
-  const unknownSeen = new Set<string>();
+  /** When each problem was last written to the log: a field is named once an hour, not on every poll. */
+  const loggedAt = new Map<string, number>();
+  const HOUR = 3_600_000;
+  const now = o.now ?? Date.now;
+  function logOnce(key: string, line: string): void {
+    const t = now();
+    const last = loggedAt.get(key);
+    if (last !== undefined && t - last < HOUR) return;
+    loggedAt.set(key, t);
+    o.log(line);
+  }
 
   /** The Python hub's answer to `path` (path and query), passed on only when the contract allows it. */
   async function forward(c: Context, path: string, body?: Buffer, check = true): Promise<Response> {
@@ -104,20 +125,17 @@ export function createApp(o: AppOptions): Hono {
     if (check) {
       reply = withLinks(c.req.method, path, reply);
       const v: Verdict = checkAnswer(c.req.method, path, reply);
-      if (!v.ok) {
+      const route = path.split("?", 1)[0] ?? "";
+      const fields = v.ok ? (v.unknown ?? []) : v.fields;
+      if (!v.ok && c.req.method !== "GET") {
+        // what the page sends back and the hub answers to it stays strict
         o.log(`contract mismatch: ${v.route} answered ${String(reply.status)}: ${v.problem}`);
         return error(502, `the hub's answer to ${v.route} did not match the contract`);
       }
-      if (v.unknown !== undefined) {
-        // a key the contract does not know is dropped, and named once per route, not on every poll
-        for (const k of v.unknown) {
-          const seen = `${c.req.method} ${path.split("?", 1)[0] ?? ""} ${k}`;
-          if (!unknownSeen.has(seen)) {
-            unknownSeen.add(seen);
-            o.log(`unknown key dropped: ${seen}`);
-          }
-        }
-        reply = { ...reply, body: Buffer.from(JSON.stringify(v.value)) };
+      if (fields.length > 0) {
+        // a read the contract refuses (or has keys it does not know) goes on as the hub sent it, named in a header
+        for (const k of fields) logOnce(`${c.req.method} ${route} ${k}`, `${v.ok ? "unknown key" : "contract mismatch"}: ${c.req.method} ${route} ${k}${v.ok ? "" : ` (${v.problem})`}`);
+        return answer(reply.status, reply.body, reply.contentType, { ...reply.headers, [PROBLEM]: problemHeader(fields) });
       }
     }
     return answer(reply.status, reply.body, reply.contentType, reply.headers);

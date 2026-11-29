@@ -56,29 +56,75 @@ describe("forwarding to the Python hub", () => {
     expect(sent[0]?.path).toBe("/api/state");
   });
 
-  it("logs a mismatch and answers 502 instead of passing it on", async () => {
-    const { call, logged } = setup(() => json(200, { ...STATE, now: "soon" }));
+  const withLock = (by: unknown): unknown => ({ ...STATE, locks: { ...(STATE.locks as Record<string, object>), "port:5173": { at: 1794528000, by } } });
+  const nothing = { ticket: null, map: null, board: null, report: null, log: null };
+  /** The hub's answer as the server passes it on: the queue items with their links. */
+  const linked = (body: unknown): unknown => {
+    const b = body as { queue: { items: object[]; cleared?: object[] } };
+    const add = (xs: object[]): object[] => xs.map((i) => ({ ...i, links: nothing }));
+    return { ...b, queue: { ...b.queue, items: add(b.queue.items), ...(b.queue.cleared ? { cleared: add(b.queue.cleared) } : {}) } };
+  };
+
+  it("passes a key the contract does not know on as the hub sent it, with the problem header", async () => {
+    const sent = { ...STATE, queue: { ...STATE.queue, mystery: 1 } };
+    const { call } = setup(() => json(200, sent));
     const r = await call("/api/state");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("x-hub-problem")).toBe("queue.mystery");
+    expect(await r.json()).toEqual(linked(sent));
+  });
+
+  it("passes a null where a string is required on, from a recorded hub answer with one field changed", async () => {
+    const sent = withLock(null);
+    const { call, logged } = setup(() => json(200, sent));
+    const r = await call("/api/state");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("x-hub-problem")).toBe("locks.port:5173.by");
+    expect(await r.json()).toEqual(linked(sent));
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain("GET /api/state locks.port:5173.by");
+  });
+
+  it("passes a number where a string is required on", async () => {
+    const sent = withLock(7);
+    const { call } = setup(() => json(200, sent));
+    const r = await call("/api/state");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("x-hub-problem")).toBe("locks.port:5173.by");
+    expect(await r.json()).toEqual(linked(sent));
+  });
+
+  it("passes on a missing required key and a wrong top-level type too, naming the field", async () => {
+    const { call } = setup(() => json(200, { ...STATE, now: "soon" }));
+    const r = await call("/api/state");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("x-hub-problem")).toBe("now");
+  });
+
+  it("sends no problem header for an answer the contract allows", async () => {
+    const { call } = setup(() => json(200, STATE));
+    expect((await call("/api/state")).headers.get("x-hub-problem")).toBeNull();
+  });
+
+  it("names a field once an hour in the log, not on every poll", async () => {
+    let t = 1_000_000;
+    const logged: string[] = [];
+    const app = createApp({ port: PORT, webDir: "/nonexistent", links: { exists: () => false, real: (p) => p, findTicket: () => null, runs: {} }, log: (l) => logged.push(l), now: () => t, upstream: () => Promise.resolve(json(200, withLock(null))) });
+    const get = () => app.request(`http://${HOST}/api/state`, { headers: { host: HOST } });
+    await get();
+    await get();
+    expect(logged).toHaveLength(1);
+    t += 3_600_001;
+    const r = await get();
+    expect(r.headers.get("x-hub-problem")).toBe("locks.port:5173.by");
+    expect(logged).toHaveLength(2);
+  });
+
+  it("keeps a POST answer strict: a mismatch is still a 502", async () => {
+    const { call, logged } = setup(() => json(200, { ok: "yes" }));
+    const r = await call("/api/answer", { method: "POST", body: '{"qid":"q","answer":"x"}', headers: { "content-type": "application/json" } });
     expect(r.status).toBe(502);
-    expect(await r.json()).toEqual({ ok: false, error: "the hub's answer to GET /api/state did not match the contract" });
-    expect(logged).toHaveLength(1);
-    expect(logged[0]).toContain("GET /api/state answered 200: now:");
-  });
-
-  it("drops a key the contract does not know and names it once per route, not on every poll", async () => {
-    const { call, logged } = setup(() => json(200, { ...STATE, queue: { ...STATE.queue, mystery: 1 } }));
-    for (let n = 0; n < 2; n++) {
-      const r = await call("/api/state");
-      expect(r.status).toBe(200);
-      expect(((await r.json()) as { queue: object }).queue).not.toHaveProperty("mystery");
-    }
-    expect(logged).toHaveLength(1);
-    expect(logged[0]).toContain("GET /api/state queue.mystery");
-  });
-
-  it("still answers 502 when a required key is missing", async () => {
-    const { call } = setup(() => json(200, { ...STATE, now: undefined }));
-    expect((await call("/api/state")).status).toBe(502);
+    expect(logged[0]).toContain("contract mismatch");
   });
 
   it("checks the answer by its status: a lock held is a 409", async () => {
