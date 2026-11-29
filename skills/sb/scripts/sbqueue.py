@@ -593,7 +593,15 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
                 f" and {len(stray) - 10} more" if len(stray) > 10 else "")
     changed = run(["git", "-C", str(repo), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha],
                   capture_output=True, text=True).stdout.strip()
+    before = _tracked_dirty(repo, run)
     failed = _run_checks(t["checks"], repo, run, changed, unity)
+    touched = [f for f in _tracked_dirty(repo, run) if f not in before]
+    if touched and not failed:
+        _restore(repo, touched, run)
+        shown = ", ".join(touched[:10]) + (f" and {len(touched) - 10} more" if len(touched) > 10 else "")
+        return False, f"check changed tracked files: {shown}\nA check must not edit tracked files; the hub restored them.", sha
+    if touched:
+        _restore(repo, touched, run)
     if not failed:
         return True, "commit and checks all good" + outside, sha
     if SETUP_WRONG in failed:  # never reaches Unity from here: no retry, no clean copy
@@ -659,6 +667,29 @@ def _run_checks(checks, cwd, run, changed="", unity=None):
                 return f"{NOT_RUN}: {cmd} exited {EX_TEMPFAIL} (the tool it needs did not answer)\n{tail}"
             return f"check failed: {cmd}\n{tail}"
     return None
+
+
+def _tracked_dirty(repo, run):
+    """The tracked files with uncommitted changes in `repo` (untracked build output is left out)."""
+    r = run(["git", "-C", str(repo), "status", "--porcelain", "-z", "--untracked-files=no"],
+            capture_output=True, text=True)
+    if r.returncode != 0:
+        return []
+    parts, out = (r.stdout or "").split("\0"), []
+    i = 0
+    while i < len(parts):
+        e = parts[i]
+        i += 1
+        if len(e) > 3:
+            out.append(e[3:])
+            if e[0] in "RC":
+                i += 1  # a rename's old path follows
+    return sorted(set(out))
+
+
+def _restore(repo, files, run):
+    """Put `files` back as the commit has them, so the next try starts clean."""
+    run(["git", "-C", str(repo), "checkout", "HEAD", "--", *files], capture_output=True, text=True)
 
 
 def _clean_copy(repo, sha, run):
