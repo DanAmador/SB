@@ -42,6 +42,8 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         legacy fields, a repo that is no absolute folder, and (Obsidian
                                         running) broken links; with no map, every map's repo only (the
                                         hub skips the tickets of a map whose repo is not absolute)
+    sbmap.py fixrepos                   sets every map whose repo is no absolute folder to the folder its
+                                        sibling maps (same wayfinder/<repo>/) name
     sbmap.py verify   <map>             every mermaid block parses in Obsidian's own renderer
   write
     sbmap.py init     <map> --title "<name>" --why "<plain words>" --destination "<goal>" [--done-when "..."]
@@ -891,6 +893,28 @@ def check_repos():
         print(f"{rel(m.folder)}: {why}")
     print(f"{len(bad)} map(s) with a repo that is not an absolute folder")
     sys.exit(1 if bad else 0)
+
+
+def cmd_fixrepos(args):
+    """Set every map whose repo is no absolute folder to the folder its sibling maps (same wayfinder/<repo>/) name."""
+    from collections import Counter
+    maps = [m for m in all_maps() if m.has_fm]
+    fixed = 0
+    for m in maps:
+        if not repo_problem(m):
+            continue
+        top = m.folder.relative_to(WAYFINDER).parts[0]
+        votes = Counter(str(o.props["repo"]) for o in maps
+                        if o.folder.relative_to(WAYFINDER).parts[0] == top and not repo_problem(o))
+        if not votes:
+            print(f"{rel(m.folder)}: no sibling map names a folder; give it one by hand")
+            continue
+        props = dict(m.props)
+        props["repo"] = votes.most_common(1)[0][0]
+        m.save(props, m.body)
+        print(f"{rel(m.folder)}: repo -> {props['repo']}")
+        fixed += 1
+    print(f"{fixed} map(s) set")
 
 
 def cmd_check(args):
@@ -2895,9 +2919,9 @@ COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier"
             "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "set": cmd_set, "claim": cmd_claim,
             "comment": cmd_comment, "rule": cmd_rule, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
             "resolve": cmd_resolve, "diagram": cmd_diagram, "board": cmd_board, "migrate": cmd_migrate,
-            "close": cmd_close, "run": cmd_run, "wiki": cmd_wiki}
+            "fixrepos": cmd_fixrepos, "close": cmd_close, "run": cmd_run, "wiki": cmd_wiki}
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or (sys.argv[1] not in ("maps", "info", "wiki", "tickets", "check") and len(sys.argv) < 3):
+    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or (sys.argv[1] not in ("maps", "info", "wiki", "tickets", "check", "fixrepos") and len(sys.argv) < 3):
         sys.exit(__doc__)
     COMMANDS[sys.argv[1]](sys.argv[2:])

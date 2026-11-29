@@ -1,0 +1,7 @@
+{
+  "name": "sb-workflow",
+  "private": true,
+  "scripts": {
+    "typecheck": "pnpm --dir skills/sb/hub typecheck"
+  }
+}

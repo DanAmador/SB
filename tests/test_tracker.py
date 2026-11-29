@@ -434,3 +434,12 @@ class MapsKnowTheirRepoFolder(VaultCase):
         r = self.sb("check", "proj/dot", ok=False)
         self.assertIn("not an absolute folder", r.stdout)
         self.sb("check", "proj/ok", ok=True)
+
+    def test_fixrepos_sets_a_dot_map_to_its_siblings_folder(self):
+        self.sb("init", "proj/ok", "--why", "Because.", "--title", "T", "--destination", "There.", "--repo", "/code/ok")
+        self.sb("init", "proj/dot", "--why", "Because.", "--title", "T", "--destination", "There.", "--repo", "/code/dot")
+        path = self.vault / "wayfinder/proj/dot/map.md"
+        path.write_text(path.read_text().replace("repo: /code/dot", "repo: ."))
+        self.sb("fixrepos")
+        self.assertIn("repo: /code/ok\n", path.read_text())
+        self.sb("check", ok=True)
