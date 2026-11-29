@@ -156,27 +156,32 @@ TALK_DEFAULT_NOTE = "; the {} default".format(TALK_PICK)
 
 def talk_questions(question):
     """The questions a talk ticket's `## Question` lists, each with its ➡️ default: [{q, default}]. A list item
-    reads `question ➡️ default`; a line under an item that starts with ➡️ is that item's default. Items with no
-    ➡️ are not questions of the list."""
-    out, last = [], None
+    reads `question? ➡️ default`; a line directly under such an item that starts with ➡️ is that item's default. What
+    comes before the ➡️ must be a question (it ends in `?`), so a bullet that only mentions ➡️ mid-sentence, or a
+    ➡️ recommendation paragraph, is not one. A blank line ends the item: what follows it belongs to no question."""
+    out, last = [], None  # last: the open item still waiting for a default on the next line
     for line in str(question or "").splitlines():
         item = re.match(r"\s*(?:[-*]|\d+[.)])\s+(.*\S)", line)
         text = item.group(1) if item else line.strip()
-        if item and TALK_PICK in text:
-            q, _, d = text.partition(TALK_PICK)
-            last = {"q": " ".join(q.split()), "default": " ".join(d.split())}
-            if last["q"] and last["default"]:
-                out.append(last)
-            else:
-                last = None
+        if not text:
+            last = None
         elif item:
-            last = {"q": " ".join(text.split()), "default": ""}
-        elif text.startswith(TALK_PICK) and last is not None and not last["default"]:
-            last["default"] = " ".join(text[len(TALK_PICK):].split())
-            if last["q"] and last["default"]:
-                out.append(last)
-        elif text and last is not None and not last["default"] and not text.startswith(TALK_PICK):
-            last["q"] += " " + " ".join(text.split())
+            q, mark, d = text.partition(TALK_PICK)
+            q, d = " ".join(q.split()), " ".join(d.split())
+            if mark and q.endswith("?") and d:
+                out.append({"q": q, "default": d})
+                last = None
+            else:
+                last = q if not mark else None
+        elif text.startswith(TALK_PICK) and last is not None:
+            d = " ".join(text[len(TALK_PICK):].split())
+            if last.endswith("?") and d:
+                out.append({"q": last, "default": d})
+            last = None
+        elif last is not None and not text.startswith(TALK_PICK):
+            last += " " + " ".join(text.split())  # a wrapped line continues the item above
+        else:
+            last = None
     return out
 
 

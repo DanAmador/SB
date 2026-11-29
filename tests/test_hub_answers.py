@@ -56,8 +56,8 @@ class CardAnswerTest(HubCase):
         self.assertEqual(self.post("/api/answer/defaults", {})[1]["answered"], [])  # nothing left open
 
 
-class TalkTicketTest(unittest.TestCase):
-    """A ticket written by sbmap new, with real ➡️ lines, then answered through the hub's own ticket actions."""
+class TalkBase(unittest.TestCase):
+    """A throwaway vault with a talk ticket written by sbmap new, with real ➡️ lines."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -85,6 +85,10 @@ class TalkTicketTest(unittest.TestCase):
 
     def asks(self):
         return {a["q"]: a for a in self.h.ticket_detail(self.key)["asks"]}
+
+
+class TalkTicketTest(TalkBase):
+    """The ticket answered through the hub's own ticket actions."""
 
     def test_the_questions_are_read_from_what_sbmap_wrote(self):
         self.assertIn("➡️ 8765", self.file())  # sbmap wrote the ➡️ lines; nothing here is hand-written
@@ -126,6 +130,42 @@ class TalkTicketTest(unittest.TestCase):
         self.h.ticket_action("answer", self.key, "first", question="Keep the old route?")
         self.h.ticket_action("answer", self.key, "second", question="Keep the old route?")
         self.assertEqual(self.asks()["Keep the old route?"]["answer"], "second")
+
+
+class TalkLookalikeTest(TalkBase):
+    """The shapes the vault really has that are not talk questions (found by reading every ticket of the vault):
+    a numbered list followed after a blank line by a ➡️ recommendation paragraph, and a bullet that only mentions ➡️
+    mid-sentence. Both written by sbmap new; neither may make a question Take all the defaults would answer."""
+    SPEC = ("1. Which port does the page use?\n2. Keep the old route?\n3. Is the phone page read-only?\n\n"
+            "➡️ Port 8765, drop the old route, and yes: the phone page stays read-only.")
+    MENTION = ("- One button, Take all the defaults, answers every question still open with its ➡️ default and says "
+               "which ones it answered.\n- Does the box show on the phone? ➡️ yes, switched off")
+
+    def setUp(self):
+        super().setUp()
+        self.sb("new", "repo/talk", "--title", "Numbered list then a recommendation", "--why", "Three open calls.",
+                "--question", self.SPEC, "--done-when", "Each is answered.", "--no-sync")
+        self.sb("new", "repo/talk", "--title", "A bullet that mentions the mark", "--why", "One call.",
+                "--question", self.MENTION, "--done-when", "It is answered.", "--no-sync")
+
+    def test_a_recommendation_paragraph_after_a_blank_line_is_no_default(self):
+        self.assertIn("➡️ Port 8765", next((self.vault / "wayfinder" / "repo" / "talk" / "issues").glob("002 *.md")).read_text())
+        self.assertEqual(self.h.ticket_detail("repo/talk#2")["asks"], [])
+        self.assertEqual(self.h.ticket_action("defaults", "repo/talk#2"), {"ok": True, "answered": []})
+
+    def test_a_bullet_that_mentions_the_mark_mid_sentence_is_no_question(self):
+        asks = self.h.ticket_detail("repo/talk#3")["asks"]
+        self.assertEqual([(a["q"], a["default"]) for a in asks], [("Does the box show on the phone?", "yes, switched off")])
+        out = self.h.ticket_action("defaults", "repo/talk#3")
+        self.assertEqual(out["answered"], [{"q": "Does the box show on the phone?", "answer": "yes, switched off"}])
+        self.assertNotIn("One button, Take all the defaults, answers every question still open with its (re:",
+                         next((self.vault / "wayfinder" / "repo" / "talk" / "issues").glob("003 *.md")).read_text())
+
+    def test_this_tickets_own_question_reads_as_the_one_it_asks(self):
+        own = ("Two places ask you things.\n- Each question gets a text box under its options. What you type is your answer.\n"
+               "- One button, Take all the defaults, answers every question still open with its ➡️ default and says which ones it answered.\n"
+               "- A talk ticket whose every question is answered says so.")
+        self.assertEqual(talk_questions(own), [])
 
 
 class TalkQuestionsTest(unittest.TestCase):
