@@ -169,6 +169,16 @@ EOF
     esac
 fi
 
+# The chat guard: every Claude Code chat session runs hooks/guard_git.py --chat before Bash, Write and Edit,
+# so while the hub's queue runs a repo a chat's commit or edit in that repo's main folder is refused with
+# "queue it instead" (sbhub queue). One entry per config (~/.claude, and each ~/.claude-* with plugins):
+# a rerun rewrites it in place, never adds a second. Hub workers ignore user settings (--setting-sources).
+chat_settings=("$HOME/.claude/settings.json")
+for dir in "$HOME"/.claude-*; do
+    [ -d "$dir/plugins" ] && chat_settings+=("$dir/settings.json")
+done
+python3 "$here/skills/sb/hooks/install_chat_guard.py" "${chat_settings[@]}"
+
 # The repo is a folder marketplace, so Claude Code reads the mod from mods/ itself: an edit lands
 # with /reload-plugins, no reinstall. One install per config: ~/.claude, and any ~/.claude-*
 # config that has plugins.

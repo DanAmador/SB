@@ -14,6 +14,13 @@ Reads one Claude Code hook event on stdin and denies:
         (SB_HUB_RUN) and the system temp folder.
 Anything else is allowed; a hook that cannot read its event allows too (exit 0, no output).
 
+Chat sessions (`guard_git.py --chat`, put in the Claude Code user settings by install.sh; Antigravity's hook with no
+SB_HUB_AGENT): none of the above. Only, while the hub's queue runs a repo (/api/state), a commit-making or
+tree-rewriting git command (commit, merge, cherry-pick, revert, rebase, pull, am, reset, checkout, switch, restore,
+stash) or a Write or Edit of a tracked file in that repo's main folder, each with "queue it instead" (`sbhub queue`).
+A repo the queue is idle on, a linked worktree, or a hub that does not answer: no refusal. A hub worker (SB_HUB_AGENT
+set) running with the user settings is left to its own guard.
+
 Every refusal is also reported to the hub (SB_HUB_AGENT and SB_HUB_PORT, which the hub sets for its workers) as a
 `refused` trail action, so the run shows "refused: ..." with a count.
 
@@ -76,16 +83,21 @@ def _bare(toks):
 def git_calls(command):
     """(directory option or None, subcommand, its arguments) for each `git` in the line."""
     for toks in segments(command):
-        toks = _bare(toks)
-        if not toks or toks[0].rsplit("/", 1)[-1] != "git":
-            continue
-        i, where = 1, None
-        while i < len(toks) and toks[i].startswith("-"):
-            if toks[i] == "-C" and i + 1 < len(toks):
-                where = toks[i + 1]
-            i += 2 if toks[i] in GIT_OPTS_WITH_ARG else 1
-        if i < len(toks):
-            yield where, toks[i], toks[i + 1:]
+        call = _git_of(_bare(toks))
+        if call:
+            yield call
+
+
+def _git_of(toks):
+    """(directory option or None, subcommand, its arguments) when the bare tokens are a `git` call, else None."""
+    if not toks or toks[0].rsplit("/", 1)[-1] != "git":
+        return None
+    i, where = 1, None
+    while i < len(toks) and toks[i].startswith("-"):
+        if toks[i] == "-C" and i + 1 < len(toks):
+            where = toks[i + 1]
+        i += 2 if toks[i] in GIT_OPTS_WITH_ARG else 1
+    return (where, toks[i], toks[i + 1:]) if i < len(toks) else None
 
 
 def in_main_checkout(cwd):
@@ -234,6 +246,135 @@ def write_refusal(tool_input, cwd, env=os.environ):
     return "Writing {} is refused: it is outside your repo or worktree, the run folder and temp. {}".format(path, WRITE_WAY_OUT)
 
 
+# ---- chat sessions (`guard_git.py --chat`, from the user settings install.sh writes) ----
+# One writer: while the hub's queue runs a repo, only the hub commits to its main folder (lands, backs out, plays it
+# in the one Unity editor). A chat session's commit there was swept by a hub back-out (sk4te, 2026-11-17 18:38), and
+# chat edits left unsaved there blocked landings (2026-11-16). So a chat's commit-making or tree-rewriting git
+# command, and its Edit or Write of a tracked file, in the main folder of a repo the queue runs is refused. A repo
+# the queue is idle on, a linked worktree, or a hub that does not answer: no refusal.
+CHAT_GIT = {"commit", "merge", "cherry-pick", "revert", "rebase", "pull", "am",
+            "reset", "checkout", "switch", "restore", "stash"}
+CHAT_READS = {"stash": {"list", "show"}}  # `git stash list` reads; the rest of the stash writes the tree
+CHAT_WAY_OUT = ("Queue it instead: write the change as a ticket and `sbhub queue add <map> <NNN>` (for work already in "
+                "the folder that nobody played, `sbhub queue integrate <map> <NNN>`); the hub builds it in a worktree "
+                "of its own and lands it here under the Unity lock. Or work in a worktree of your own (`git worktree "
+                "add ../<name> -b <branch>`) and land it once the queue is done with this repo.")
+HUB_PORT = 8765
+
+
+def hub_state(env=os.environ, timeout=2):
+    """The hub's /api/state answer, or None when it does not answer (no hub, a closed port, a slow one)."""
+    try:
+        import urllib.request
+        port = int(env.get("SB_HUB_PORT") or HUB_PORT)
+        with urllib.request.urlopen("http://127.0.0.1:{}/api/state".format(port), timeout=timeout) as r:
+            s = json.loads(r.read().decode("utf-8"))
+        return s if isinstance(s, dict) else None
+    except Exception:
+        return None
+
+
+def busy_repos(state):
+    """{repo folder (real path): what the hub does there} for each repo the queue runs now: a ticket running or
+    landing in it, or (the queue not paused) tickets queued for it that a live run will start."""
+    if not isinstance(state, dict):
+        return {}
+    q = state.get("queue") or {}
+    out = {}
+    for lock in (state.get("locks") or {}).values():
+        landing = (lock or {}).get("landing") or {}
+        if landing.get("repo"):
+            out[os.path.realpath(landing["repo"])] = "it is landing {}".format(landing.get("key") or "a ticket")
+    will_run = any(i.get("state") == "queued" and (i.get("waits") or {}).get("kind") not in ("start", "paused")
+                   for i in q.get("items") or [])
+    for repo, r in (q.get("repos") or {}).items():
+        running = (r or {}).get("running") or 0
+        if running:
+            out.setdefault(os.path.realpath(repo), "{} ticket{} running".format(running, "" if running == 1 else "s"))
+        elif not q.get("paused") and will_run:
+            out.setdefault(os.path.realpath(repo), "tickets queued for it")
+    return out
+
+
+def _main_folder(dir_):
+    """The repo's top folder when dir_ is inside a repo's main checkout (not a linked worktree), else None."""
+    while dir_ and not os.path.isdir(dir_):
+        dir_ = os.path.dirname(dir_)
+    if not dir_:
+        return None
+    try:
+        out = subprocess.run(["git", "-C", dir_, "rev-parse", "--show-toplevel", "--absolute-git-dir",
+                              "--git-common-dir"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = out.stdout.split("\n")
+    if out.returncode != 0 or len(lines) < 3 or not lines[0].strip():
+        return None
+    top, git_dir, common = (x.strip() for x in lines[:3])
+    if os.path.realpath(git_dir) != os.path.realpath(os.path.join(dir_, common)):
+        return None  # a linked worktree: the chat's own place to work
+    return os.path.realpath(top)
+
+
+def _chat_why(what, top, doing):
+    return ("{} in {}'s main folder is refused while the hub's queue runs that repo ({}): only the hub commits there, "
+            "and a landing or back-out sweeps a chat's commits and trips on its unsaved edits. {}").format(
+                what, top, doing, CHAT_WAY_OUT)
+
+
+def chat_git_refusal(command, cwd, state=hub_state):
+    """A chat session's refusal for this command line, or None. `state` is called (once) only when the line holds a
+    refused git command aimed at a repo's main folder."""
+    found, dir_ = [], cwd or "."
+    for toks in segments(command):
+        toks = _bare(toks)
+        if not toks:
+            continue
+        if toks[0] == "cd" and len(toks) > 1:  # `cd /repo && git commit`: the folder the git runs in
+            dir_ = os.path.join(dir_, os.path.expanduser(toks[1]))
+            continue
+        call = _git_of(toks)
+        if not call:
+            continue
+        where, sub, args = call
+        if sub not in CHAT_GIT or (args[:1] and args[0] in CHAT_READS.get(sub, ())):
+            continue
+        if sub == "restore" and "--staged" in args and "--worktree" not in args:
+            continue
+        top = _main_folder(os.path.join(dir_, os.path.expanduser(where)) if where else dir_)
+        if top:
+            found.append((sub, top))
+    if not found:
+        return None
+    busy = busy_repos(state())
+    for sub, top in found:
+        if top in busy:
+            return _chat_why("`git {}`".format(sub), top, busy[top])
+    return None
+
+
+def chat_write_refusal(tool_input, cwd, state=hub_state):
+    """A chat session's refusal for a Write or Edit of a tracked file in a busy repo's main folder, or None."""
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if not isinstance(path, str) or not path:
+        return None
+    path = os.path.realpath(os.path.join(cwd or ".", os.path.expanduser(path)))
+    top = _main_folder(os.path.dirname(path))
+    if not top:
+        return None
+    try:
+        tracked = subprocess.run(["git", "-C", top, "ls-files", "--error-unmatch", "--", os.path.relpath(path, top)],
+                                 capture_output=True, text=True, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not tracked:
+        return None
+    busy = busy_repos(state())
+    if top in busy:
+        return _chat_why("Editing {}".format(os.path.relpath(path, top)), top, busy[top])
+    return None
+
+
 def report(tool, why, env=os.environ):
     """Tell the hub (the worker's trail) about a refusal; never fails the hook."""
     key, port = env.get("SB_HUB_AGENT"), env.get("SB_HUB_PORT")
@@ -261,35 +402,36 @@ AGY_WRITE_TOOLS = {
 AGY_PASS = {"decision": "ask"}
 
 
-def main():
+def main(argv=sys.argv[1:]):
     is_agy = False
+    chat = "--chat" in argv
+    if chat and os.environ.get("SB_HUB_AGENT"):
+        return 0  # a hub worker: the hub gave it the worker guard already
     try:
         e = json.load(sys.stdin)
         if not isinstance(e, dict):
             return 0
         is_agy = "toolCall" in e and "tool_name" not in e
+        chat = chat or (is_agy and not os.environ.get("SB_HUB_AGENT"))
         if is_agy:
-            if not os.environ.get("SB_HUB_AGENT"):
-                print(json.dumps(AGY_PASS))
-                return 0
             tc = e.get("toolCall") or {}
             tool, tin = tc.get("name"), tc.get("args") or {}
             ws = e.get("workspacePaths")
             cwd = e.get("cwd") or (ws[0] if isinstance(ws, list) and ws and isinstance(ws[0], str) else ".")
             if tool == "run_command":
-                why = refusal(tin.get("CommandLine") or "", cwd)
+                why = (chat_git_refusal if chat else refusal)(tin.get("CommandLine") or "", cwd)
             elif tool in AGY_WRITE_TOOLS:
                 path = tin.get("Path") or tin.get("TargetFile") or tin.get("NotebookPath") or tin.get("file_path")
-                why = write_refusal({"file_path": path}, cwd)
+                why = (chat_write_refusal if chat else write_refusal)({"file_path": path}, cwd)
             else:
                 print(json.dumps(AGY_PASS))
                 return 0
         else:
             tool, tin, cwd = e.get("tool_name"), e.get("tool_input") or {}, e.get("cwd") or "."
             if tool == "Bash":
-                why = refusal(tin.get("command") or "", cwd)
+                why = (chat_git_refusal if chat else refusal)(tin.get("command") or "", cwd)
             elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-                why = write_refusal(tin, cwd)
+                why = (chat_write_refusal if chat else write_refusal)(tin, cwd)
             else:
                 return 0
     except (ValueError, AttributeError):
@@ -297,7 +439,8 @@ def main():
             print(json.dumps(AGY_PASS))
         return 0
     if why:
-        report(tool, why)
+        if not chat:
+            report(tool, why)
         if is_agy:
             print(json.dumps({"decision": "deny", "reason": why}))
         else:
