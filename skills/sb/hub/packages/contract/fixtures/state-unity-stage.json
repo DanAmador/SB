@@ -75,6 +75,7 @@
         "limited_until": null,
         "model": null,
         "models": {
+          "haiku": "gemini-4-hydrogen-medium",
           "opus": "claude-opus-5-5-high",
           "sonnet": "gemini-4-neon-medium"
         }
@@ -85,6 +86,7 @@
         "limited_until": null,
         "model": null,
         "models": {
+          "haiku": "gpt-5.6-terra",
           "opus": "gpt-5.6-sol",
           "sonnet": "gpt-5.6-terra"
         },

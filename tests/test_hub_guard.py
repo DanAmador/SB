@@ -96,6 +96,33 @@ class AllowedTest(unittest.TestCase):
         self.assertIsNone(run_guard("Read", {"file_path": "/etc/hosts"}))
         self.assertIsNone(run_guard("Grep", {"pattern": "x"}))
 
+    def test_antigravity_guard_only_enforces_for_hub_workers(self):
+        payload = json.dumps({"conversationId": "c1", "cwd": "/nonexistent-dir",
+                              "toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin HEAD"}}})
+        # Interactive Antigravity session (no SB_HUB_AGENT): handed to Antigravity's own permission check. Its reply
+        # must name a decision: `{}` reads as a deny with an empty reason, which blocked every session (2026-11-29)
+        r_interactive = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True,
+                                       input=payload, env=hook_env())
+        self.assertEqual((r_interactive.returncode, json.loads(r_interactive.stdout)), (0, {"decision": "ask"}))
+        for tool, args, env in (("edit_file", {"Path": "/etc/x"}, {}), ("write_file", {"TargetFile": "/etc/x"}, {}),
+                                ("run_command", {"CommandLine": "git status"}, {"SB_HUB_AGENT": "repo/one#1"}),
+                                ("view_file", {"Path": "/etc/hosts"}, {"SB_HUB_AGENT": "repo/one#1"})):
+            r = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True, env=hook_env(env),
+                               input=json.dumps({"cwd": "/nonexistent-dir", "toolCall": {"name": tool, "args": args}}))
+            self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"decision": "ask"}), tool)
+        # Hub worker (SB_HUB_AGENT set): denied with Antigravity PreToolUse schema
+        r_worker = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True,
+                                  input=payload, env=hook_env({"SB_HUB_AGENT": "repo/one#1"}))
+        out = json.loads(r_worker.stdout)
+        self.assertEqual((r_worker.returncode, out["decision"]), (0, "deny"))
+        self.assertIn("hub pushes", out["reason"])
+        # Out-of-repo write_to_file on worker: denied
+        write_payload = json.dumps({"conversationId": "c1", "cwd": "/nonexistent-dir",
+                                    "toolCall": {"name": "write_to_file", "args": {"TargetFile": "/etc/x"}}})
+        r_write = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True,
+                                 input=write_payload, env=hook_env({"SB_HUB_AGENT": "repo/one#1"}))
+        self.assertEqual(json.loads(r_write.stdout)["decision"], "deny")
+
 
 INTEGRATOR = {"SB_HUB_UNITY": "integrator"}
 # Lines copied verbatim from real sk4te integrator logs (wayfinder/sk4te/runs/*/*-integrate.log).

@@ -114,8 +114,8 @@ export const Installed = z.strictObject({
   sandbox: z.string().optional(),
   dir: z.string().nullable(),
   model: z.string().nullable(),
-  /** The model this agent runs for each tier a ticket asks for (Antigravity: Gemini Neon and Opus; Codex: GPT). */
-  models: z.strictObject({ sonnet: z.string(), opus: z.string() }).optional(),
+  /** The model this agent runs for each tier a ticket asks for (Antigravity: Hydrogen, Neon, Opus; Codex: GPT). */
+  models: z.strictObject({ haiku: z.string().optional(), sonnet: z.string(), opus: z.string() }).optional(),
   limited_until: Seconds.nullable(),
   usage: Usage.optional(),
   costs: z.record(z.string(), z.strictObject({ avg: z.number(), n: z.number().int() })).optional(),
@@ -160,6 +160,8 @@ export const Redo = z.strictObject({
   review: z.string().nullable(),
   /** The first try's base commit. */
   base: z.string().nullable(),
+  /** The review wrote `Needs: unity-pass`: the integrator plays it on main (a Unity pass), no worker runs. */
+  unity_pass: z.boolean().optional(),
 });
 export type Redo = z.infer<typeof Redo>;
 
@@ -825,13 +827,13 @@ export const QueueRemoveJobBody = z.strictObject({ key: z.string(), version: z.n
 /** The owner's Stop on a running item: its worker's whole process group is killed within seconds and the item ends
  * skipped, "stopped by you" with the reason; its work stays where it is. */
 export const QueueStopBody = z.strictObject({ key: z.string(), reason: z.string().trim().min(1), version: z.number().int().nullable() });
-/** `name`: the account (null: the pool); `model`: sonnet or opus (null: the ticket's own tier). Left out stays as it is. */
-export const QueueItemAgentBody = z.strictObject({ key: z.string(), name: z.string().nullable().optional(), model: z.enum(["sonnet", "opus"]).nullable().optional() });
+/** `name`: the account (null: the pool); `model`: haiku, sonnet or opus (null: the ticket's own tier). Left out stays as it is. */
+export const QueueItemAgentBody = z.strictObject({ key: z.string(), name: z.string().nullable().optional(), model: z.enum(["haiku", "sonnet", "opus"]).nullable().optional() });
 /** `<run key>@<ended>`: one ended run, once. */
 export const RunSeenBody = z.strictObject({ key: z.string().min(1) });
 export const AgentsDismissBody = z.strictObject({ agent: z.string() });
 /** One agent's model for one tier; null puts back its kind's model. */
-export const AgentsModelBody = z.strictObject({ name: z.string(), tier: z.enum(["sonnet", "opus"]), model: z.string().min(1).nullable() });
+export const AgentsModelBody = z.strictObject({ name: z.string(), tier: z.enum(["haiku", "sonnet", "opus"]), model: z.string().min(1).nullable() });
 export const EmptyBody = z.strictObject({});
 export const TICKET_ACTIONS = ["done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after"] as const;
 export const TicketAction = z.enum(TICKET_ACTIONS);

@@ -58,6 +58,17 @@ def rewrite(command, runner, results=None):
 def hook(stdin):
     try:
         data = json.load(stdin)
+        if not isinstance(data, dict):
+            return None
+        if "toolCall" in data and "tool_name" not in data:
+            tc = data.get("toolCall") or {}
+            if tc.get("name") != "run_command":
+                return {}
+            cmd = (tc.get("args") or {}).get("CommandLine") or ""
+            hit = detect(cmd)
+            if not hit:
+                return {}
+            return {"decision": "allow", "overwrite": {"CommandLine": rewrite(cmd, *hit)}}
         if data.get("tool_name") != "Bash":
             return None
         tool_input = data["tool_input"]
@@ -163,7 +174,7 @@ def run_filter(runner, results, stdin, stdout):
 def main(argv):
     if argv[:1] == ["hook"]:
         out = hook(sys.stdin)
-        if out:
+        if out is not None:
             print(json.dumps(out))
     elif argv[:1] == ["filter"] and len(argv) > 1:
         results = argv[argv.index("--results") + 1] if "--results" in argv else None

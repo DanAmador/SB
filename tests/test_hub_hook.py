@@ -145,6 +145,20 @@ class AntigravityEventReportTest(unittest.TestCase):
         self.assertEqual(sbhub.event_report(agy(terminationReason="ERROR", error="boom"), event="Stop"),
                          {**AGY_SESSION, "state": "blocked", "note": "boom"})
 
+    def test_pre_invocation_prompt_and_post_tool_trail_and_ticket(self):
+        r = sbhub.event_report(agy(lastUserInput="fix the build", hookEventName="PreInvocation"))
+        self.assertEqual(r["asked"], "fix the build")
+        self.assertEqual(r["trail"], {"kind": "prompt", "tool": "prompt", "label": "fix the build"})
+        with __import__("unittest.mock", fromlist=["patch"]).patch.object(sbhub, "claimed_ticket", return_value="T42") as m:
+            r2 = sbhub.event_report(agy(
+                hookEventName="PostToolUse",
+                toolCall={"name": "run_command", "args": {"CommandLine": "python3 sbmap.py claim repo/one 42 --by agy"}},
+                error="exit status 1",
+            ))
+        m.assert_called_once_with("python3 sbmap.py claim repo/one 42 --by agy")
+        self.assertEqual(r2["ticket"], "T42")
+        self.assertEqual(r2["trail"]["kind"], "fail")
+
 
 class HookCommandTest(HubCase):
     def setUp(self):
@@ -233,6 +247,18 @@ class HookCommandTest(HubCase):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "{}"))
         a = self.get("/api/state")["agents"]["c1234567-89ab"]
         self.assertEqual((a["state"], a["note"]), ("working", "read_file: /work/proj/a.py"))
+
+    def test_antigravity_hook_delivers_owner_messages_mid_turn_and_at_stop(self):
+        self.hub("hook", "--event", "SessionStart", stdin=json.dumps(agy()))
+        self.assertEqual(self.hub("send", "--to", "c1234567-89ab", "check tests first").returncode, 0)
+        r = self.hub("hook", "--event", "PreInvocation", stdin=json.dumps(agy()))
+        out = json.loads(r.stdout)
+        self.assertIn("check tests first", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual(self.hub("hook", "--event", "PostInvocation", stdin=json.dumps(agy())).stdout.strip(), "{}")
+        self.assertEqual(self.hub("send", "--to", "c1234567-89ab", "wrap up now").returncode, 0)
+        out2 = json.loads(self.hub("hook", "--event", "Stop", stdin=json.dumps(agy(terminationReason="NO_TOOL_CALL"))).stdout)
+        self.assertEqual(out2["decision"], "continue")
+        self.assertIn("wrap up now", out2["reason"])
 
 
 if __name__ == "__main__":

@@ -62,7 +62,7 @@ describe("an account's five hours", () => {
     expect(p.five?.used).toBe(0.22);
     expect(p.five?.held).toBeCloseTo(0.18);
     expect(p.five?.free).toBeCloseTo(0.5);
-    expect(p.five?.fits).toEqual({ sonnet: 8, opus: 4 });
+    expect(p.five?.fits).toEqual({ haiku: 25, sonnet: 8, opus: 4 });
     expect(p.five?.resets).toBe(NOW + 2 * HOUR);
     expect(p.five?.old).toBe(false);
   });
@@ -77,7 +77,7 @@ describe("an account's five hours", () => {
     const e = account({ usage: usage(0.93, 0.2, { at: NOW - 2 * HOUR }) });
     const p = accountPace("a", e, state({ a: e }));
     expect(p.five?.free).toBe(0);
-    expect(p.five?.fits).toEqual({ sonnet: 0, opus: 0 });
+    expect(p.five?.fits).toEqual({ haiku: 0, sonnet: 0, opus: 0 });
     expect(p.five?.old).toBe(true);
   });
   it("has no reading for an account never read, or an agy one", () => {

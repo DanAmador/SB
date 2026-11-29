@@ -250,22 +250,61 @@ def report(tool, why, env=os.environ):
         pass
 
 
+AGY_WRITE_TOOLS = {
+    "write_to_file", "write_file", "edit_file", "replace_file_content",
+    "multi_replace_file_content", "sed_file", "notebook_edit",
+}
+# Antigravity's PreToolUse reply must name a `decision` (allow, deny, ask, force_ask): `{}` or no output is read as a
+# deny with an empty reason ("tool call denied by pre-tool hook: "), which blocked every command and edit of every
+# Antigravity session, a worker's or not (2026-11-29). `ask` hands the call to Antigravity's own permission check, as
+# if this hook were not there: the owner's Always Allow and --dangerously-skip-permissions (the hub's workers) apply.
+AGY_PASS = {"decision": "ask"}
+
+
 def main():
+    is_agy = False
     try:
         e = json.load(sys.stdin)
-        tool, tin, cwd = e.get("tool_name"), e.get("tool_input") or {}, e.get("cwd") or "."
-        if tool == "Bash":
-            why = refusal(tin.get("command") or "", cwd)
-        elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-            why = write_refusal(tin, cwd)
-        else:
+        if not isinstance(e, dict):
             return 0
+        is_agy = "toolCall" in e and "tool_name" not in e
+        if is_agy:
+            if not os.environ.get("SB_HUB_AGENT"):
+                print(json.dumps(AGY_PASS))
+                return 0
+            tc = e.get("toolCall") or {}
+            tool, tin = tc.get("name"), tc.get("args") or {}
+            ws = e.get("workspacePaths")
+            cwd = e.get("cwd") or (ws[0] if isinstance(ws, list) and ws and isinstance(ws[0], str) else ".")
+            if tool == "run_command":
+                why = refusal(tin.get("CommandLine") or "", cwd)
+            elif tool in AGY_WRITE_TOOLS:
+                path = tin.get("Path") or tin.get("TargetFile") or tin.get("NotebookPath") or tin.get("file_path")
+                why = write_refusal({"file_path": path}, cwd)
+            else:
+                print(json.dumps(AGY_PASS))
+                return 0
+        else:
+            tool, tin, cwd = e.get("tool_name"), e.get("tool_input") or {}, e.get("cwd") or "."
+            if tool == "Bash":
+                why = refusal(tin.get("command") or "", cwd)
+            elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                why = write_refusal(tin, cwd)
+            else:
+                return 0
     except (ValueError, AttributeError):
+        if is_agy:
+            print(json.dumps(AGY_PASS))
         return 0
     if why:
         report(tool, why)
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                 "permissionDecisionReason": why}}))
+        if is_agy:
+            print(json.dumps({"decision": "deny", "reason": why}))
+        else:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": why}}))
+    elif is_agy:
+        print(json.dumps(AGY_PASS))
     return 0
 
 

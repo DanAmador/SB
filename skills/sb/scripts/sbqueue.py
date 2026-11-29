@@ -456,10 +456,31 @@ ticket a line is about as `#<its number>`, and say what to change. When they fit
 files, judged on each ticket alone."""
 
 
+UNITY_RULES = """This is a Unity project (its repo has `ProjectSettings/ProjectVersion.txt`): never run Unity's Test Runner (`unity test`,
+`unity command run_tests`, or anything that calls `TestRunnerApi`): its save-scenes box holds the Editor until a
+person clicks it. Check EditMode tests with `unity command sb_tests --filter <name>` when the repo provides it. For
+PlayMode tests, or when `sb_tests` is absent, judge the test on its compiling, on reading its code, and on live Play
+or `eval` evidence, never `not met` only because the Test Runner did not run. An item that needs the live Editor and
+could not be played, or that only the owner can do (an owner playtest, a manual click, a build target not
+installed), is `not played yet`, never `not met`.
+
+When a Unity ticket is partly or not met ONLY because live Unity evidence is missing (a Play probe, a screenshot, a
+`ui_shot`, an `sb_tests` run) and the landed code needs no edits, write this line right before its `Verdict:` line:
+
+Needs: unity-pass
+
+The hub then sends the ticket to its integrator, who plays it on main, instead of a worker who would code it again."""
+
+
 def fit_findings(text):
     """The `- ` lines of a map review's fit file, each with the ticket numbers it names (`#12`, `#012`):
     [(line, {12, ...})]."""
     return [(l, {int(n) for n in re.findall(r"#0*(\d+)", l)}) for l in review_findings(text)]
+
+
+def is_unity_repo(repo):
+    """A Unity project (its repo has ProjectSettings/ProjectVersion.txt): its review gets UNITY_RULES."""
+    return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
 
 
 def review_brief(sections, repo, unity=None, fit=None):
@@ -478,7 +499,8 @@ def review_brief(sections, repo, unity=None, fit=None):
             lock=unity.get("lock"), repo=repo, why=why, not_played=NOT_PLAYED)
     values = {"repo": str(repo), "count": str(len(sections)), "s": "" if len(sections) == 1 else "s",
               "tickets": "\n\n".join(sections), "play": play, "play_verdict": PLAY_VERDICT if unity else "",
-              "fit": FIT.format(count=len(sections), path=fit) if fit else ""}
+              "fit": FIT.format(count=len(sections), path=fit) if fit else "",
+              "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else ""}
     return _fill(REVIEW_TEMPLATE, values)
 
 
@@ -491,6 +513,12 @@ def review_verdict(text):
     """The verdict a review file ends with (`Verdict: finished|partly|not met`, its last such line), else None."""
     found = re.findall(r"^\W*verdict\W*:?\W*(finished|partly|not met)\W*$", text or "", re.M | re.I)
     return found[-1].lower() if found else None
+
+
+def review_needs_unity(text):
+    """True when the review asks for a Unity pass (a `Needs: unity-pass` line, templates/review-brief.md): the ticket
+    fell short only for live Unity evidence, and its landed code needs no edits."""
+    return bool(re.search(r"^\W*needs\W*:?\W*unity-pass\W*$", text or "", re.M | re.I))
 
 
 def review_findings(text):

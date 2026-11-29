@@ -15,7 +15,7 @@ import { ACTS, ACT_WORDS, clearSelection, split, tick, useSelection, type Act } 
 import { cn } from "@/lib/utils";
 import { useBoard } from "./context.tsx";
 
-const TIERS = ["sonnet", "opus"] as const;
+const TIERS = ["haiku", "sonnet", "opus"] as const;
 /** What each asking action wants typed, and its confirm button's verb. */
 const ASK: Readonly<Record<"drop" | "done" | "tier" | "comment", readonly [string, string]>> = {
   drop: ["Reason for dropping", "Drop"],

@@ -97,8 +97,11 @@ function Accounts(): React.JSX.Element {
                         {e.kind === "codex" && <span className="ml-1.5 text-xs text-muted-foreground">Codex</span>}
                       </span>
                       {e.models && (
-                        <span className="truncate text-xs text-muted-foreground" title={`Sonnet-tier tickets: ${e.models.sonnet}\nOpus-tier tickets and retries: ${e.models.opus}`}>
-                          {e.models.sonnet} · {e.models.opus}
+                        <span
+                          className="truncate text-xs text-muted-foreground"
+                          title={`${e.models.haiku ? `Haiku-tier tickets: ${e.models.haiku}\n` : ""}Sonnet-tier tickets: ${e.models.sonnet}\nOpus-tier tickets and retries: ${e.models.opus}`}
+                        >
+                          {e.models.haiku ? `${e.models.haiku} · ` : ""}{e.models.sonnet} · {e.models.opus}
                         </span>
                       )}
                     </span>

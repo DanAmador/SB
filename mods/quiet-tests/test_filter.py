@@ -156,6 +156,13 @@ class Hook(unittest.TestCase):
         p = subprocess.run([sys.executable, os.path.join(HERE, "quiet_tests.py"), "hook"], input="not json", capture_output=True, text=True)
         self.assertEqual((p.returncode, p.stdout), (0, ""))
 
+    def test_antigravity_hook_overwrites_command_line_and_passes_through_others(self):
+        hit = q.hook(io.StringIO(json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "npx vitest run"}}})))
+        self.assertEqual(hit["decision"], "allow")
+        self.assertIn("filter vitest", hit["overwrite"]["CommandLine"])
+        self.assertEqual(q.hook(io.StringIO(json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}))), {})
+        self.assertEqual(q.hook(io.StringIO(json.dumps({"toolCall": {"name": "read_file", "args": {"Path": "a.py"}}}))), {})
+
 
 class ExitCode(unittest.TestCase):
     def sh(self, shell, cmd, runner="jest"):

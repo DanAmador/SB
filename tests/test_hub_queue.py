@@ -570,21 +570,23 @@ class ScanTest(unittest.TestCase):
         out = self.h.agents_scan(home=self.home, which=lambda n: "/bin/agy" if n == "agy" else None)
         self.assertEqual(set(out), {"main", "personal", "agy"})
         self.assertEqual(out["main"], {"kind": "claude", "dir": str(self.home / ".claude"), "model": None,
-                                       "limited_until": None, "models": {"sonnet": "sonnet", "opus": "opus"}})
-        self.assertEqual(out["agy"]["models"], {"sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"})
+                                       "limited_until": None, "models": {"haiku": "haiku", "sonnet": "sonnet", "opus": "opus"}})
+        self.assertEqual(out["agy"]["models"], {"haiku": "gemini-4-hydrogen-medium", "sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"})
         self.assertEqual(out["agy"]["kind"], "agy")
         self.assertEqual(self.h.state()["installed"], out)
 
     def test_each_agent_s_model_for_a_tier_is_set_kept_and_put_back(self):
         self.h.agents_scan(home=self.home, which=lambda n: "/bin/agy" if n == "agy" else None)
         out = self.h.agents_model("agy", "opus", "claude-opus-5-5-medium")
-        self.assertEqual(out["installed"]["agy"]["models"], {"sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-medium"})
+        self.assertEqual(out["installed"]["agy"]["models"], {"haiku": "gemini-4-hydrogen-medium", "sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-medium"})
         self.assertEqual(Hub(self.h.home).state()["installed"]["agy"]["models"]["opus"], "claude-opus-5-5-medium")  # kept
         self.h.agents_scan(home=self.home, which=lambda n: "/bin/agy" if n == "agy" else None)  # a scan never resets it
         self.assertEqual(self.h.state()["installed"]["agy"]["models"]["opus"], "claude-opus-5-5-medium")
         self.assertEqual(self.h.agents_model("agy", "opus", None)["installed"]["agy"]["models"]["opus"], "claude-opus-5-5-high")
+        self.assertEqual(self.h.agents_model("agy", "haiku", "gemini-4-hydrogen-low")["installed"]["agy"]["models"]["haiku"], "gemini-4-hydrogen-low")
+        self.assertEqual(self.h.agents_model("agy", "haiku", None)["installed"]["agy"]["models"]["haiku"], "gemini-4-hydrogen-medium")
         with self.assertRaises(ValueError):
-            self.h.agents_model("agy", "haiku", "x")
+            self.h.agents_model("agy", "unknown-tier", "x")
         with self.assertRaises(ValueError):
             self.h.agents_model("nobody", "opus", "x")
 
@@ -603,7 +605,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(set(out), {"codex", "codex-work"})
         self.assertEqual(out["codex-work"], {"kind": "codex", "dir": str(self.home / ".codex-work"), "model": None,
                                              "limited_until": None,
-                                             "models": {"sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}})
+                                             "models": {"haiku": "gpt-5.6-terra", "sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}})
         self.assertIsNone(self.h.state()["queue"]["agent"])  # never the default
         self.h.queue_agents(["codex-work"], self.h.state()["queue"]["version"])
         self.assertEqual(self.h.state()["queue"]["agents"], ["codex-work"])

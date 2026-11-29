@@ -12,6 +12,7 @@ from unittest import mock
 from test_hub_runner import TEMPLATES, RunnerCase, git, go
 from test_hub_worktrees import FAKE_COMPILE, SK4TE_CHECKS
 import sbhub
+import sbqueue
 from sbhub import Hub, Supervisor
 
 
@@ -225,6 +226,33 @@ class UnityStageTest(RunnerCase):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)  # nothing to undo: no empty revert either
         self.assertEqual(self.hub.state()["locks"], {})
 
+    def test_the_review_reads_the_integrators_report_beside_the_workers(self):
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        [review] = self.reviewed
+        folder = Path(self.items()["repo/one#1"]["run"])
+        self.assertIn("### The integrator's report ({})".format(folder / "1-integrate.md"), review["brief"])
+        self.assertIn("VERDICT: works", review["brief"])  # the report itself, not only its path
+        worker, integ = review["brief"].index("Write your review to:"), review["brief"].index("The integrator's report")
+        self.assertLess(integ, worker)  # inside the ticket's own section, after the worker's report
+        self.assertIn("never run Unity's Test Runner", review["brief"])  # a Unity project's review rules
+        self.assertIn("\nNeeds: unity-pass\n", review["brief"])
+
+    def test_needs_unity_pass_sends_the_ticket_to_its_integrator_and_no_worker_runs_again(self):
+        self.verdicts["repo/one#1"] = ["unity-pass", "finished"]
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done" and len(self.reviewed) == 2, timeout=180)
+        self.assertEqual(len(self.workers()), 1)  # the redo was the integrator's, never a blind worker
+        integrators = [l for l in self.launched if l["brief"].startswith("# Bring ")]
+        self.assertEqual(len(integrators), 2)
+        self.assertIn("Its work landed earlier", integrators[1]["brief"])  # a Unity pass, on main
+        item = self.items()["repo/one#1"]
+        self.assertTrue(item["redo"]["unity_pass"])
+        self.assertIn("Needs: unity-pass", Path(item["redo"]["review"]).read_text(encoding="utf-8"))
+        self.assertNotIn("integrate_only", item)
+        self.assertNotIn(1, self.open_tickets())  # the review after the pass resolved it
+        self.assertEqual(self.hub.state()["locks"], {})
+
     def test_only_a_failed_unity_ticket_can_be_queued_for_a_pass(self):
         with self.assertRaises(ValueError):
             self.hub.queue_integrate(["repo/one#2"])
@@ -235,6 +263,27 @@ class UnityStageTest(RunnerCase):
             self.hub.queue_integrate(["repo/one#1", "repo/one#2"])  # 2 never ran
         self.assertEqual(self.state_of("repo/one#1"), "failed")
         self.assertFalse(any(i.get("integrate_only") for i in self.hub._data["queue"]["items"]))
+
+
+class NeedsUnityTest(unittest.TestCase):
+    def test_the_review_asks_for_a_unity_pass_only_on_a_line_of_its_own(self):
+        for text in ("- a: not met\n\nNeeds: unity-pass\nVerdict: partly\n", "**Needs:** unity-pass", "needs unity-pass",
+                     "  NEEDS: Unity-Pass  ", "> Needs: unity-pass."):
+            self.assertTrue(sbqueue.review_needs_unity(text), text)
+        for text in ("", None, "Verdict: partly", "- it needs a unity-pass later: not met",
+                     "Needs: unity-pass and a fix", "Needs: a worker"):
+            self.assertFalse(sbqueue.review_needs_unity(text), text)
+
+
+class NeedsUnityOffUnityTest(RunnerCase):
+    MAPS = (("repo/one", "game", ("A", "one/")),)
+
+    def test_outside_a_unity_project_the_line_changes_nothing_and_the_worker_tries_again(self):
+        self.verdicts["repo/one#1"] = ["unity-pass", "finished"]
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done" and len(self.reviewed) == 2, timeout=180)
+        self.assertEqual(len(self.launched), 2)  # its worker ran again: no Unity, no pass
+        self.assertNotIn("unity_pass", self.items()["repo/one#1"]["redo"])
 
 
 class GuardTest(unittest.TestCase):

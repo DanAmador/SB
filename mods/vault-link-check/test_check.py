@@ -153,6 +153,21 @@ class Main(Base):
         for data in ("", "not json", {"transcript_path": "/nope/t.jsonl"}):
             self.assertEqual("", self.run_main(data))
 
+    def test_antigravity_stop_hook_reads_transcript_and_continues_once(self):
+        lines = [
+            {"type": "USER_INPUT", "content": "[[old]] link"},
+            {"type": "PLANNER_RESPONSE", "content": "See [[wayfinder/README]]"},
+        ]
+        path = os.path.join(self.repo, "agy.jsonl")
+        write(path, "\n".join(json.dumps(x) for x in lines))
+        data = {"conversationId": "c1", "transcriptPath": path, "workspacePaths": [self.repo]}
+        out = json.loads(self.run_main(data))
+        self.assertEqual(out["decision"], "continue")
+        self.assertIn("wikilink", out["reason"])
+        self.assertEqual(json.loads(self.run_main(dict(data, continuationActive=True))), {})
+        write(path, json.dumps({"type": "PLANNER_RESPONSE", "content": f"[a]({uri(self.readme)})"}))
+        self.assertEqual(json.loads(self.run_main(data)), {})
+
 
 if __name__ == "__main__":
     unittest.main()

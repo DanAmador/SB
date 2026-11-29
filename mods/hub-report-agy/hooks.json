@@ -26,11 +26,32 @@
         ]
       }
     ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.agents/skills/sb/scripts/sbhub.py\" hook --event PostInvocation",
+        "timeout": 3
+      }
+    ],
     "Stop": [
       {
         "type": "command",
         "command": "python3 \"$HOME/.agents/skills/sb/scripts/sbhub.py\" hook --event Stop",
         "timeout": 3
+      }
+    ]
+  },
+  "worker-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content|sed_file|notebook_edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.agents/skills/sb/hooks/guard_git.py\"",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

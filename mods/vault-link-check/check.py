@@ -81,6 +81,8 @@ def bad_links(text, vault, cwd):
 
 
 def _is_user_turn(entry):
+    if entry.get("type") == "USER_INPUT":
+        return True
     if entry.get("type") != "user":
         return False
     content = (entry.get("message") or {}).get("content")
@@ -93,8 +95,11 @@ def reply_text(data):
     last = data.get("last_assistant_message")
     if isinstance(last, str):
         return last
+    path = data.get("transcript_path") or data.get("transcriptPath")
+    if not path:
+        return ""
     try:
-        with open(data["transcript_path"], encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             entries = [json.loads(line) for line in f if line.strip()]
     except Exception:
         return ""
@@ -104,26 +109,40 @@ def reply_text(data):
         if e.get("type") == "assistant":
             content = (e.get("message") or {}).get("content") or []
             texts += [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        elif e.get("type") == "PLANNER_RESPONSE" and isinstance(e.get("content"), str):
+            texts.append(e["content"])
     return "\n".join(texts)
 
 
 def main(stdin, stdout):
+    is_agy = False
     try:
         data = json.load(stdin)
-        if not isinstance(data, dict) or data.get("stop_hook_active"):
+        if not isinstance(data, dict):
+            return 0
+        is_agy = "conversationId" in data and "hook_event_name" not in data
+        if data.get("stop_hook_active") or data.get("continuationActive"):
+            if is_agy:
+                stdout.write("{}\n")
             return 0
         vault = os.environ.get("SB_VAULT") or os.path.expanduser("~/Documents/Second Brain")
-        found = bad_links(reply_text(data), vault, data.get("cwd") or os.getcwd())
+        ws = data.get("workspacePaths")
+        cwd = data.get("cwd") or (ws[0] if isinstance(ws, list) and ws and isinstance(ws[0], str) else os.getcwd())
+        found = bad_links(reply_text(data), vault, cwd)
     except Exception:
+        if is_agy:
+            stdout.write("{}\n")
         return 0  # never trap a reply because the check failed
     if found:
         lines = [f"- `{link}`: {why}" for link, why in found[:5]]
         more = [f"- and {len(found) - 5} more"] if len(found) > 5 else []
         reason = "\n".join(
-            ["These vault links won't open in Obsidian from Claude Code Desktop:", *lines, *more,
+            ["These vault links won't open in Obsidian:", *lines, *more,
              f'Rewrite each as the line printed by: {SBMAP} "<vault file>". '
              "Send only the corrected links, not the whole reply again."])
-        stdout.write(json.dumps({"decision": "block", "reason": reason}) + "\n")
+        stdout.write(json.dumps({"decision": "continue" if is_agy else "block", "reason": reason}) + "\n")
+    elif is_agy:
+        stdout.write("{}\n")
     return 0
 
 

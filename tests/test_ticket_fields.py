@@ -28,7 +28,7 @@ class TicketFields(VaultCase):
         self.assertIn("check: owner\n", text)
 
     def test_unknown_model_or_checker_is_refused(self):
-        self.new("Bad", "--tier", "haiku", ok=False)
+        self.new("Bad", "--tier", "mini", ok=False)
         self.new("Bad", "--check", "someone", ok=False)
         self.new("Good")
         self.sb("set", MAP, "001", "check=someone", "--no-sync", ok=False)

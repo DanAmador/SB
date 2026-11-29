@@ -2162,11 +2162,26 @@ class LaunchAndHookTest(RunnerCase):
                                       "FAKE_WORKER_MODE": "nothing"}, str(log))
         self.assertEqual(os.getpgid(p.pid), p.pid)
         self.assertEqual(p.wait(timeout=10), 1)
-        self.assertIn('argv: ["--model", "gemini-x", "--output-format", "json"]', log.read_text(encoding="utf-8"))
+        self.assertIn('argv: ["--model", "gemini-x", "--output-format", "stream-json", "--dangerously-skip-permissions"]',
+                      log.read_text(encoding="utf-8"))
+
+    def test_agy_resume_and_conversation_id_extraction(self):
+        cid = "conv-agy-123"
+        self.assertEqual(sbhub._agy_conversation_id(json.dumps({"event": "init", "conversation_id": cid})), cid)
+        self.assertEqual(sbhub.resumable({"session": cid, "session_dir": "agy"}, {"kind": "agy"}, self.root), cid)
+        self.assertIsNone(sbhub.resumable({"session": cid, "session_dir": "agy"}, {"kind": "claude", "dir": "/c"}, self.root))
+        self.assertIn("quota", sbhub._said(json.dumps({"event": "result", "result": {"status": "ERROR", "error": "quota"}})))
+        log = self.root / "agy-resume.log"
+        p = sbhub.launch({"kind": "agy"}, "Ticket: m/001\n", str(self.repos["repo/one"]), "gemini-x",
+                         {"SB_HUB_AGENT": "m#1", "SB_HUB_PORT": "1", "FAKE_WORKER_MODE": "nothing"}, str(log), resume=cid)
+        p.wait(timeout=10)
+        self.assertEqual(p.session, cid)
+        self.assertIn('"--resume", "{}"'.format(cid), log.read_text(encoding="utf-8"))
 
     def test_launch_runs_each_agent_on_its_own_model_for_the_tier(self):
         env = {"SB_HUB_AGENT": "m#1", "SB_HUB_PARENT": "queue", "SB_HUB_PORT": "1", "FAKE_WORKER_MODE": "nothing"}
-        for agent, tier, want in (({"kind": "agy"}, "sonnet", "gemini-4-neon-medium"),
+        for agent, tier, want in (({"kind": "agy"}, "haiku", "gemini-4-hydrogen-medium"),
+                                  ({"kind": "agy"}, "sonnet", "gemini-4-neon-medium"),
                                   ({"kind": "agy"}, "opus", "claude-opus-5-5-high"),
                                   ({"kind": "agy"}, None, "gemini-4-neon-medium"),
                                   ({"kind": "agy", "models": {"sonnet": "gemini-4-carbon-high"}}, "sonnet",

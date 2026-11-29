@@ -17,7 +17,7 @@ import { SectionTitle } from "./bits.tsx";
 import { AccountList } from "./AccountPicker.tsx";
 import { useBoard } from "./context.tsx";
 
-const MODELS = ["sonnet", "opus"] as const;
+const MODELS = ["haiku", "sonnet", "opus"] as const;
 
 // ---- the ticked waiting rows (the Run tab's own; the table keeps its own ticks) ----
 
@@ -108,7 +108,7 @@ export function RowMenu({ item, title }: { item: QueueItem; title: string }): Re
   );
 }
 
-interface Pick { name?: string | null; model?: "sonnet" | "opus" | null }
+interface Pick { name?: string | null; model?: "haiku" | "sonnet" | "opus" | null }
 
 function AgentChoice({ account, model, onPick }: { account: string | null | undefined; model: string | null | undefined; onPick: (b: Pick) => void }): React.JSX.Element {
   return (

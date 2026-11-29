@@ -9,6 +9,7 @@
    "limited_until": null,
    "model": null,
    "models": {
+    "haiku": "haiku",
     "opus": "opus",
     "sonnet": "sonnet"
    },
@@ -20,6 +21,7 @@
    "limited_until": null,
    "model": null,
    "models": {
+    "haiku": "haiku",
     "opus": "opus",
     "sonnet": "sonnet"
    }

@@ -28,7 +28,7 @@ chmod +x "$here/skills/sb/scripts/sbmap.py"
 # in, e.g. ~/.agents/skills/wikibrain -> your wikiBrain clone) is never replaced.
 while read -r name repo dir ref; do
     dest="$HOME/.agents/skills/$name"
-    [ -L "$dest" ] && { link "../../.agents/skills/$name" "$HOME/.claude/skills/$name"; continue; }
+    [ -L "$dest" ] && { link "../../.agents/skills/$name" "$HOME/.claude/skills/$name"; link "$dest" "$HOME/.gemini/config/skills/$name"; continue; }
     if [ ! -e "$dest" ] || { [ "$ref" != "-" ] && [ "$(cat "$dest/.lock-ref" 2>/dev/null)" != "$ref" ]; }; then
         tmp="$(mktemp -d)"
         if [ "$ref" = "-" ]; then
@@ -43,6 +43,7 @@ while read -r name repo dir ref; do
         echo "installed $name from $repo${ref:+ at $ref}"
     fi
     link "../../.agents/skills/$name" "$HOME/.claude/skills/$name"
+    link "$dest" "$HOME/.gemini/config/skills/$name"
 done < <(python3 -c 'import json, os, sys
 for k, v in json.load(open(sys.argv[1]))["skills"].items():
     if v.get("global", True): print(k, v["source"], os.path.dirname(v["skillPath"]) or ".", v.get("ref") or "-")' "$here/skills-lock.json")
@@ -83,22 +84,10 @@ if [ -n "$want_agents" ]; then
     for f in implementer scout; do link "$here/agents/$f.md" "$HOME/.claude/agents/$f.md"; done
 fi
 
-# The repo is a folder marketplace, so Claude Code reads the mod from mods/ itself: an edit lands
-# with /reload-plugins, no reinstall. One install per config: ~/.claude, and any ~/.claude-*
-# config that has plugins.
-# Shells often wrap claude in an alias or function a script cannot see, so fall back to the
-# native installer's path.
-claude="$(command -v claude || true)"
-[ -n "$claude" ] || [ ! -x "$HOME/.local/bin/claude" ] || claude="$HOME/.local/bin/claude"
-if [ -z "$claude" ]; then
-    echo "install: claude not found; skipped the obsidian-links and vault-link-check mods, so" \
-         "vault links in chat will not open or be checked. Install Claude Code and rerun." >&2
-    exit 0
-fi
 # Opt-in mods. quiet-tests trims agents' test and Unity output to failures and totals; hub-report
-# makes every Claude Code session report to the sb hub, and hub-board (with it) adds /board, the hub's
-# night in a few lines and a pane, read with no model turn. Each is installed only on its flag
-# (--quiet-tests, --hub), or a y at its prompt (asked only when run from a terminal).
+# makes every Claude Code and Antigravity session report to the sb hub, and hub-board (with it) adds
+# /board, the hub's night in a few lines and a pane, read with no model turn. Each is installed only
+# on its flag (--quiet-tests, --hub), or a y at its prompt (asked only when run from a terminal).
 extra=""
 for a in "$@"; do
     case "$a" in --quiet-tests) extra="$extra quiet-tests" ;; --hub) extra="$extra hub-report hub-board" ;; esac
@@ -115,6 +104,82 @@ case "$extra" in *hub-report*) ;; *)
         case "$a" in [Yy]*) extra="$extra hub-report hub-board" ;; esac
     fi ;;
 esac
+
+# Antigravity (Gemini) plugins: installed independently of Claude Code so Gemini-only machines work.
+agy_bin="$(command -v agy || true)"
+[ -n "$agy_bin" ] || [ ! -x "$HOME/.local/bin/agy" ] || agy_bin="$HOME/.local/bin/agy"
+if [ -n "$agy_bin" ] || [ -d "$HOME/.gemini/config" ]; then
+    agy_plugins="$HOME/.gemini/config/plugins"
+    mkdir -p "$agy_plugins"
+    # vault-link-check (always on, matching Claude Code)
+    mkdir -p "$agy_plugins/vault-link-check"
+    cat > "$agy_plugins/vault-link-check/plugin.json" <<'EOF'
+{
+  "name": "vault-link-check",
+  "description": "Checks vault links in Antigravity replies so they open in Obsidian"
+}
+EOF
+    cat > "$agy_plugins/vault-link-check/hooks.json" <<EOF
+{
+  "vault-link-check": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 \"$here/mods/vault-link-check/check.py\"",
+        "timeout": 10
+      }
+    ]
+  }
+}
+EOF
+    case "$extra" in *quiet-tests*)
+        mkdir -p "$agy_plugins/quiet-tests"
+        cat > "$agy_plugins/quiet-tests/plugin.json" <<'EOF'
+{
+  "name": "quiet-tests",
+  "description": "Trims agent test output to failures and totals"
+}
+EOF
+        cat > "$agy_plugins/quiet-tests/hooks.json" <<EOF
+{
+  "quiet-tests": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$here/mods/quiet-tests/quiet_tests.py\" hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+EOF
+    ;; esac
+    case "$extra" in *hub-report*)
+        if [ -n "$agy_bin" ]; then
+            "$agy_bin" plugin install "$here/mods/hub-report-agy"
+        else
+            rm -rf "$agy_plugins/hub-report"
+            cp -R "$here/mods/hub-report-agy" "$agy_plugins/hub-report"
+        fi ;;
+    esac
+fi
+
+# The repo is a folder marketplace, so Claude Code reads the mod from mods/ itself: an edit lands
+# with /reload-plugins, no reinstall. One install per config: ~/.claude, and any ~/.claude-*
+# config that has plugins.
+# Shells often wrap claude in an alias or function a script cannot see, so fall back to the
+# native installer's path.
+claude="$(command -v claude || true)"
+[ -n "$claude" ] || [ ! -x "$HOME/.local/bin/claude" ] || claude="$HOME/.local/bin/claude"
+if [ -z "$claude" ]; then
+    echo "install: claude not found; skipped the Claude Code mods (obsidian-links, vault-link-check)." >&2
+    exit 0
+fi
 for dir in "$HOME/.claude" "$HOME"/.claude-*; do
     [ "$dir" = "$HOME/.claude" ] || [ -d "$dir/plugins" ] || continue
     cc() { CLAUDE_CONFIG_DIR="$dir" "$claude" "$@"; }
@@ -123,13 +188,3 @@ for dir in "$HOME/.claude" "$HOME"/.claude-*; do
     cc plugin install vault-link-check@sb-workflow
     for m in $extra; do cc plugin install "$m@sb-workflow"; done
 done
-case "$extra" in *hub-report*)
-    agy_bin="$(command -v agy || true)"
-    [ -n "$agy_bin" ] || [ ! -x "$HOME/.local/bin/agy" ] || agy_bin="$HOME/.local/bin/agy"
-    if [ -n "$agy_bin" ]; then
-        "$agy_bin" plugin install "$here/mods/hub-report-agy"
-    elif [ -d "$HOME/.gemini/config" ]; then
-        mkdir -p "$HOME/.gemini/config/plugins"
-        cp -R "$here/mods/hub-report-agy" "$HOME/.gemini/config/plugins/hub-report"
-    fi ;;
-esac

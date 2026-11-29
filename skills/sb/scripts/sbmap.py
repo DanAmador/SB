@@ -171,7 +171,7 @@ MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "githu
 OPERON_PRIORITIES = ("S", "A", "B", "C", "D", "E", "F")
 PRIORITY_WORDS = {"urgent": "S", "critical": "S", "high": "A", "normal": "C", "medium": "C", "low": "E",
                   "someday": "F"}
-TIERS = ("sonnet", "opus")  # the model tier a queue runs a ticket on; sonnet when absent
+TIERS = ("haiku", "sonnet", "opus")  # the model tier a queue runs a ticket on; sonnet when absent
 CHECKERS = ("tests", "owner")  # who can tell it is done: a command a worker runs, or the owner (never a worker)
 REVIEWS = ("met", "partly", "not met", "skipped")  # the second pass's verdict; skipped: closed without one
 REVIEWED_TYPES = ("task", "prototype")  # the types a second pass judges; the others close without one

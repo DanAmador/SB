@@ -193,6 +193,18 @@ def readable(text):
                     out.append("→ {} {}".format(b.get("name", "tool"), arg.splitlines()[0][:160] if arg else "").rstrip())
         elif d.get("type") == "result" and isinstance(d.get("result"), str):
             out.append("result: " + d["result"].strip())
+        elif d.get("event") == "step_update" and isinstance(d.get("step_update"), dict):
+            su = d["step_update"]
+            if su.get("step_type") == "agent_response" and (su.get("text_delta") or "").strip():
+                out.append(su["text_delta"].strip())
+            elif su.get("step_type") == "tool" and su.get("state") == "ACTIVE":
+                ti = su.get("tool_info") or {}
+                arg = _tool_arg(su.get("tool_name"), ti.get("parameters"))
+                out.append("→ {} {}".format(su.get("tool_name") or ti.get("name") or "tool", arg[:160]).rstrip())
+        elif d.get("event") == "result" and isinstance(d.get("result"), dict):
+            res = d["result"].get("response") or d["result"].get("error")
+            if isinstance(res, str) and res.strip():
+                out.append(("result: " if d["result"].get("status") == "SUCCESS" else "error: ") + res.strip())
         elif isinstance(d.get("error"), str):
             out.append("error: " + d["error"])
     return "\n".join(out)
@@ -212,7 +224,8 @@ def _tool_arg(name, inp):
     """The one input of a tool call a person reads: a command, a path, a pattern, else the first plain value."""
     if not isinstance(inp, dict):
         return ""
-    for k in ("command", "file_path", "path", "pattern", "url", "query", "description", "prompt"):
+    for k in ("command", "CommandLine", "file_path", "path", "Path", "TargetFile", "pattern", "url",
+              "query", "Query", "toolSummary", "description", "prompt"):
         if isinstance(inp.get(k), str) and inp[k].strip():
             return _first(inp[k].strip().splitlines()[0], FEED_ARG)
     v = next((str(v) for v in inp.values() if isinstance(v, (str, int)) and str(v).strip()), "")
@@ -285,6 +298,27 @@ def feed_events(text):
                             "arg": _first(str(it.get("command") or ""), FEED_ARG)})
                 out.append({"k": "result", "id": it.get("id") or "", "ok": it.get("exit_code") in (0, None),
                             "text": _first(str(it.get("aggregated_output") or ""), FEED_TEXT)})
+        elif d.get("event") == "init" and isinstance(d.get("init"), dict):  # agy -p --output-format stream-json
+            out.append({"k": "start", "model": d["init"].get("model") or ""})
+        elif d.get("event") == "step_update" and isinstance(d.get("step_update"), dict):
+            su = d["step_update"]
+            st = su.get("step_type")
+            if st == "agent_response" and (su.get("text_delta") or "").strip():
+                out.append({"k": "say", "text": _first(su["text_delta"], FEED_TEXT)})
+            elif st == "tool":
+                ti = su.get("tool_info") or {}
+                tid = str(su.get("step_index") if su.get("step_index") is not None else "")
+                tname = su.get("tool_name") or ti.get("name") or "tool"
+                if su.get("state") == "ACTIVE":
+                    out.append({"k": "tool", "id": tid, "name": tname, "arg": _tool_arg(tname, ti.get("parameters"))})
+                elif su.get("state") == "DONE":
+                    err = ti.get("error") or su.get("error")
+                    out.append({"k": "result", "id": tid, "ok": not err,
+                                "text": _first(str(err or ti.get("output") or ""), FEED_TEXT)})
+        elif d.get("event") == "result" and isinstance(d.get("result"), dict):
+            r = d["result"]
+            out.append({"k": "end", "ok": r.get("status") == "SUCCESS",
+                        "text": _first(str(r.get("response") or r.get("error") or ""), FEED_TEXT)})
         elif isinstance(d.get("error"), str):
             out.append({"k": "line", "text": _first("error: " + d["error"], FEED_TEXT)})
     return out

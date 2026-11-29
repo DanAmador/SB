@@ -16,10 +16,13 @@ export const WEEK_SECONDS = 7 * 86400;
 export const READING_OLD = 1800;
 /** A week's rate is not judged before this share of it has passed. */
 const WEEK_MIN_GONE = 0.02;
-const DEFAULT_COST = { sonnet: 0.15, opus: 0.3 } as const;
+const DEFAULT_COST = { haiku: 0.05, sonnet: 0.15, opus: 0.3 } as const;
 
 export type Tier = keyof typeof DEFAULT_COST;
-export const tierOf = (model: string | null | undefined): Tier => ((model ?? "").includes("opus") ? "opus" : "sonnet");
+export const tierOf = (model: string | null | undefined): Tier => {
+  const m = model ?? "";
+  return m.includes("opus") ? "opus" : m.includes("haiku") || m.includes("hydrogen") ? "haiku" : "sonnet";
+};
 
 /** The share of a 5-hour window one ticket of `tier` costs on this account: learned, else the default. */
 export function costOf(e: Installed, tier: Tier): number {
@@ -27,8 +30,9 @@ export function costOf(e: Installed, tier: Tier): number {
   const floor = DEFAULT_COST[tier] / 3;
   const own = costs[tier];
   if (own) return Math.max(floor, own.avg);
-  const other = costs[tier === "opus" ? "sonnet" : "opus"];
-  if (other) return Math.max(floor, other.avg * (tier === "opus" ? 2 : 0.5));
+  for (const k of ["sonnet", "opus", "haiku"] as const) {
+    if (k !== tier && costs[k]) return Math.max(floor, costs[k].avg * (DEFAULT_COST[tier] / DEFAULT_COST[k]));
+  }
   return DEFAULT_COST[tier];
 }
 
@@ -95,7 +99,7 @@ export function accountPace(name: string, e: Installed, state: State): AccountPa
   const free = Math.max(0, GATE_5H - used - held);
   const fits = codex
     ? { tickets: each === null ? null : Math.floor(free / each + 1e-9) }
-    : { sonnet: Math.floor(free / costOf(e, "sonnet") + 1e-9), opus: Math.floor(free / costOf(e, "opus") + 1e-9) };
+    : { haiku: Math.floor(free / costOf(e, "haiku") + 1e-9), sonnet: Math.floor(free / costOf(e, "sonnet") + 1e-9), opus: Math.floor(free / costOf(e, "opus") + 1e-9) };
   const five = { used, held, free, resets: live ? u.five_hour_resets : null, fits, old: now - u.at > READING_OLD, at: u.at };
   return { ...base, five, week: weekPace(u.seven_day, u.seven_day_resets, now) };
 }

@@ -439,6 +439,7 @@ function TicketActions({ itemKey, mapChecks }: { itemKey: string; mapChecks: rea
             <Label>
               The model it runs on
               <Select value={text} onChange={(ev) => { setText(ev.currentTarget.value); }}>
+                <option value="haiku">haiku</option>
                 <option value="sonnet">sonnet</option>
                 <option value="opus">opus</option>
               </Select>

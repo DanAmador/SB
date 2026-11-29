@@ -1857,7 +1857,7 @@ class Hub:
                 raise ValueError("not a queued item: {}".format(key))
             if name is not _KEEP and name is not None and name not in self._data["installed"]:
                 raise ValueError("unknown agent: {}".format(name))
-            if model is not _KEEP and model not in (None, "sonnet", "opus"):
+            if model is not _KEEP and model not in (None, *TIERS):
                 raise ValueError("unknown model: {}".format(model))
             if name is not _KEEP:
                 item["agent"] = name
@@ -2153,7 +2153,7 @@ WEEK_LAST = 48 * 3600
 BRAKE_5H = 0.95  # a running worker whose account passes this is told, once, to wrap up
 MAX_PER_AGENT = 4  # workers at once on one account (one while it has no learned cost)
 TICKET_SECONDS = 4500  # about how long a ticket runs: a window resetting sooner refills before it needs it all
-DEFAULT_COST = {"sonnet": 0.15, "opus": 0.30}  # share of a 5-hour window per ticket until one is learned
+DEFAULT_COST = {"haiku": 0.05, "sonnet": 0.15, "opus": 0.30}  # share of a 5-hour window per ticket until one is learned
 WINDOW = 5 * 3600
 SAME_WINDOW = 600  # two readings whose reset times are this close belong to one window
 PROBE_TIMEOUT = 90
@@ -2165,12 +2165,12 @@ READING_OLD = 1800  # a reading older than this counts as none (one worker; the 
 STOPS_MAX = 3  # an item cut off by a limit or a logout this many times ends failed
 TRIES_MAX = 5  # a ticket whose try failed is queued again, from its kept work, up to this many tries in all
 OPUS_FROM = 3  # ...the first tries on the ticket's own tier, this one and later on its agent's Opus-tier model
-NO_SESSION = ("agy", "codex")  # agents that keep no Claude session: never resumed, never the integrator
-TIERS = ("sonnet", "opus")  # what a ticket and a queue item ask for; each agent runs its own model for each
+NO_SESSION = ("codex",)  # agents that keep no resumable session: never resumed, never the integrator
+TIERS = ("haiku", "sonnet", "opus")  # what a ticket and a queue item ask for; each agent runs its own model for each
 # the model each kind of agent runs for a tier; an installed entry keeps its own copy in `models` (`agents --model`)
-MODELS = {"claude": {"sonnet": "sonnet", "opus": "opus"},
-          "agy": {"sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"},
-          "codex": {"sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}}
+MODELS = {"claude": {"haiku": "haiku", "sonnet": "sonnet", "opus": "opus"},
+          "agy": {"haiku": "gemini-4-hydrogen-medium", "sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"},
+          "codex": {"haiku": "gpt-5.6-terra", "sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}}
 
 
 def models_of(agent):
@@ -2386,7 +2386,30 @@ def _said(text):
             out.append(e["message"])
         if e.get("type") == "turn.failed" and isinstance(e.get("error"), dict) and isinstance(e["error"].get("message"), str):
             out.append(e["error"]["message"])
+        if d.get("event") == "result" and isinstance(d.get("result"), dict):
+            r = d["result"]
+            if r.get("status") not in (None, "SUCCESS"):
+                msg = r.get("error") or r.get("response")
+                if isinstance(msg, str) and msg:
+                    out.append(msg)
     return "\n".join(out)
+
+
+def _agy_conversation_id(text):
+    """The conversation_id from an `agy --output-format stream-json` log slice, or None."""
+    for line in text.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        su = d.get("step_update") if isinstance(d.get("step_update"), dict) else {}
+        res = d.get("result") if isinstance(d.get("result"), dict) else {}
+        cid = d.get("conversation_id") or su.get("conversation_id") or res.get("conversation_id")
+        if isinstance(cid, str) and cid:
+            return cid
+    return None
 
 
 def logged_out(said):
@@ -2395,7 +2418,8 @@ def logged_out(said):
 
 
 def _tier(model):
-    return "opus" if "opus" in str(model or "") else "sonnet"
+    m = str(model or "")
+    return "opus" if "opus" in m else ("haiku" if "haiku" in m or "hydrogen" in m else "sonnet")
 
 
 def _same_window(a, b):
@@ -2404,13 +2428,14 @@ def _same_window(a, b):
 
 def _cost(inst, tier):
     """(share of a 5-hour window one item of `tier` costs on this agent, whether it is learned): its own
-    average, else its other tier's (opus twice sonnet), never under a third of DEFAULT_COST; else DEFAULT_COST."""
+    average, else scaled from another learned tier (by DEFAULT_COST ratio), never under a third of DEFAULT_COST;
+    else DEFAULT_COST."""
     costs, floor = inst.get("costs") or {}, round(DEFAULT_COST[tier] / 3, 4)  # one cheap run never makes a ticket free
     if tier in costs:
         return max(floor, costs[tier]["avg"]), True
-    other = "sonnet" if tier == "opus" else "opus"
-    if other in costs:
-        return max(floor, costs[other]["avg"] * (2 if tier == "opus" else 0.5)), True
+    for other in ("sonnet", "opus", "haiku"):
+        if other != tier and other in costs:
+            return max(floor, costs[other]["avg"] * (DEFAULT_COST[tier] / DEFAULT_COST[other])), True
     return DEFAULT_COST[tier], False
 
 
@@ -2494,7 +2519,11 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     brief += NARRATE
     session = None
     if agent.get("kind") == "agy":
-        cmd = [_exe("agy", full), "-p", brief, "--model", model, "--output-format", "json"]
+        cmd = [_exe("agy", full), "-p", brief, "--model", model, "--output-format", "stream-json",
+               "--dangerously-skip-permissions"]
+        if resume:
+            cmd += ["--resume", resume]
+            session = resume
     elif agent.get("kind") == "codex":
         if agent.get("dir"):
             full["CODEX_HOME"] = agent["dir"]
@@ -2554,10 +2583,17 @@ def session_file(config, cwd, sid):
 
 def resumable(item, agent, cwd, now=time.time):
     """The session id a stopped or reviewed ticket goes on with on `agent` in `cwd`, or None for a fresh start: no
-    session kept, an agy or Codex agent, its file missing or older than SESSION_DAY, or it could not be copied into this
-    agent's account (a session lives in one account's folder)."""
+    session kept, a Codex agent, a cross-kind session, its file missing or older than SESSION_DAY, or it could not be
+    copied into this agent's account (a Claude session lives in one account's folder)."""
     sid, was = item.get("session"), item.get("session_dir")
-    if not sid or not was or agent.get("kind") in NO_SESSION:
+    if not sid or not was:
+        return None
+    if agent.get("kind") == "agy":
+        if was != "agy":
+            return None
+        ended = item.get("ended")
+        return None if ended and now() - ended > SESSION_DAY else sid
+    if agent.get("kind") in NO_SESSION or was == "agy":
         return None
     src = session_file(was, cwd, sid)
     try:
@@ -2575,8 +2611,10 @@ def resumable(item, agent, cwd, now=time.time):
 def resume_failed(run):
     """A resumed worker that ended with an error before its session took a turn: the session could not go on."""
     rc = getattr(run.get("p"), "returncode", None)
-    return bool(run.get("resumed")) and rc not in (None, 0) and \
-        '"type":"assistant"' not in _tail(run["log"], run.get("start") or 0).replace(" ", "")
+    if not run.get("resumed") or rc in (None, 0):
+        return False
+    tail = _tail(run["log"], run.get("start") or 0).replace(" ", "")
+    return '"type":"assistant"' not in tail and '"step_type":"agent_response"' not in tail
 
 
 def _kill_group(p, grace=3.0):
@@ -4354,7 +4392,7 @@ class TicketRun:
             self.release(key)
             return None, self.result(item, "failed", "could not start the worker: {}".format(e), run)
         run["session"] = getattr(run["p"], "session", None)
-        run["session_dir"] = config_dir(inst) if run["session"] else None
+        run["session_dir"] = ("agy" if inst.get("kind") == "agy" else config_dir(inst)) if run["session"] else None
         return run, None
 
     # ---- judging ----
@@ -4368,6 +4406,10 @@ class TicketRun:
         looked for). `to`: the joined chat it goes to (ticket 172): a worktree ticket whose checks pass is `handed`
         to it, rebased but not landed."""
         t = run["t"]
+        if not run.get("session") and run.get("log"):
+            cid = _agy_conversation_id(_tail(run["log"], run.get("start") or 0))
+            if cid:
+                run["session"], run["session_dir"] = cid, "agy"
         tree, branch = run.get("tree"), run.get("branch")
         checks = []
         down = None if over else self.unity_down(t["repo"])
@@ -5091,6 +5133,14 @@ class TicketRun:
                 report_text = report.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 report_text = ""
+            integ = folder / "{}-integrate.md".format(int(t["num"]))  # what the integrator played and fixed on main
+            try:
+                integ_text = integ.read_text(encoding="utf-8", errors="replace") if integ.is_file() else ""
+            except OSError:
+                integ_text = ""
+            if integ_text.strip():
+                report_text = "{}\n\n### The integrator's report ({})\n\n{}".format(
+                    report_text.rstrip() or "(the worker wrote no report)", integ, integ_text.strip())
             review = Path(self.review_file(run, t))
             review.unlink(missing_ok=True)
             files[item["key"]] = str(review)
@@ -5165,7 +5215,10 @@ class TicketRun:
         landed = ("The worker made no commit." if not commits else "The commit {} is left where it landed.".format(
             commits[0]) if len(commits) == 1 else "Both tries' commits, {} and {}, are left where they landed.".format(
             *commits))
-        then = ("It gets one more try with these findings." if first else
+        # short only for live Unity evidence, its code fine: the integrator plays it on main, no worker codes it again
+        unity_pass = first and is_unity(t["repo"]) and sbqueue.review_needs_unity(text)
+        then = ("It goes to a Unity pass: the integrator plays it on the main folder, no worker runs." if unity_pass
+                else "It gets one more try with these findings." if first else
                 "That was its second try: it waits for the owner.")
         text_c = "The sb hub's Opus review judged this ticket {} against its Done when ({} on agent {}{}). {} {}\n  " \
                  "{}\n  Review: {}".format(
@@ -5177,8 +5230,11 @@ class TicketRun:
         if first:
             redo = {"commit": sha, "verdict": verdict, "findings": not_met or findings,
                     "review": path, "base": item.get("base_sha") or run.get("base")}
-            note = "judged {} by the Opus review; one more try with its findings{}".format(
-                verdict, ": " + not_met[0][2:] if not_met else "")
+            if unity_pass:
+                redo["unity_pass"] = True
+            note = "judged {} by the Opus review; {}{}".format(
+                verdict, "a Unity pass plays it on main" if unity_pass else "one more try with its findings",
+                ": " + not_met[0][2:] if not_met else "")
             return self.result(item, "redo", note[:2000], run, sha, checks, verdict=verdict, review=path, redo=redo)
         note = "judged {} by the Opus review after its second try{}".format(
             verdict, ": " + not_met[0][2:] if not_met else "")
@@ -5903,10 +5959,13 @@ class Supervisor:
             # commit (its first try's included), told the findings; a stop's resume and an opus retry's reason go
             fails = list(item.get("fails") or []) + [{"model": item.get("model") or "sonnet",
                                                        "why": firstline(res["note"])[:300], "commit": res["commit"]}]
+            # `Needs: unity-pass`: only live Unity evidence was missing, so _launch runs the integrator (_pass) on
+            # main, never a worker who would code it again blind
+            unity_pass = {"integrate_only": True} if (res["redo"] or {}).get("unity_pass") and is_unity(repo) else {}
             self._update(key, front=True, drop=("resume", "retry"), state="queued", tries=len(fails), fails=fails,
                          redo=res["redo"], commit=res["commit"], verdict=res["verdict"], review=res["review"],
                          first_base=None, checked=None, rechecks=None, recheck_at=None, pid=None, pid_start=None,
-                         started=None, ended=None, note=res["note"])
+                         started=None, ended=None, note=res["note"], **unity_pass)
             return
         if state == "retry":  # its next try: first in the queue, from its kept work (its worktree, or the checkout)
             fails = res["retry"]["fails"]
@@ -8137,31 +8196,39 @@ def _mcp_alias(tname, tin):
 
 def _agy_event_report(e, event):
     """The report body for one Antigravity hook event, or None if ignored."""
+    event = event or e.get("hookEventName")
     cid = e.get("conversationId")
     if not isinstance(cid, str) or not cid:
         return None
     ws = e.get("workspacePaths")
-    cwd = ws[0] if isinstance(ws, list) and ws and isinstance(ws[0], str) else ""
+    cwd = (ws[0] if isinstance(ws, list) and ws and isinstance(ws[0], str) else "") or (
+        e.get("cwd") if isinstance(e.get("cwd"), str) else "")
     session = {"agent": cid, "name": "{} {}".format(os.path.basename(cwd.rstrip("/")), cid[:6]),
                "project": cwd, "role": "orchestrator"} if cwd else {"agent": cid, "role": "orchestrator"}
     if event == "SessionStart":
         return {**session, "state": "idle", "note": "session started"}
     if event == "PreInvocation":
-        return {**session, "state": "working", "note": "thinking"}
+        asked = " ".join(e["lastUserInput"].split())[:140] if isinstance(e.get("lastUserInput"), str) else ""
+        if asked.startswith(("<", "[SYSTEM")):
+            asked = ""
+        return {**session, "state": "working", "note": "thinking",
+                **({"asked": asked, "trail": {"kind": "prompt", "tool": "prompt", "label": asked}} if asked else {})}
     if event == "PostToolUse":
         tc = e.get("toolCall") or {}
         tname = tc.get("name") or ""
         args = tc.get("args") or {}
         detail = next((args[k] for k in ("toolSummary", "CommandLine", "Path", "TargetFile", "Query",
                                          "question", "note", "Role") if args.get(k)), "")
-        r = {"state": "working", "note": "{}: {}".format(tname, detail)[:90]}
+        r = {"state": "working", "note": ("{}: {}".format(tname, detail) if detail else tname)[:90],
+             "trail": {"kind": "fail" if e.get("error") else "post", "tool": tname, "label": detail}}
         if tname == "run_command":
             alias = reported_agent(args.get("CommandLine"))
+            ticket = claimed_ticket(args.get("CommandLine"))
         elif tname == "call_mcp_tool" and args.get("ToolName") == "sb_report":
-            alias = _mcp_alias("sb_report", args.get("Arguments"))
+            alias, ticket = _mcp_alias("sb_report", args.get("Arguments")), None
         else:
-            alias = _mcp_alias(tname, args)
-        return {**session, **r, **({"alias": alias} if alias else {})}
+            alias, ticket = _mcp_alias(tname, args), None
+        return {**session, **r, **({"alias": alias} if alias else {}), **({"ticket": ticket} if ticket else {})}
     if event == "Stop":
         if e.get("terminationReason") == "ERROR" or e.get("error"):
             return {**session, "state": "blocked", "note": str(e.get("error") or "error")[:90]}
@@ -8244,8 +8311,9 @@ def worker_report(r, e, agent, parent):
     return {**mine, "session": r.get("agent"), "agent": agent, "role": "worker", "parent": parent}
 
 
-# Claude Code events whose hook output can hand the session text, and how it does so
+# Claude Code and Antigravity events whose hook output can hand the session text, and how they do so
 DELIVERS = {"UserPromptSubmit": "context", "PostToolUse": "context", "Stop": "block", "SubagentStop": "block"}
+AGY_DELIVERS = {"PreInvocation": "inject", "PostInvocation": "inject", "Stop": "continue"}
 
 
 def delivery(e, messages):
@@ -8259,32 +8327,55 @@ def delivery(e, messages):
     return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
 
 
+def agy_delivery(event, messages):
+    """The Antigravity hook output that hands queued owner messages to the session or worker, or None."""
+    if not messages or event not in AGY_DELIVERS:
+        return None
+    text = "\n\n".join("Message from the owner, sent from the sb hub page:\n" + m for m in messages)
+    if AGY_DELIVERS[event] == "continue":
+        return {"decision": "continue", "reason": text}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+
+
 def cmd_hook(port, event=None):
     """Read one hook event on stdin, report it, and hand the session any messages queued for it.
     Whatever goes wrong, exit 0: a hook never fails a session."""
     out = None
+    is_agy = bool(event)
     try:
         e = json.load(sys.stdin)
+        if isinstance(e, dict) and not is_agy and "conversationId" in e and "hook_event_name" not in e:
+            is_agy = True
+        ev_name = (event or e.get("hookEventName")) if (is_agy and isinstance(e, dict)) else (
+            e.get("hook_event_name") if isinstance(e, dict) else None)
         r = event_report(e, event=event) if isinstance(e, dict) else None
         queued = os.environ.get("SB_HUB_AGENT")  # a worker the hub started for a queued ticket
         if r and queued:
             r = worker_report(r, e, queued, os.environ.get("SB_HUB_PARENT") or "queue")
         if r and r.get("role") != "worker" and not e.get("agent_id"):
-            title = session_title(e.get("transcript_path"))
+            title = session_title(e.get("transcript_path") or e.get("transcriptPath"))
             if title:
                 r["title"] = title
         if r:
             call(port, "/api/report", {**r, "via": "hook"}, timeout=1)  # the hub keeps it only from a worker or a joined chat; 1 s keeps the whole hook inside its limit
-        who = e.get("agent_id") or queued or e.get("session_id") if isinstance(e, dict) and not event else None
-        if isinstance(who, str) and who and e.get("hook_event_name") in DELIVERS:
-            code, got = call(port, "/api/take", {"agent": who, "how": e["hook_event_name"]}, timeout=0.8)
-            msgs = got.get("messages") if code == 200 else None
-            out = delivery(e, [m for m in msgs if isinstance(m, str)] if isinstance(msgs, list) else [])
+        if isinstance(e, dict):
+            if is_agy:
+                who = queued or e.get("conversationId")
+                if isinstance(who, str) and who and ev_name in AGY_DELIVERS:
+                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)
+                    msgs = got.get("messages") if code == 200 else None
+                    out = agy_delivery(ev_name, [m for m in msgs if isinstance(m, str)] if isinstance(msgs, list) else [])
+            else:
+                who = e.get("agent_id") or queued or e.get("session_id")
+                if isinstance(who, str) and who and ev_name in DELIVERS:
+                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)
+                    msgs = got.get("messages") if code == 200 else None
+                    out = delivery(e, [m for m in msgs if isinstance(m, str)] if isinstance(msgs, list) else [])
     except Exception:
         pass
     if out:
         print(json.dumps(out))
-    elif event:
+    elif is_agy:
         print("{}")
     return 0
 
@@ -8596,7 +8687,8 @@ def cmd_agents(a):
         return 2
     for name, e in sorted(found.items()):
         m = models_of(e)
-        print("{}  {}  {}  sonnet={} opus={}".format(name, e["kind"], e.get("dir") or "-", m["sonnet"], m["opus"]))
+        print("{}  {}  {}  haiku={} sonnet={} opus={}".format(
+            name, e["kind"], e.get("dir") or "-", m["haiku"], m["sonnet"], m["opus"]))
     return 0
 
 

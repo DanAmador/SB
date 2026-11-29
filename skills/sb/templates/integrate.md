@@ -12,15 +12,20 @@ and every other ticket waits for it. So work steadily, and end once it works or 
 
 ## How
 
-1. **The Editor.** `unity command editor_status --format json`. If it is in Play, stop Play (`unity command editor_stop`).
-   If it is compiling or reloading, wait. If it does not answer within 5 minutes, write the report with the verdict
+Run every `unity command` as its own single shell call: one command per call, never chained with `sleep` and never
+inside `while`, `for` or `until` (the guard always refuses those). To wait for the Editor, run the same single command
+again in a later call. A slow command takes `--timeout` in milliseconds, e.g. `unity command sk4te_doors --timeout 120000`.
+
+1. **The Editor.** `unity command editor_status --format json`, alone in its call. If it is in Play, stop Play
+   (`unity command editor_stop`). If it is compiling or reloading, wait: ask `editor_status` again in a new call, never
+   in a loop and never after `sleep`. If it does not answer within 5 minutes, write the report with the verdict
    `VERDICT: no unity` and end. If its `status` is `blocked_by_dialog`, a box is waiting for a click that no command
    can give: write the dialog's title and buttons in the report, end at once with `VERDICT: no unity`, and do not retry.
    The hub restarts the Editor or tells the owner.
-2. **Compile.** Follow the repo's AGENTS.md, and check with the project's own command, never a hand-written
-   poll (the guard refuses `recompile_status`, and `unity command` in a loop or next to `sleep`): `unity command sb_check`,
-   or the repo's `tools/compile` when it has one; a repo with neither writes the check as a `[CliCommand]` tagged
-   `sb/check`. Then read the console errors since that recompile. Fix every compile error with the smallest change, in any file. The worker could not
+2. **Compile.** Follow the repo's AGENTS.md, and check with the project's own command, as one single shell call,
+   never a hand-written poll (the guard refuses `recompile_status`, and `unity command` in a loop or next to `sleep`):
+   prefer the repo's `tools/compile` when it has one, else `unity command sb_check`; a repo with neither writes the
+   check as a `[CliCommand]` tagged `sb/check`. Pass `--timeout` to a check that takes long. Then read the console errors since that recompile. Fix every compile error with the smallest change, in any file. The worker could not
    compile.
 3. **Play.** Play each of the report's Play checks and the ticket's Done when, and measure what the ticket promises. Fix what
    does not work, staying inside what the ticket asked for. Stop Play before you edit any file.
@@ -32,9 +37,12 @@ and every other ticket waits for it. So work steadily, and end once it works or 
 5. **Never** do any of the following:
    - stash, reset, rebase, check out a branch, amend, push or tag;
    - start a second Editor, a batch Editor or a clone;
-   - start a test run (`unity command run_tests`, `unity test`, or a script that calls the Test Runner): Unity first
-     asks to save the open scenes, and that box holds the Editor until a person clicks it, which stops every ticket of
-     the night. A test the ticket asks for is met when it is written and compiles; say so, and the owner runs it;
+   - start Unity's Test Runner (`unity command run_tests`, `unity test`, or a script that calls `TestRunnerApi`):
+     Unity first asks to save the open scenes, and that box holds the Editor until a person clicks it, which stops
+     every ticket of the night. For EditMode tests, run `unity command sb_tests --filter <name>` when the repo provides
+     it: it asks no dialog. For PlayMode tests, or in a repo without `sb_tests`, a test the ticket asks for is met when
+     it is written and compiles: say so, verify the behaviour it tests directly in Play or with `eval` when you can,
+     and the owner runs the test;
    - take or free `{lock}` (it is yours until you end);
    - resolve the ticket (the hub does).
 

@@ -39,6 +39,7 @@ Verdict: not met
 
 finished: every item is met. partly: some are met, some not. not met: none is, or the change does something
 else.
+{unity_rules}
 {play_verdict}
 {fit}
 Say nothing along the way. Your last message, one line per ticket: its verdict and its review file's path.

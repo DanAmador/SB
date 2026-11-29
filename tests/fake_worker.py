@@ -40,6 +40,7 @@ says what it does with each, a mode for all or a JSON object {"<num>": mode} (de
   none     write the item lines but no verdict, exit 0
   crash    write nothing, exit 1
   slow     sleep FAKE_REVIEW_SLEEP seconds (default 2), then as finished
+  unity-pass  as partly, short only for live Unity evidence: `Needs: unity-pass` right before the verdict
 
 A ticket whose section lists In Play lines (`### Its In Play lines`) gets one item line for each, after the others:
 `met: played on main` when the brief says the hub took the Unity lock for it, else `not played yet`.
@@ -119,15 +120,18 @@ def reviewer(paths, brief=""):
             crashed = True
             continue
         mode = "finished" if mode == "slow" else mode
-        met = "met" if mode == "finished" else "not met: the fake reviewer found no test for it"
+        needs_unity, mode = (True, "partly") if mode == "unity-pass" else (False, mode)
+        met = ("met" if mode == "finished" else "not met: never played in Unity" if needs_unity else
+               "not met: the fake reviewer found no test for it")
         lines = ["# Review", "", "- It works.: " + met]
         if mode == "partly":
             lines.append("- The commit names the ticket: met")
         held = "The hub took the repo's Unity lock" in brief
         lines += ["- {}: {}".format(l, "met: played on main, it worked" if held else
                                     "not played yet: the Editor was not mine") for l in play_lines(brief, path)]
+        lines += ["", "Needs: unity-pass"] if needs_unity else [""]
         if mode != "none":
-            lines += ["", "Verdict: " + mode]
+            lines.append("Verdict: " + mode)
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
     for fit in re.findall(r"^Write how they fit to: (.+)$", brief, re.M):

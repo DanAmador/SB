@@ -68,6 +68,31 @@ class FeedEventsTest(unittest.TestCase):
         ])
         self.assertEqual([e["k"] for e in sbruns.feed_events(log)], ["say", "tool", "result"])
 
+    def test_an_agy_stream_json_log_reads_as_feed_and_readable(self):
+        log = "\n".join([
+            json.dumps({"event": "init", "conversation_id": "cid-1", "init": {"model": "gemini-4-neon-medium"}}),
+            json.dumps({"event": "step_update", "step_update": {
+                "conversation_id": "cid-1", "step_index": 1, "state": "DONE",
+                "step_type": "agent_response", "text_delta": "Checking tests."}}),
+            json.dumps({"event": "step_update", "step_update": {
+                "conversation_id": "cid-1", "step_index": 2, "state": "ACTIVE",
+                "step_type": "tool", "tool_name": "run_command",
+                "tool_info": {"name": "run_command", "parameters": {"CommandLine": "echo hi"}}}}),
+            json.dumps({"event": "step_update", "step_update": {
+                "conversation_id": "cid-1", "step_index": 2, "state": "DONE",
+                "step_type": "tool", "tool_name": "run_command",
+                "tool_info": {"name": "run_command", "parameters": {"CommandLine": "echo hi"}, "output": "hi"}}}),
+            json.dumps({"event": "result", "result": {"conversation_id": "cid-1", "status": "SUCCESS", "response": "Done."}}),
+        ])
+        self.assertEqual(sbruns.feed_events(log), [
+            {"k": "start", "model": "gemini-4-neon-medium"},
+            {"k": "say", "text": "Checking tests."},
+            {"k": "tool", "id": "2", "name": "run_command", "arg": "echo hi"},
+            {"k": "result", "id": "2", "ok": True, "text": "hi"},
+            {"k": "end", "ok": True, "text": "Done."},
+        ])
+        self.assertEqual(sbruns.readable(log), "Checking tests.\n→ run_command echo hi\nresult: Done.")
+
 
 class HubFeedTest(unittest.TestCase):
     def setUp(self):
