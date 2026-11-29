@@ -80,7 +80,7 @@ class UnityDownTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")
         self.sb("mapset", "repo/one", "checks=")
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
         (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
         (self.repo / "ProjectSettings").mkdir()

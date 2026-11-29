@@ -56,7 +56,9 @@ def make_repo(repo):
     git(repo, "config", "user.name", "T")
     git(repo, "remote", "add", "origin", "https://example.invalid/t/{}.git".format(repo.name))
     (repo / "README.md").write_text("x\n")
-    git(repo, "add", "README.md")
+    (repo / ".sb").mkdir()
+    (repo / ".sb" / "branch").write_text("main\n")  # the session branch the hub lands on (ticket 160)
+    git(repo, "add", "README.md", ".sb/branch")
     git(repo, "commit", "-q", "-m", "init")
 
 
@@ -2127,7 +2129,7 @@ class JobsTest(RunnerCase):
 class LaunchAndHookTest(RunnerCase):
     def test_launch_gives_a_claude_worker_only_the_hubs_tools_and_the_named_environment(self):
         repo = self.root / "envrepo"
-        (repo / ".sb").mkdir(parents=True)
+        (repo / ".sb").mkdir(parents=True, exist_ok=True)
         (repo / ".sb" / "env").write_text("UNITY_PATH\n# c\n\n", encoding="utf-8")
         (repo / ".mcp.json").write_text("{}", encoding="utf-8")
         with mock.patch.dict(os.environ, {"UNITY_PATH": "u", "OPENAI_API_KEY": "k", "LC_ALL": "C", "SB_HUB_PORT": "1"}), \
@@ -2213,7 +2215,7 @@ class LaunchAndHookTest(RunnerCase):
         cfg.mkdir()
         (cfg / ".credentials.json").write_text("{}")
         port = free_port()
-        (self.repos["repo/one"] / ".sb").mkdir()  # a repo names the variables its tools need
+        (self.repos["repo/one"] / ".sb").mkdir(exist_ok=True)  # a repo names the variables its tools need
         (self.repos["repo/one"] / ".sb" / "env").write_text("FAKE_WORKER_MODE\nFAKE_WORKER_PIDS\n", encoding="utf-8")
         env = {**os.environ, "SB_HUB_HOME": str(self.root / "served"), "FAKE_WORKER_MODE": "hang"}
         env.pop("SB_HUB_QUEUE", None)

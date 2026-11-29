@@ -121,6 +121,33 @@ class WorktreeTest(RunnerCase):
         self.addCleanup(lambda: lock.unlink(missing_ok=True))
         return lock
 
+    def waiting_landing(self):
+        self.modes = {"repo/one#2": "slow"}
+        os.environ["FAKE_WORKER_SLEEP"] = "6"
+        self.hub.queue_set(["repo/one#1", "repo/one#2"], self.hub.state()["queue"]["version"])
+        self.hub.queue_item_agent("repo/one#2", "spare")
+
+    def test_a_finished_ticket_waits_when_the_folder_is_not_on_the_session_branch(self):
+        git(self.repo, "checkout", "-q", "-b", "night")  # .sb/branch says main
+        self.waiting_landing()
+        go(self.hub)
+        self.until(lambda: "session branch" in (self.items()["repo/one#1"].get("note") or ""))
+        item = self.items()["repo/one#1"]
+        self.assertIn("folder is on night, session branch is main", item["note"])
+        self.assertEqual(item["state"], "recheck")
+        self.assertFalse(item.get("fails"))  # keeps its tries
+        self.assertTrue(Path(item["tree"]).is_dir())
+        self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "night")  # never switched
+
+    def test_a_repo_with_no_sb_branch_waits(self):
+        (self.repo / ".sb" / "branch").unlink()
+        self.waiting_landing()
+        go(self.hub)
+        self.until(lambda: "no .sb/branch" in (self.items()["repo/one#1"].get("note") or ""))
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "recheck")
+        self.assertFalse(item.get("fails"))
+
     def test_a_landing_that_meets_a_git_lock_waits_for_it_and_lands_without_its_worker_again(self):
         lock = self.locked_landing()  # a git in the checkout, a moment ago: not the ticket's fault
         go(self.hub)
@@ -291,7 +318,7 @@ class AfterLandingTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")
         self.sb("mapset", "repo/one", "checks=")  # no map checks: the repo's .sb/checks decides, as in sk4te
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
         (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
         git(self.repo, "add", ".sb")
@@ -453,7 +480,7 @@ class BlameTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")  # worktrees: a ticket lands into the checkout
         self.sb("mapset", "repo/one", "checks=")
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
         (self.repo / ".sb" / "checks-compile.py").write_text(BLAME_COMPILE)
         git(self.repo, "add", ".sb")

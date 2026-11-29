@@ -28,6 +28,10 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   changed, one per line. In a repo with a `.codegraph/` index, one `.sb/checks` line runs only the tests
   CodeGraph finds, else the fast suite:
   `t=$(printf "%s\n" "$SB_CHANGED" | codegraph affected --stdin -q 2>/dev/null); if [ -n "$t" ]; then <runner> $t; else <fast suite>; fi`
+  **Session branch:** the hub lands only on the branch the repo names in `.sb/branch` (one line, e.g. `main`).
+  No file, or the folder on another branch, and the repo waits (`folder is on <branch>, session branch is main`
+  or `no .sb/branch`), costing no try; the hub never switches the folder's branch. **Next step:** sk4te needs
+  its own `.sb/branch` (`main`) committed by hand before the hub restarts onto this.
   **After landing:** a check line starting `after-landing: ` (sk4te: `after-landing: python3
   .sb/checks-compile.py`) runs in the checkout itself, once the ticket's work landed there: a game's
   compile asks the one open Unity, which has the checkout open, never the ticket's worktree. Every

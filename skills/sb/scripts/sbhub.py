@@ -3435,6 +3435,24 @@ def unsaved(repo, paths=None):
                 names.append(parts.pop(0))
     return names
 
+def session_branch_wait(repo):
+    """None when the checkout is on the branch the repo names in `.sb/branch` (one line), else why the repo waits
+    (ticket 160): no file, an empty one, or the folder on another branch. Never switches the folder's branch."""
+    try:
+        want = (Path(repo) / ".sb" / "branch").read_text(encoding="utf-8").strip().splitlines()
+    except (OSError, UnicodeDecodeError):
+        want = []
+    if not want or not want[0].strip():
+        return "no .sb/branch"
+    want = want[0].strip()
+    on = _git(repo, "symbolic-ref", "-q", "--short", "HEAD")
+    if not on:
+        return "the checkout is not on a branch, session branch is " + want
+    if on != want:
+        return "folder is on {}, session branch is {}".format(on, want)
+    return None
+
+
 def land(repo, sha):
     """Fast-forward the checkout's branch to `sha`: None when done, MOVED when the checkout gained commits since
     the rebase (rebase again), a list of files when the merge refused because the checkout holds unsaved changes to
@@ -5274,6 +5292,9 @@ class TicketRun:
             down = self.unity_down(t["repo"])
             if down:  # no landing while the repo's Unity does not answer (ticket 189)
                 return None, "could not land yet: " + unity_down_note(down), _git(tree, "rev-parse", "HEAD") or None, checks
+            wrong = session_branch_wait(t["repo"])
+            if wrong:  # the repo lands only on its session branch: it waits, no try spent
+                return None, "could not land yet: " + wrong, _git(tree, "rev-parse", "HEAD") or None, checks
             locked = checkout_lock(t["repo"])
             if locked:  # before its checks run: they would only run again once the lock is gone
                 return None, "could not land yet: " + locked, _git(tree, "rev-parse", "HEAD") or None, checks
