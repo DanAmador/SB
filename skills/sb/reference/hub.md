@@ -155,6 +155,22 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `wayfinder/<repo>/runs/<date>-validate.md` (one checkbox per ticket: what to do in Play and its link); the
   morning note links it under **Play these**. A look that fails: the owner reopens the ticket. A ticket with any other item
   `not met` gets its one more try as before.
+- **Bundles** (ticket 117): 2 to 4 related tickets of one map (`sbmap bundle <map> 3,1,2 --name <n>`) run in one
+  worker, which reads the brief and the code once. Ticking any ticket of a bundle queues its mates that can run as
+  **one item**, keyed by its first ticket, with `bundle: {name, keys}` in bundle order; just before it starts, a mate
+  that cannot run (claimed, not ready, waiting on what has not landed) goes back alone. It runs on the highest tier of
+  its tickets, in a worktree of its own (`<first ticket's>-bundle`), briefed with the bundle form of
+  `templates/session-brief.md`: each ticket's title, why, work, files, done-when and checks, and the rule: one commit
+  per ticket with its own `Ticket:` line, its checks after each, stop at the first that fails. When the worker exits
+  (or is stopped, or the hub restarted without it), the hub matches commits to tickets by their `Ticket:` line and
+  checks and lands each **in order** from a worktree of its own cut at its commit, as a single run's would be. The
+  first that does not land goes back as its next try (its failure in its brief, going on from its worktree) and every
+  ticket after it goes back afresh, each as a single item (`from_bundle`: it never bundles again); a ticket no commit
+  was made for after a Stop or a restart was not reached and costs no try. Each step is saved on the item
+  (`bundle.done`), so a restart in the middle never lands or starts a ticket twice. Every ticket then is a queue item
+  of its own with its share of the run's spend: by the worker's turns between its commits (else evenly), written with
+  `sbmap spend` when it ends. Stack-layer tickets and Unity projects never bundle (their landings have stages a bundle
+  does not run); the map's one Opus review judges the landed tickets with the rest of its run.
 - **Stack layers** (ticket 194): for work on a stack of branches, each merged into the next, built and landed
   layer by layer without touching the main folder.
   - **Set it up**: the map's stack, bottom to top: `sbmap mapset <map> stack="layer-a,layer-b,layer-c"`. Each

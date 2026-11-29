@@ -86,6 +86,23 @@ describe("fixtures written by the hub", () => {
     expect(State.safeParse(addLinks("GET /api/state", body, bare())).success).toBe(true);
   });
 
+  it("takes a bundle queued as one item, and the same item while the hub judges it (ticket 117)", () => {
+    // the state answer, with the queue the queue-map answer gave (repo/two's E and F are one bundle)
+    const state = structuredClone(fixtures.find(([f]) => f === "state.json")?.[1].body) as Record<string, unknown>;
+    const mapped = fixtures.find(([f]) => f === "queue-map.json")?.[1].body as { queue: { items: Record<string, unknown>[] } };
+    const queue = structuredClone(mapped.queue);
+    const parse = () => State.safeParse(addLinks("GET /api/state", { ...state, queue }, bare()));
+    const at = queue.items.findIndex((i) => i.bundle !== undefined);
+    expect(queue.items[at]?.bundle).toEqual({ name: "pair", keys: ["repo/two#5", "repo/two#6"] });
+    expect(parse().success).toBe(true);
+    queue.items[at] = { ...queue.items[at], state: "running",
+      bundle: { name: "pair", keys: ["repo/two#5", "repo/two#6"], cut: null, total: { run_minutes: 3, tries: 1 },
+        done: [{ key: "repo/two#5", res: { state: "landed", commit: "0".repeat(40) } }] } };
+    expect(parse().success).toBe(true);
+    queue.items[at] = { ...queue.items[at], bundle: { name: "pair", keys: ["repo/two#5"] } };
+    expect(parse().success).toBe(false); // a bundle is two tickets or more
+  });
+
   it("takes a ticket whose landing waits for a clean checkout (tests/test_hub_runner.py UncleanCheckoutTest)", () => {
     const body: unknown = JSON.parse(readFileSync(join(dir, "state", "unclean.json"), "utf8"));
     const item = State.parse(addLinks("GET /api/state", body, bare())).queue.items.find((i) => i.state === "unclean");

@@ -313,6 +313,19 @@ export const TicketItem = z.strictObject({
   agent_was: z.string().nullable().optional(),
   /** Back in the queue after the chat that took it left: its worktree holds the chat's work, and a worker goes on there. */
   from_chat: z.boolean().optional(),
+  /** A bundle (ticket 117): 2 to 4 tickets of one map that one worker builds in order, one commit each, queued as this
+   * one item keyed by its first ticket; `keys` are its tickets in bundle order. Once its worker ended the hub judges
+   * them one by one and saves each outcome in `done` (with `cut`, why the worker ended before its work did, and
+   * `total`, the run's whole spend), so a restart goes on from there; then each ticket becomes an item of its own. */
+  bundle: z.strictObject({
+    name: z.string(),
+    keys: z.array(z.string()).min(2),
+    done: z.array(z.record(z.string(), z.unknown())).optional(),
+    cut: z.string().nullable().optional(),
+    total: z.record(z.string(), z.unknown()).optional(),
+  }).optional(),
+  /** The bundle it ran in, or went back to the queue from: it runs alone from then on. */
+  from_bundle: z.string().optional(),
   /** The chat said it is built; the hub runs its checks at its next tick. */
   done_ask: z.strictObject({ by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** Its checks failed after the chat said it was built: why, and since when. It stays the chat's to fix. */

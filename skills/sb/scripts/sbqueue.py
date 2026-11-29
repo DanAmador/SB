@@ -4,6 +4,7 @@ Tickets are the dicts `sbmap tickets --json` prints. Nothing here reads the vaul
 """
 import hashlib
 import heapq
+import json
 import os
 import re
 import subprocess
@@ -349,21 +350,165 @@ NO_CHECKS_BRIEF = ("- none: this ticket has no check commands. After you finish,
                    "item yourself before you commit (run it, look at the result) and say how under ## Self-checks.")
 
 
-def brief(t, map_plain_words, run_folder, repo, branch):
-    """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
-    A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
+def _ticket_values(t, run_folder):
+    """The {name}s of one ticket in a worker's brief, filled from its row alone."""
     num = int(t["num"])
-    sbmap = f"python3 {SBMAP}"
-    values = {
-        "background": map_plain_words, "repo": repo, "branch": branch, "sbmap": sbmap, "map": t["map"],
-        "num": str(num), "num3": f"{num:03d}", "title": t["title"], "why": t["why"], "question": t["question"],
-        "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
+    return {
+        "map": t["map"], "num": str(num), "num3": f"{num:03d}", "title": t["title"], "why": t["why"],
+        "question": t["question"], "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
         "done_when": t["done_when"], "checks": "\n".join(f"- {c}" for c in t["checks"]) or NO_CHECKS_BRIEF,
         "run_folder": str(run_folder),
         "play": "\n".join([PLAY_BRIEF] + ["- " + p for p in play_lines(t["done_when"])])
         if play_lines(t["done_when"]) else "",
     }
+
+
+def brief(t, map_plain_words, run_folder, repo, branch):
+    """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
+    A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
+    values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
+              **_ticket_values(t, run_folder)}
     return _fill(BRIEF_TEMPLATE, values)
+
+
+def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
+    """The one worker's prompt for a bundle (templates/session-brief.md, its `bundle` form): every ticket's title,
+    why, work, files, done-when, checks, commit line and report, in bundle order, and the rule: one commit per
+    ticket naming its number, its checks after each, stop at the first that fails. `tickets`: the rows in order."""
+    tickets = list(tickets)
+    parts = []
+    for n, t in enumerate(tickets, 1):
+        parts.append(_fill(BRIEF_TEMPLATE, {**_ticket_values(t, run_folder), "position": str(n)},
+                           form="bundle ticket").rstrip("\n"))
+    values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
+              "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
+              "tickets": "\n\n".join(parts)}
+    return _fill(BRIEF_TEMPLATE, values, form="bundle")
+
+
+# ---- bundles (ticket 117): 2 to 4 tickets of one map (sbmap's `bundle` and `position`) one worker runs in order ----
+
+def bundle_of(t):
+    """(map, bundle name) of a bundled ticket row, else None."""
+    return (t["map"], t["bundle"]) if t and t.get("bundle") else None
+
+
+def bundle_order(rows, keys):
+    """`keys` that are rows of one bundle, in bundle order (position, then number)."""
+    by = {key(t): t for t in rows}
+    return sorted(keys, key=lambda k: (int((by.get(k) or {}).get("position") or 99), int(k.rsplit("#", 1)[1])))
+
+
+def bundle_mates(rows, keys, live=(), alone=()):
+    """`keys` with, for each bundled ticket among them, its bundle's other open tickets that could run with it: not
+    live already and ready once the bundle is queued (what waits on a mate counts it as queued). `alone`: keys
+    that run as single items whatever their bundle (a bundle's ticket that went back to the queue)."""
+    out = list(dict.fromkeys(keys))
+    names = {bundle_of(t) for t in rows if key(t) in out and key(t) not in alone and bundle_of(t)}
+    for name in names:
+        mates = [t for t in rows if bundle_of(t) == name]
+        take = {key(t) for t in mates if key(t) not in live and key(t) not in alone}
+        changed = True
+        while changed:
+            changed = False
+            for t in mates:
+                if key(t) in take and classify(t, set(live) | set(out) | take, rows)[0] != "ready":
+                    take.discard(key(t))
+                    changed = True
+        out += [k for k in bundle_order(rows, take) if k not in out]
+    return out
+
+
+def bundle_groups(rows, keys, alone=(), single=lambda t: False):
+    """{lead key: [member keys in bundle order]} for each bundle with two or more of `keys`; the lead is its first.
+    `alone`: keys that run as single items; `single(row)`: a ticket that never bundles (a stack layer's, a Unity
+    project's: its landing has stages a bundle does not run)."""
+    want = set(keys) - set(alone)
+    groups = {}
+    for t in rows:
+        if key(t) in want and bundle_of(t) and not single(t):
+            groups.setdefault(bundle_of(t), []).append(key(t))
+    out = {}
+    for ks in groups.values():
+        if len(ks) >= 2:
+            ks = bundle_order(rows, ks)
+            out[ks[0]] = ks
+    return out
+
+
+def collapse(seq, groups):
+    """`seq` with each bundle's members replaced by its lead, at the place of the first of them."""
+    member = {k: lead for lead, ks in groups.items() for k in ks}
+    out = []
+    for k in seq:
+        k = member.get(k, k)
+        if k not in out:
+            out.append(k)
+    return out
+
+
+def item_keys(item):
+    """The ticket keys a queue item runs: a bundle's members, else its own key."""
+    b = item.get("bundle") if isinstance(item, dict) else None
+    return list(b["keys"]) if b and b.get("keys") else [item["key"]]
+
+
+def _ticket_line(t):
+    """A regex for the `Ticket:` line naming ticket `t` (any map of its project, as verdict reads a trailer)."""
+    return re.compile(r"Ticket: {}/[^/\s\"\\]+/0*{}(?!\d)".format(re.escape(t["map"].split("/")[0]), int(t["num"])))
+
+
+def turn_shares(log_text, tickets):
+    """Each ticket's share of a bundle's one run, in bundle order, adding up to 1: the worker's turns (its
+    `assistant` lines in the stream-json log) from after the previous ticket's commit to its own (the first turn
+    naming its `Ticket:` line). Turns after the last commit go to the ticket after it (the one in progress), else
+    to the last one committed. No turns or no commit seen: an even share each."""
+    pats = [_ticket_line(t) for t in tickets]
+    turns, marks = 0, {}
+    for line in (log_text or "").splitlines():
+        if '"assistant"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or ev.get("type") != "assistant":
+            continue
+        turns += 1
+        for i, pat in enumerate(pats):
+            if i not in marks and pat.search(line):
+                marks[i] = turns
+    n = len(tickets)
+    if not n:
+        return []
+    seg, prev, last = [0] * n, 0, None
+    for i in range(n):
+        if i in marks and marks[i] > prev:
+            seg[i], prev, last = marks[i] - prev, marks[i], i
+    if last is None or not turns:
+        return [1 / n] * n
+    rest = turns - prev
+    if rest:
+        seg[last + 1 if last + 1 < n else last] += rest
+    return [s / turns for s in seg]
+
+
+def split_spend(total, shares):
+    """A bundle's one `spend` cut into each ticket's, by `shares` (turn_shares): every number by its share, rounded
+    to 4 places with the rounding put on the last so the parts add up to the whole; one try each, the same model
+    and account."""
+    out = [dict(total, tries=1) for _ in shares]
+    for k in ("run_minutes", "check_minutes", "tokens_in", "tokens_out", "cache_read", "cost_usd"):
+        if total.get(k) is None:
+            continue
+        whole = total[k]
+        cut = [round(whole * s, 4) if isinstance(whole, float) or k.endswith(("minutes", "usd")) else int(whole * s)
+               for s in shares]
+        if cut:
+            cut[-1] = round(whole - sum(cut[:-1]), 4) if isinstance(cut[-1], float) else whole - sum(cut[:-1])
+        for part, v in zip(out, cut):
+            part[k] = v
+    return out
 
 
 REVIEW_TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "review-brief.md"
@@ -373,9 +518,25 @@ DIFF_MAX = 60000  # characters of the commit's diff handed to the review inline;
 NO_CHANGE = re.compile(r"^#{1,6}\s*No change needed\s*$", re.M | re.I)
 
 
-def _fill(template, values):
-    """A brief template with each {name} filled; a line whose value is empty is dropped, an unknown name raises."""
+FORM = re.compile(r"^<!-- form: ([\w ]+?)\.\s.*?-->\n+", re.M | re.S)
+
+
+def _form(template, form=None):
+    """A template's text without its opening comment: the part before its first `<!-- form: <name>. ... -->`
+    comment, or with `form`, the part after that form's comment up to the next one."""
     text = re.sub(r"\A<!--.*?-->\n+", "", Path(template).read_text(encoding="utf-8"), flags=re.S)
+    cuts = list(FORM.finditer(text))
+    if form is None:
+        return text[:cuts[0].start()] if cuts else text
+    for n, m in enumerate(cuts):
+        if m.group(1) == form:
+            return text[m.end():cuts[n + 1].start() if n + 1 < len(cuts) else len(text)]
+    raise KeyError(f"{Path(template).name} has no form {form}")
+
+
+def _fill(template, values, form=None):
+    """A brief template with each {name} filled; a line whose value is empty is dropped, an unknown name raises."""
+    text = _form(template, form)
     out = []
     for line in text.split("\n"):
         names = re.findall(r"\{(\w+)\}", line)

@@ -245,6 +245,12 @@ def talk_asks(text, comments):
     return asks
 
 
+def bundle_single(t):
+    """A ticket that never runs in a bundle (ticket 117): one of a stack layer (its landing moves a layer branch) or
+    of a Unity project (its landing has a Unity stage per ticket, which a bundle does not run)."""
+    return bool(sbqueue.layer_of(t)) or is_unity(t.get("repo") or "")
+
+
 class Hub:
     def __init__(self, home, now=time.time, run=None, launcher=None):
         self.home = Path(home)
@@ -1134,8 +1140,10 @@ class Hub:
         return {**got, "tickets": out}
 
     def _live_keys(self):
-        return {i["key"] for i in self._data["queue"]["items"]
-                if i["kind"] == "ticket" and i["state"] in ("queued", "running", "landed", "review", "unclean", "handed")}
+        """The ticket keys queued or at work: a bundle item's members each count (ticket 117)."""
+        return {k for i in self._data["queue"]["items"]
+                if i["kind"] == "ticket" and i["state"] in ("queued", "running", "landed", "review", "unclean", "handed")
+                for k in sbqueue.item_keys(i)}
 
     @staticmethod
     def _item(key):
@@ -1147,14 +1155,22 @@ class Hub:
         place (the owner's drops are not re-sorted); a new ticket goes last in its map, after its blockers and
         before what waits on it, and a new map after the queued ones (sbqueue.order). A failed or skipped ticket
         that is ticked again is queued afresh (a stop time or a passing error is no reason to keep it out); a
-        running or done one is never queued twice."""
+        running or done one is never queued twice.
+        Bundles (ticket 117): ticking any ticket of a bundle queues its mates that can run too, and the bundle's
+        queued tickets become one item, keyed by its first, with `bundle` {name, keys} in bundle order. A ticket that
+        came back from a bundle (`from_bundle`) runs alone from then on, as does one of a stack layer or a Unity
+        project (bundle_single)."""
+        alone = {i["key"] for i in q["items"] if i["kind"] == "ticket" and i.get("from_bundle")}
+        at_work = {k for i in q["items"] if i["kind"] == "ticket" and i["state"] in sbqueue.HOLDING
+                   for k in sbqueue.item_keys(i)}
+        keys = sbqueue.bundle_mates(rows, keys, at_work, alone)
         want = set(keys)
         have = {i["key"]: i for i in q["items"] if i["kind"] == "ticket"}
         before = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]
         again = lambda i: i["kind"] == "ticket" and (
             i["state"] == "queued" or i["state"] in ("failed", "skipped") and i["key"] in want)
         keep = [i for i in q["items"] if not again(i)]
-        taken = {i["key"] for i in keep if i["kind"] == "ticket"}
+        taken = {k for i in keep if i["kind"] == "ticket" for k in sbqueue.item_keys(i)}
         keys = [k for k in dict.fromkeys(keys) if k not in taken]
         running = taken & self._live_keys()
         maps = sbqueue.map_list(q.get("maps"), [i["key"] for i in keep if i["key"] in running] + before)
@@ -1172,7 +1188,17 @@ class Hub:
         titles = {sbqueue.key(t): t.get("title") for t in rows if t.get("title")}
         fresh = lambda k: {**self._item(k), "note": "frees %d" % freed[k] if freed.get(k) else "",
                            **({"title": titles[k]} if k in titles else {})}  # the row reads its title, not "map ticket 354"
-        q["items"] = keep + [self._afresh(have.get(k)) or fresh(k) for k in seq]
+        groups = sbqueue.bundle_groups(rows, seq, alone, bundle_single)
+        names = {sbqueue.key(t): t["bundle"] for t in rows if t.get("bundle")}
+        items = []
+        for k in sbqueue.collapse(seq, groups):
+            item = self._afresh(have.get(k)) or fresh(k)
+            if k in groups:
+                item["bundle"] = {"name": names[k], "keys": groups[k]}
+            else:
+                item.pop("bundle", None)
+            items.append(item)
+        q["items"] = keep + items
 
     @staticmethod
     def _sync_maps(q):
@@ -2520,6 +2546,10 @@ def logged_out(said):
     return any(p in said.lower() for p in AUTH_PATTERNS)
 
 
+def _tier_rank(tier):
+    return TIERS.index(tier) if tier in TIERS else TIERS.index("sonnet")
+
+
 def _tier(model):
     m = str(model or "")
     return "opus" if "opus" in m else ("haiku" if "haiku" in m or "hydrogen" in m else "sonnet")
@@ -3272,6 +3302,35 @@ def tree_of(home, repo, map_name, num):
     tag = hashlib.sha1(str(repo).encode()).hexdigest()[:6]
     name = "{}-{:03d}".format(re.sub(r"[^A-Za-z0-9._-]+", "-", str(map_name)).strip("-"), int(num))
     return str(Path(home) / "worktrees" / "{}-{}".format(Path(repo).name, tag) / name), "sb/" + name
+
+
+def bundle_tree(home, t):
+    """(folder, branch) of a bundle's one worktree (ticket 117): its first ticket's, with `-bundle`; each ticket
+    then lands from a worktree of its own (tree_of) cut at its commit."""
+    tree, branch = tree_of(home, t["repo"], t["map"], t["num"])
+    return tree + "-bundle", branch + "-bundle"
+
+
+def bundle_paths(item, t, by):
+    """The paths a queue item holds while it runs: a bundle's, every member's (ticket 117); else its ticket's."""
+    if not item.get("bundle"):
+        return t.get("paths")
+    rows = [by.get(k) or {} for k in sbqueue.item_keys(item)]
+    return list(dict.fromkeys(p for r in rows for p in r.get("paths") or []))
+
+
+def bundle_commits(where, base, rows):
+    """{key: sha} of each bundled ticket's commit: the oldest commit after `base` in `where` whose message has the
+    ticket's `Ticket:` line (sbqueue.verdict reads a trailer alike)."""
+    rc, out, _ = _git_run(where, "log", "--reverse", "{}..HEAD".format(base), "--format=%H%x00%B%x01", strip=False)
+    entries = [e.strip("\n").split("\x00", 1) for e in out.split("\x01") if e.strip()] if rc == 0 else []
+    entries = [e for e in entries if len(e) == 2]
+    got = {}
+    for t in rows:
+        pat = re.compile(r"Ticket: {}/[^/\s]+/0*{}".format(re.escape(t["map"].split("/")[0]), int(t["num"])))
+        got[sbqueue.key(t)] = next((sha.strip() for sha, body in entries
+                                    if any(pat.fullmatch(l.strip()) for l in body.splitlines())), None)
+    return got
 
 
 def make_tree(repo, tree, branch, base):
@@ -4714,6 +4773,17 @@ class TicketRun:
         rc, out, err = self.sbmap("claim", t["map"], nnn, "--by", "hub " + name)
         if rc != 0:
             return None, self.result(item, "skipped", "could not claim it: " + (err or out), bare)
+        members = t.get("members")  # a bundle (ticket 117): its worker holds every member's claim
+        for n, m in enumerate(members[1:] if members else (), 1):
+            mn = "{:03d}".format(int(m["num"]))
+            if _hub_holds(m):
+                self.sbmap("set", m["map"], mn, "status=open")
+            rc, out, err = self.sbmap("claim", m["map"], mn, "--by", "hub " + name)
+            if rc != 0:
+                for k in [key] + [sbqueue.key(x) for x in members[1:n]]:
+                    self.release(k)
+                return None, self.result(item, "skipped", "could not claim {} of its bundle: {}".format(
+                    sbqueue.key(m), err or out), bare)
         folder = Path(board).parent
         log = str(folder / "{}.log".format(int(t["num"])))
         # a stop, a restart or the review's one more try goes on with the try's own session (an opus retry is a new
@@ -4726,6 +4796,8 @@ class TicketRun:
                 "agent") else "") if r else "Your work landed and the Opus review read it." + redo_brief(item["redo"]))
             brief = CONTINUE.format(what=what, base=base[:12], report=folder / "{}.md".format(int(t["num"])),
                                     ticket="{}/{}".format(t["map"], nnn))
+        elif members:
+            brief = sbqueue.bundle_brief(members, _plain_words(t), str(folder), where, branch or "the current branch")
         else:
             brief = sbqueue.brief(t, _plain_words(t), str(folder), where, branch or
                                   _git(t["repo"], "rev-parse", "--abbrev-ref", "HEAD") or "the current branch")
@@ -4758,7 +4830,8 @@ class TicketRun:
             # the resume goes only to a resumed launch: a test's launcher may take the six plain arguments
             run["p"] = self.hub.launcher(inst, brief, where, item["model"], env, log, **({"resume": sid} if sid else {}))
         except (OSError, ValueError, subprocess.SubprocessError) as e:
-            self.release(key)
+            for k in [sbqueue.key(m) for m in members] if members else [key]:
+                self.release(k)
             return None, self.result(item, "failed", "could not start the worker: {}".format(e), run)
         run["session"] = getattr(run["p"], "session", None)
         run["session_dir"] = driver_for(inst).session_dir(inst, run["session"])
@@ -6080,12 +6153,17 @@ class Supervisor:
     def _add_spend(self, item, run, res=None, over=False):
         """Add this try's cost (worker minutes, check minutes, tokens from its part of the log) to the item's
         `spend`; it goes on the ticket's note when the item ends (_note_spend)."""
-        now = self.hub.now()
-        began = item.get("started")
-        got = log_spend(run.get("log"), run.get("start") or 0) if run.get("log") else None
         with self.hub._lock:
             cur = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), None)
             prev = dict((cur or {}).get("spend") or {})
+        self._update(item["key"], spend=self._spend_of(item, run, res, prev))
+
+    def _spend_of(self, item, run, res=None, prev=None):
+        """This try's cost added to `prev` (an item's `spend` so far): see _add_spend."""
+        now = self.hub.now()
+        began = item.get("started")
+        got = log_spend(run.get("log"), run.get("start") or 0) if run.get("log") else None
+        prev = prev or {}
         spend = {"run_minutes": prev.get("run_minutes", 0) + (max(0, now - began) / 60 if began else 0),
                  "check_minutes": prev.get("check_minutes", 0) + sum(c.get("secs") or 0 for c in (res or {}).get("checks") or []) / 60,
                  "tries": prev.get("tries", 0) + 1, "model": item.get("model") or (run.get("t") or {}).get("tier") or "sonnet",
@@ -6093,7 +6171,7 @@ class Supervisor:
         for k in ("tokens_in", "tokens_out", "cache_read", "cost_usd"):
             if prev.get(k) is not None or got:
                 spend[k] = (prev.get(k) or 0) + (got[k] if got else 0)
-        self._update(item["key"], spend=spend)
+        return spend
 
     def _note_spend(self, key, state):
         """The item's `spend` on its ticket's note (sbmap spend adds to what the note has), then cleared."""
@@ -6175,14 +6253,17 @@ class Supervisor:
                 (self._finish_job if item["kind"] == "job" else self._finish)(item, run, over)
             except Exception as e:  # the item still ends, never resolved
                 why = "the hub could not check it: {}: {}".format(type(e).__name__, e)
-                if item["kind"] == "job" or run.get("t") is None:
+                if item.get("bundle"):  # what was judged stays; the rest go back as single runs
+                    self._finish_bundle(item, run, over, cut=why, broke=True)
+                elif item["kind"] == "job" or run.get("t") is None:
                     self._end(item["key"], "failed", note=why)
                 else:
                     self._apply(item, self.runner.fail(item, run, why, None))
             with self.hub._lock:
                 now_item = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), {})
-            # only finished work says what an item costs: a worker whose checks passed (it landed, or waits to) counts
-            if now_item.get("state") in ("done", "landed", "unclean"):
+            # only finished work says what an item costs: a worker whose checks passed (it landed, or waits to) counts;
+            # a bundle's worker did several tickets, so its cost teaches nothing about one
+            if now_item.get("state") in ("done", "landed", "unclean") and not item.get("bundle"):
                 self._learn(run, item.get("model") or "sonnet")
 
     def _stop_asked(self, item):
@@ -6209,6 +6290,9 @@ class Supervisor:
                     self._consume(run, final=True)  # its usage readings still pace its account
                 except Exception:
                     pass
+        if item.get("bundle") and item.get("base_sha"):  # what it finished lands, the rest go back as single runs
+            self._finish_bundle(item, self._bundle_run(item, run), False, cut="stopped by you: " + asked["reason"])
+            return
         if run is not None and run.get("log"):
             self._add_spend(item, run)
         if item.get("integrate"):
@@ -6582,6 +6666,9 @@ class Supervisor:
                                        "tree": item.get("tree"), "branch": item.get("branch"), "folder": item.get("run")}
             self._update(item["key"], note="running on {}, started before the hub restarted".format(item.get("runner")))
             return
+        if item.get("bundle") and item.get("base_sha"):  # never started again: its commits are judged as they are
+            self._finish_bundle(item, self._bundle_run(item), False, cut="the hub stopped while it ran")
+            return
         if item["kind"] == "ticket":
             self._release(item["key"])
         # its work so far (committed or not, in its worktree or the checkout) is kept: the next try goes on from it
@@ -6590,8 +6677,202 @@ class Supervisor:
         self._update(item["key"], state="queued", pid=None, pid_start=None, started=None, resume=resume,
                      note="queued again: the hub stopped while it ran")
 
+    # ---- bundles (ticket 117): one worker builds 2 to 4 tickets in order, one commit each ----
+
+    def _single(self, bundled, k, state, note, name=None, **fields):
+        """A queue item of its own for ticket `k` of the bundle item `bundled` (its bundle `name`): it runs alone
+        from now on."""
+        it = {**Hub._item(k), "state": state, "note": note,
+              "from_bundle": name or (bundled.get("bundle") or {}).get("name") or bundled.get("from_bundle") or "bundle"}
+        for f in ("night", "by", "agent"):
+            if bundled.get(f) is not None:
+                it[f] = bundled[f]
+        it.update(fields)
+        return it
+
+    def _bundle_ready(self, item, by, mine, live, landed, rows):
+        """(rows, apart) of a bundle about to start: the rows of the members that run in it, in order, and (key, why)
+        for each that goes alone instead: not open, not ready, or waiting on what is neither in the bundle before it
+        nor landed."""
+        ok, apart = [], []
+        for k in item["bundle"]["keys"]:
+            t = by.get(k)
+            if k == item["key"]:
+                ok.append(t)
+                continue
+            if t is None:
+                apart.append((k, "left its bundle: no longer open"))
+                continue
+            state, reason = sbqueue.classify(mine[k], live, rows)
+            inside = {sbqueue.key(m) for m in ok}
+            late = [sbqueue._blocker_key(t, b) for b in t["blocked_by_open"]
+                    if sbqueue._blocker_key(t, b) not in inside and sbqueue._blocker_key(t, b) not in landed]
+            if state != "ready":
+                apart.append((k, "left its bundle: {}: {}".format(state, reason)))
+            elif late:
+                apart.append((k, "left its bundle: it waits on {}, which has not landed".format(late[0])))
+            else:
+                ok.append(t)
+        return ok, apart
+
+    def _unbundle(self, item, why):
+        """A bundle that could not start: every ticket of it back in the queue as a single item, no try spent."""
+        for k in sbqueue.item_keys(item):
+            self._release(k)
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            cur = next((i for i in q["items"] if i["key"] == item["key"]), None)
+            if cur is None or not cur.get("bundle"):
+                return
+            at = q["items"].index(cur)
+            name = cur["bundle"]["name"]
+            for k in reversed(cur["bundle"]["keys"][1:]):
+                q["items"].insert(at + 1, self._single(cur, k, "queued", why))
+            for f in ("bundle", "runner", "pid", "pid_start", "started", "tree", "branch", "paths"):
+                cur.pop(f, None)
+            cur.update(state="queued", note=why, from_bundle=name)
+            q["version"] += 1
+            self.hub._save()
+
+    def _bundle_run(self, item, run=None):
+        """The run of a bundle's worker, from what its item recorded, with what `run` still knows on top."""
+        rec = {"t": None, "agent": item.get("runner"), "inst": {}, "base": item.get("base_sha"),
+               "first_base": item.get("first_base") or item.get("base_sha"), "log": item.get("log"),
+               "start": item.get("log_start") or 0, "tree": item.get("tree"), "branch": item.get("branch"),
+               "folder": item.get("run")}
+        return {**rec, **{k: v for k, v in (run or {}).items() if v is not None}}
+
+    def _member_item(self, item, run, t, tree, branch):
+        """The queue item a bundle's ticket ends up as: what it ran in and on, as a single run would record it."""
+        return self._single(item, sbqueue.key(t), "running", "", repo=t["repo"], map=t["map"], title=t["title"],
+                            model=item.get("model"), runner=item.get("runner"), started=item.get("started"),
+                            tree=tree, branch=branch, paths=list(t.get("paths") or []), layer=None,
+                            base_sha=run.get("base"), first_base=run.get("base"), log=run.get("log"),
+                            log_start=run.get("start") or 0, run=run.get("folder"), **frozen_of(t))
+
+    def _finish_bundle(self, item, run, over, cut=None, broke=False):
+        """A bundle's worker ended (or was stopped, or the hub restarted without it, `cut` saying why): its commits
+        are matched to its tickets by their `Ticket:` lines and each is checked and landed in bundle order from a
+        worktree of its own, as a single run's would be. The first that does not land, and every one after it, go
+        back to the queue as single items (the failed one as its next try, its failure in its brief; the rest
+        afresh); a ticket no commit was made for once the worker was cut short was not reached. Each step is saved
+        on the item (`bundle.done`), so a restart in the middle goes on from there and never starts or lands a
+        ticket twice. Then every ticket becomes a queue item of its own, with its share of the run's cost."""
+        key = item["key"]
+        with self.hub._lock:
+            cur = next((i for i in self.hub._data["queue"]["items"] if i["key"] == key), None)
+            b = json.loads(json.dumps((cur or item).get("bundle") or {}))
+        if not b.get("keys"):
+            return
+        given = {sbqueue.key(m): m for m in (run.get("t") or {}).get("members") or []}
+        rows = self.hub._fresh_tickets()
+        if rows is None and not given:
+            return  # the tickets cannot be read: the item stays as it is and is judged at a later pass
+        by = {sbqueue.key(t): t for t in rows or []}
+        tickets = [by.get(k) or (given.get(k) if rows is None else None) for k in b["keys"]]
+        if "done" not in b:  # how the worker ended, kept: a restart while it is judged judges alike
+            stop = stop_of(run, self.hub.now()) if not (over or cut) and run.get("log") and run.get("agent") else None
+            if stop:
+                self._agent_stopped(stop)
+            b.update(done=[], cut=cut or (ran_past(self.limit) if over else "{} stopped {}".format(
+                run.get("agent"), STOP_WHY[stop["kind"]]) if stop else None), total=self._spend_of(item, run))
+            self._update(key, bundle=b)
+        tree, base = run.get("tree"), run.get("base")
+        commits = bundle_commits(tree, base, [t for t in tickets if t]) if tree and base and Path(tree).is_dir() else {}
+        done = {d["key"] for d in b["done"]}
+        broken = next((d["key"] for d in b["done"] if d.get("gone") is None and (d.get("res") or {}).get(
+            "state") != "landed"), None)
+        for k, t in zip(b["keys"], tickets):
+            if k in done:
+                continue
+            d = {"key": k}
+            if t is None:
+                d["gone"] = closed_note(k)[1] or "resolved or out of scope since it was queued"
+            elif broken or broke:
+                d["note"] = ("back in the queue as a single run: " + firstline(cut) if broke and not broken else
+                             "back in the queue as a single run: {} came before it in its bundle and did not land"
+                             .format(broken))
+            elif commits.get(k) is None and b.get("cut"):
+                d["note"] = "back in the queue as a single run: its bundle's worker ended before it ({})".format(
+                    firstline(b["cut"]))
+                broken = k
+            else:
+                d["res"] = self._bundle_land(item, run, t, commits.get(k))
+                if d["res"]["state"] != "landed":
+                    broken = k
+            if t is not None and d.get("res") is None:
+                self._release(k)
+            b["done"].append(d)
+            self._update(key, bundle=b)  # saved before the next one lands
+        self._fan_out(item, run, b, tickets, commits)
+
+    def _bundle_land(self, item, run, t, sha):
+        """One bundle ticket's result (TicketRun.finish): its own worktree cut at its commit (at the checkout's head
+        when it made none), rebased onto the checkout, checked, and landed or tried again from there."""
+        repo = t["repo"]
+        tree, branch = tree_of(self.hub.home, repo, t["map"], t["num"])
+        it = self._member_item(item, run, t, tree, branch)
+        sub = {**run, "t": t, "tree": tree, "branch": branch, "first_base": run.get("base")}
+        at = sha or _git(repo, "rev-parse", "HEAD")
+        why = make_tree(repo, tree, branch, at) if at else "the checkout has no commit"
+        if why:
+            return self.runner.fail(it, sub, "could not make its worktree: " + firstline(why), sha)
+        return self.runner.finish(it, sub, False, recheck=True)
+
+    def _fan_out(self, item, run, b, tickets, commits):
+        """Every ticket of a judged bundle as a queue item of its own, in bundle order where the bundle stood, each
+        with its share of the run's spend (sbqueue.turn_shares: by the worker's turns between its commits); then
+        each judged one's result is applied as a single run's is."""
+        key, now = item["key"], self.hub.now()
+        rows = [t or {"map": sbqueue.map_of(k), "num": int(k.rsplit("#", 1)[1])} for k, t in zip(b["keys"], tickets)]
+        try:
+            with open(run.get("log") or "", "rb") as f:
+                f.seek(run.get("start") or 0)
+                text = f.read().decode("utf-8", "replace")
+        except (OSError, TypeError):
+            text = ""
+        parts = sbqueue.split_spend(b["total"], sbqueue.turn_shares(text, rows)) if b.get("total") else [None] * len(rows)
+        kept = [d["key"] for d in b["done"] if d.get("note") and commits.get(d["key"])]
+        made, apply_ = [], []
+        for d, t, part in zip(b["done"], tickets, parts):
+            k = d["key"]
+            if t is None:
+                it = self._single(item, k, "skipped", "no longer open: " + d["gone"], ended=now)
+            elif d.get("res") is not None:
+                it = self._member_item(item, run, t, d["res"].get("tree"), d["res"].get("branch"))
+                apply_.append((it, d["res"]))
+            else:
+                sha = commits.get(k)
+                it = self._single(item, k, "queued", d["note"] + (
+                    ". Its earlier commit {} is on branch {} in {}".format(sha[:9], run.get("branch"), run.get("tree"))
+                    if sha else ""), title=t["title"])
+            if part:
+                res = d.get("res") or {}
+                part["check_minutes"] = round(part.get("check_minutes", 0) + sum(
+                    c.get("secs") or 0 for c in res.get("checks") or []) / 60, 4)
+                it["spend"] = part
+            made.append(it)
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            lead = next((i for i in q["items"] if i["key"] == key), None)
+            at = q["items"].index(lead) if lead is not None else len(q["items"])
+            if lead is not None:
+                q["items"].remove(lead)
+            for n, it in enumerate(made):
+                q["items"].insert(at + n, json.loads(json.dumps(it)))
+            q["version"] += 1
+            self.hub._save()
+        for it, res in apply_:
+            self._update(it["key"], checks=res["checks"])
+            self._apply(it, res)
+        if run.get("tree") and not kept:
+            drop_tree(item.get("repo") or rows[0].get("repo"), run["tree"], run.get("branch") or "")
+
     def _finish(self, item, run, over):
         key = item["key"]
+        if item.get("bundle"):
+            self._finish_bundle(item, run, over)
+            return
         if run.get("t") is None:  # a worker started before the hub restarted: its ticket is read now
             found, row = self._row(key)
             if row is None or not run.get("base"):
@@ -7649,6 +7930,7 @@ class Supervisor:
                 l = load.setdefault(name, [0, 0.0])
                 l[0] += 1
                 l[1] += need
+            split = []  # (bundle item, key, why): a bundle's ticket that cannot run with it goes back alone
             for item in q["items"]:
                 if item["state"] != "queued" or (item.get("not_before") or 0) > now or self.hub._waits_start(item):
                     continue
@@ -7679,7 +7961,7 @@ class Supervisor:
                 if t is not None and sbqueue.layer_of(t):
                     if self._layer_hold(t, q["items"], by):
                         continue  # a lower layer first, another layer at work, or its layer's limit
-                elif t is not None and not room(t.get("repo"), t.get("paths")):
+                elif t is not None and not room(t.get("repo"), bundle_paths(item, t, by)):
                     continue  # its repo is busy: it is not about to start, so it is not judged yet
                 name, inst, need = self._pick(q, item, t, load, now)
                 if name is None:
@@ -7704,10 +7986,25 @@ class Supervisor:
                     continue
                 if any(sbqueue._blocker_key(t, b) not in landed for b in t["blocked_by_open"]):
                     continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
-                model = item.get("model") or t.get("tier") or "sonnet"
+                members = None
+                if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
+                    members, apart = self._bundle_ready(item, by, mine, live, landed, rows)
+                    split.extend((item, item["bundle"]["name"], k, why) for k, why in apart)
+                    if len(members) < 2:
+                        item.pop("bundle", None)
+                        members = None
+                    else:
+                        item["bundle"] = {"name": item["bundle"]["name"], "keys": [sbqueue.key(m) for m in members]}
+                model = item.get("model") or (max((m.get("tier") or "sonnet" for m in members), key=_tier_rank)
+                                              if members else t.get("tier")) or "sonnet"
                 layer = sbqueue.layer_of(t)
-                if layer or parallel(t["repo"]) > 1 or is_unity(t["repo"]) or item.get("from_chat"):  # its own worktree; a later
-                    # try keeps it, and so does one a chat left, which goes on from the chat's work
+                if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
+                    tree, branch = bundle_tree(self.hub.home, t)
+                    paths = bundle_paths(item, t, by)
+                elif layer or parallel(t["repo"]) > 1 or is_unity(t["repo"]) or item.get("from_chat") or (
+                        item.get("from_bundle") and item.get("tree") and item.get("branch")):  # its own worktree; a later
+                    # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
+                    # ticket that failed, which goes on from its commit
                     tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
                                     else tree_of(self.hub.home, t["repo"], t["map"], t["num"]))
                     paths = list(t.get("paths") or [])
@@ -7718,7 +8015,10 @@ class Supervisor:
                             paths=paths, layer=layer, **frozen_of(t))
                 take(name, need)
                 busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)
-                picks.append((dict(item), t, name, dict(inst)))
+                picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))
+                changed = True
+            for bundled, name, k, why in split:  # after its bundle, each as a single item, judged at the next pass
+                q["items"].insert(q["items"].index(bundled) + 1, self._single(bundled, k, "queued", why, name=name))
                 changed = True
             if changed:
                 q["version"] += 1
@@ -7860,6 +8160,9 @@ class Supervisor:
             self._pass(item, t, name)
             return
         run, res = self.runner.start(item, t, name, inst, board=self._board(t["map"]))
+        if res is not None and item.get("bundle"):  # each of its tickets goes back alone, no try spent
+            self._unbundle(item, "its bundle could not start: " + firstline(res["note"]))
+            return
         if res is not None:
             self._apply(item, res, judged=False)
             return

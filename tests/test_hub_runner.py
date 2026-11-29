@@ -2260,5 +2260,126 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual((row["role"], row["parent"], row["ticket"], row["state"]), ("worker", "queue", "A", "working"))
 
 
+class BundleTest(RunnerCase):
+    """Ticket 117: a bundle of three (sbmap bundle) runs in one fake worker, one commit per ticket; the hub checks and
+    lands each in order, the first that fails and the rest go back as single runs, and each gets its share of the
+    run's cost on its note."""
+    MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "three/")),)
+    KEYS = ["repo/one#1", "repo/one#2", "repo/one#3"]
+
+    def setUp(self):
+        super().setUp()
+        self.sb("bundle", "repo/one", "1,2,3", "--name", "trio")
+
+    def ticket_commits(self):
+        """{num: sha} of the checkout's commits naming a ticket, oldest first."""
+        out = git(self.repos["repo/one"], "log", "--reverse", "--format=%H %(trailers:key=Ticket,valueonly)")
+        return {int(l.split()[1].rsplit("/", 1)[1]): l.split()[0] for l in out.splitlines() if len(l.split()) == 2}
+
+    def props(self, num):
+        f = next((self.vault / "wayfinder" / "repo/one" / "issues").glob("**/{:03d}*.md".format(num)))
+        head = f.read_text(encoding="utf-8").split("---")[1]
+        return dict(l.split(": ", 1) for l in head.splitlines() if ": " in l)
+
+    def test_ticking_one_queues_the_bundle_as_one_item_in_bundle_order(self):
+        self.hub.queue_set(["repo/one#2"], self.hub.state()["queue"]["version"])
+        items = self.hub.state()["queue"]["items"]
+        self.assertEqual([(i["key"], i.get("bundle")) for i in items],
+                         [("repo/one#1", {"name": "trio", "keys": self.KEYS})])
+        self.assertEqual({t["num"]: t["queued"] for t in self.hub.tickets(fresh=True) if t["map"] == "repo/one"},
+                         {1: True, 2: True, 3: True})  # each of its tickets reads as queued
+
+    def test_a_bundle_of_three_that_all_pass_runs_one_worker_and_lands_three_commits(self):
+        os.environ.update(FAKE_BUNDLE_TURNS="1,3,2", FAKE_WORKER_COST="0.9")
+        self.only(1)
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])  # one worker
+        brief = self.launched[0]["brief"]
+        self.assertEqual(re.findall(r"^  Ticket: (\S+)$", brief, re.M), ["repo/one/001", "repo/one/002", "repo/one/003"])
+        commits = self.ticket_commits()
+        self.assertEqual(sorted(commits), [1, 2, 3])  # three commits, each landed in the checkout
+        items = self.items()
+        self.assertEqual([items[k]["commit"] for k in self.KEYS], [commits[1], commits[2], commits[3]])
+        self.assertEqual([items[k].get("from_bundle") for k in self.KEYS], ["trio"] * 3)
+        self.assertNotIn("bundle", items["repo/one#1"])
+        self.assertEqual([r["keys"] for r in self.reviewed], [self.KEYS])  # one review judged the three together
+        self.assertEqual(self.open_tickets(), {})
+        # the run's cost split by the worker's turns between its commits: 2, 4 and 3 of 9 turns
+        costs = [float(self.props(n)["cost_usd"]) for n in (1, 2, 3)]
+        self.assertEqual(costs, [0.2, 0.4, 0.3])
+        self.assertAlmostEqual(sum(costs), sbhub.log_spend(self.launched[0]["log"])["cost_usd"], places=4)
+        self.assertEqual([self.props(n)["tries"] for n in (1, 2, 3)], ["1", "1", "1"])
+
+    def test_when_the_second_fails_its_check_the_first_lands_and_the_rest_go_back_as_single_runs(self):
+        self.sb("set", "repo/one", "002", "checks=test -f nope.txt", "--no-sync")
+        self.modes = {"repo/one#2": "hang", "repo/one#3": "hang"}  # their single runs wait, to be looked at
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "landed" and self.state_of("repo/one#2") == "running")
+        items = self.items()
+        self.assertEqual(self.state_of("repo/one#3"), "queued")
+        self.assertNotIn("bundle", items["repo/one#3"])
+        self.assertIn("came before it in its bundle", items["repo/one#3"]["note"])
+        self.assertIn("Its earlier commit", items["repo/one#3"]["note"])
+        commits = self.ticket_commits()
+        self.assertEqual(list(commits), [1])  # only the first is in the checkout
+        self.assertEqual(items["repo/one#1"]["commit"], commits[1])
+        two = items["repo/one#2"]
+        self.assertEqual((two["tries"], two.get("from_bundle")), (1, "trio"))
+        self.assertIn("check failed: test -f nope.txt", two["retry"])
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#2"])
+        again = self.launched[1]["brief"]
+        self.assertEqual(re.findall(r"^\s*Ticket: (\S+)$", again, re.M), ["repo/one/002"])  # a single run's brief
+        self.assertIn("## This is try 2 of", again)
+        self.assertIn("check failed: test -f nope.txt", again)  # its failure, named
+        self.assertIn("in this worktree", again)  # it goes on from its own commit
+
+    def test_stop_during_a_bundle_keeps_what_finished_landed_and_requeues_the_rest(self):
+        os.environ["FAKE_BUNDLE_HANG"] = "1"  # the worker commits the first ticket, then works on
+        self.only(1)
+        self.sup.tick()
+        pid, child = self.pids()
+        self.hub.queue_stop("repo/one#1", "Enough for tonight.", self.hub.state()["queue"]["version"])
+        self.hub.queue_pause(True)  # what goes back is looked at before anything starts again (its review may run)
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
+        self.assertFalse(alive(pid))
+        items = self.items()
+        self.assertEqual(list(self.ticket_commits()), [1])
+        self.assertEqual(items["repo/one#1"]["commit"], self.ticket_commits()[1])
+        for k in self.KEYS[1:]:
+            self.assertEqual((items[k]["state"], items[k]["tries"], items[k].get("from_bundle")), ("queued", 0, "trio"))
+            self.assertNotIn("bundle", items[k])
+        self.assertIn("its bundle's worker ended before it (stopped by you: Enough for tonight.)",
+                      items["repo/one#2"]["note"])
+        self.assertIn("came before it in its bundle", items["repo/one#3"]["note"])
+        self.assertEqual((self.open_tickets()[2]["status"], self.open_tickets()[3]["status"]), ("open", "open"))
+        go(self.hub)  # resumed: each runs alone, once
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        self.assertEqual([x["key"] for x in self.launched], self.KEYS)
+
+    def test_a_hub_restart_while_a_bundle_runs_never_starts_any_of_its_tickets_twice(self):
+        os.environ["FAKE_BUNDLE_HANG"] = "2"  # two committed when the hub goes
+        self.only(1)
+        self.sup.tick()
+        pid, child = self.pids()
+        self.sup.stop()  # the hub dies, and its worker with it
+        end = time.time() + 10
+        while alive(pid) and time.time() < end:
+            time.sleep(0.05)
+        os.environ.pop("FAKE_BUNDLE_HANG")
+        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
+        sup = Supervisor(hub, port=4321)
+        sup.close_off = False
+        self.addCleanup(sup.stop)
+        self.hub, self.sup = hub, sup  # until() and items() read the new hub
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        # the bundle's worker once, then only the ticket it never reached, alone; 1 and 2 never ran again
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#3"])
+        commits = self.ticket_commits()
+        self.assertEqual(sorted(commits), [1, 2, 3])
+        for n in (1, 2):  # each landed once
+            self.assertEqual(len(git(self.repos["repo/one"], "log", "--format=%H", "--grep",
+                                     "Ticket: repo/one/00{}".format(n)).split()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

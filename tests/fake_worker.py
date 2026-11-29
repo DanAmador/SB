@@ -20,6 +20,9 @@ and `auth` print Codex's JSON events instead):
            run only if the hook allows it, commit nothing, exit 1
   hang     start a child that sleeps, write both pids to FAKE_WORKER_PIDS, sleep past any limit
 
+A brief with more than one `Ticket:` line is a bundle's (ticket 117): one commit per ticket in its order, with
+FAKE_BUNDLE_TURNS and FAKE_BUNDLE_HANG (see `bundle`), whatever the mode.
+
 `codex sandbox -- true` exits 0, or fails as bubblewrap does with FAKE_CODEX_SANDBOX=broken.
 A brief that opens `# Mend ` (templates/fix-build.md) makes it the fake build fixer, whatever the mode; FAKE_FIX says
 what it does: `commit` writes base/fix.txt and commits it, `slow` sleeps 3 seconds and commits nothing, anything else
@@ -175,6 +178,49 @@ def integrator(brief):
     return 0
 
 
+def assistant(text, command=None):
+    """One turn as `claude -p --output-format stream-json` prints it: a text, and a Bash call when `command`."""
+    content = [{"type": "text", "text": text}]
+    if command:
+        content.append({"type": "tool_use", "name": "Bash", "input": {"command": command}})
+    print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": content}}), flush=True)
+
+
+def bundle(brief, mode):
+    """A bundle's brief (templates/session-brief.md, its bundle form): one commit per ticket in its order, each in
+    its own first path with its own `Ticket:` line. FAKE_BUNDLE_TURNS ("1,3,2") is how many turns each takes before
+    its commit turn (default 1 each); FAKE_BUNDLE_HANG=n commits the first n, then hangs as `hang` does (writing
+    FAKE_WORKER_PIDS). The result line costs FAKE_WORKER_COST dollars (default 0.9) in its modelUsage."""
+    sections = re.split(r"^## \d+\. ", brief, flags=re.M)[1:]
+    turns = [int(x) for x in (os.environ.get("FAKE_BUNDLE_TURNS") or "").split(",") if x.strip()]
+    hang = os.environ.get("FAKE_BUNDLE_HANG")
+    for n, sec in enumerate(sections):
+        if hang is not None and n >= int(hang):
+            child = subprocess.Popen(["sleep", "60"])
+            with open(os.environ["FAKE_WORKER_PIDS"], "w", encoding="utf-8") as f:
+                f.write("{} {}\n".format(os.getpid(), child.pid))
+            time.sleep(60)
+            return 0
+        ticket = re.search(r"^\s*Ticket: (\S+)\s*$", sec, re.M).group(1)
+        owned = re.search(r"^Files you own: (.+?)\. Start there\b", sec, re.M)
+        path = (owned.group(1).split(", ") if owned else ["work/"])[0]
+        for _ in range(turns[n] if n < len(turns) else 1):
+            assistant("Working on " + ticket.rsplit("/", 1)[1] + ".")
+        target = path + ("done.txt" if path.endswith("/") else "")
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
+            f.write("work for {}\n".format(ticket))
+        message = "feat: work\n\nTicket: " + ticket
+        assistant("Committing.", "git add {} && git commit -m {}".format(target, json.dumps(message)))
+        subprocess.run(["git", "add", target], check=True)
+        subprocess.run(["git", "commit", "-q", "-m", message], check=True)
+    cost = float(os.environ.get("FAKE_WORKER_COST") or 0.9)
+    result({"type": "result", "subtype": "success", "is_error": False, "result": "done",
+            "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 600, "outputTokens": 300, "cacheReadInputTokens": 0,
+                                                 "costUSD": cost}}})
+    return 0
+
+
 def main():
     argv = sys.argv[1:]
     if argv[:1] == ["sandbox"]:  # `codex sandbox -- true`: FAKE_CODEX_SANDBOX=broken fails as bubblewrap does
@@ -217,6 +263,8 @@ def main():
         result({"type": "result", "subtype": "success", "is_error": False, "result": said})
         return 0
     mode = os.environ.get("FAKE_WORKER_MODE", "commit")
+    if len(re.findall(r"^\s*Ticket: (\S+)\s*$", brief, re.M)) > 1:
+        return bundle(brief, mode)
     found = re.search(r"^\s*Ticket: (\S+)\s*$", brief, re.M)
     ticket = found.group(1) if found else None
     owned = re.search(r"^Files you own: (.+?)\. Start there\b", brief, re.M)
