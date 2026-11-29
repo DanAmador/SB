@@ -185,11 +185,45 @@ def talk_questions(question):
     return out
 
 
+DECISION_NOTE = " (the owner's ruling)"  # how `sbmap rule` signs the R: comment it writes
+
+
+def decision_ask(text, comments):
+    """A decision ticket's one question as the vault writes them: prose under `## Question` and a `## Options` list
+    whose ➡️ option is the default. ({q, default, answer}, the ➡️ option's 1-based place), or (None, None) when the
+    ticket has no ➡️ option. q is the last sentence of the Question that ends in `?` (all of it when none does); the
+    answer is the newest `R: ... (the owner's ruling)` comment, else the `ruling` property, as `sbmap rule` writes."""
+    sec = lambda name: (re.search(r"^## {}[^\n]*\n(.*?)(?=^## |\Z)".format(name), text, re.M | re.S) or [None, ""])[1]
+    options = []
+    for line in sec("Options").splitlines():
+        item = re.match(r"\s*(?:[-*]|\d+[.)])\s+(.*\S)", line)
+        if item:
+            options.append(item.group(1))
+        elif line.strip() and options:
+            options[-1] += " " + line.strip()  # a wrapped line continues the option above
+    pick = next((n for n, o in enumerate(options, 1) if o.startswith(TALK_PICK)), None)
+    prose = " ".join(l for l in sec("Question").splitlines() if not l.lstrip().startswith(">"))
+    prose = " ".join(prose.split())
+    if pick is None or not prose:
+        return None, None
+    asked = [s for s in re.split(r"(?<=[.?!])\s+", prose) if s.endswith("?")]
+    found = [m.group(1).strip() for c in comments for m in [re.search(r"\bR: (.*){}\s*$".format(re.escape(DECISION_NOTE)),
+                                                                     c.strip(), re.S)] if m]
+    prop = re.search(r"^ruling:[ \t]*(.*\S)", text.split("\n---", 1)[0] if text.startswith("---\n") else "", re.M)
+    answer = found[-1] if found else (prop.group(1).strip("\"'") if prop else None)
+    default = " ".join(options[pick - 1][len(TALK_PICK):].split())
+    return {"q": asked[-1] if asked else prose, "default": default, "answer": answer or None}, pick
+
+
 def talk_asks(text, comments):
     """A talk ticket's questions with what the owner ruled: [{q, default, answer}], answer None while open. The
-    ruling is the latest `R: <words> (re: <question>)` comment naming that question."""
+    ruling is the latest `R: <words> (re: <question>)` comment naming that question. A ticket whose Question lists
+    none but whose Options mark a ➡️ default (the vault's decision tickets) asks its one question: decision_ask."""
     m = re.search(r"^## Question[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     asks = talk_questions(m.group(1) if m else "")
+    if not asks:
+        one, _ = decision_ask(text, comments)
+        return [one] if one else []
     for a in asks:
         pat = re.compile(r"\bR: (.*) \(re: {}(?:{})?\)\s*$".format(re.escape(a["q"]), re.escape(TALK_DEFAULT_NOTE)), re.S)
         found = [mm.group(1).strip() for c in comments for mm in [pat.search(c.strip())] if mm]
@@ -1633,10 +1667,14 @@ class Hub:
                 "map_uri": obsidian_uri(_vault() / "wayfinder" / name / "map.md")}
 
     def _asks_of(self, path):
+        """The ticket's asks and, for a decision ticket (its one question from its Options), the ➡️ option's place."""
         text = path.read_text(encoding="utf-8", errors="replace")
         comments = re.search(r"^## Comments[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
-        return talk_asks(text, [c.strip() for c in re.split(r"\n(?=- )", comments.group(1).strip()) if c.strip()]
-                         if comments else [])
+        listed = [c.strip() for c in re.split(r"\n(?=- )", comments.group(1).strip()) if c.strip()] if comments else []
+        asks = talk_asks(text, listed)
+        q = re.search(r"^## Question[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+        pick = None if talk_questions(q.group(1) if q else "") else decision_ask(text, listed)[1]
+        return asks, pick
 
     def ticket_action(self, action, key, text=None, commit=None, question=None):
         """Done, Drop, Release, Comment, Tier or Checks on one ticket through sbmap. While a queue worker runs it, only
@@ -1685,16 +1723,18 @@ class Hub:
         elif action in ("answer", "defaults"):
             if path is None:
                 raise ValueError("no such ticket")
-            asks = self._asks_of(path)
+            asks, pick = self._asks_of(path)  # pick: a decision ticket, answered through `sbmap rule` as its Answer box is
             if action == "answer":
                 ask = next((a for a in asks if a["q"] == " ".join(str(question or "").split())), None)
                 if ask is None:
                     raise ValueError("the ticket lists no such question")
-                calls = [["comment", name, nnn, "--text", "R: {} (re: {})".format(words, ask["q"])]]
+                calls = [["rule", name, nnn, "--text", words] if pick else
+                         ["comment", name, nnn, "--text", "R: {} (re: {})".format(words, ask["q"])]]
                 taken = [{"q": ask["q"], "answer": words}]
             else:
                 open_asks = [a for a in asks if a["answer"] is None]
-                calls = [["comment", name, nnn, "--text", "R: {} (re: {}{})".format(a["default"], a["q"], TALK_DEFAULT_NOTE)]
+                calls = [["rule", name, nnn, "--pick", str(pick)] if pick else
+                         ["comment", name, nnn, "--text", "R: {} (re: {}{})".format(a["default"], a["q"], TALK_DEFAULT_NOTE)]
                          for a in open_asks]
                 taken = [{"q": a["q"], "answer": a["default"]} for a in open_asks]
         elif action == "tier":

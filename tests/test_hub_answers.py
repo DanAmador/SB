@@ -168,6 +168,51 @@ class TalkLookalikeTest(TalkBase):
         self.assertEqual(talk_questions(own), [])
 
 
+class DecisionTicketTest(TalkBase):
+    """The shape most of the vault's asking tickets have (129 of 2863 on 2026-11-29, none in the list shape): one
+    question in prose under `## Question`, its options under `## Options` with the ➡️ one the default, written by
+    sbmap's new --option ... --default, and answered the way `sbmap rule` answers it."""
+    QUESTION = ("Today the phone reaches the hub through its own page. Once the picture shows in chat, what happens "
+                "to the Wi-Fi page? Recommended because it is one less thing to keep.")
+    Q = "Once the picture shows in chat, what happens to the Wi-Fi page?"
+
+    def setUp(self):
+        super().setUp()
+        self.sb("new", "repo/talk", "--type", "grilling", "--title", "The Wi-Fi page goes or stays", "--why", "One call.",
+                "--question", self.QUESTION, "--option", "Keep it", "--option", "Drop it", "--default", "2",
+                "--done-when", "It is answered.", "--no-sync")
+        self.h.tickets()
+        self.key = "repo/talk#2"
+
+    def ticket(self):
+        return next((self.vault / "wayfinder" / "repo" / "talk" / "issues").glob("002 *.md")).read_text()
+
+    def test_its_one_question_and_the_marked_option_are_read_from_what_sbmap_wrote(self):
+        self.assertIn("- ➡️ Drop it", self.ticket())  # sbmap wrote the ➡️ line
+        self.assertEqual(self.h.ticket_detail(self.key)["asks"], [{"q": self.Q, "default": "Drop it", "answer": None}])
+
+    def test_a_typed_answer_is_the_owner_s_ruling_on_the_ticket(self):
+        out = self.h.ticket_action("answer", self.key, "keep it until the widget has links", question=self.Q)
+        self.assertEqual(out["answered"], [{"q": self.Q, "answer": "keep it until the widget has links"}])
+        text = self.ticket()
+        self.assertIn("ruling: keep it until the widget has links", text)
+        self.assertIn("R: keep it until the widget has links (the owner's ruling)", text)
+        self.assertEqual(self.h.ticket_detail(self.key)["asks"][0]["answer"], "keep it until the widget has links")
+        self.assertEqual(self.h.ticket_action("defaults", self.key), {"ok": True, "answered": []})  # answered: left alone
+
+    def test_take_all_the_defaults_picks_the_marked_option(self):
+        out = self.h.ticket_action("defaults", self.key)
+        self.assertEqual(out["answered"], [{"q": self.Q, "answer": "Drop it"}])
+        self.assertIn("R: Drop it (the owner's ruling)", self.ticket())
+        self.assertEqual(self.h.ticket_detail(self.key)["asks"][0]["answer"], "Drop it")
+
+    def test_a_ticket_with_no_marked_option_asks_nothing(self):
+        self.sb("new", "repo/talk", "--title", "Plain", "--why", "None.", "--question", "Which one?",
+                "--done-when", "x", "--no-sync")
+        self.h.tickets()
+        self.assertEqual(self.h.ticket_detail("repo/talk#3")["asks"], [])
+
+
 class TalkQuestionsTest(unittest.TestCase):
     def test_a_default_may_sit_on_the_line_under_its_question(self):
         got = talk_questions("1. Which port?\n   ➡️ 8765\n2) Keep it? ➡️ no\n- A plain bullet with no default\nProse.")
