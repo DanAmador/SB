@@ -2166,9 +2166,9 @@ class LaunchAndHookTest(RunnerCase):
 
     def test_launch_runs_each_agent_on_its_own_model_for_the_tier(self):
         env = {"SB_HUB_AGENT": "m#1", "SB_HUB_PARENT": "queue", "SB_HUB_PORT": "1", "FAKE_WORKER_MODE": "nothing"}
-        for agent, tier, want in (({"kind": "agy"}, "sonnet", "gemini-4-neon-high"),
+        for agent, tier, want in (({"kind": "agy"}, "sonnet", "gemini-4-neon-medium"),
                                   ({"kind": "agy"}, "opus", "claude-opus-5-5-high"),
-                                  ({"kind": "agy"}, None, "gemini-4-neon-high"),
+                                  ({"kind": "agy"}, None, "gemini-4-neon-medium"),
                                   ({"kind": "agy", "models": {"sonnet": "gemini-4-carbon-high"}}, "sonnet",
                                    "gemini-4-carbon-high"),  # its own models win; the other tier stays its kind's
                                   ({"kind": "agy"}, "gpt-oss-120b-medium", "gpt-oss-120b-medium")):  # a model id as is

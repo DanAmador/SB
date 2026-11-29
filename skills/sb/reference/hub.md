@@ -84,7 +84,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   lock on the checkout as it stands, plays what the review found short and fixes it, and the review judges the
   ticket again. A pass that cannot fix it backs out only its own fixes, and the ticket goes back to the owner.
 - **Tier**: `sbmap set <map> <NNN> tier=opus` on a complex ticket; Sonnet when absent. Each agent runs
-  its own model for a tier (`agents`): Claude `sonnet`/`opus`, Antigravity `gemini-4-neon-high`/
+  its own model for a tier (`agents`): Claude `sonnet`/`opus`, Antigravity `gemini-4-neon-medium`/
   `claude-opus-5-5-high`, Codex `gpt-5.6-terra`/`gpt-5.6-sol`. A failed ticket's third try and later run on
   its agent's Opus-tier model, whatever the agent.
 - **Order**, fixed: after its blockers; then priority S→F; then the ticket that unblocks the most

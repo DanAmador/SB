@@ -76,7 +76,7 @@
         "model": null,
         "models": {
           "opus": "claude-opus-5-5-high",
-          "sonnet": "gemini-4-neon-high"
+          "sonnet": "gemini-4-neon-medium"
         }
       },
       "codex": {

@@ -2169,7 +2169,7 @@ NO_SESSION = ("agy", "codex")  # agents that keep no Claude session: never resum
 TIERS = ("sonnet", "opus")  # what a ticket and a queue item ask for; each agent runs its own model for each
 # the model each kind of agent runs for a tier; an installed entry keeps its own copy in `models` (`agents --model`)
 MODELS = {"claude": {"sonnet": "sonnet", "opus": "opus"},
-          "agy": {"sonnet": "gemini-4-neon-high", "opus": "claude-opus-5-5-high"},
+          "agy": {"sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"},
           "codex": {"sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}}
 
 
