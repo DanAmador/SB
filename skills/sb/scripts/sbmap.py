@@ -38,8 +38,10 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         paste it, never type one (the file: absolute, or vault-relative).
                                         --vault: by vault name and vault path, for the phone (the Mac's
                                         Claude Desktop opens the default path form, not this one)
-    sbmap.py check    <map>             lint: unknown blockers, cycles, missing Answers or Decisions,
-                                        legacy fields, and (Obsidian running) broken links
+    sbmap.py check    [<map>]           lint: unknown blockers, cycles, missing Answers or Decisions,
+                                        legacy fields, a repo that is no absolute folder, and (Obsidian
+                                        running) broken links; with no map, every map's repo only (the
+                                        hub skips the tickets of a map whose repo is not absolute)
     sbmap.py verify   <map>             every mermaid block parses in Obsidian's own renderer
   write
     sbmap.py init     <map> --title "<name>" --why "<plain words>" --destination "<goal>" [--done-when "..."]
@@ -872,9 +874,32 @@ def cmd_show(args):
             print(f"\n## {sec}\n{sections[sec]}")
 
 
+def repo_problem(m):
+    """Why a map's repo is no usable folder, or None: the hub skips the tickets of a map whose repo is not absolute."""
+    repo = str(m.props.get("repo") or "")
+    if not repo:
+        return "map.md: no `repo`; set it to the repo's absolute folder"
+    if not Path(repo).expanduser().is_absolute():
+        return f"map.md: repo '{repo}' is not an absolute folder; set it to the repo's absolute folder"
+    return None
+
+
+def check_repos():
+    """`sbmap check` with no map: every map of the vault, for its repo."""
+    bad = [(m, repo_problem(m)) for m in all_maps() if m.has_fm and repo_problem(m)]
+    for m, why in bad:
+        print(f"{rel(m.folder)}: {why}")
+    print(f"{len(bad)} map(s) with a repo that is not an absolute folder")
+    sys.exit(1 if bad else 0)
+
+
 def cmd_check(args):
+    if not args:
+        check_repos()
     m = load(args[0])
     problems = []
+    if m.has_fm and repo_problem(m):
+        problems.append(repo_problem(m))
     if not m.has_fm:
         problems.append("map.md: legacy header lines; run `sbmap migrate`")
     d = m.body.find("## Decisions so far")
@@ -1224,6 +1249,10 @@ def cmd_init(args):
     why = opt(args, "--why") or sys.exit("sbmap: --why is required: in plain words, why this map exists")
     done_when = opt(args, "--done-when", "")
     repo_arg = opt(args, "--repo")
+    if repo_arg is not None and not Path(repo_arg).expanduser().is_absolute():
+        sys.exit(f"sbmap: --repo '{repo_arg}' is not an absolute folder; give the repo's full path, or leave --repo out inside the repo")
+    if repo_arg:
+        repo_arg = str(Path(repo_arg).expanduser())
 
     if not repo_arg:
         r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
@@ -2869,6 +2898,6 @@ COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier"
             "close": cmd_close, "run": cmd_run, "wiki": cmd_wiki}
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or (sys.argv[1] not in ("maps", "info", "wiki", "tickets") and len(sys.argv) < 3):
+    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or (sys.argv[1] not in ("maps", "info", "wiki", "tickets", "check") and len(sys.argv) < 3):
         sys.exit(__doc__)
     COMMANDS[sys.argv[1]](sys.argv[2:])
