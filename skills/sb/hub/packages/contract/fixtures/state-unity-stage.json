@@ -73,7 +73,9 @@
         "dir": null,
         "kind": "agy",
         "limited_until": null,
-        "model": null
+        "model": null,
+        "no_sandbox": null,
+        "sandbox_tried": 1794528000.0
       },
       "codex": {
         "dir": "/fixture/home/.codex",

@@ -115,14 +115,20 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
   /etc/apparmor.d/bwrap && apparmor_parser -r /etc/apparmor.d/bwrap`. A signed-out Codex account is back once
-  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. An agy worker runs `agy -p --sandbox` with the
-  repo's git folder and the run folder added (headless, agy refuses every edit and command outside its sandbox).
-  Its model can rerun any command with `BypassSandbox` and a personal account cannot forbid it, so on Linux the hub
-  also runs agy inside bwrap: everything read-only but the repo, its git folder, the run folder, temp, `~/.gemini`,
-  `~/.cache` and the keyring's socket; the network stays open. agy's own sandbox needs the same AppArmor allowance as
-  bwrap, with `profile agy <path of agy> flags=(unconfined)`. Sign agy in once interactively (`agy`); a run with no
-  sign-in fails with `authentication required` and the agent waits for you. An agy entry's `sandbox: off` runs the
-  plain `agy -p`. An
+  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. An agy worker runs `agy -p --sandbox`, the repo its
+  only workspace (headless, agy refuses every edit and command outside its sandbox; it runs its commands in the
+  first of its workspaces by name, so an added folder would take the repo's place). Its model can rerun any command
+  with `BypassSandbox` and a personal account cannot forbid it, so on Linux the hub runs agy inside bwrap: `/`
+  read-only but the repo, its git folder (its `hooks/` and `config` stay read-only), the run folder and temp;
+  `~/.gemini` a copy made for the run and `~/.cache` an empty folder, both dropped after it; the runtime folder an
+  empty tmpfs holding one socket, a D-Bus proxy (`xdg-dbus-proxy`) that talks to the keyring only, where agy keeps its
+  sign-in; its own pid namespace. A worker can still read what any worker can (files under HOME, and here the login
+  keyring's secrets) and the network is open. agy's own sandbox needs the same AppArmor allowance as bwrap:
+  `profile agy <path of agy> flags=(unconfined) {\n  userns,\n}`. Every hour the hub tries `bwrap ... true` (no
+  model call); an agy account whose bwrap cannot start takes nothing. Sign agy in once interactively (`agy`); a run
+  with no sign-in fails with `authentication required` and the agent waits for you. An agy entry's `sandbox: off`
+  runs the plain `agy -p`; off is the default on macOS, where no bwrap contains a bypassed command (`sandbox: on`
+  adds only agy's own sandbox flags there). An
   item starts on the pool agent where it fits whose week resets soonest (then whose five hours reset
   soonest, then the most room), so what is about to expire is spent first: the account's use, plus what its
   running items still need, plus this item's cost (learned per account and tier from finished

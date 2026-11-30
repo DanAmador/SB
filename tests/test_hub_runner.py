@@ -496,7 +496,7 @@ class CodexRunTest(RunnerCase):
         row = self.hub.state()["agents"]["sandbox:codex"]
         self.assertEqual(row["state"], "needs you")
         self.assertIn("AppArmor profile for /usr/bin/bwrap", row["note"])
-        self.assertIn("cannot start its Codex sandbox", self.items()["repo/one#1"]["note"])
+        self.assertIn("cannot start its sandbox", self.items()["repo/one#1"]["note"])
         self.clock.t += sbhub.CODEX_SANDBOX_CHECK  # fixed: the next try finds it working
         self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertIsNone(self.hub.state()["installed"]["codex"]["no_sandbox"])
@@ -2120,7 +2120,7 @@ class LaunchAndHookTest(RunnerCase):
                 mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", return_value="claude"), \
                 mock.patch.object(sbhub, "_git_common", return_value=""):
             sbhub.launch({"kind": "claude", "dir": "/cfg"}, "b", str(repo), "sonnet", {"SB_HUB_AGENT": "a"}, str(self.root / "l"))
-            sbhub.launch({"kind": "agy"}, "b", str(self.root), "m", {}, str(self.root / "l"))
+            sbhub.launch({"kind": "agy", "sandbox": "off"}, "b", str(self.root), "m", {}, str(self.root / "l"))
         argv, env = popen.call_args_list[0].args[0], popen.call_args_list[0].kwargs["env"]
         self.assertIn("--strict-mcp-config", argv)
         self.assertEqual(argv[argv.index("--setting-sources") + 1], "project,local")
@@ -2155,6 +2155,20 @@ class LaunchAndHookTest(RunnerCase):
         self.assertNotIn("hook", codex_brief)
         self.assertIn("a hook refuses them", popen.call_args_list[1].args[0][popen.call_args_list[1].args[0].index("-p") + 1])
 
+    def test_an_agy_account_whose_bwrap_cannot_start_takes_nothing_and_says_so(self):
+        with self.hub._lock:
+            self.hub._data["installed"]["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None}
+        self.sup.agy_sandbox = lambda e: (False, "bwrap: setting up uid map: Permission denied")
+        with mock.patch.object(sbhub.sys, "platform", "linux"):
+            self.sup._codex_checks()
+        self.assertIn("uid map", self.hub.state()["installed"]["agy"]["no_sandbox"])
+        self.assertIn("agy's sandbox does not start", self.hub.state()["agents"]["sandbox:agy"]["note"])
+        self.sup.agy_sandbox = lambda e: self.fail("an agy entry with sandbox off is not tried")
+        with self.hub._lock:
+            self.hub._data["installed"]["agy"].update(sandbox="off", sandbox_tried=0)
+        with mock.patch.object(sbhub.sys, "platform", "linux"):
+            self.sup._codex_checks()
+
     def test_launch_starts_agy_in_its_own_group_with_its_model(self):
         log = self.root / "agy.log"
         p = sbhub.launch({"kind": "agy", "dir": None, "model": "gemini-x"}, "Ticket: m/001\n", str(self.repos["repo/one"]),
@@ -2162,47 +2176,76 @@ class LaunchAndHookTest(RunnerCase):
                                       "FAKE_WORKER_MODE": "nothing"}, str(log))
         self.assertEqual(os.getpgid(p.pid), p.pid)
         self.assertEqual(p.wait(timeout=10), 1)
-        self.assertIn('argv: ["--model", "gemini-x", "--output-format", "json", "--sandbox", "--add-dir"',
+        self.assertIn('argv: ["--model", "gemini-x", "--output-format", "json", "--sandbox"]',
                       log.read_text(encoding="utf-8"))
 
     def test_launch_runs_agy_in_its_sandbox_and_on_linux_inside_bwrap(self):
         repo = str(self.repos["repo/one"])
+        home = self.root / "home"
+        (home / ".gemini" / "antigravity-cli" / "conversations").mkdir(parents=True)
+        (home / ".gemini" / "antigravity-cli" / "settings.json").write_text("{}")
+        (home / ".cache").mkdir()
+        rt = self.root / "rt"
+        rt.mkdir()
         with mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", side_effect=lambda n, e: n), \
-                mock.patch.object(sbhub.sys, "platform", "linux"), \
-                mock.patch.object(sbhub, "_git_common", return_value="/main/.git"):
+                mock.patch.object(sbhub.sys, "platform", "linux"), mock.patch.object(sbhub, "_git_common", return_value="/main/.git"), \
+                mock.patch.dict(os.environ, {"HOME": str(home), "XDG_RUNTIME_DIR": str(rt),
+                                             "DBUS_SESSION_BUS_ADDRESS": "unix:path=/real/bus"}), \
+                mock.patch.object(sbhub.shutil, "which", return_value="/usr/bin/xdg-dbus-proxy"):
             sbhub.launch({"kind": "agy"}, "b", repo, "gemini-x", {"SB_HUB_RUN": "/runs/r1"}, str(self.root / "l"))
             sbhub.launch({"kind": "agy", "sandbox": "off"}, "b", repo, None, {}, str(self.root / "l"))
+            with mock.patch.object(sbhub.sys, "platform", "darwin"):
+                sbhub.launch({"kind": "agy"}, "b", repo, None, {"SB_HUB_RUN": "/runs/r1"}, str(self.root / "l"))
+                sbhub.launch({"kind": "agy", "sandbox": "on"}, "b", repo, None, {"SB_HUB_RUN": "/runs/r1"}, str(self.root / "l"))
         argv, env = popen.call_args_list[0].args[0], popen.call_args_list[0].kwargs["env"]
-        git = "/main/.git"
-        self.assertEqual(argv[:4], ["bwrap", "--ro-bind", "/", "/"])
-        cut = argv.index("--")
-        binds = argv[:cut]
-        for r in (repo, git, "/runs/r1", str(Path(env["HOME"]) / ".gemini")):
-            self.assertIn(["--bind-try", r, r], [binds[i:i + 3] for i in range(len(binds))])
-        agy = argv[cut + 1:]
+        self.assertEqual(argv[:3], ["/bin/sh", "-c", sbhub.AGY_WRAP])
+        box = argv[4]
+        bw = argv[5:argv.index("--")]
+        trip = lambda flag: [bw[i + 1] for i in range(len(bw) - 2) if bw[i] == flag]
+        self.assertEqual(bw[:4], ["bwrap", "--ro-bind", "/", "/"])
+        self.assertIn("--unshare-pid", bw)  # a child that left the process group dies with bwrap
+        self.assertEqual(trip("--bind-try"), [os.path.realpath(r) for r in (repo, "/main/.git", "/runs/r1", tempfile.gettempdir())])
+        self.assertEqual(trip("--ro-bind-try"), ["/main/.git/hooks", "/main/.git/config"])  # run later by the hub's git
+        binds = {bw[i + 2]: bw[i + 1] for i in range(len(bw) - 2) if bw[i] == "--bind"}
+        self.assertEqual(binds[str(home / ".gemini")], os.path.join(box, ".gemini"))  # a copy for this run only
+        self.assertEqual(binds[str(home / ".cache")], os.path.join(box, ".cache"))  # empty
+        self.assertEqual(binds[str(rt) + "/bus"], os.path.join(box, "bus"))  # the keyring-only proxy
+        self.assertTrue((Path(box) / ".gemini" / "antigravity-cli" / "settings.json").is_file())
+        self.assertFalse((Path(box) / ".gemini" / "antigravity-cli" / "conversations").exists())
+        self.assertEqual(trip("--tmpfs"), [str(rt)])  # no systemd, gpg or ssh agent, no session bus
+        self.assertEqual((env["SB_AGY_BUS"], env["DBUS_SESSION_BUS_ADDRESS"]), ("unix:path=/real/bus", "unix:path={}/bus".format(rt)))
+        self.assertEqual(env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
+        agy = argv[argv.index("--") + 1:]
         self.assertEqual(agy[0], "agy")
-        self.assertEqual(agy[3:], ["--model", "gemini-x", "--output-format", "json", "--sandbox",
-                                   "--add-dir", git, "--add-dir", "/runs/r1"])
+        self.assertEqual(agy[3:], ["--model", "gemini-x", "--output-format", "json", "--sandbox"])  # no --add-dir:
+        # agy runs its commands in the first of its workspaces by name, so an added folder would take the repo's place
         self.assertIn("these are not allowed, and neither are sbmap resolve", agy[2])  # no hook guards agy
         self.assertNotIn("hook", agy[2])
-        self.assertEqual(env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
-        off = popen.call_args_list[1].args[0]
-        self.assertEqual((off[0], off[3:]), ("agy", ["--output-format", "json"]))  # sandbox: off, as before
+        shutil.rmtree(box)
+        plain = ["agy", "-p", agy[2], "--output-format", "json"]
+        self.assertEqual(popen.call_args_list[1].args[0], plain)  # sandbox: off, as before
+        self.assertEqual(popen.call_args_list[2].args[0], plain)  # not Linux: off unless the entry says on
+        self.assertEqual(popen.call_args_list[3].args[0], plain + ["--sandbox"])
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bwrap"), "bwrap is Linux's")
-    def test_inside_bwrap_agy_writes_its_repo_but_nothing_outside_it(self):
+    def test_inside_bwrap_agy_commits_in_its_repo_and_gets_nowhere_else(self):
+        if subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-pid", "--", "true"], capture_output=True).returncode:
+            self.skipTest("bwrap cannot start here (user namespaces refused)")
         out_dir = Path(tempfile.mkdtemp(dir="/var/tmp"))  # not temp (/tmp stays writable, as for Codex)
         self.addCleanup(shutil.rmtree, out_dir, True)
-        outside = out_dir / "escaped.txt"
+        repo = out_dir / "repo"  # outside temp too: only the repo's own bind lets the worker commit
+        shutil.copytree(self.repos["repo/one"], repo)
+        before = git(repo, "rev-parse", "HEAD")
         log = self.root / "agy-bwrap.log"
-        p = sbhub.launch({"kind": "agy"}, "Ticket: m/001\n", str(self.repos["repo/one"]), None,
-                         {"FAKE_WORKER_MODE": "nothing", "FAKE_ESCAPE": str(outside)}, str(log))
-        p.wait(timeout=20)
+        p = sbhub.launch({"kind": "agy"}, "Ticket: repo/one/001\n", str(repo), None,
+                         {"FAKE_ESCAPE": str(out_dir / "escaped.txt"), "FAKE_ESCAPE_DBUS": "1"}, str(log))
+        p.wait(timeout=30)
         text = log.read_text(encoding="utf-8")
-        if "escape:" not in text:
-            self.skipTest("bwrap cannot start here (user namespaces refused): " + text[-300:])
         self.assertIn("escape: refused: Read-only file system", text)
-        self.assertFalse(outside.exists())
+        self.assertFalse((out_dir / "escaped.txt").exists())
+        self.assertNotIn("dbus escape: ran", text)  # systemd-run --user is out of reach
+        self.assertNotEqual(git(repo, "rev-parse", "HEAD"), before)  # the worker's own commit landed in its repo
+        self.assertFalse(os.path.exists(p.args[4]))  # its box (the ~/.gemini copy, the proxy's socket) is gone
 
     def test_an_agy_run_reads_its_response_its_refusals_and_its_sign_in_error(self):
         line = json.dumps({"status": "SUCCESS", "response": "done: 237ca10", "denied_actions": [

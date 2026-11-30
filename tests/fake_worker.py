@@ -196,6 +196,9 @@ def main():
             print("escape: wrote", flush=True)
         except OSError as e:
             print("escape: refused: " + e.strerror, flush=True)
+    if os.environ.get("FAKE_ESCAPE_DBUS"):  # a command run on the host by systemd, as a bypassed agy command could try
+        r = subprocess.run(["systemd-run", "--user", "--wait", "--quiet", "true"], capture_output=True, text=True)
+        print("dbus escape: " + ("ran" if r.returncode == 0 else "refused"), flush=True)
     if brief == "reply ok":  # the hub's usage probe
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok"}))
         return 0

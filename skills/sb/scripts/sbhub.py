@@ -2238,6 +2238,28 @@ def codex_sandbox_ok(agent):
     return r.returncode == 0, firstline((r.stderr or r.stdout or "exit {}".format(r.returncode)).strip())
 
 
+def agy_sandbox_ok(agent):
+    """(ok, why): whether the bwrap an agy worker runs in starts (`bwrap ... true`, no model call). It needs user
+    namespaces, which Ubuntu 24.04 and later refuse without an AppArmor profile for /usr/bin/bwrap. agy's own
+    sandbox (its profile: reference/hub.md) is not tried here: only a model call would start it."""
+    env = dict(os.environ)
+    try:
+        r = subprocess.run([_exe("bwrap", env), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                            "--unshare-pid", "--", "true"], cwd=str(Path.home()), env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    return r.returncode == 0, firstline((r.stderr or r.stdout or "exit {}".format(r.returncode)).strip())
+
+
+def _sandboxed(e):
+    """Whether an installed entry's workers run in a sandbox the hub tries: Codex unless its entry bypasses it, agy
+    on Linux unless its entry says off."""
+    if e.get("kind") == "codex":
+        return e.get("sandbox") not in ("bypass", "danger-full-access")
+    return e.get("kind") == "agy" and sys.platform.startswith("linux") and e.get("sandbox") != "off"
+
+
 def _codex_auth_mtime(agent):
     try:
         return (Path(agent.get("dir") or Path.home() / ".codex") / "auth.json").stat().st_mtime
@@ -2437,31 +2459,77 @@ def _git_common(repo):
         return ""
 
 
-AGY_STATE = (".gemini", ".cache")  # under HOME: agy's sign-in state and settings, and the caches checks write
-AGY_ENV = ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")  # agy reads its sign-in from the keyring over D-Bus
+# ~/.gemini parts a worker never needs (saved conversations, logs): left out of its run's copy of the folder
+AGY_SKIP = ("conversations", "brain", "log", "crashes", "history", "tmp")
+# the one D-Bus service an agy worker reaches: the keyring (Secret Service), where agy keeps its sign-in
+AGY_BUS_TALK = "org.freedesktop.secrets"
+# a POSIX sh around bwrap: starts the filtered D-Bus proxy (when SB_AGY_BUS names the session bus), waits up to 5 s
+# for its socket, runs bwrap, then stops the proxy and removes the run's box. A killed run leaves its box in temp.
+AGY_WRAP = ('d="$1"; shift; p=; if [ -n "$SB_AGY_BUS" ]; then xdg-dbus-proxy "$SB_AGY_BUS" "$d/bus" --filter '
+            '--talk=' + AGY_BUS_TALK + ' & p=$!; i=0; while [ ! -S "$d/bus" ] && [ $i -lt 100 ]; do sleep 0.05; '
+            'i=$((i+1)); done; fi; "$@"; rc=$?; [ -n "$p" ] && kill "$p" 2>/dev/null; rm -rf "$d"; exit $rc')
 
 
 def _agy_cmd(agent, brief, repo, model, env, full):
-    """`agy -p` in its terminal sandbox, with the repo's git folder and the run folder in its workspace: headless,
-    agy refuses every edit and command it cannot ask about, unless it runs sandboxed. Its model may still rerun any
-    command with BypassSandbox, and a personal account cannot forbid that, so on Linux the whole agy runs inside
-    bwrap (the AppArmor profile reference/hub.md gives for Codex): all read-only but the repo, its git folder, the
-    run folder, temp, agy's state and the keyring's socket, so a bypassed command still writes nowhere else. The
-    network stays open, as for Codex. The entry's `sandbox: off` drops both, the command as before."""
+    """`agy -p` in its terminal sandbox (headless, agy refuses every edit and command it cannot ask about, unless it
+    runs sandboxed), the repo its only workspace. Its model may still rerun any command with BypassSandbox,
+    and a personal account cannot forbid that, so on Linux the whole agy runs inside bwrap (_agy_bwrap). The entry's
+    `sandbox`: "off" runs the plain command; "on" adds the sandbox flags; unset is "on" on Linux and "off"
+    elsewhere, where nothing would contain a bypassed command."""
     cmd = [_exe("agy", full), "-p", brief] + (["--model", model] if model else []) + ["--output-format", "json"]
-    if agent.get("sandbox") == "off":
+    linux = sys.platform.startswith("linux")
+    if (agent.get("sandbox") or ("on" if linux else "off")) == "off":
         return cmd
-    roots = [r for r in (_git_common(repo), env.get("SB_HUB_RUN")) if r]
-    cmd += ["--sandbox"] + [a for r in roots for a in ("--add-dir", r)]
-    if not sys.platform.startswith("linux"):
-        return cmd
-    full.update({k: os.environ[k] for k in AGY_ENV if k in os.environ})
-    full["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"  # its binary is read-only in here
+    # No --add-dir: agy runs its commands in the first of its workspaces by name, so an added git folder or run folder
+    # took the repo's place (`pwd` was <main>/.git or the run folder). bwrap keeps both writable: what agy's sandbox
+    # refuses there (a commit's objects, the report) goes through on its BypassSandbox retry.
+    run = env.get("SB_HUB_RUN")
+    cmd += ["--sandbox"]
+    return _agy_bwrap(cmd, repo, run, full) if linux else cmd
+
+
+def _agy_skip(folder, names):
+    """copytree's ignore for a run's copy of ~/.gemini: AGY_SKIP in it and in its antigravity-cli folder (agy's),
+    sockets and devices anywhere."""
+    top = Path(folder).name in (".gemini", "antigravity-cli")
+    return [n for n in names if (top and n in AGY_SKIP) or not (
+        os.path.islink(os.path.join(folder, n)) or os.path.isdir(os.path.join(folder, n))
+        or os.path.isfile(os.path.join(folder, n)))]
+
+
+def _agy_bwrap(cmd, repo, run, full):
+    """`cmd` inside bwrap, behind AGY_WRAP. Read-only but the repo, its git folder (its hooks/ and config stay
+    read-only: the hub's own git calls run them later), the run folder and temp. ~/.gemini is a copy made for this run
+    and ~/.cache an empty folder, both dropped after it, so nothing agy loads later can be changed. The runtime folder
+    is an empty tmpfs (no systemd, gpg or ssh agent, no session bus) holding one socket: a D-Bus proxy that talks to
+    the keyring only, so agy can read its sign-in. That also lets a worker read the login keyring's other secrets,
+    as it can read any file under HOME. Own pid namespace: a child that left the process group dies with bwrap."""
+    real = os.path.realpath
     home = Path(full.get("HOME") or Path.home())
-    rw = [str(repo), *roots, tempfile.gettempdir(), *(str(home / d) for d in AGY_STATE),
-          full.get("XDG_RUNTIME_DIR") or "/run/user/{}".format(os.getuid())]
-    wrap = [_exe("bwrap", full), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]
-    return wrap + [a for r in dict.fromkeys(rw) for a in ("--bind-try", r, r)] + ["--"] + cmd
+    box = tempfile.mkdtemp(prefix="sb-agy-")
+    args = [_exe("bwrap", full), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid",
+            "--die-with-parent", "--unsetenv", "SB_AGY_BUS"]
+    common = _git_common(repo)
+    for r in dict.fromkeys(real(p) for p in (str(repo), common, run, tempfile.gettempdir()) if p):
+        args += ["--bind-try", r, r]
+    for p in (("hooks", "config") if common else ()):
+        args += ["--ro-bind-try", real(os.path.join(common, p)), real(os.path.join(common, p))]
+    for name, src in ((".gemini", home / ".gemini"), (".cache", None)):
+        if (home / name).is_dir():
+            os.makedirs(os.path.join(box, name))
+            if src:
+                shutil.copytree(src, os.path.join(box, name), symlinks=True, ignore=_agy_skip, dirs_exist_ok=True)
+            args += ["--bind", os.path.join(box, name), real(home / name)]
+    full.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    rt = os.environ.get("XDG_RUNTIME_DIR")
+    if rt and os.path.isdir(rt):
+        args += ["--tmpfs", real(rt)]
+        bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+        if bus and shutil.which("xdg-dbus-proxy", path=full.get("PATH")):
+            full.update(SB_AGY_BUS=bus, XDG_RUNTIME_DIR=rt, DBUS_SESSION_BUS_ADDRESS="unix:path=" + rt + "/bus")
+            args += ["--bind", os.path.join(box, "bus"), real(rt) + "/bus"]
+    full["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"  # its binary is read-only in here
+    return ["/bin/sh", "-c", AGY_WRAP, "sh", box] + args + ["--"] + cmd
 
 
 SESSION_DAY = 86400  # a session older than this is not resumed: the try starts afresh, told the old log
@@ -5145,6 +5213,7 @@ class Supervisor:
         self.probe_async, self.probing = True, []  # probes run in their own thread (tests may run them inline)
         self.codex_usage = os.environ.get("SB_HUB_CODEX_USAGE") != "0"  # read Codex accounts' session files
         self.codex_sandbox = codex_sandbox_ok  # (agent entry) -> (ok, why); tests hand in their own
+        self.agy_sandbox = agy_sandbox_ok
         self.idle_usage = os.environ.get("SB_HUB_IDLE_USAGE") != "0"  # probe the pool with nothing to start
         self.close_off = True  # the daily morning close-off job (tests of other things turn it off)
         # item key -> {p, t (the ticket row it started from), agent, inst, base, log, start, pos (log read up to),
@@ -5486,13 +5555,13 @@ class Supervisor:
         signed-out one is signed in again once its auth.json changed (`codex login` rewrote it)."""
         now = self.hub.now()
         with self.hub._lock:
-            codex = {n: dict(e) for n, e in self.hub._data["installed"].items() if e.get("kind") == "codex"}
+            codex = {n: dict(e) for n, e in self.hub._data["installed"].items() if e.get("kind") in ("codex", "agy")}
         for n, e in codex.items():
-            if e.get("login") == "expired" and _codex_auth_mtime(e) != e.get("login_seen"):
+            if e["kind"] == "codex" and e.get("login") == "expired" and _codex_auth_mtime(e) != e.get("login_seen"):
                 self._signed_in(n)
-            if e.get("sandbox") in ("bypass", "danger-full-access") or now - (e.get("sandbox_tried") or 0) < CODEX_SANDBOX_CHECK:
+            if not _sandboxed(e) or now - (e.get("sandbox_tried") or 0) < CODEX_SANDBOX_CHECK:
                 continue
-            ok, why = self.codex_sandbox(e)
+            ok, why = (self.codex_sandbox if e["kind"] == "codex" else self.agy_sandbox)(e)
             with self.hub._lock:
                 inst = self.hub._data["installed"].get(n)
                 if inst is None:
@@ -5504,10 +5573,12 @@ class Supervisor:
             if ok and was:
                 self.hub._remove("sandbox:" + n)
             elif not ok and not was:
-                text = ("Codex's sandbox does not start for {}: {}. On Ubuntu 24.04 and later, allow bubblewrap user "
+                who = "Codex" if e["kind"] == "codex" else "agy"
+                text = ("{}'s sandbox does not start for {}: {}. On Ubuntu 24.04 and later, allow bubblewrap user "
                         "namespaces with an AppArmor profile for /usr/bin/bwrap (reference/hub.md), or set the "
-                        "entry's sandbox to bypass.").format(n, why or "it did not start")
-                self.hub.report({"agent": "sandbox:" + n, "name": "Codex sandbox on " + n, "role": "orchestrator",
+                        "entry's sandbox to {}.").format(who, n, why or "it did not start",
+                                                         "bypass" if who == "Codex" else "off")
+                self.hub.report({"agent": "sandbox:" + n, "name": who + " sandbox on " + n, "role": "orchestrator",
                                  "state": "needs you", "note": text})
                 notify("sb hub: needs you", text)
 
@@ -6947,7 +7018,7 @@ class Supervisor:
         if inst.get("login") == "expired":
             return None, 0.0, "{} is signed out until you sign in to it".format(name)
         if inst.get("no_sandbox"):
-            return None, 0.0, "{} cannot start its Codex sandbox: {}".format(name, inst["no_sandbox"])
+            return None, 0.0, "{} cannot start its sandbox: {}".format(name, inst["no_sandbox"])
         if (inst.get("limited_until") or 0) > now:
             return None, 0.0, "{} is at its usage limit until {}".format(name, _hm(inst["limited_until"]))
         n, owed = load.get(name, (0, 0.0))
