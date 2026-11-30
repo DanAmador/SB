@@ -2335,7 +2335,32 @@ AUTH_PATTERNS = ("authentication_failed", "failed to authenticate", "oauth sessi
                  "unauthenticated", "not logged in", "login required")  # Antigravity
 RESUME = ("\n## An earlier try stopped\n\nAn earlier try on {agent} stopped {why}. Its changes may already be in "
           "the tree, committed or not: read `git log {base}..HEAD` and {diff} first, continue from there, do not "
-          "redo finished work. Its log: {log}.\n")
+          "redo finished work.{notes}\n")
+# what every later try reads before it touches anything: the earlier try's progress file and report, never its raw log
+EARLIER = (" Read first {progress} (what it finished, what is left, what it learned){report}: do not redo or "
+           "reread what the progress file lists as done. Keep that same progress file up to date as you go.")
+
+
+def earlier_notes(folder, num):
+    """(progress file, earlier report) of a ticket's earlier try, for the next try's brief. The report the earlier try
+    left ({num}.md) is renamed {num}-try<k>.md, the next free k, so this try writes its own and the hub's checks of
+    each stay with their own; with none left to rename, the latest renamed one. The report is None when no try left one."""
+    folder, num = Path(folder), int(num)
+    cur = folder / "{}.md".format(num)
+    try:
+        if cur.is_file() and cur.stat().st_size:
+            k = 1
+            while (folder / "{}-try{}.md".format(num, k)).exists():
+                k += 1
+            cur.rename(folder / "{}-try{}.md".format(num, k))
+    except OSError:
+        pass
+    tries = sorted(folder.glob("{}-try*.md".format(num)), key=lambda f: int(re.search(r"-try(\d+)\.md$", f.name).group(1)))
+    return folder / "{}-progress.md".format(num), (tries[-1] if tries else None)
+
+
+def earlier_text(progress, report):
+    return EARLIER.format(progress=progress, report=(" and its report " + str(report)) if report else "")
 # what a resumed session is told (it keeps its first brief): what happened, then where to go on from
 CONTINUE = ("{what}\nYour work so far is in this tree, committed or not: read `git log {base}..HEAD` and `git status`, "
             "go on from there and do not redo finished work. Finish as your brief said: verify, commit with this "
@@ -2356,7 +2381,7 @@ def redo_brief(redo):
                        findings=findings)
 
 
-def retry_brief(item, tree, branch, base, report=None):
+def retry_brief(item, tree, branch, base, report=None, progress=None):
     """What a ticket's later try (a new session) is told: which try it is, every earlier try's failure and commit,
     the last one's whole reason and report, and where the work so far is, to go on from."""
     fails = item.get("fails") or []
@@ -2366,9 +2391,11 @@ def retry_brief(item, tree, branch, base, report=None):
                       for n, f in enumerate(fails, 1))
     return ("\n## This is try {n} of {most}\n\nEarlier tries failed:\n{lines}\nThe last one's reason in full:\n{why}\n"
             "{report}Their work is kept {where}: read `git log {base}..HEAD` and `git status` first and go on from it; "
-            "do not start over and do not revert it. Fix what failed.\n").format(
+            "do not start over and do not revert it. Fix what failed.{progress}\n").format(
+                progress=earlier_text(progress, None) if progress else "",
                 n=len(fails) + 1, most=TRIES_MAX, lines=lines, why=item["retry"], where=where, base=base[:12],
-                report="The last try's report: {}\n".format(report) if report else "")
+                report="The first try's report: {}\n".format(report) if report and progress else
+                "The last try's report: {}\n".format(report) if report else "")
 
 
 def _num(v):
@@ -4990,15 +5017,18 @@ class TicketRun:
                                   _git(t["repo"], "rev-parse", "--abbrev-ref", "HEAD") or "the current branch")
             if layer:
                 brief += LAYER_BRIEF.format(layer=layer, branch=branch)
+        later = bool(item.get("retry") or item.get("redo") or item.get("resume"))
+        progress, prev = earlier_notes(folder, t["num"]) if later else (None, None)  # renames the earlier report
+        if later and sid:
+            brief += earlier_text(progress, prev)
         if item.get("retry") and not sid:
-            prev = Path(item["run"]) / "{}.md".format(int(t["num"])) if item.get("run") else None
             brief += retry_brief(item, tree, branch, item.get("first_base") or base,
-                                 str(prev) if prev and prev.is_file() else None)
+                                 str(prev) if prev else None, str(progress))
         if item.get("redo") and not sid:
-            brief += redo_brief(item["redo"])
+            brief += redo_brief(item["redo"]) + earlier_text(progress, prev) + "\n"
         if item.get("resume") and not sid:
             r, paths = item["resume"], " ".join(t.get("paths") or [])
-            brief += RESUME.format(agent=r["agent"], why=r["why"], base=base, log=r.get("log") or log,
+            brief += RESUME.format(agent=r["agent"], why=r["why"], base=base, notes=earlier_text(progress, prev),
                                    diff="`git diff -- {}`".format(paths) if paths else "`git diff`")
         env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
                "SB_HUB_RUN": str(folder)}
@@ -5711,9 +5741,10 @@ class TicketRun:
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"]))
         try:
             text = report.read_text(encoding="utf-8") if report.exists() else ""
+            if "\n## Hub checks\n" in text:  # checked again (a recheck): replace this try's section, never add a second
+                text = text[:text.index("\n## Hub checks\n")].rstrip("\n") + "\n"
             stamp = datetime.fromtimestamp(self.hub.now()).strftime("%Y-%m-%d %H:%M")
-            with open(report, "a", encoding="utf-8") as f:
-                f.write(hub_checks_section(passed, reason, sha, checks, text, stamp))
+            report.write_text(text + hub_checks_section(passed, reason, sha, checks, text, stamp), encoding="utf-8")
         except OSError as e:
             print("sb hub queue: report for {}: {}".format(t["map"], e), file=sys.stderr, flush=True)
 

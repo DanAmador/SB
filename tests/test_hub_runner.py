@@ -1547,7 +1547,8 @@ class StopsTest(RunnerCase):
         fresh = self.launched[2]["brief"]
         self.assertIn("Files you own", fresh)
         self.assertIn("An earlier try on main stopped at its usage limit", fresh)
-        self.assertIn(self.launched[0]["log"], fresh)
+        self.assertIn("1-progress.md", fresh)  # the progress file, not the raw log
+        self.assertNotIn(self.launched[0]["log"], fresh)
         self.assertEqual((item["stops"], item["tries"]), (1, 0))  # the failed resume is no stop and no failed try
 
     def test_a_session_too_old_missing_or_on_agy_is_not_resumed(self):
@@ -1725,6 +1726,43 @@ class RetryTest(RunnerCase):
         self.assertIn("Files you own", runs[2]["brief"])  # the whole brief: a new session
         self.assertIn("The last try's report: /r/1.md", sbhub.retry_brief({"retry": "x"}, None, None, "abc", "/r/1.md"))
         self.assertNotIn(1, self.open_tickets())
+
+    def test_a_retry_is_told_the_progress_file_and_the_renamed_first_report_and_each_try_keeps_its_own_hub_checks(self):
+        self.sb("set", "repo/one", "001", "checks=" + self.failing_check(2), "--no-sync")
+        self.sessions = True
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        runs = self.runs("repo/one#1")
+        folder = Path(runs[0]["log"]).parent
+        self.assertIn("{}/1-progress.md".format(folder), runs[0]["brief"])  # the first brief asks for it
+        for r, first in ((runs[1], "1-try1.md"), (runs[2], "1-try2.md")):  # a retry names the file and the renamed report
+            self.assertIn("{}/1-progress.md".format(folder), r["brief"])
+            self.assertIn("{}/{}".format(folder, first), r["brief"])
+            self.assertNotIn(runs[0]["log"], r["brief"].split("## This is try")[1])  # not the raw log
+        names = sorted(f.name for f in folder.glob("1*.md") if "review" not in f.name)
+        self.assertEqual(names, ["1-try1.md", "1-try2.md", "1.md"])  # three tries, three reports
+        for n in names:
+            text = (folder / n).read_text(encoding="utf-8")
+            self.assertEqual(text.count("## Hub checks"), 1, n)
+        self.assertIn("failed", (folder / "1-try1.md").read_text(encoding="utf-8").split("## Hub checks")[1])
+        self.assertIn("passed", (folder / "1.md").read_text(encoding="utf-8").split("## Hub checks")[1])
+        self.assertIn("1-progress.md", sbhub.retry_brief({"retry": "x"}, None, None, "abc", "/r/1-try1.md", "/r/1-progress.md"))
+
+    def test_checking_a_report_twice_leaves_one_hub_checks_section(self):
+        class Fake:  # the part of the hub that report_checks reads
+            def now(self):
+                return 0
+        runner = type("R", (), {"hub": Fake()})()
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "5.md").write_text("# 5\n\n## Self-checks\n\n- ran it: 3 passed\n", encoding="utf-8")
+        run, t = {"log": str(folder / "5.log")}, {"num": 5, "map": "m"}
+        for passed in (False, True):
+            sbhub.TicketRun.report_checks(runner, t, run, passed, "check failed", "abc1234567", [])
+        text = (folder / "5.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("## Hub checks"), 1)
+        self.assertIn("passed", text)
+        self.assertIn("ran it: 3 passed", text)
 
     def test_a_ticket_its_map_waits_on_is_tried_again_before_an_unrelated_ticket_of_its_repo(self):
         self.sb("block", "repo/one", "002", "1", "--no-sync")
