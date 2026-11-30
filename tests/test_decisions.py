@@ -39,22 +39,43 @@ class Decisions(VaultCase):
                                                  {"text": "Text only", "recommended": True}])
         self.assertIsNone(self.row()["ruling"])
 
-    def test_a_ruling_picks_an_option_adds_words_and_takes_it_off_the_owners_list(self):
+    def one(self):
+        return next((self.vault / "wayfinder" / MAP / "issues").glob("**/001 *.md")).read_text()
+
+    def test_a_ruling_picks_an_option_adds_words_and_resolves_the_ticket_with_it_as_the_answer(self):
         self.grill("--option", "Badges", "--option", "➡️ Text")
         self.assertEqual(sbqueue.classify(self.row(), set())[0], "waits for you")
         self.sb("rule", MAP, "001", "--pick", "9", ok=False)
         self.sb("rule", MAP, "001", "--pick", "2", "--text", "but keep one badge")
-        row = self.row()
-        self.assertEqual(row["ruling"], "Text but keep one badge")
-        self.assertIn("R: Text but keep one badge", Path(row["file"]).read_text())
-        self.assertEqual(sbqueue.classify(row, set())[0], "not ready")
+        text = self.one()
+        self.assertIn("status/resolved", text)
+        self.assertIn("ruling: Text but keep one badge", text)
+        self.assertIn("## Answer\n\nText but keep one badge", text)
+        self.assertIn("R: Text but keep one badge (the owner's ruling)", text)
+        self.assertIn("Which one", (self.vault / "wayfinder" / MAP / "map.md").read_text().split("## Decisions so far", 1)[1])
+        self.assertEqual(json.loads(self.sb("tickets", "--json").stdout), [])  # no ruled decision listed as open
+        self.assertIn('"resolved"', self.sb("tickets", "--json", "--map", MAP).stdout)
+
+    def test_ruling_a_resolved_ticket_again_asks_before_replacing_the_answer(self):
+        self.grill("--option", "Badges", "--option", "Text", "--default", "1")
+        self.sb("rule", MAP, "001", "--pick", "1")
+        refused = self.sb("rule", MAP, "001", "--pick", "2", ok=False)
+        self.assertIn("--replace", refused.stderr)
+        self.assertIn("## Answer\n\nBadges", self.one())  # untouched
+        self.sb("rule", MAP, "001", "--pick", "2", "--replace")
+        text = self.one()
+        self.assertIn("## Answer\n\nText", text)
+        self.assertIn("ruling: Text", text)
+        decisions = (self.vault / "wayfinder" / MAP / "map.md").read_text().split("## Decisions so far", 1)[1]
+        self.assertEqual(decisions.count("Which one"), 1)
+        self.assertIn(": Text", decisions)
 
     def test_a_ruling_in_the_owners_own_words(self):
         self.grill("--option", "Badges", "--option", "Text", "--default", "1")
         self.sb("rule", MAP, "001", ok=False)  # nothing given
         self.assertIsNone(self.row()["ruling"])
         self.sb("rule", MAP, "001", "--text", "Neither: drop the table")
-        self.assertEqual(self.row()["ruling"], "Neither: drop the table")
+        self.assertIn("## Answer\n\nNeither: drop the table", self.one())
 
     def test_set_rewrites_an_old_question_into_context_and_options(self):
         self.sb("new", MAP, "--why", "Because.", "--title", "Old one", "--type", "task", "--question",

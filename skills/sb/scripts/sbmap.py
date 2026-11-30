@@ -65,9 +65,11 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         an owner quote (--said) already there stays
     sbmap.py comment  <map> <NNN> --text "<ruling or comment>"
                                         appends dated entry to ## Comments
-    sbmap.py rule     <map> <NNN> [--pick <N>] [--text "<the owner's own words>"]
+    sbmap.py rule     <map> <NNN> [--pick <N>] [--text "<the owner's own words>"] [--replace]
                                         the owner's answer to a decision ticket: option N of its
-                                        ## Options, their words, or both; stored as `ruling` and an R: comment
+                                        ## Options, their words, or both; stored as `ruling` and an R: comment,
+                                        and the ticket resolves with it as its Answer. Ruling a resolved one
+                                        asks first (--replace answers yes)
     sbmap.py set      <map> <NNN> key=value ... [--no-sync]   (question=, options= and done_when= write
                                         those sections; options= one a line, the recommended one ➡️)
                                         ticket properties (status, type, claimed_by, ...)
@@ -1469,10 +1471,31 @@ def cmd_rule(args):
     ruling = f"{chosen} {words}".strip() if chosen and words else chosen or words
     if not ruling:
         sys.exit("sbmap: give --pick <N>, --text, or both")
+    before = str(t.props.get("ruling") or "").strip()
+    if t.status == "resolved" and "--replace" not in args:
+        # a ruled ticket is closed: a second answer would silently undo the first, so it has to be asked for
+        if sys.stdin.isatty():
+            if input(f"{t.id} is already ruled: {before or 'resolved'}. Replace it with: {ruling}? [y/N] ").strip().lower() != "y":
+                sys.exit("sbmap: kept the first ruling")
+        else:
+            sys.exit(f"sbmap: {t.id} is already ruled ({before or 'resolved'}); pass --replace to replace it with: {ruling}")
     props = dict(t.props)
     props["ruling"] = ruling
     t.save(props)
     cmd_comment([args[0], args[1], "--text", f"R: {ruling} (the owner's ruling)"])
+    if t.status != "resolved":
+        # the ruling is the answer: the ticket closes with it, so it is never offered as a question again
+        cmd_resolve([args[0], args[1], "--gist", ruling, "--answer", ruling] + (["--no-sync"] if "--no-sync" in args else []))
+        return
+    # replacing: the Answer and the Decisions line carry the new words; no second Decisions line
+    t = load(args[0]).ticket(args[1])
+    t.save(t.props, replace_section(t.body, "Answer", ruling))
+    m = load(args[0])
+    t = m.ticket(args[1])
+    link = f"- [{t.title}]({md_target(t.path.relative_to(m.folder).as_posix())}):"
+    body = "\n".join(f"{link} {ruling}" if l.startswith(link) else l for l in m.body.split("\n"))
+    m.save(m.props, body)
+    print(f"replaced the ruling of {t.id}")
 
 
 SPEND_ADD = ("run_minutes", "check_minutes", "tries", "tokens_in", "tokens_out", "cache_read", "cost_usd")

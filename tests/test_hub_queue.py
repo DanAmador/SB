@@ -455,7 +455,8 @@ class TicketActionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "type a line first"):
             self.h.ticket_action("rule", "repo/one#{}".format(num), "  ")
         self.h.ticket_action("rule", "repo/one#{}".format(num), "Text")
-        self.assertEqual((self.row(num)["ruling"], self.row(num)["state"]), ("Text", "not ready"))
+        self.assertIsNone(self.row(num))  # ruled is resolved: no longer on the list
+        self.assertIn("## Answer\n\nText", self.text(num))
         self.assertIn("R: Text (the owner's ruling)", self.text(num))
 
     def test_done_when_files_and_what_it_comes_after_change_and_each_leaves_a_dated_comment(self):
