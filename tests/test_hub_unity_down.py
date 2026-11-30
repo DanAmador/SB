@@ -202,6 +202,26 @@ class UnityDownTest(RunnerCase):
         self.clock.t += sbhub.UNITY_DOWN_POLL
         self.until(lambda: len(self.stages()) == stages + 1, timeout=120)
 
+    def test_a_research_ticket_is_judged_while_unity_is_down_and_a_task_ticket_still_waits(self):
+        self.sb("new", "repo/one", "--title", "Sales figures", "--why", "Because.", "--done-when", "A note.",
+                "--type", "research", "--paths", "three/", "--no-sync")
+        with self.hub._lock:
+            self.hub._data["queue"]["unity_down"] = {str(self.repo): {"since": self.clock(), "at": self.clock(),
+                                                                      "why": "no answer"}}
+        self.modes["repo/one#3"] = "no-change"
+        self.only(3)  # a map's second pass judges its run when it ends: the research ticket alone is that run
+        self.until(lambda: self.state_of("repo/one#3") == "done", timeout=180)
+        self.only(1)
+        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
+        research, task = self.items()["repo/one#3"], self.items()["repo/one#1"]
+        self.assertNotIn("unity_down", research)
+        self.assertEqual(task["state"], "recheck")
+        self.assertIn("waits for Unity", task["note"])
+        self.assertLessEqual(task.get("tries") or 0, 1)  # waiting spent no try
+        self.assertFalse(task.get("rechecks"))
+        self.assertNotIn(3, self.open_tickets())  # the research ticket was resolved
+        self.assertIsNotNone(self.down())
+
     def test_a_landing_unity_could_not_reach_gives_the_lock_back_once_main_is_backed_out(self):
         # 2026-11-22, sk4te/build-mode#1390: the revert landed, replaying the work in its worktree failed, and the
         # Unity lock stayed held until a person freed it

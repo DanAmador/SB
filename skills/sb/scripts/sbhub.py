@@ -5073,7 +5073,8 @@ class TicketRun:
                 run["session"], run["session_dir"] = cid, drv.session_dir(inst, cid)
         tree, branch = run.get("tree"), run.get("branch")
         checks = []
-        down = None if over else self.unity_down(t["repo"])
+        # a research ticket has no Unity stage: it is judged while the Editor is down (ticket 193)
+        down = None if over or t.get("type") == "research" else self.unity_down(t["repo"])
         if down:  # nothing is checked or landed while the repo's Unity does not answer: no try, it waits (ticket 189)
             return self.result(item, "recheck", unity_down_note(down), run, item.get("commit"), checks)
         if over:
@@ -5391,7 +5392,8 @@ class TicketRun:
         checks, sha = [], None
         for _ in range(LAND_TRIES):
             checks = []
-            down = self.unity_down(t["repo"])
+            nothing = t.get("type") == "research" and _git(tree, "rev-parse", "HEAD") == run.get("base")
+            down = None if nothing else self.unity_down(t["repo"])  # research with no commit lands nothing (ticket 193)
             if down:  # no landing while the repo's Unity does not answer (ticket 189)
                 return None, "could not land yet: " + unity_down_note(down), _git(tree, "rev-parse", "HEAD") or None, checks
             wrong = session_branch_wait(t["repo"])
