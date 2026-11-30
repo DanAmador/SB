@@ -7121,6 +7121,12 @@ class Supervisor:
         if (inst.get("limited_until") or 0) > now:
             return None, 0.0, "{} is at its usage limit until {}".format(name, _hm(inst["limited_until"]))
         n, owed = load.get(name, (0, 0.0))
+        if inst.get("kind") == "agy":
+            # agy has no usage reading: it takes up to MAX_PER_AGENT workers; sonnet/haiku rank above measured Claude
+            # accounts (Neon first, Claude quota kept for opus and overflow), opus ranks below them
+            if n >= MAX_PER_AGENT:
+                return None, 0.0, ""
+            return ((0 if tier == "opus" else 2), -n, 0.0), 0.0, ""
         u = inst.get("usage") if inst.get("kind") == "claude" else None
         if u and (now - (u.get("at") or 0) > READING_OLD or not u.get("five_hour_resets")):
             u = None  # too old to trust, or a window with no known reset: as good as no reading
