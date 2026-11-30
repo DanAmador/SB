@@ -3,6 +3,8 @@
  * Listens on 127.0.0.1 (and on SB_HUB_PHONE_ADDRESS when set, behind SB_HUB_PHONE_SECRET) (8765, SB_HUB_PORT or --port), starts the Python hub as its child and answers
  * for it through the contract. Stops the child on SIGTERM or Ctrl-C, and stops when the child does.
  */
+// first: a failed switch hands this server over to the previous build's (ticket 135)
+import "./redirect.ts";
 import { mkdirSync } from "node:fs";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";

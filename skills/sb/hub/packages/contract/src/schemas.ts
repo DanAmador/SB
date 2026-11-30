@@ -405,6 +405,12 @@ export const Queue = z.strictObject({
   /** Repo -> since when its Unity Editor does not answer editor_status, when it was last asked and why it failed
    * (ticket 189): nothing lands and no integrator starts there until it answers. */
   unity_down: z.record(z.string(), z.strictObject({ since: Seconds, at: Seconds, why: z.string() })).optional(),
+  /** Landed hub changes waiting to switch on in one restart (ticket 135): how many, what they wait for (null: it
+   * switches on now) and since when. */
+  hub_update: z.strictObject({ changes: z.number().int(), waits: z.string().nullable(), since: Seconds }).optional(),
+  /** A switch whose check failed put the hub back on the previous build `sha` (ticket 135): the new build `to`,
+   * why it failed and when. */
+  hub_pinned: z.strictObject({ sha: z.string(), to: z.string().nullable(), why: z.string(), at: Seconds }).optional(),
 });
 export type Queue = z.infer<typeof Queue>;
 

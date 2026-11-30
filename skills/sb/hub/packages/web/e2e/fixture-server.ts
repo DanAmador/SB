@@ -125,6 +125,9 @@ const queue = {
     { ...item("demo/board#3", "queued"), tries: 1, waits: { kind: "files", with: "demo/board#5", text: "shares src/ with demo/board#5, which is running" } },
   ] as Raw<QueueItem>[],
   repos: { "/demo": { at_once: 2, running: 2, side_by_side: 1 } } as Record<string, { at_once: number; running: number; side_by_side: number }>,
+  // the hub's own code waiting to switch on, or a switch that went back (ticket 135): POST /api/__hub sets them
+  hub_update: undefined as { changes: number; waits: string | null; since: number } | undefined,
+  hub_pinned: undefined as { sha: string; to: string | null; why: string; at: number } | undefined,
 };
 const first = JSON.stringify(queue.items);
 
@@ -500,6 +503,14 @@ createServer((req, res) => {
     if (req.method === "GET" && path === "/api/__stops") { send(res, 200, stops); return; }
     if (req.method === "GET" && path === "/api/__calls") { send(res, 200, calls); return; }
     if (req.method === "POST" && path === "/api/__between") { queue.items = [...queue.items.filter((i) => !between.some((b) => b.key === i.key)), ...between]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__hub") {
+      const b = (await body(req)) as Pick<typeof queue, "hub_update" | "hub_pinned">;
+      queue.hub_update = b.hub_update;
+      queue.hub_pinned = b.hub_pinned;
+      queue.version += 1;
+      send(res, 200, { ok: true });
+      return;
+    }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__advance") { advance(); send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__restore") { stops.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }

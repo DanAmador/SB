@@ -290,6 +290,20 @@ notifications use `notify-send`.
 - `status` prints each service's state; `uninstall` stops the hub normally, which ends its running
   workers, and removes both.
 - Logs: `$SB_HUB_HOME/com.sb.hub.log` and `com.sb.hub-lan.log`.
+- **The hub's own code switches on between runs** (ticket 135). A landed ticket that changes the page only
+  rebuilds it at once. One that changes the hub (its server, the scripts `sbhub.py` imports, the templates it
+  fills) waits until nothing a restart would cut runs: a ticket landing or rechecking, or its checks or hand-off
+  running, in any repo; a worker of the hub's own repo; a Unity stage or a review anywhere. Every hub change that
+  lands meanwhile joins the same wait and they switch on in one build and one restart. The Run tab says
+  `hub update waiting: N changes, switches on when X ends`. No review of the hub's repo starts while one waits,
+  and no landing or review starts in the seconds the restart takes.
+- **The check after the restart**: the ending hub starts, detached and from the code it loaded, a check that runs
+  `sbhub_service.sh restart`, waits 60 s for the page to answer 200, asks `/api/state` through the server and
+  reads the log for 90 s for a `contract mismatch`. Its record is `$SB_HUB_HOME/hub-switch.json`. When the check
+  fails the hub goes back to the previous build: a worktree of that commit in `$SB_HUB_HOME/hub-previous` (the main
+  checkout's packages linked in, its page built), named in `$SB_HUB_HOME/hub-pinned.json`, which the service's
+  server and `sbhub.py serve` follow; the Run tab and Waits for you say so. The next hub change that lands drops
+  the pin and tries the new code; to try it at once, delete `hub-pinned.json` and run `sbhub_service.sh restart`.
 - To keep one account out of a night, set the pool without it (`sbhub queue agents assembio`); an
   item already running there finishes.
 

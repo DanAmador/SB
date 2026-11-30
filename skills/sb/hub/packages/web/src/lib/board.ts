@@ -379,6 +379,28 @@ export function brokenBuilds(builds: Readonly<Record<string, Build>> | undefined
     });
 }
 
+/** The Run tab's lines about the hub's own code (ticket 135): landed changes waiting to switch on, and a switch
+ * that failed and left the hub on the previous build. Its fields are the contract's Queue.hub_update and
+ * Queue.hub_pinned, typed here too so the board builds against a contract package linked from an older checkout. */
+export interface HubFields {
+  hub_update?: { changes: number; waits: string | null; since: number } | undefined;
+  hub_pinned?: { sha: string; to: string | null; why: string; at: number } | undefined;
+}
+export function hubLines(queue: HubFields): { text: string; bad: boolean }[] {
+  const out: { text: string; bad: boolean }[] = [];
+  const u = queue.hub_update;
+  if (u !== undefined && u.changes > 0) {
+    const n = u.changes === 1 ? "1 change" : `${String(u.changes)} changes`;
+    out.push({ text: `hub update waiting: ${n}, ${u.waits === null ? "switches on now" : `switches on when ${u.waits} ends`}`, bad: false });
+  }
+  if (queue.hub_pinned !== undefined) {
+    const { sha, to, why } = queue.hub_pinned;
+    const tried = to === null ? "" : ` (${to})`;
+    out.push({ text: `hub update did not switch on${tried}: ${why}. The hub runs the previous build ${sha}; the next hub change tries again`, bad: true });
+  }
+  return out;
+}
+
 export function itemTitle(i: QueueItem, t: TicketRow | null | undefined): string {
   if (t) return t.title;
   if (i.title) return i.title;

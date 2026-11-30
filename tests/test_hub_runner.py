@@ -2247,5 +2247,249 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual((row["role"], row["parent"], row["ticket"], row["state"]), ("worker", "queue", "A", "working"))
 
 
+class HubSwitchTest(RunnerCase):
+    """Ticket 135: a landed change to the hub's own code switches on between runs, in one restart, never under a
+    worker, a landing or a review; a restart whose page does not answer goes back to the previous build."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.at_restart = [], []
+        self.repo = os.path.realpath(str(self.repos["repo/one"]))
+        self.rb = sbhub.Rebuild(self.hub, root=self.repo, build=self.build, restart=self.restart)
+        self.rb.poll = 0.05
+        self.sup.runner.rebuild = self.rb
+
+    def build(self):
+        self.calls.append("build")
+        return True, ""
+
+    def restart(self):
+        self.calls.append("restart")
+        # what ran when it restarted: workers, landings, reviews (none may)
+        self.at_restart.append((sorted(self.sup.procs), sorted(self.sup.reviews), dict(self.rb.landing),
+                                self.state_of("repo/one#1"), list(self.rb.sent)))
+        return True, ""
+
+    def hub_commits(self, n):
+        """n real commits to the hub's own code in the repo the hub runs from: [(base, sha)] each."""
+        out = []
+        for k in range(n):
+            base = git(self.repo, "rev-parse", "HEAD")
+            f = Path(self.repo) / "skills/sb/scripts/sbhub.py"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("# change {}\n".format(k))
+            git(self.repo, "add", str(f))
+            git(self.repo, "commit", "-q", "-m", "hub change {}".format(k))
+            out.append((base, git(self.repo, "rev-parse", "HEAD")))
+        return out
+
+    def run_slow_worker(self):
+        os.environ["FAKE_WORKER_SLEEP"] = "4"
+        self.modes = {"repo/one#1": "slow"}
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "running" and "repo/one#1" in self.sup.procs)
+
+    def waits_while_running(self, secs=1.0):
+        end = time.time() + secs
+        while time.time() < end and "repo/one#1" in self.sup.procs:
+            self.assertEqual(self.calls, [])
+            time.sleep(0.05)
+
+    def test_a_hub_change_landing_while_a_worker_runs_restarts_the_hub_only_after_the_worker_ends(self):
+        changes = self.hub_commits(1)
+        self.run_slow_worker()
+        th = self.sup.runner.rebuild_after(self.repo, *changes[0])  # what git says the landed commit changed
+        self.assertIsNotNone(th)
+        self.waits_while_running()
+        line = self.hub.state()["queue"]["hub_update"]
+        self.assertEqual((line["changes"], line["waits"]), (1, "the worker on repo/one#1"))
+        self.until(lambda: self.calls == ["build", "restart"], timeout=90)
+        th.join(10)
+        procs, reviews, landing, state, sent = self.at_restart[0]
+        self.assertEqual((procs, reviews, [n for n in landing.values() if n]), ([], [], []))
+        self.assertNotEqual(state, "running")  # the worker ended, and its ticket landed undisturbed
+        self.assertEqual(sent, [changes[0][1][:9]])
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertNotIn("hub_update", self.hub.state()["queue"])  # the board's line is gone once it switched on
+
+    def test_two_hub_changes_landing_during_one_run_give_one_restart(self):
+        changes = self.hub_commits(2)
+        self.run_slow_worker()
+        threads = [self.sup.runner.rebuild_after(self.repo, base, sha) for base, sha in changes]
+        self.waits_while_running(0.5)
+        self.assertEqual(self.hub.state()["queue"]["hub_update"]["changes"], 2)
+        self.until(lambda: "restart" in self.calls and self.state_of("repo/one#1") == "done", timeout=90)
+        for th in threads:
+            th.join(10)
+        for _ in range(10):  # nothing more comes
+            self.sup.tick()
+            time.sleep(0.05)
+        self.assertEqual(self.calls, ["build", "restart"])
+        self.assertEqual(self.at_restart[0][4], [sha[:9] for _, sha in changes])
+
+    def test_a_restart_waits_for_a_landing_in_another_repo_and_for_a_review(self):
+        self.rb.landing_in("/elsewhere/sk4te", 1)
+        self.sup.reviews["sk4te/party"] = {"p": None}
+        th = self.rb.ask(self.repo, "restart", "abc")
+        time.sleep(0.3)
+        self.assertEqual(self.hub.state()["queue"]["hub_update"]["waits"], "the landing in sk4te")
+        self.rb.landing_in("/elsewhere/sk4te", -1)
+        end = time.time() + 10  # no tick: the review here is only its entry
+        while time.time() < end and self.hub.state()["queue"].get("hub_update", {}).get("waits") != "the review of sk4te/party":
+            time.sleep(0.05)
+        self.assertEqual(self.hub.state()["queue"]["hub_update"]["waits"], "the review of sk4te/party")
+        self.assertEqual(self.calls, [])
+        del self.sup.reviews["sk4te/party"]
+        th.join(10)
+        self.assertEqual(self.calls, ["build", "restart"])
+
+    def test_a_page_only_change_builds_at_once_with_a_worker_running(self):
+        self.run_slow_worker()
+        self.rb.after(self.repo, ["skills/sb/hub/packages/web/src/x.tsx"]).join(10)
+        self.assertEqual(self.calls, ["build"])
+        self.assertIn("repo/one#1", self.sup.procs)
+
+    def test_a_new_hub_shows_no_stale_line_and_names_a_pinned_previous_build(self):
+        with self.hub._lock:
+            self.hub._data["queue"]["hub_update"] = {"changes": 3, "waits": "x", "since": 1}
+        here = sbhub._git(Path(sbhub.__file__).resolve().parent, "rev-parse", "--show-toplevel")
+        self.hub.home.mkdir(parents=True, exist_ok=True)
+        (self.hub.home / sbhub.PIN_FILE).write_text(json.dumps(
+            {"dir": here, "sha": "a" * 40, "main": "/main", "to": "b" * 40, "why": "its page did not answer", "at": 5}))
+        sup = Supervisor(self.hub, port=4321)
+        self.addCleanup(sup.stop)
+        q = self.hub.state()["queue"]
+        self.assertNotIn("hub_update", q)
+        self.assertEqual(q["hub_pinned"], {"sha": "a" * 9, "to": "b" * 9, "why": "its page did not answer", "at": 5})
+        (self.hub.home / sbhub.PIN_FILE).unlink()  # the next switch dropped it
+        Supervisor(self.hub, port=4321)
+        self.assertNotIn("hub_pinned", self.hub.state()["queue"])
+
+
+class SwitchWatchTest(unittest.TestCase):
+    """The check after a real restart, run from the source the ending hub loaded (sbhub._SWITCH_SRC), on a real git
+    repo: two commits, the previous build and the new one; the service, pnpm and the page are fakes."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        t = Path(self._tmp.name).resolve()
+        self.main, self.home = t / "main", t / "home"
+        make_repo(self.main)
+        self.home.mkdir()
+        (self.main / "skills/sb/hub/packages/web").mkdir(parents=True)
+        (self.main / "skills/sb/hub/node_modules").mkdir()
+        (self.main / "skills/sb/hub/packages/web/package.json").write_text("{}\n")
+        git(self.main, "add", "-A")
+        git(self.main, "commit", "-q", "-m", "previous build")
+        self.old = git(self.main, "rev-parse", "HEAD")
+        (self.main / "skills/sb/hub/new.ts").write_text("new\n")
+        git(self.main, "add", "-A")
+        git(self.main, "commit", "-q", "-m", "new build")
+        self.new = git(self.main, "rev-parse", "HEAD")
+        self.log = self.home / "com.sb.hub.log"
+        self.log.write_text("contract mismatch: GET /api/state from before the switch\n")
+        self.plan = {"from": self.old, "to": self.new, "main": str(self.main), "home": str(self.home),
+                     "service": "/svc.sh", "port": 1, "log": str(self.log), "log_at": self.log.stat().st_size,
+                     "changes": [self.new[:9]], "at": 0}
+        self.path = self.home / sbhub.SWITCH_FILE
+        self.path.write_text(json.dumps(self.plan))
+        self.ran, self.asked, self.clock = [], [], [1000.0]
+        self.page = lambda: 200
+        # the detached source, run as the ending hub runs it, without its last line (the real service)
+        ns = {"__name__": "switch"}
+        exec(compile(sbhub._SWITCH_SRC.rsplit("\nSwitchWatch(", 1)[0], "switch", "exec"), ns)
+        self.Watch = ns["SwitchWatch"]
+
+    def run_cmd(self, argv, timeout):
+        self.ran.append(argv)
+        if argv[0] == "git":
+            r = subprocess.run(argv, capture_output=True, text=True)
+            return r.returncode, r.stdout + r.stderr
+        return 0, ""
+
+    def fetch(self, path, body=None):
+        if body is not None:
+            self.asked.append(body["q"])
+            return 200
+        return self.page() if path == "/" else 200
+
+    def sleep(self, s):
+        self.clock[0] += s
+
+    def watch(self):
+        return self.Watch(self.path, run=self.run_cmd, fetch=self.fetch, sleep=self.sleep, now=lambda: self.clock[0])
+
+    def restarts(self):
+        return sum(1 for a in self.ran if a[:1] == ["bash"])
+
+    def test_a_restart_whose_page_does_not_answer_goes_back_to_the_previous_build(self):
+        pin = self.home / sbhub.PIN_FILE
+        self.page = lambda: 200 if pin.exists() else 0  # the new build never answers; the previous one does
+        why = self.watch().main()
+        self.assertEqual(why, "its page did not answer (no answer)")
+        got = json.loads(pin.read_text())
+        self.assertEqual((got["sha"], got["to"], got["main"]), (self.old, self.new, str(self.main)))
+        copy = Path(got["dir"])
+        self.assertEqual(git(copy, "rev-parse", "HEAD"), self.old)  # a real worktree of the previous build
+        self.assertFalse((copy / "skills/sb/hub/new.ts").exists())
+        self.assertTrue((copy / "skills/sb/hub/node_modules").is_symlink())  # its page builds with no install
+        self.assertIn(["pnpm", "--dir", str(copy / "skills/sb/hub"), "build"], self.ran)
+        self.assertEqual(self.restarts(), 2)  # onto the new build, then back onto the previous one
+        self.assertIn("runs the previous build " + self.old[:9], self.asked[0])
+        self.assertEqual(sbhub.pinned(self.home)["dir"], str(copy))
+        self.assertEqual(sbhub.pinned_main(str(copy), self.home), str(self.main))  # its changes still switch on
+        self.assertEqual(sbhub.pin_redirect(str(self.main), self.home), copy / "skills/sb/scripts/sbhub.py"
+                         if (copy / "skills/sb/scripts/sbhub.py").is_file() else None)
+        self.assertFalse(json.loads(self.path.read_text())["ok"])
+
+    def test_a_contract_mismatch_after_the_restart_goes_back_too(self):
+        def page():
+            with open(self.log, "a") as f:
+                f.write("contract mismatch: GET /api/state answered 200: queue.hub_update: unknown key\n")
+            return 200
+        self.page = page
+        why = self.watch().main()
+        self.assertIn("contract mismatch: GET /api/state answered 200", why)
+        self.assertEqual(json.loads((self.home / sbhub.PIN_FILE).read_text())["sha"], self.old)
+
+    def test_a_restart_that_answers_with_a_clean_log_stays_on_the_new_build(self):
+        self.assertIsNone(self.watch().main())  # the mismatch written before the switch does not count
+        self.assertFalse((self.home / sbhub.PIN_FILE).exists())
+        self.assertEqual((self.restarts(), self.asked), (1, []))
+        self.assertTrue(json.loads(self.path.read_text())["ok"])
+
+    def test_when_the_previous_build_does_not_answer_either_the_hub_stays_on_the_new_one(self):
+        self.page = lambda: 0
+        why = self.watch().main()
+        self.assertEqual(why, "its page did not answer (no answer)")
+        self.assertFalse((self.home / sbhub.PIN_FILE).exists())
+        self.assertEqual(self.restarts(), 3)
+        self.assertIn("did not answer either", self.asked[0])
+
+    def test_the_real_restart_writes_the_plan_drops_an_old_pin_and_starts_the_check_detached(self):
+        hub = Hub(self.home)
+        rb = sbhub.Rebuild(hub, root=str(self.main))
+        rb.sent = ["abc"]
+        (self.home / sbhub.PIN_FILE).write_text(json.dumps({"dir": "/x", "main": str(self.main)}))
+        started, real = [], subprocess.Popen
+
+        def popen(argv, **kw):  # git runs; the detached check is only noted
+            if argv[:1] == [sys.executable]:
+                started.append((argv, kw))
+                return None
+            return real(argv, **kw)
+        with mock.patch.object(sbhub.subprocess, "Popen", side_effect=popen):
+            self.assertEqual(rb._restart(), (True, ""))
+        [(argv, kw)] = [((a,), k) for a, k in started]
+        self.assertEqual(argv[0][:3], [sys.executable, "-I", "-c"])
+        self.assertIn("SwitchWatch(sys.argv[1]).main()", argv[0][3])
+        self.assertTrue(kw["start_new_session"])
+        plan = json.loads(self.path.read_text())
+        self.assertEqual((plan["to"], plan["main"], plan["changes"]), (self.new, str(self.main), ["abc"]))
+        self.assertEqual(plan["log_at"], self.log.stat().st_size)
+        self.assertFalse((self.home / sbhub.PIN_FILE).exists())
+
+
 if __name__ == "__main__":
     unittest.main()
