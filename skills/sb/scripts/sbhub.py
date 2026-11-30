@@ -1018,7 +1018,9 @@ class Hub:
             out = {**out, "now": self.now(), "providers": dict(self.providers)}
             if self.queue_lock is not None:
                 out["queue_lock"] = dict(self.queue_lock)
-            return out
+            items = [i for i in (out.get("queue") or {}).get("items") or [] if isinstance(i, dict)]
+        out["unlanded"] = unlanded({i.get("repo") for i in items}, items, self.home)  # from git, every time
+        return out
 
     # ---- tonight's queue and the installed agents ----
 
@@ -3396,12 +3398,82 @@ def landing_failed(item):
             and bool(item.get("commit")) and Path(item["tree"]).is_dir())
 
 
-def drop_tree(repo, tree, branch):
-    """Remove a ticket's worktree and its branch once its work is on the checkout's branch."""
+def commits_ahead(repo, branch, onto):
+    """How many commits of `branch` are not on `onto` (by id, and by patch: a commit that landed as a different id
+    counts as landed); None when git cannot say. 0 means all of its work is on `onto`."""
+    if _git_run(repo, "merge-base", "--is-ancestor", branch, onto)[0] == 0:
+        return 0
+    rc, out, _ = _git_run(repo, "cherry", onto, branch)
+    if rc != 0:
+        return None
+    return sum(1 for line in out.splitlines() if line.startswith("+"))
+
+
+def drop_tree(repo, tree, branch, onto="HEAD"):
+    """Remove a ticket's worktree and its branch, only once all its commits are on `onto` (the session branch: the
+    checkout's, or a stack layer's), by id or by patch. Otherwise both stay. True when they went (ticket 162)."""
+    head = _git_run(tree, "rev-parse", "HEAD")[1] if Path(tree).is_dir() else ""
+    for ref in (head, branch):
+        if ref and commits_ahead(repo, ref, onto) not in (0, None):
+            return False
+    if not head and branch and commits_ahead(repo, branch, onto) is None and \
+            _git_run(repo, "rev-parse", "--verify", "-q", branch)[0] == 0:
+        return False
     _git_run(repo, "worktree", "remove", "--force", tree)
     shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
-    _git_run(repo, "branch", "-D", branch)
+    if branch:
+        _git_run(repo, "branch", "-D", branch)
+    return True
+
+
+UNLANDED_REASONS = {"failed": "failed", "queued": "waiting", "ready": "waiting", "review": "waiting",
+                    "recheck": "waiting", "handed": "waiting", "retry": "waiting", "redo": "waiting",
+                    "stopped": "stopped", "running": "running", "done": "done, but not on the session branch"}
+
+
+def unlanded(repos, items, home=None):
+    """One row per hub branch or worktree whose commits are not on the session branch (the checkout's HEAD), read
+    from git: {repo, branch, tree, ticket, commits, reason}. `repos`: the repos to look in (the hub's home adds
+    those that have worktrees under it); `items`: the queue's rows, which say why a ticket is not landed."""
+    found = [str(r) for r in repos if r]
+    if home:
+        for g in sorted(Path(home, "worktrees").glob("*/*/.git")):
+            if g.is_file():
+                m = re.match(r"gitdir: (.*)/\.git/worktrees/", g.read_text())
+                if m:
+                    found.append(m.group(1))
+    rows, seen = [], set()
+    for repo in found:
+        real = os.path.realpath(repo)
+        if real in seen or not Path(repo).is_dir() or _git_run(repo, "rev-parse", "--git-dir")[0] != 0:
+            continue
+        seen.add(real)
+        here, cur = {}, None  # branch -> its worktree folder
+        for line in _git_run(repo, "worktree", "list", "--porcelain")[1].splitlines():
+            if line.startswith("worktree "):
+                cur = line[9:]
+            elif line.startswith("branch refs/heads/") and cur:
+                here[line[18:]] = cur
+        main = _git_run(repo, "symbolic-ref", "--short", "-q", "HEAD")[1]
+        for b in _git_run(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/sb/")[1].split():
+            here.setdefault(b, None)
+        for branch, tree in sorted(here.items()):
+            if not branch.startswith("sb/") or branch == main:
+                continue
+            n = commits_ahead(repo, branch, "HEAD")
+            if n == 0:
+                continue
+            item = next((i for i in items if i.get("branch") == branch), None)
+            msg = _git_run(repo, "log", "-1", "--format=%B", branch)[1]
+            trailer = re.search(r"^Ticket: (\S+)", msg, re.M)
+            reason = "no queue item"
+            if item:
+                reason = UNLANDED_REASONS.get(item.get("state"), item.get("state") or "no queue item")
+            rows.append({"repo": repo, "branch": branch, "tree": tree,
+                         "ticket": (item or {}).get("key") or (trailer.group(1) if trailer else None),
+                         "commits": n or 0, "reason": reason})
+    return rows
 
 
 def rebase_tree(tree, onto, where="the checkout's branch"):
@@ -3409,7 +3481,7 @@ def rebase_tree(tree, onto, where="the checkout's branch"):
     layer's): None, or why not (the rebase is undone, so the worktree stays as the worker left it)."""
     if _git_run(tree, "merge-base", "--is-ancestor", onto, "HEAD")[0] == 0:
         return None  # already on top of it
-    rc, out, err = _git_run(tree, "rebase", "--autostash", onto, timeout=300)
+    rc, out, err = _git_run(tree, "rebase", onto, timeout=300)
     if rc == 0:
         return None
     clash = _git(tree, "diff", "--name-only", "--diff-filter=U").split()
@@ -4332,7 +4404,7 @@ def replay_tree(tree, before, onto):
     top of `onto`, the revert, so the next try and landing carry the work again. None, or why not."""
     if not tree or not Path(tree).is_dir() or _git_run(tree, "merge-base", "--is-ancestor", onto, "HEAD")[0] == 0:
         return None  # no worktree, or already replayed
-    rc, out, err = _git_run(tree, "rebase", "--autostash", "--reapply-cherry-picks", "--onto", onto, before, timeout=300)
+    rc, out, err = _git_run(tree, "rebase", "--reapply-cherry-picks", "--onto", onto, before, timeout=300)
     if rc == 0:
         return None
     _git_run(tree, "rebase", "--abort")
@@ -5213,7 +5285,7 @@ class TicketRun:
                         ", ".join(u for u, _ in fixed), "; ".join(str(r) for _, r in fixed)) if fixed else "") + (
                     "; its after-landing check lines were not run (they run in the main folder, which a layer "
                     "ticket never changes): " + "; ".join(skipped) if skipped else "")
-                drop_tree(repo, tree, run.get("branch") or "")
+                drop_tree(repo, tree, run.get("branch") or "", layer)
                 if why:
                     run["stack_failed"] = True
                     return False, "{}, but the stack stopped: {}. Nothing above it was merged; merge it by hand, " \
@@ -9738,6 +9810,20 @@ def cmd_review_now(a):
     return 0
 
 
+def cmd_status(a):
+    """sbhub status: what the hub holds that has not landed (ticket 162): one line per branch."""
+    code, s = call(a.port, "/api/state")
+    if code != 200 or not isinstance(s, dict):
+        print("sbhub: not running", file=sys.stderr)
+        return 2
+    rows = s.get("unlanded") or []
+    print("unlanded: {}".format(len(rows) or "none"))
+    for r in rows:
+        print("  {} {} ({} commit{}): {}{}".format(r.get("ticket") or "-", r["branch"], r["commits"],
+              "" if r["commits"] == 1 else "s", r["reason"], "; " + r["tree"] if r.get("tree") else ""))
+    return 0
+
+
 def cmd_state(a):
     print(json.dumps(call(a.port, "/api/state")[1]))
     return 0
@@ -9767,6 +9853,7 @@ def main(argv=None):
         ("--options", {"required": True}), ("--default", {"required": True}),
         ("--wait", {"type": float, "default": 600}))
     add("state")
+    add("status")
     add("send", ("--to", {"required": True}), ("text", {}))
     add("queue", ("action", {"nargs": "?", "default": "show"}), ("rest", {"nargs": "*"}),
         ("--project", {}), ("--agent", {}), ("--model", {}), ("--name", {}), ("--prompt", {}),
@@ -9787,6 +9874,8 @@ def main(argv=None):
         ("--detach", {"action": "store_true"}), ("--status", {"type": int}),
         ("--limit", {"type": float, "default": WORKER_LIMIT}))
     a = p.parse_args(argv)
+    if a.cmd == "status":
+        return cmd_status(a)
     if a.cmd == "serve":
         serve(a.port)
         return 0
