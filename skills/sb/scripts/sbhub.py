@@ -2140,7 +2140,7 @@ def readings(text):
 
 CODEX_TAIL = 262144  # the end of a Codex session file searched for its newest rate limits
 CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}  # a Codex rate limit's window_minutes: our window
-CODEX_SANDBOX_CHECK = 3600  # a Codex account's sandbox is tried this often (`codex sandbox -- true`, no model call)
+SANDBOX_CHECK = 3600  # a Codex or agy account's sandbox is tried this often (no model call)
 CODEX_COST = "codex"  # a Codex account's learned cost per ticket is kept under this key, apart from Claude's tiers
 
 
@@ -2230,7 +2230,7 @@ def codex_sandbox_ok(agent):
     env = dict(os.environ)
     if agent.get("dir"):
         env["CODEX_HOME"] = agent["dir"]
-    try:  # ponytail: run on the tick, once per CODEX_SANDBOX_CHECK; it takes well under a second when it works
+    try:  # ponytail: run on the tick, once per SANDBOX_CHECK; it takes well under a second when it works
         r = subprocess.run([_exe("codex", env), "sandbox", "--", "true"], cwd=str(Path.home()), env=env,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
@@ -2306,6 +2306,33 @@ def _refused(text):
             if isinstance(name, str) and name not in out:
                 out.append(name)
     return ", ".join(out)
+
+
+def _drop_commondir(repo):
+    """Remove a `commondir` file from the checkout's own .git folder and return its path, else "". Git honours one
+    there as it does in a worktree's git folder: a worker that writes one (the git folder is writable) points the
+    hub's git in the checkout at a folder it controls. A checkout's .git never has one of its own."""
+    f = Path(repo) / ".git" / "commondir"
+    try:
+        if f.is_file() or f.is_symlink():
+            f.unlink()
+            return str(f)
+    except OSError:
+        return str(f)
+    return ""
+
+
+def _refused_silent(text):
+    """The refused actions (as _refused names them) when agy's last result says SUCCESS with an empty response and
+    refused actions: headless, it stopped where it could not ask. "" otherwise."""
+    for line in reversed(text.splitlines()):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and ("response" in d or "denied_actions" in d):
+            return _refused(line) if d.get("status") == "SUCCESS" and not (d.get("response") or "").strip() else ""
+    return ""
 
 
 def logged_out(said):
@@ -2409,6 +2436,8 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     entry names (default workspace-write, with the network, the repo's git folder and the run folder writable)."""
     full = worker_env(repo, env)
     brief += GIT_RULE_CODEX if agent.get("kind") in ("codex", "agy") else GIT_RULE
+    if agent.get("kind") == "agy":
+        brief += AGY_FILES
     brief += NARRATE
     session = None
     if agent.get("kind") == "agy":
@@ -2459,15 +2488,22 @@ def _git_common(repo):
         return ""
 
 
-# ~/.gemini parts a worker never needs (saved conversations, logs): left out of its run's copy of the folder
-AGY_SKIP = ("conversations", "brain", "log", "crashes", "history", "tmp")
+# ~/.gemini parts a worker never needs (saved conversations, logs, Gemini CLI's sign-in and account): left out of its
+# run's copy of the folder
+AGY_SKIP = ("conversations", "brain", "log", "crashes", "history", "tmp", "oauth_creds.json", "google_accounts.json")
+# agy's edit tool writes only inside its workspace (the repo): headless, a write elsewhere is refused unasked
+AGY_FILES = ("\n\nWrite every file outside the repo (your report, anything in the run folder) with a shell command, "
+             "for example `cat > <path> <<'EOF'`: your edit tool cannot write there.\n")
+AGY_BOX_AGE = 3 * 3600  # a run's box older than this is a killed run's leftover (a worker is stopped at 90 minutes)
 # the one D-Bus service an agy worker reaches: the keyring (Secret Service), where agy keeps its sign-in
 AGY_BUS_TALK = "org.freedesktop.secrets"
 # a POSIX sh around bwrap: starts the filtered D-Bus proxy (when SB_AGY_BUS names the session bus), waits up to 5 s
-# for its socket, runs bwrap, then stops the proxy and removes the run's box. A killed run leaves its box in temp.
-AGY_WRAP = ('d="$1"; shift; p=; if [ -n "$SB_AGY_BUS" ]; then xdg-dbus-proxy "$SB_AGY_BUS" "$d/bus" --filter '
-            '--talk=' + AGY_BUS_TALK + ' & p=$!; i=0; while [ ! -S "$d/bus" ] && [ $i -lt 100 ]; do sleep 0.05; '
-            'i=$((i+1)); done; fi; "$@"; rc=$?; [ -n "$p" ] && kill "$p" 2>/dev/null; rm -rf "$d"; exit $rc')
+# for its socket, runs bwrap; on exit or a TERM it stops the proxy and removes the run's box. A SIGKILL leaves the box:
+# sweep_agy_boxes removes it when the hub next starts.
+AGY_WRAP = ('d="$1"; shift; p=; trap \'[ -n "$p" ] && kill "$p" 2>/dev/null; rm -rf "$d"\' EXIT; '
+            'trap "exit 143" TERM INT HUP; if [ -n "$SB_AGY_BUS" ]; then xdg-dbus-proxy "$SB_AGY_BUS" "$d/bus" '
+            '--filter --talk=' + AGY_BUS_TALK + ' & p=$!; i=0; while [ ! -S "$d/bus" ] && [ $i -lt 100 ]; do '
+            'sleep 0.05; i=$((i+1)); done; fi; "$@"')
 
 
 def _agy_cmd(agent, brief, repo, model, env, full):
@@ -2498,29 +2534,24 @@ def _agy_skip(folder, names):
 
 
 def _agy_bwrap(cmd, repo, run, full):
-    """`cmd` inside bwrap, behind AGY_WRAP. Read-only but the repo, its git folder (its hooks/ and config stay
-    read-only: the hub's own git calls run them later), the run folder and temp. ~/.gemini is a copy made for this run
-    and ~/.cache an empty folder, both dropped after it, so nothing agy loads later can be changed. The runtime folder
-    is an empty tmpfs (no systemd, gpg or ssh agent, no session bus) holding one socket: a D-Bus proxy that talks to
-    the keyring only, so agy can read its sign-in. That also lets a worker read the login keyring's other secrets,
-    as it can read any file under HOME. Own pid namespace: a child that left the process group dies with bwrap."""
+    """`cmd` inside bwrap, behind AGY_WRAP. Read-only but the repo, its git folder and the run folder. What git reads
+    later outside bwrap stays read-only: the git folder's hooks/ (made first if missing) and config, a worktree's
+    .git file and its git folder's commondir (else a worker points the hub's git at a folder it controls). /tmp is
+    the run's own, ~/.gemini a copy made for this run and ~/.cache an empty folder, all dropped after it. The runtime
+    folder is an empty tmpfs (no systemd, gpg or ssh agent, no session bus) holding one socket: a D-Bus proxy that
+    talks to the keyring only, so agy can read its sign-in. Own pid namespace: a child that left the process group
+    dies with bwrap. Still reachable: files under HOME (read), the login keyring's secrets, the network and abstract
+    sockets such as X11's (no network namespace), and the repo's own code, which the hub's checks run unsandboxed."""
     real = os.path.realpath
     home = Path(full.get("HOME") or Path.home())
     box = tempfile.mkdtemp(prefix="sb-agy-")
-    args = [_exe("bwrap", full), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid",
-            "--die-with-parent", "--unsetenv", "SB_AGY_BUS"]
-    common = _git_common(repo)
-    for r in dict.fromkeys(real(p) for p in (str(repo), common, run, tempfile.gettempdir()) if p):
-        args += ["--bind-try", r, r]
-    for p in (("hooks", "config") if common else ()):
-        args += ["--ro-bind-try", real(os.path.join(common, p)), real(os.path.join(common, p))]
-    for name, src in ((".gemini", home / ".gemini"), (".cache", None)):
-        if (home / name).is_dir():
-            os.makedirs(os.path.join(box, name))
-            if src:
-                shutil.copytree(src, os.path.join(box, name), symlinks=True, ignore=_agy_skip, dirs_exist_ok=True)
-            args += ["--bind", os.path.join(box, name), real(home / name)]
+    try:
+        args = _agy_binds(repo, run, home, box, cmd[0])
+    except Exception:
+        shutil.rmtree(box, ignore_errors=True)
+        raise
     full.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    full["TMPDIR"] = "/tmp"
     rt = os.environ.get("XDG_RUNTIME_DIR")
     if rt and os.path.isdir(rt):
         args += ["--tmpfs", real(rt)]
@@ -2529,7 +2560,55 @@ def _agy_bwrap(cmd, repo, run, full):
             full.update(SB_AGY_BUS=bus, XDG_RUNTIME_DIR=rt, DBUS_SESSION_BUS_ADDRESS="unix:path=" + rt + "/bus")
             args += ["--bind", os.path.join(box, "bus"), real(rt) + "/bus"]
     full["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"  # its binary is read-only in here
-    return ["/bin/sh", "-c", AGY_WRAP, "sh", box] + args + ["--"] + cmd
+    return ["/bin/sh", "-c", AGY_WRAP, "sh", box, _exe("bwrap", full)] + args + ["--"] + cmd
+
+
+def _agy_binds(repo, run, home, box, exe):
+    """bwrap's arguments after its path, for _agy_bwrap; fills the run's `box` (temp, the ~/.gemini copy, ~/.cache)."""
+    real = os.path.realpath
+    args = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid", "--die-with-parent",
+            "--unsetenv", "SB_AGY_BUS"]
+    os.makedirs(os.path.join(box, "tmp"))
+    args += ["--bind", os.path.join(box, "tmp"), "/tmp"]  # first: what is bound below may live under /tmp
+    here = os.path.dirname(real(exe))  # agy's own folder, in case it lives under /tmp
+    args += ["--ro-bind-try", here, here]
+    common = _git_common(repo)
+    for r in dict.fromkeys(real(p) for p in (str(repo), common, run) if p):
+        args += ["--bind-try", r, r]
+    if common:
+        os.makedirs(os.path.join(common, "hooks"), exist_ok=True)  # a missing one would be the worker's to make
+    dot = Path(repo) / ".git"
+    gitdir = dot
+    if dot.is_file():
+        m = re.match(r"gitdir: *(.+)", dot.read_text(encoding="utf-8", errors="replace").strip())
+        gitdir = Path(repo) / m.group(1) if m else dot
+    for f in ([os.path.join(common, "hooks"), os.path.join(common, "config")] if common else []) + [
+            str(dot) if dot.is_file() else "", str(gitdir / "commondir") if gitdir != dot else ""]:
+        if f and os.path.exists(f):
+            args += ["--ro-bind", real(f), real(f)]
+    for name, src in ((".gemini", home / ".gemini"), (".cache", None)):
+        if (home / name).is_dir():
+            os.makedirs(os.path.join(box, name))
+            if src:
+                shutil.copytree(src, os.path.join(box, name), symlinks=True, ignore=_agy_skip, dirs_exist_ok=True)
+            args += ["--bind", os.path.join(box, name), real(home / name)]
+    return args
+
+
+def sweep_agy_boxes(now=None, tmp=None):
+    """Remove agy run boxes (temp's sb-agy-*, this user's) older than AGY_BOX_AGE: a killed run's leftovers, which
+    hold a copy of its ~/.gemini. The paths removed."""
+    now = now or time.time()
+    gone = []
+    for d in Path(tmp or tempfile.gettempdir()).glob("sb-agy-*"):
+        try:
+            st = d.lstat()
+            if d.is_dir() and not d.is_symlink() and st.st_uid == os.getuid() and now - st.st_mtime > AGY_BOX_AGE:
+                shutil.rmtree(d)
+                gone.append(str(d))
+        except OSError:
+            continue
+    return gone
 
 
 SESSION_DAY = 86400  # a session older than this is not resumed: the try starts afresh, told the old log
@@ -4369,8 +4448,15 @@ class TicketRun:
         down = None if over else self.unity_down(t["repo"])
         if down:  # nothing is checked or landed while the repo's Unity does not answer: no try, it waits (ticket 189)
             return self.result(item, "recheck", unity_down_note(down), run, item.get("commit"), checks)
+        silent = _refused_silent(_tail(run["log"], run.get("start") or 0)) if run.get("log") and not over else ""
+        planted = _drop_commondir(t["repo"])
+        if planted:  # git in the checkout read another folder's config and hooks: nothing of this run is checked
+            return self.fail(item, run, "the worker added {}, which points git in the checkout at another folder; "
+                             "it is removed and nothing of this run was checked or landed".format(planted), None, [])
         if over:
             passed, reason, sha = False, ran_past(self.limit), None
+        elif silent:  # agy refused what it could not ask about, said nothing and stopped: nothing it left is checked
+            passed, reason, sha = False, "the agent was refused {} and stopped without a word".format(silent), None
         elif not tree:
             report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
             passed, reason, sha = sbqueue.verdict(t, t["repo"], run["base"], run=_recording(checks), report=report,
@@ -5550,8 +5636,8 @@ class Supervisor:
                 self._usage(n, [(u, None)])
 
     def _codex_checks(self):
-        """Each installed Codex account: its sandbox is tried every CODEX_SANDBOX_CHECK (unless its entry runs
-        unsandboxed); one that cannot start takes nothing and the owner is asked once, until it starts again. A
+        """Each installed Codex or agy account: its sandbox is tried every SANDBOX_CHECK (unless its entry runs
+        unsandboxed: then a refusal from before is cleared); one that cannot start takes nothing and the owner is asked once, until it starts again. A
         signed-out one is signed in again once its auth.json changed (`codex login` rewrote it)."""
         now = self.hub.now()
         with self.hub._lock:
@@ -5559,7 +5645,15 @@ class Supervisor:
         for n, e in codex.items():
             if e["kind"] == "codex" and e.get("login") == "expired" and _codex_auth_mtime(e) != e.get("login_seen"):
                 self._signed_in(n)
-            if not _sandboxed(e) or now - (e.get("sandbox_tried") or 0) < CODEX_SANDBOX_CHECK:
+            if not _sandboxed(e):
+                if e.get("no_sandbox"):  # the owner turned its sandbox off, as the note asked: it takes work again
+                    with self.hub._lock:
+                        if n in self.hub._data["installed"]:
+                            self.hub._data["installed"][n]["no_sandbox"] = None
+                            self.hub._save()
+                    self.hub._remove("sandbox:" + n)
+                continue
+            if now - (e.get("sandbox_tried") or 0) < SANDBOX_CHECK:
                 continue
             ok, why = (self.codex_sandbox if e["kind"] == "codex" else self.agy_sandbox)(e)
             with self.hub._lock:
@@ -7982,6 +8076,7 @@ def serve(port):
     supervisor = None
     if lock is not None and os.environ.get("SB_HUB_QUEUE") != "0":
         supervisor = Supervisor(hub, port=server.server_address[1])
+        sweep_agy_boxes()
         if (_vault() / "wayfinder").is_dir():
             supervisor.note_path = _vault() / "wayfinder" / "runs" / "hub-now.md"
         threading.Thread(target=supervisor.run, daemon=True).start()

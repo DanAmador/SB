@@ -119,11 +119,17 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   only workspace (headless, agy refuses every edit and command outside its sandbox; it runs its commands in the
   first of its workspaces by name, so an added folder would take the repo's place). Its model can rerun any command
   with `BypassSandbox` and a personal account cannot forbid it, so on Linux the hub runs agy inside bwrap: `/`
-  read-only but the repo, its git folder (its `hooks/` and `config` stay read-only), the run folder and temp;
-  `~/.gemini` a copy made for the run and `~/.cache` an empty folder, both dropped after it; the runtime folder an
-  empty tmpfs holding one socket, a D-Bus proxy (`xdg-dbus-proxy`) that talks to the keyring only, where agy keeps its
-  sign-in; its own pid namespace. A worker can still read what any worker can (files under HOME, and here the login
-  keyring's secrets) and the network is open. agy's own sandbox needs the same AppArmor allowance as bwrap:
+  read-only but the repo, its git folder and the run folder; what git reads later outside bwrap stays read-only (the
+  git folder's `hooks/`, made first if missing, and `config`; a worktree's `.git` file and its `commondir`), and a
+  `commondir` planted in the checkout's own `.git` is removed and fails the run; `/tmp` is the run's own,
+  `~/.gemini` a copy made for the run and `~/.cache` an empty folder, all dropped after it (a box a SIGKILL left is
+  swept when the hub starts); the runtime folder an empty tmpfs holding one socket, a D-Bus proxy (`xdg-dbus-proxy`)
+  that talks to the keyring only, where agy keeps its sign-in; its own pid namespace. agy's brief says to write files
+  outside the repo with shell commands (its edit tool cannot), and a run agy ended with refused actions and no answer
+  fails. **Not contained:** a worker can read files under HOME and the login keyring's secrets, use the network, and
+  reach abstract sockets, X11's among them (there is no network namespace), so on a machine with an X session the
+  sandbox does not contain a worker; and the hub's checks run the repo's code, the worker's included, unsandboxed
+  after every run, for every kind of worker. agy's own sandbox needs the same AppArmor allowance as bwrap:
   `profile agy <path of agy> flags=(unconfined) {\n  userns,\n}`. Every hour the hub tries `bwrap ... true` (no
   model call); an agy account whose bwrap cannot start takes nothing. Sign agy in once interactively (`agy`); a run
   with no sign-in fails with `authentication required` and the agent waits for you. An agy entry's `sandbox: off`

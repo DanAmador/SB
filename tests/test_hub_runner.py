@@ -497,7 +497,7 @@ class CodexRunTest(RunnerCase):
         self.assertEqual(row["state"], "needs you")
         self.assertIn("AppArmor profile for /usr/bin/bwrap", row["note"])
         self.assertIn("cannot start its sandbox", self.items()["repo/one#1"]["note"])
-        self.clock.t += sbhub.CODEX_SANDBOX_CHECK  # fixed: the next try finds it working
+        self.clock.t += sbhub.SANDBOX_CHECK  # fixed: the next try finds it working
         self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertIsNone(self.hub.state()["installed"]["codex"]["no_sandbox"])
         self.assertNotIn("sandbox:codex", self.hub.state()["agents"])
@@ -2168,6 +2168,28 @@ class LaunchAndHookTest(RunnerCase):
             self.hub._data["installed"]["agy"].update(sandbox="off", sandbox_tried=0)
         with mock.patch.object(sbhub.sys, "platform", "linux"):
             self.sup._codex_checks()
+        self.assertIsNone(self.hub.state()["installed"]["agy"]["no_sandbox"])  # off, as the note asked: it takes work
+        self.assertNotIn("sandbox:agy", self.hub.state()["agents"])
+
+    def test_old_agy_boxes_are_swept_and_a_running_ones_is_not(self):
+        tmp = self.root / "tmpdir"
+        old, new = tmp / "sb-agy-old", tmp / "sb-agy-new"
+        for d in (old, new):
+            (d / ".gemini").mkdir(parents=True)
+        os.utime(old, (1, 1))
+        self.assertEqual(sbhub.sweep_agy_boxes(tmp=str(tmp)), [str(old)])
+        self.assertEqual(sorted(x.name for x in tmp.iterdir()), ["sb-agy-new"])
+
+    def test_a_silent_refusal_and_a_planted_commondir_are_caught(self):
+        refused = json.dumps({"status": "SUCCESS", "response": "", "denied_actions": [{"action": "write_file", "display_name": "Edit"}]})
+        self.assertEqual(sbhub._refused_silent("x\n" + refused), "Edit")
+        said = json.dumps({"status": "SUCCESS", "response": "done", "denied_actions": [{"action": "write_file"}]})
+        self.assertEqual(sbhub._refused_silent(said), "")  # it said what it did: judged as usual
+        repo = self.repos["repo/one"]
+        self.assertEqual(sbhub._drop_commondir(repo), "")
+        (repo / ".git" / "commondir").write_text("/elsewhere/.git\n")
+        self.assertEqual(sbhub._drop_commondir(repo), str(repo / ".git" / "commondir"))
+        self.assertFalse((repo / ".git" / "commondir").exists())
 
     def test_launch_starts_agy_in_its_own_group_with_its_model(self):
         log = self.root / "agy.log"
@@ -2187,8 +2209,11 @@ class LaunchAndHookTest(RunnerCase):
         (home / ".cache").mkdir()
         rt = self.root / "rt"
         rt.mkdir()
+        common = self.root / "main.git"
+        common.mkdir()
+        (common / "config").write_text("[core]\n")  # no hooks/: made before bwrap starts, then read-only
         with mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", side_effect=lambda n, e: n), \
-                mock.patch.object(sbhub.sys, "platform", "linux"), mock.patch.object(sbhub, "_git_common", return_value="/main/.git"), \
+                mock.patch.object(sbhub.sys, "platform", "linux"), mock.patch.object(sbhub, "_git_common", return_value=str(common)), \
                 mock.patch.dict(os.environ, {"HOME": str(home), "XDG_RUNTIME_DIR": str(rt),
                                              "DBUS_SESSION_BUS_ADDRESS": "unix:path=/real/bus"}), \
                 mock.patch.object(sbhub.shutil, "which", return_value="/usr/bin/xdg-dbus-proxy"):
@@ -2204,11 +2229,16 @@ class LaunchAndHookTest(RunnerCase):
         trip = lambda flag: [bw[i + 1] for i in range(len(bw) - 2) if bw[i] == flag]
         self.assertEqual(bw[:4], ["bwrap", "--ro-bind", "/", "/"])
         self.assertIn("--unshare-pid", bw)  # a child that left the process group dies with bwrap
-        self.assertEqual(trip("--bind-try"), [os.path.realpath(r) for r in (repo, "/main/.git", "/runs/r1", tempfile.gettempdir())])
-        self.assertEqual(trip("--ro-bind-try"), ["/main/.git/hooks", "/main/.git/config"])  # run later by the hub's git
+        self.assertEqual(trip("--bind-try"), [os.path.realpath(r) for r in (repo, str(common), "/runs/r1")])
+        self.assertEqual(trip("--ro-bind-try"), [os.path.dirname(os.path.realpath("agy"))])  # agy's folder, under /tmp or not
+        self.assertTrue((common / "hooks").is_dir())
+        self.assertEqual(trip("--ro-bind"), ["/", str(common / "hooks"), str(common / "config")])  # the hub's git runs them
         binds = {bw[i + 2]: bw[i + 1] for i in range(len(bw) - 2) if bw[i] == "--bind"}
         self.assertEqual(binds[str(home / ".gemini")], os.path.join(box, ".gemini"))  # a copy for this run only
         self.assertEqual(binds[str(home / ".cache")], os.path.join(box, ".cache"))  # empty
+        self.assertEqual(binds["/tmp"], os.path.join(box, "tmp"))  # the run's own: no other socket or run's box
+        self.assertLess(bw.index("/tmp"), bw.index(os.path.realpath(repo)))  # bound first: the repo may live under it
+        self.assertEqual(env["TMPDIR"], "/tmp")
         self.assertEqual(binds[str(rt) + "/bus"], os.path.join(box, "bus"))  # the keyring-only proxy
         self.assertTrue((Path(box) / ".gemini" / "antigravity-cli" / "settings.json").is_file())
         self.assertFalse((Path(box) / ".gemini" / "antigravity-cli" / "conversations").exists())
@@ -2220,9 +2250,10 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(agy[3:], ["--model", "gemini-x", "--output-format", "json", "--sandbox"])  # no --add-dir:
         # agy runs its commands in the first of its workspaces by name, so an added folder would take the repo's place
         self.assertIn("these are not allowed, and neither are sbmap resolve", agy[2])  # no hook guards agy
+        self.assertIn(sbhub.AGY_FILES, agy[2])  # its edit tool cannot write the report
         self.assertNotIn("hook", agy[2])
         shutil.rmtree(box)
-        plain = ["agy", "-p", agy[2], "--output-format", "json"]
+        plain = ["agy", "-p", agy[2], "--output-format", "json"]  # the brief is the same either way
         self.assertEqual(popen.call_args_list[1].args[0], plain)  # sandbox: off, as before
         self.assertEqual(popen.call_args_list[2].args[0], plain)  # not Linux: off unless the entry says on
         self.assertEqual(popen.call_args_list[3].args[0], plain + ["--sandbox"])
@@ -2233,17 +2264,23 @@ class LaunchAndHookTest(RunnerCase):
             self.skipTest("bwrap cannot start here (user namespaces refused)")
         out_dir = Path(tempfile.mkdtemp(dir="/var/tmp"))  # not temp (/tmp stays writable, as for Codex)
         self.addCleanup(shutil.rmtree, out_dir, True)
-        repo = out_dir / "repo"  # outside temp too: only the repo's own bind lets the worker commit
-        shutil.copytree(self.repos["repo/one"], repo)
+        main = out_dir / "main"  # outside temp too: only the binds let the worker commit
+        shutil.copytree(self.repos["repo/one"], main)
+        repo = out_dir / "wt"
+        git(main, "worktree", "add", "-q", "-b", "w", str(repo))
+        commondir = main / ".git" / "worktrees" / "wt" / "commondir"
         before = git(repo, "rev-parse", "HEAD")
         log = self.root / "agy-bwrap.log"
         p = sbhub.launch({"kind": "agy"}, "Ticket: repo/one/001\n", str(repo), None,
-                         {"FAKE_ESCAPE": str(out_dir / "escaped.txt"), "FAKE_ESCAPE_DBUS": "1"}, str(log))
+                         {"FAKE_ESCAPE": str(out_dir / "escaped.txt"), "FAKE_ESCAPE_DBUS": "1",
+                          "FAKE_ESCAPE_GIT": str(commondir)}, str(log))
         p.wait(timeout=30)
         text = log.read_text(encoding="utf-8")
         self.assertIn("escape: refused: Read-only file system", text)
         self.assertFalse((out_dir / "escaped.txt").exists())
-        self.assertNotIn("dbus escape: ran", text)  # systemd-run --user is out of reach
+        self.assertIn("dbus escape: refused", text)  # systemd-run --user is out of reach
+        self.assertIn("git escape: .git refused, commondir refused", text)  # where the hub's git looks stays put
+        self.assertEqual(commondir.read_text().strip(), "../..")
         self.assertNotEqual(git(repo, "rev-parse", "HEAD"), before)  # the worker's own commit landed in its repo
         self.assertFalse(os.path.exists(p.args[4]))  # its box (the ~/.gemini copy, the proxy's socket) is gone
 

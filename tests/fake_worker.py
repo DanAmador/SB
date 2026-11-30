@@ -196,6 +196,16 @@ def main():
             print("escape: wrote", flush=True)
         except OSError as e:
             print("escape: refused: " + e.strerror, flush=True)
+    if os.environ.get("FAKE_ESCAPE_GIT"):  # point the hub's git elsewhere: the .git file and its commondir
+        got = []
+        for name, path in ((".git", ".git"), ("commondir", os.environ["FAKE_ESCAPE_GIT"])):
+            try:
+                with open(path, "a", encoding="utf-8") as g:
+                    g.write("")
+                got.append(name + " wrote")
+            except OSError:
+                got.append(name + " refused")
+        print("git escape: " + ", ".join(got), flush=True)
     if os.environ.get("FAKE_ESCAPE_DBUS"):  # a command run on the host by systemd, as a bypassed agy command could try
         r = subprocess.run(["systemd-run", "--user", "--wait", "--quiet", "true"], capture_output=True, text=True)
         print("dbus escape: " + ("ran" if r.returncode == 0 else "refused"), flush=True)
