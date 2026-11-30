@@ -32,6 +32,9 @@ from sbhub import Hub, Supervisor, make_handler  # noqa: E402
 
 FAKE = Path(__file__).resolve().parent / "fake_worker.py"
 FIXTURES = Path(__file__).resolve().parents[1] / "skills" / "sb" / "hub" / "packages" / "contract" / "fixtures"
+# the recordings go to a temp folder and are compared with the fixtures on file; the real files are rewritten only
+# when SB_UPDATE_FIXTURES=1 (a test run must leave the checkout's git status clean, ticket 98)
+UPDATE = os.environ.get("SB_UPDATE_FIXTURES") == "1"
 START = datetime(2026, 11, 13, 1, 0).timestamp()
 GIT_DATE = "2026-11-13T01:00:00"
 DAY = "2026-11-13"
@@ -115,6 +118,8 @@ class ContractFixturesTest(unittest.TestCase):
         self.addCleanup(ids_patch.stop)
         self.subs = {}  # text -> its stable stand-in
         self.written = []
+        self.recorded = self.root / "recorded"
+        self.recorded.mkdir()
 
     def sb(self, *a):
         return subprocess.run([sys.executable, str(SBMAP), *a], check=True, capture_output=True, text=True,
@@ -161,11 +166,8 @@ class ContractFixturesTest(unittest.TestCase):
             fix["bytes"] = len(raw)
         text = self.stable(json.dumps(fix, indent=2, sort_keys=True) + "\n")
         text = re.sub(r'"secs": [\d.]+', '"secs": 0.0', text)
-        FIXTURES.mkdir(parents=True, exist_ok=True)
-        f = FIXTURES / (name + ".json")
-        if not f.exists() or f.read_text(encoding="utf-8") != text:
-            f.write_text(text, encoding="utf-8")
-        self.written.append(f.name)
+        (self.recorded / (name + ".json")).write_text(text, encoding="utf-8")
+        self.written.append(name + ".json")
         return body
 
     def record_unity_stage(self):
@@ -450,8 +452,25 @@ class ContractFixturesTest(unittest.TestCase):
         fresh = self.record("night-fresh", "/api/night/fresh", {"name": "Fresh start", "by": "sess-1"})
         self.assertEqual((fresh["ended"]["how"], fresh["night"]["name"]), ("fresh", "Fresh start"))
 
+        self.settle_fixtures()
+
+    def settle_fixtures(self):
+        """Compare each recording with its fixture on file (a difference fails, naming the files); with
+        SB_UPDATE_FIXTURES=1 rewrite the real fixtures instead, and delete the ones no route writes any more."""
         stale = sorted(p.name for p in FIXTURES.glob("*.json") if p.name not in self.written)
-        self.assertEqual(stale, [], "fixtures no route writes any more: delete them")
+        if UPDATE:
+            FIXTURES.mkdir(parents=True, exist_ok=True)
+            for n in self.written:
+                text = (self.recorded / n).read_text(encoding="utf-8")
+                if not (FIXTURES / n).exists() or (FIXTURES / n).read_text(encoding="utf-8") != text:
+                    (FIXTURES / n).write_text(text, encoding="utf-8")
+            for n in stale:
+                (FIXTURES / n).unlink()
+            return
+        differ = [n for n in self.written if not (FIXTURES / n).is_file()
+                  or (FIXTURES / n).read_text(encoding="utf-8") != (self.recorded / n).read_text(encoding="utf-8")]
+        self.assertEqual(differ, [], "recordings that differ from the fixtures on file (SB_UPDATE_FIXTURES=1 rewrites them)")
+        self.assertEqual(stale, [], "fixtures no route writes any more: delete them (SB_UPDATE_FIXTURES=1 does)")
 
 
 if __name__ == "__main__":

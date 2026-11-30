@@ -3258,6 +3258,31 @@ def tree_of(home, repo, map_name, num):
     return str(Path(home) / "worktrees" / "{}-{}".format(Path(repo).name, tag) / name), "sb/" + name
 
 
+def review_tree(home, repo, tag):
+    """A throwaway detached worktree of `repo`'s newest commit for a review to run in (ticket 98): a reviewer that
+    runs tests or tools there never touches the main checkout. (folder, None), or (None, why not)."""
+    folder = str(Path(home) / "review-trees" / "{}-{}".format(Path(repo).name, re.sub(r"[^A-Za-z0-9._-]+", "-", tag)))
+    if Path(folder).exists():
+        _git_run(repo, "worktree", "remove", "--force", folder)
+        shutil.rmtree(folder, ignore_errors=True)
+    _git_run(repo, "worktree", "prune")
+    Path(folder).parent.mkdir(parents=True, exist_ok=True)
+    rc, out, err = _git_run(repo, "worktree", "add", "--quiet", "--detach", folder, "HEAD")
+    if rc != 0:
+        return None, err or out or "git worktree add failed"
+    ready_tree(repo, folder)
+    return folder, None
+
+
+def drop_review_tree(rv):
+    """Remove a review's throwaway worktree (once, whatever ended the review)."""
+    tree, repo = rv.pop("tree", None), rv.get("repo")
+    if tree and repo:
+        _git_run(repo, "worktree", "remove", "--force", tree)
+        shutil.rmtree(tree, ignore_errors=True)
+        _git_run(repo, "worktree", "prune")
+
+
 def make_tree(repo, tree, branch, base):
     """A fresh worktree at `tree` on `branch`, reset to `base` (an old one there goes first): None, or why not."""
     if Path(tree).exists():
@@ -5532,8 +5557,20 @@ class TicketRun:
             raise OSError("the hub is stopping")
         env = {"SB_HUB_AGENT": item0["key"], "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
                "SB_HUB_RUN": str(folder)}
-        p = self.hub.launcher(inst, brief, t0["repo"], REVIEW_MODEL, env, log)
-        return {"p": p, "agent": name, "inst": inst, "log": log, "start": start, "files": files,
+        # a review runs in its own throwaway worktree, never the repo's main folder; only one that plays the Unity
+        # project (the Editor has that folder open) needs the main folder
+        tree = None
+        if not (unity and unity.get("held")):
+            tree, why = review_tree(self.hub.home, t0["repo"], "{}-{}".format(item0["key"], int(self.hub.now())))
+            if why:
+                raise OSError("could not make the review's worktree: " + firstline(why))
+        try:
+            p = self.hub.launcher(inst, brief, tree or t0["repo"], REVIEW_MODEL, env, log)
+        except BaseException:
+            if tree:
+                drop_review_tree({"tree": tree, "repo": t0["repo"]})
+            raise
+        return {"p": p, "tree": tree, "repo": t0["repo"], "agent": name, "inst": inst, "log": log, "start": start, "files": files,
                 "keys": [i["key"] for i, _, _ in entries], "limit": review_limit(len(entries)),
                 "fit": str(fit) if fit else None}
 
@@ -5699,6 +5736,7 @@ class Supervisor:
         self.procs.clear()
         for rv in list(self.reviews.values()):  # its items stay `review`: the next hub starts the review afresh
             _kill_group(rv["p"], grace=1)
+            drop_review_tree(rv)
         self.reviews.clear()
 
     def sbmap(self, *args):
@@ -7111,12 +7149,14 @@ class Supervisor:
                 if not (ended or over):
                     continue
                 _kill_group(rv["p"], grace=3 if over else 0)
+                drop_review_tree(rv)
                 del self.reviews[m]
                 self._play_free(rv)
                 self._consume(rv, final=True)  # its usage readings pace its account like a worker's
                 self._review_end(rv, over)
             except Exception as e:  # the commits and the claims stay: the review runs again later
                 self.reviews.pop(m, None)
+                drop_review_tree(rv)
                 self._play_free(rv)
                 for key in rv["keys"]:
                     with self.hub._lock:
@@ -9124,6 +9164,7 @@ def run_ticket(key, agent=None, model=None, item=None, home=None, port=None, lim
     except subprocess.TimeoutExpired:
         over = True
     _kill_group(rv["p"], grace=3 if over else 0)
+    drop_review_tree(rv)
     res = runner.review_end(item, run, sha, checked, res["checks"], rv, over)
     res.pop("checked", None)
     return res

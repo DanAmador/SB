@@ -162,7 +162,7 @@ class RunnerCase(unittest.TestCase):
         nums = re.findall(r"^Write your review to: .*?(\d+)-review\.md$", brief, re.M)
         keys = [sbqueue.map_of(key) + "#" + n for n in nums]
         (self.reviewed if review else self.launched).append(
-            {"key": key, "keys": keys, "model": model, "brief": brief, "agent": agent, "log": log})
+            {"key": key, "keys": keys, "model": model, "brief": brief, "agent": agent, "log": log, "cwd": repo})
         fake = {"FAKE_WORKER_MODE": self.modes.get(key, self.mode)}
         if review and any(k in self.verdicts for k in keys):
             got = {}
@@ -862,6 +862,17 @@ class ReviewTest(RunnerCase):
         log = Path(self.reviewed[0]["log"]).read_text(encoding="utf-8")
         self.assertIn('"--model", "opus"', log)  # the real launch's flags
         self.assertIn('"CLAUDE_CONFIG_DIR": "{}"'.format(self.root / ".claude-main"), log)  # the worker's own account
+
+    def test_a_reviews_working_folder_is_a_throwaway_worktree_not_the_repos_main_checkout_and_is_gone_after(self):
+        self.resume()
+        self.until(lambda: self.state_of("repo/one#1") == "done" and self.state_of("repo/one#2") == "done")
+        cwd = Path(self.reviewed[0]["cwd"])
+        self.assertNotEqual(cwd.resolve(), self.repos["repo/one"].resolve())  # not the main checkout
+        self.assertIn(str(self.root / "hub" / "review-trees"), str(cwd))
+        self.assertFalse(cwd.exists())  # removed once the review ended
+        listed = subprocess.run(["git", "-C", str(self.repos["repo/one"]), "worktree", "list", "--porcelain"], capture_output=True,
+                                text=True).stdout
+        self.assertNotIn("review-trees", listed)
 
     def counting_check(self):
         script = self.root / "count.sh"
