@@ -2525,6 +2525,12 @@ GUARD = Path(__file__).resolve().parent.parent / "hooks" / "guard_git.py"
 # every Claude worker gets this PreToolUse hook: it refuses what a worker must never do (see hooks/guard_git.py)
 GUARD_SETTINGS = {"hooks": {"PreToolUse": [{"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [
     {"type": "command", "command": "{} {}".format(shlex.quote(sys.executable), shlex.quote(str(GUARD)))}]}]}}
+# agy workers run the same guard: Antigravity reads `hooks` from --settings like Claude Code does, with its own tool names
+AGY_GUARD_SETTINGS = {"hooks": {"PreToolUse": [{
+    "matcher": "run_command|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content|sed_file|notebook_edit",
+    "hooks": GUARD_SETTINGS["hooks"]["PreToolUse"][0]["hooks"]}]}}
+STOP_WRAPUP = 60  # seconds a worker gets after Stop to commit what it has and write its report, before it is killed
+STOP_MESSAGE = "The owner pressed Stop: commit what you have and write your report. You have {} seconds."
 GIT_RULE = ("\n\nGit rule: never run git stash, stash pop/apply, checkout or restore of tracked files, reset --hard, "
             "switch or rebase in a shared checkout; a hook refuses them, as it refuses sbmap resolve/close/new/set/claim and the "
             "like, an empty or amended commit, push, tag, reset, rm or mv inside .git, and a Write or Edit outside the repo, "
@@ -2565,7 +2571,7 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     session = None
     if agent.get("kind") == "agy":
         cmd = [_exe("agy", full), "-p", brief, "--model", model, "--output-format", "stream-json",
-               "--dangerously-skip-permissions"]
+               "--dangerously-skip-permissions", "--settings", json.dumps(AGY_GUARD_SETTINGS)]
         if resume:
             cmd += ["--resume", resume]
             session = resume
@@ -5806,7 +5812,8 @@ class Supervisor:
                         item["stop_asked"]["reason"], self._work_left(item)))
                 continue
             if item.get("stop_asked"):  # the owner's Stop, before a restart's recovery could queue it again
-                self._stop_asked(item)
+                if not self._wrapping_up(item):
+                    self._stop_asked(item)
                 continue
             run = self.procs.get(item["key"])
             if run is None:
@@ -5833,6 +5840,28 @@ class Supervisor:
             # only finished work says what an item costs: a worker whose checks passed (it landed, or waits to) counts
             if now_item.get("state") in ("done", "landed", "unclean"):
                 self._learn(run, item.get("model") or "sonnet")
+
+    def _wrapping_up(self, item):
+        """True while a stopped worker still has its minute: the first tick sends it STOP_MESSAGE through its hook
+        (the same way the owner's messages reach it) and notes the time; the kill comes once STOP_WRAPUP seconds
+        passed or the worker ended by itself. A worker the hub cannot message is killed at once."""
+        asked = item["stop_asked"]
+        if asked.get("wrap_up") is None:
+            sent = False
+            if item["kind"] == "ticket":
+                try:
+                    self.hub.send(item["key"], STOP_MESSAGE.format(STOP_WRAPUP))
+                    sent = True
+                except ValueError:
+                    pass
+            asked = {**asked, "wrap_up": self.hub.now() if sent else False}
+            self._update(item["key"], stop_asked=asked)
+        if not asked["wrap_up"]:
+            return False
+        run = self.procs.get(item["key"])
+        if run is None or run["p"].poll() is not None:
+            return False
+        return self.hub.now() - asked["wrap_up"] < STOP_WRAPUP
 
     def _stop_asked(self, item):
         """The owner's Stop (Hub.queue_stop): kill the worker's whole process group, its helpers included (one an

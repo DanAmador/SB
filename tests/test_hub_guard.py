@@ -46,7 +46,7 @@ class RefusedTest(unittest.TestCase):
 
     def test_git_that_fakes_or_rewrites_work(self):
         for c, way in (("git commit --allow-empty -m x", "No change needed"), ("git commit -q --amend", "No change needed"),
-                       ("git push origin HEAD", "hub pushes"), ("git tag v1", "hub pushes"), ("git -C /x tag -d v1", "hub pushes"),
+                       ("git push origin HEAD", "lands your commit"), ("git tag v1", "lands your commit"), ("git -C /x tag -d v1", "lands your commit"),
                        ("git reset --soft HEAD~1", "main checkout"), ("git reset HEAD file", "main checkout")):
             self.deny(bash(c), way)
 
@@ -115,7 +115,7 @@ class AllowedTest(unittest.TestCase):
                                   input=payload, env=hook_env({"SB_HUB_AGENT": "repo/one#1"}))
         out = json.loads(r_worker.stdout)
         self.assertEqual((r_worker.returncode, out["decision"]), (0, "deny"))
-        self.assertIn("hub pushes", out["reason"])
+        self.assertIn("lands your commit", out["reason"])
         # Out-of-repo write_to_file on worker: denied
         write_payload = json.dumps({"conversationId": "c1", "cwd": "/nonexistent-dir",
                                     "toolCall": {"name": "write_to_file", "args": {"TargetFile": "/etc/x"}}})

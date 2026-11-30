@@ -1830,6 +1830,8 @@ class OwnerStopTest(RunnerCase):
         self.assertEqual(self.items()["repo/one#1"]["note"], "stopping, by you: it edits the wrong checkout")
         t0 = time.time()
         self.sup.tick()
+        self.clock.t += sbhub.STOP_WRAPUP + 1  # its minute to wrap up has passed
+        self.sup.tick()
         self.assertTrue(self.gone(leader, child), "the worker or its child still runs")
         self.assertLess(time.time() - t0, 10)
         item = self.items()["repo/one#1"]
@@ -1872,6 +1874,8 @@ class OwnerStopTest(RunnerCase):
         self.assertTrue(alive(leader))
         self.assertTrue(hub.queue_stop("repo/one#1", "stuck", hub.state()["queue"]["version"])["ok"])
         sup.tick()
+        self.clock.t += sbhub.STOP_WRAPUP + 1
+        sup.tick()
         self.assertTrue(self.gone(leader, child), "the worker or its child still runs")
         item = next(i for n in hub.nights()["nights"] for i in hub.night(n["id"])["night"]["items"]
                     if i["key"] == "repo/one#1")
@@ -1880,6 +1884,29 @@ class OwnerStopTest(RunnerCase):
         self.assertEqual(self.open_tickets()[1]["status"], "open")
         self.assertIn("Stopped by you from the hub page: stuck.", self.ticket_text(1))
         self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])
+
+    def test_stop_sends_the_wrap_up_message_and_kills_only_after_60_seconds(self):
+        self.modes = {"repo/one#1": "hang"}
+        self.resume()
+        self.sup.tick()
+        leader, child = self.pids()
+        self.hub.report({"agent": "repo/one#1", "role": "worker", "parent": "queue", "via": "hook",
+                         "trail": {"kind": "tool", "label": "ls"}})  # its first hook report: the hub knows it now
+        self.assertTrue(self.hub.queue_stop("repo/one#1", "enough", self.hub.state()["queue"]["version"])["ok"])
+        self.sup.tick()
+        sent = [m["text"] for m in self.hub.state()["messages"].values() if m["to"] == "repo/one#1"]
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("commit what you have and write your report", sent[0])
+        self.assertTrue(alive(leader))  # not killed at once
+        self.clock.t += sbhub.STOP_WRAPUP - 1
+        self.sup.tick()
+        self.assertTrue(alive(leader), "killed before its 60 seconds")
+        self.assertEqual(self.state_of("repo/one#1"), "running")
+        self.clock.t += 2
+        self.sup.tick()
+        self.assertTrue(self.gone(leader, child))
+        self.assertEqual(self.state_of("repo/one#1"), "skipped")
+        self.assertEqual(sbhub.STOP_WRAPUP, 60)
 
     def test_only_a_running_item_can_be_stopped_and_only_with_a_reason(self):
         self.tick_all()
@@ -2162,7 +2189,7 @@ class LaunchAndHookTest(RunnerCase):
                                       "FAKE_WORKER_MODE": "nothing"}, str(log))
         self.assertEqual(os.getpgid(p.pid), p.pid)
         self.assertEqual(p.wait(timeout=10), 1)
-        self.assertIn('argv: ["--model", "gemini-x", "--output-format", "stream-json", "--dangerously-skip-permissions"]',
+        self.assertIn('argv: ["--model", "gemini-x", "--output-format", "stream-json", "--dangerously-skip-permissions", "--settings", ',
                       log.read_text(encoding="utf-8"))
 
     def test_agy_resume_and_conversation_id_extraction(self):

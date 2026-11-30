@@ -41,7 +41,8 @@ WAY_OUT = ("Compare against a clean tree in a throwaway worktree instead: "
 SBMAP_WRITES = {"resolve", "close", "new", "set", "block", "claim", "init", "mapset", "summary"}
 SBMAP_WAY_OUT = "The hub closes the ticket: write a comment instead (`sbmap comment <map> <num> --text \"R: ...\"`)."
 GIT_WAY_OUT = ("Commit real changes once, by pathspec, as a new commit; when nothing needs to change, make no commit and "
-               "say so in your report under `## No change needed`. The hub pushes and tags.")
+               "say so in your report under `## No change needed`. You never push or tag: after your checks pass the hub lands "
+               "your commit on the main folder's branch.")
 DOT_GIT_WAY_OUT = "Never touch git's own files: a lock file under .git belongs to a live git process; wait for it or say so in your report."
 WRITE_WAY_OUT = "Write inside your repo or worktree, the run folder, or the system temp folder instead."
 ALWAYS = {"stash"}
@@ -59,6 +60,27 @@ UNITY_TEST_WAY_OUT = ("Never start a test run in the Unity Editor: Unity first a
                       "Cancel / Don't Save), and that box holds the Editor until a person clicks it, which stops every "
                       "ticket of the night (2026-11-23: 5.5 hours). A test the ticket asks for is done when it is "
                       "written and compiles; to run EditMode tests, `unity command sb_tests --filter <name>` asks nothing.")
+CLEAN_WAY_OUT = ("`git clean` deletes untracked files for good. Remove the one file you made with `rm <path>` inside "
+                 "your worktree, or compare against a clean tree: `git worktree add --detach /tmp/clean-tree HEAD`, run "
+                 "there, then `git worktree remove --force /tmp/clean-tree`.")
+BRANCH_WAY_OUT = ("A branch is never deleted by a worker: leave it, and the hub removes the ticket's branch when it has "
+                  "landed. If a stray branch is in your way, name it in your report.")
+HARD_WAY_OUT = ("`git reset --hard` throws away edits and commits with no way back. To undo your own edit, edit the file "
+                "back or `git commit` a revert (`git revert <sha>`); to see the old tree, use a throwaway worktree: "
+                "`git worktree add --detach /tmp/clean-tree <sha>`.")
+RM_WAY_OUT = ("`rm -r` is allowed inside your worktree, the run folder and the temp folder only. Delete just the files "
+              "you made, by name; a folder outside them is not yours: say so in your report instead.")
+GH_WAY_OUT = ("The hub lands your work after your commit, and the owner merges: never merge or write to GitHub. Reading "
+              "is fine (`gh pr view`, `gh api <path>`); put what you would have written in your report.")
+NET_WAY_OUT = ("A worker talks to localhost only (a dev server, the hub). What you need from the net is not yours to "
+               "fetch: read it from the repo, or name it in your report under `## Could not verify` and carry on.")
+KEYCHAIN_WAY_OUT = ("Never read the keychain: a secret is not yours to look up. If a check needs a credential, say so in "
+                    "your report under `## Could not verify`; where credentials live is the owner's (ticket 140).")
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+NET_ARG_OPTS = {"-o", "-O", "--output", "-T", "--upload-file", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+                "-H", "--header", "-X", "--request", "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-b",
+                "--cookie", "-c", "--cookie-jar", "-F", "--form", "-w", "--write-out", "-m", "--max-time", "-P",
+                "--directory-prefix", "-t", "--tries", "-T", "--timeout", "--retry", "--connect-timeout"}
 LOOPS = {"while", "until", "for"}
 
 
@@ -205,10 +227,91 @@ def unity_poll_refusal(command, env=os.environ):
     return None
 
 
+def _host(tok):
+    """The host a curl or wget argument names, or None when it is not a URL or host name."""
+    from urllib.parse import urlsplit
+    if "://" in tok:
+        return urlsplit(tok).hostname or ""
+    if re.fullmatch(r"(\[[0-9a-fA-F:]+\]|[\w-]+(\.[\w-]+)*)(:\d+)?(/\S*)?", tok) and (
+            "." in tok.split("/")[0] or tok.split("/")[0].split(":")[0] == "localhost" or tok.startswith("[")):
+        return urlsplit("//" + tok).hostname or ""
+    return None
+
+
+def danger_refusal(command, cwd, env=os.environ):
+    """A refusal for the destructive or outward commands a worker has no use for: `git clean`, a branch delete,
+    `git reset --hard` anywhere, `rm -r` outside the worktree, run folder and temp, `gh pr merge` and `gh api` writes,
+    curl and wget to anything but localhost, the keychain. Each names the way out."""
+    for where, sub, args in git_calls(command):
+        if sub == "clean":
+            return "`git clean` is refused. " + CLEAN_WAY_OUT
+        if sub == "reset" and "--hard" in args:
+            return "`git reset --hard` is refused. " + HARD_WAY_OUT
+        if sub == "branch":
+            flags = [a for a in args if a.startswith("-") and not a.startswith("--")]
+            short = "".join(f[1:] for f in flags)
+            if "D" in short or ("d" in short and "f" in short) or "--delete" in args and (
+                    "--force" in args or "f" in short) or "--force" in args and "-d" in args:
+                return "`git branch` with a delete is refused. " + BRANCH_WAY_OUT
+    roots = None
+    for toks in segments(command):
+        toks = _bare(toks)
+        if not toks:
+            continue
+        name = toks[0].rsplit("/", 1)[-1]
+        rest = toks[1:]
+        if name == "rm":
+            opts = [t for t in rest if t.startswith("-") and t != "--"]
+            if not any(t == "--recursive" or (not t.startswith("--") and re.search("[rR]", t)) for t in opts):
+                continue
+            if roots is None:
+                roots = [_toplevel(cwd), os.path.realpath(tempfile.gettempdir()), os.path.realpath("/tmp")]
+                if env.get("SB_HUB_RUN"):
+                    roots.append(os.path.realpath(env["SB_HUB_RUN"]))
+            for t in (x for x in rest if not x.startswith("-")):
+                if re.search(r"[$`*?\[{]|^~", t):
+                    path = None  # a variable, glob or home shortcut: where it points is not known
+                else:
+                    path = os.path.realpath(t if os.path.isabs(t) else os.path.join(cwd or ".", t))
+                if path is None or not any(path.startswith(r.rstrip("/") + "/") for r in roots):
+                    return "`rm -r {}` is refused: it is outside your worktree, the run folder and temp. {}".format(t, RM_WAY_OUT)
+        elif name == "gh":
+            words = [t for t in rest if not t.startswith("-")]
+            if words[:2] == ["pr", "merge"]:
+                return "`gh pr merge` is refused. " + GH_WAY_OUT
+            if words[:1] == ["api"]:
+                method = next((rest[i + 1] for i, t in enumerate(rest[:-1]) if t in ("-X", "--method")), None)
+                method = method or next((t.split("=", 1)[1] for t in rest if t.startswith("--method=")), None)
+                fields = any(t in ("-f", "-F", "--field", "--raw-field", "--input")
+                             or t.startswith(("--field=", "--raw-field=", "--input=")) for t in rest)
+                writes = (method or "").upper() not in ("", "GET") or (not method and fields)  # fields make it a POST
+                if writes:
+                    return "`gh api` with a write is refused. " + GH_WAY_OUT
+        elif name in ("curl", "wget"):
+            skip = False
+            for t in rest:
+                if skip:
+                    skip = False
+                    continue
+                if t in NET_ARG_OPTS:
+                    skip = True
+                    continue
+                if t.startswith("--url="):
+                    t = t[6:]
+                elif t.startswith("-"):
+                    continue
+                host = _host(t)
+                if host is not None and host not in LOCAL_HOSTS:
+                    return "`{} {}` is refused: it is not localhost. {}".format(name, t, NET_WAY_OUT)
+        elif name == "security" and rest[:1] and re.match(r"(find|dump|export|delete)-", rest[0]):
+            return "`security {}` is refused. {}".format(rest[0], KEYCHAIN_WAY_OUT)
+    return None
+
+
 def refusal(command, cwd, main=in_main_checkout, env=os.environ):
     """The reason to refuse this command line, or None."""
     other = (other_refusal(command) or unity_refusal(command, env) or unity_test_refusal(command, cwd)
-             or unity_poll_refusal(command, env))
+             or unity_poll_refusal(command, env) or danger_refusal(command, cwd, env))
     if other:
         return other
     for where, sub, args in git_calls(command):
