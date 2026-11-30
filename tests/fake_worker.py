@@ -19,6 +19,8 @@ and `auth` print Codex's JSON events instead):
   resolve  try `sbmap resolve` on its ticket the way the worker's PreToolUse hook (the launch's --settings) sees it:
            run only if the hook allows it, commit nothing, exit 1
   hang     start a child that sleeps, write both pids to FAKE_WORKER_PIDS, sleep past any limit
+  ask      a new session asks the owner as the worker's sb_ask does (sbhub.asker, POST /api/ask on SB_HUB_PORT),
+           prints the hub's answer and ends its turn, exit 0; a resumed one (`--resume`) does as `commit`
 
 `codex sandbox -- true` exits 0, or fails as bubblewrap does with FAKE_CODEX_SANDBOX=broken.
 A brief that opens `# Mend ` (templates/fix-build.md) makes it the fake build fixer, whatever the mode; FAKE_FIX says
@@ -217,6 +219,18 @@ def main():
         result({"type": "result", "subtype": "success", "is_error": False, "result": said})
         return 0
     mode = os.environ.get("FAKE_WORKER_MODE", "commit")
+    if mode == "ask" and "--resume" not in argv:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "sb", "scripts"))
+        import sbhub
+        agent, worker = sbhub.asker("chat")
+        code, out = sbhub.call(int(os.environ["SB_HUB_PORT"]), "/api/ask", {
+            "agent": agent, "q": "Which name for the file?", "options": ["done.txt", "work.txt"],
+            "default": "done.txt", "wait": 600, "worker": worker})
+        print("asked: " + json.dumps({"code": code, **out}), flush=True)
+        said = sbhub.WORKER_PAUSE.format(qid=out.get("id")) if out.get("pause") else "no pause"
+        result({"type": "result", "subtype": "success", "is_error": False, "result": said})
+        return 0
+    mode = "commit" if mode == "ask" else mode
     found = re.search(r"^\s*Ticket: (\S+)\s*$", brief, re.M)
     ticket = found.group(1) if found else None
     owned = re.search(r"^Files you own: (.+?)\. Start there\b", brief, re.M)

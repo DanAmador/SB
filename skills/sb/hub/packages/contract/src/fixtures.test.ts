@@ -92,6 +92,15 @@ describe("fixtures written by the hub", () => {
     expect(item?.blocking).toEqual(["one/done.txt"]);
   });
 
+  it("takes a ticket whose worker asked and waits for the answer (tests/test_hub_runner.py WorkerAsksTest)", () => {
+    const body: unknown = JSON.parse(readFileSync(join(dir, "state", "asks.json"), "utf8"));
+    const state = State.parse(addLinks("GET /api/state", body, bare()));
+    const item = state.queue.items.find((i) => i.state === "asks");
+    expect(item?.kind === "ticket" ? item.asks?.answer : undefined).toBeNull();
+    const qid = item?.kind === "ticket" ? item.asks?.qid ?? "" : "";
+    expect(state.questions[qid]?.agent).toBe(item?.key);
+  });
+
   it("takes a hub mid-landing, holding a repo's Unity lock (tests/test_hub_worktrees.py AfterLandingTest)", () => {
     const body: unknown = JSON.parse(readFileSync(join(dir, "state", "landing.json"), "utf8"));
     const lock = State.parse(addLinks("GET /api/state", body, bare())).locks["unity:game"];

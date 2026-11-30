@@ -311,7 +311,8 @@ When the `sbhub` MCP server is connected (`./install.sh --hub`):
   contents in prose.
 - **`sb_ask`**: multiple-choice buttons in chat and on the hub page. In an interactive chat, leave
   `block_seconds=0` and end your turn so the owner's click arrives as their next message. In a
-  subagent or unattended run, pass `block_seconds=600` (or use `sbhub.py ask`).
+  subagent or unattended run, pass `block_seconds=600` (or use `sbhub.py ask`). A worker the hub
+  started for a queued ticket never waits, whatever it passes (ticket 134): see *A worker's question*.
 - **`sb_report`**, **`sb_lock`**, **`sb_unlock`**: same semantics as the CLI below; calling
   `sb_report` as an orchestrator aliases the session just like `sbhub.py report`.
 - **`sb_join`**, **`sb_leave`**: join the live run as `integrator` or `implementer`, or leave it
@@ -360,6 +361,23 @@ worker's: passed, it goes to the run's integrator, or, with none joined, lands t
 review judges it. Failed, it comes back to the chat with why, its work kept and no try spent; `done` prints
 that and exits 4, and `watch` wakes the chat for it. A chat that leaves gives its ticket back to the queue,
 and the worker that takes it goes on in the chat's worktree. The owner's Stop ends it, its work kept.
+
+### A worker's question
+
+A headless worker cannot wait for a click, so its question pauses its run instead. When a queue
+worker (`SB_HUB_PARENT=queue`) calls `sb_ask` or `sbhub.py ask`, it asks as its ticket key; the
+hub records the question, the worker's session id and its worktree on the item (`asks`), and
+tells the worker to end its turn. Its run ends without a judgement and spends no try: the item
+goes to `asks` ("waits for your answer"), which holds no worker slot, so other tickets run
+meanwhile. The question has no time limit and no default applies; the ticket stays claimed by
+the hub and keeps its place in its map, whose second pass and night wait for it.
+
+Your answer on the page (a button, your own words, or *take all the defaults*) puts the item
+back at the front of the queue; its next start runs `claude -p --resume <session> "<the answer>"`
+in the same worktree, from the same base commit, so the log shows one session across both runs.
+An answer that comes while the worker is still finishing its turn resumes it as soon as it ends.
+When the session can no longer be resumed (too old, or missing), the try starts afresh, told
+the question and the answer. Chat sessions' questions are unchanged.
 
 ## Report, ask, lock
 

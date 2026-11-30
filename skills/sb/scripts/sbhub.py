@@ -159,6 +159,8 @@ DONE_WORKER_LIMIT = 600  # a finished worker stays on its session's row this lon
 DECIDED_KEPT = 50
 SENT_KEPT = 30  # finished messages kept for the page's log
 MESSAGE_MAX = 4000
+# a queue worker's question (ticket 134) has no time limit: its deadline is this far off, so no default ever applies
+ASK_NO_LIMIT = 10 * 365 * 86400
 
 
 _KEEP = object()  # an argument the caller left out, as against None, which clears it
@@ -886,7 +888,11 @@ class Hub:
                 self._save()
             return {"ok": True}
 
-    def ask(self, agent, q, options, default, wait):
+    def ask(self, agent, q, options, default, wait, worker=False):
+        """A question card. With `worker` (a queue worker's sb_ask: `agent` is its ticket key) the asking worker's run
+        pauses (ticket 134): its item records the question, its session and its worktree, the answer `pause` tells
+        the worker to end its turn, and the question waits with no time limit. When `agent` names no running
+        worker it is an ordinary question."""
         if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not math.isfinite(wait) or wait < 0:
             raise ValueError("wait must be a number of seconds, 0 or more")
         if not isinstance(q, str) or not q:
@@ -900,11 +906,41 @@ class Hub:
         qid = uuid.uuid4().hex[:8]
         with self._lock:
             now = self.now()
+            item = self._asking_item(agent) if worker else None
             self._data["questions"][qid] = {
                 "agent": agent, "q": q, "options": list(options), "default": default,
-                "asked": now, "deadline": now + wait, "answer": None, "by": None}
+                "asked": now, "deadline": now + (ASK_NO_LIMIT if item else wait), "answer": None, "by": None}
+            if item is not None:
+                item["asks"] = {"qid": qid, "q": q, "session": item.get("session"),
+                                "session_dir": item.get("session_dir"),
+                                "tree": item.get("tree") or item.get("repo"), "at": now, "answer": None}
+                self._data["queue"]["version"] += 1
             self._save()
-        return {"ok": True, "id": qid}
+        return {"ok": True, "id": qid, **({"pause": True} if item is not None else {})}
+
+    def _asking_item(self, key):
+        """(the lock is held) The queue item whose worker runs as `key` (a ticket a worker of the hub's builds,
+        not a chat), or None."""
+        return next((i for i in self._data["queue"]["items"] if i["key"] == key and i.get("kind") == "ticket"
+                     and i["state"] == "running" and i.get("runner") != CHAT_RUNNER), None)
+
+    def _answered(self, qid, answer):
+        """(the lock is held) A queue worker's question got its answer: the item it paused goes back to the front
+        of the queue to resume that worker's session (one still running keeps the answer for when it ends).
+        True when an item took it."""
+        q = self._data["queue"]
+        item = next((i for i in q["items"] if (i.get("asks") or {}).get("qid") == qid), None)
+        if item is None:
+            return False
+        item["asks"]["answer"] = answer
+        if item["state"] == "asks":
+            q["items"].remove(item)
+            at = next((n for n, i in enumerate(q["items"]) if i["state"] == "queued"), len(q["items"]))
+            q["items"].insert(at, item)
+            item.update(state="queued", note="answered: resumes its session with your answer")
+        q["version"] += 1
+        self.queue_kick.set()
+        return True
 
     def answer(self, qid, answer, by="you", typed=False):
         """One answer to a question card: one of its options, or with `typed` the owner's own words (the asking
@@ -922,6 +958,7 @@ class Hub:
                 raise ValueError("the answer must be one of the options")
             if q["answer"] is None:
                 q["answer"], q["by"], q["answered"] = answer, by, self.now()
+                self._answered(qid, answer)
                 self._save()
             return {"ok": True}
 
@@ -934,6 +971,7 @@ class Hub:
             for qid, q in self._data["questions"].items():
                 if q["answer"] is None:
                     q["answer"], q["by"], q["answered"] = q["default"], by, now
+                    self._answered(qid, q["default"])
                     done.append({"id": qid, "q": q["q"], "answer": q["default"]})
             if done:
                 self._save()
@@ -1123,7 +1161,7 @@ class Hub:
 
     def _live_keys(self):
         return {i["key"] for i in self._data["queue"]["items"]
-                if i["kind"] == "ticket" and i["state"] in ("queued", "running", "landed", "review", "unclean", "handed")}
+                if i["kind"] == "ticket" and i["state"] in ("queued", "running", "asks", "landed", "review", "unclean", "handed")}
 
     @staticmethod
     def _item(key):
@@ -2290,6 +2328,14 @@ RESUME = ("\n## An earlier try stopped\n\nAn earlier try on {agent} stopped {why
           "the tree, committed or not: read `git log {base}..HEAD` and {diff} first, continue from there, do not "
           "redo finished work. Its log: {log}.\n")
 # what a resumed session is told (it keeps its first brief): what happened, then where to go on from
+# what a worker whose question the owner answered is told: its session goes on with the answer as its next message
+ANSWERED = ("The owner answered your question \"{q}\":\n\n{answer}\n\nGo on from where you stopped, in this same "
+            "worktree; finish as your brief said: verify, commit with this trailer, and write your report to "
+            "{report}.\n\n  Ticket: {ticket}\n")
+# a worker whose question was answered but whose session could not be resumed starts afresh, told this
+ANSWERED_FRESH = ("\n\n## You asked the owner, and they answered\n\nAn earlier run of this ticket asked: \"{q}\". "
+                  "The owner answered:\n\n{answer}\n\nIts work so far is in this tree, committed or not: read "
+                  "`git log {base}..HEAD` and `git status` and go on from there.\n")
 CONTINUE = ("{what}\nYour work so far is in this tree, committed or not: read `git log {base}..HEAD` and `git status`, "
             "go on from there and do not redo finished work. Finish as your brief said: verify, commit with this "
             "trailer, and write your report to {report}.\n\n  Ticket: {ticket}\n")
@@ -4282,7 +4328,7 @@ def map_wait_note(items, repo, mp, repo_of):
     each with its state, e.g. `waits: build-mode first (1390 handed to qt-1308, 1401 queued)`. An `unclean` ticket
     names the unsaved files it waits for: it holds its map until they are saved (later maps never start around it,
     since map order is the owner's order of work, not only of paths)."""
-    order = {"handed": 0, "unclean": 1, "running": 2, "recheck": 3, "landed": 4, "review": 4, "queued": 5}
+    order = {"handed": 0, "unclean": 1, "running": 2, "asks": 2, "recheck": 3, "landed": 4, "review": 4, "queued": 5}
     left = sorted((i for i in items if i["kind"] == "ticket" and sbqueue.map_of(i["key"]) == mp
                    and repo_of(i) == repo and i["state"] in order), key=lambda i: order[i["state"]])
 
@@ -4293,7 +4339,7 @@ def map_wait_note(items, repo, mp, repo_of):
                                 " ({})".format(", ".join(Path(f).name for f in i["blocking"][:3]) +
                                                (", …" if len(i["blocking"]) > 3 else ""))
                                 if i.get("blocking") else ""), "running": "running",
-                            "recheck": "checking again", "landed": "in review", "review": "in review",
+                            "recheck": "checking again", "asks": "waits for your answer", "landed": "in review", "review": "in review",
                             "queued": "queued"}[st]
     shown = [says(i) for i in left[:MAP_WAIT_SHOWN]]
     if len(left) > MAP_WAIT_SHOWN:
@@ -4678,11 +4724,13 @@ class TicketRun:
                 sbqueue.layer_problem(t) or "its layer branch {} does not exist".format(layer)), bare)
         board = board if board is not None else self.board(t["map"])
         # a later try (cut off by a limit, or after a failed one) goes on in the worktree it had
-        reuse = bool(tree) and bool(item.get("resume") or item.get("tries") or item.get("from_chat")) and Path(tree).is_dir()
+        asked = (item.get("asks") or {}) if (item.get("asks") or {}).get("answer") is not None else None
+        reuse = bool(tree) and bool(item.get("resume") or item.get("tries") or item.get("from_chat") or asked) and \
+            Path(tree).is_dir()
         where = tree if tree else t["repo"]
         # a try after one cut off by a limit or a logout keeps its base: the verdict sees all of the ticket's commits;
         # a layer ticket's first try starts from its layer's tip, never the checkout's
-        base = item.get("resume") and item.get("base_sha") or (
+        base = (item.get("resume") or asked) and item.get("base_sha") or (
             _git(tree, "rev-parse", "HEAD") if reuse else layer_tip(t["repo"], layer) if layer else
             _git(t["repo"], "rev-parse", "HEAD"))
         if board is None or not base:
@@ -4702,9 +4750,15 @@ class TicketRun:
         log = str(folder / "{}.log".format(int(t["num"])))
         # a stop, a restart or the review's one more try goes on with the try's own session (an opus retry is a new
         # one); with none to go on with, it starts afresh as below
-        going_on = item.get("resume") or item.get("redo") and not item.get("retry")
-        sid = resumable(item, inst, where) if going_on else None
-        if sid:
+        going_on = item.get("resume") or asked or item.get("redo") and not item.get("retry")
+        if asked and asked.get("session"):  # the session that asked (ticket 134), in the worktree it asked in
+            sid = resumable({**item, "session": asked["session"], "session_dir": asked.get("session_dir")}, inst, where)
+        else:
+            sid = resumable(item, inst, where) if going_on else None
+        if sid and asked:
+            brief = ANSWERED.format(q=asked.get("q") or "", answer=asked["answer"], report=folder / "{}.md".format(
+                int(t["num"])), ticket="{}/{}".format(t["map"], nnn))
+        elif sid:
             r = item.get("resume")
             what = ("This session stopped {}{}; the hub resumed it.".format(r["why"], " on " + r["agent"] if r.get(
                 "agent") else "") if r else "Your work landed and the Opus review read it." + redo_brief(item["redo"]))
@@ -4721,6 +4775,8 @@ class TicketRun:
                                  str(prev) if prev and prev.is_file() else None)
         if item.get("redo") and not sid:
             brief += redo_brief(item["redo"])
+        if asked and not sid:
+            brief += ANSWERED_FRESH.format(q=asked.get("q") or "", answer=asked["answer"], base=base)
         if item.get("resume") and not sid:
             r, paths = item["resume"], " ".join(t.get("paths") or [])
             brief += RESUME.format(agent=r["agent"], why=r["why"], base=base, log=r.get("log") or log,
@@ -6534,6 +6590,19 @@ class Supervisor:
             self._update(item["key"], state="recheck", recheck_at=self.hub.now(), pid=None, pid_start=None,
                          note=why + ": backed out, it lands again")
 
+    def _paused(self, item, run, asks):
+        """A worker that asked the owner (sb_ask, ticket 134) ended its turn: it is not judged and spends no try. Its
+        item goes to `asks`, which holds no worker slot, its claim, worktree and session kept, until the answer
+        queues it again (Hub._answered); an answer that came while it still ran queues it at once."""
+        self._add_spend(item, run, None, False)
+        sess = {"session": run["session"], "session_dir": run["session_dir"]} if run.get("session") else {}
+        if asks.get("answer") is not None:
+            self._update(item["key"], front=True, state="queued", pid=None, pid_start=None, started=None,
+                         note="answered: resumes its session with your answer", **sess)
+            return
+        self._update(item["key"], state="asks", pid=None, pid_start=None, started=None,
+                     note="waits for you: " + firstline(asks.get("q") or "its question"), **sess)
+
     def _recover(self, item):
         """A `running` item this hub did not start (it restarted). When its worker still runs, it is waited for
         and judged when it ends, never started twice; otherwise its claim is released and it is queued again.
@@ -6563,6 +6632,11 @@ class Supervisor:
 
     def _finish(self, item, run, over):
         key = item["key"]
+        with self.hub._lock:
+            asks = next((dict(i.get("asks") or {}) for i in self.hub._data["queue"]["items"] if i["key"] == key), {})
+        if asks and not item.get("integrate"):
+            self._paused(item, run, asks)
+            return
         if run.get("t") is None:  # a worker started before the hub restarted: its ticket is read now
             found, row = self._row(key)
             if row is None or not run.get("base"):
@@ -7004,7 +7078,7 @@ class Supervisor:
         why = note if note.startswith("waits: ") else w.get("text") or note or "nothing says why"
         held, key = w.get("with"), first["key"]
         if w.get("kind") == "after" and held and "#" not in held:  # a map: its first unfinished ticket
-            order = ("handed", "unclean", "running", "recheck", "landed", "review", "queued")
+            order = ("handed", "unclean", "running", "asks", "recheck", "landed", "review", "queued")
             left = [i for i in items if i["kind"] == "ticket" and sbqueue.map_of(i["key"]) == held and i["state"] in order]
             if left:
                 key = min(left, key=lambda i: order.index(i["state"]))["key"]
@@ -7199,7 +7273,7 @@ class Supervisor:
                 m, st = sbqueue.map_of(i["key"]), i["state"]
                 if st in ("landed", "review") and i["key"] not in covered:
                     groups.setdefault(m, []).append(dict(i))
-                elif st in ("running", "handed") or st == "queued" and not q["paused"] and i.get("night") or st == "recheck" and i.get("checked") is None:
+                elif st in ("running", "asks", "handed") or st == "queued" and not q["paused"] and i.get("night") or st == "recheck" and i.get("checked") is None:
                     busy.add(m)
             # a ticket left in `review` (its review was running when the hub stopped) has its review started again
             groups = {m: g for m, g in groups.items() if m not in self.reviews and (
@@ -7390,7 +7464,7 @@ class Supervisor:
         """When the last ticket item has ended: with `final_review` on, one review job per touched repo."""
         with self.hub._lock:
             q = self.hub._data["queue"]
-            if any(i["kind"] == "ticket" and i["state"] in ("queued", "running", "landed", "review", "handed")
+            if any(i["kind"] == "ticket" and i["state"] in ("queued", "running", "asks", "landed", "review", "handed")
                    for i in q["items"]):
                 return
             bases, q["bases"] = q.get("bases") or {}, {}
@@ -7842,7 +7916,8 @@ class Supervisor:
         self._track(key, run)
         p = run["p"]
         sess = {"session": run["session"], "session_dir": run["session_dir"]} if run.get("session") else {}
-        self._update(key, drop=() if sess else ("session", "session_dir"), base_sha=base,
+        gone = ("asks",) if (item.get("asks") or {}).get("answer") is not None else ()
+        self._update(key, drop=gone + (() if sess else ("session", "session_dir")), base_sha=base,
                      first_base=run.get("first_base") or base, log=run["log"], log_start=run["start"], run=run["folder"],
                      pid=p.pid, pid_start=_proc_start(p.pid), note="running on {} ({})".format(name, model_for(inst, item["model"])),
                      **sess)
@@ -7888,7 +7963,7 @@ class Supervisor:
         with self.hub._lock:
             q = self.hub._data["queue"]
             tickets = [i for i in q["items"] if i["kind"] == "ticket"]
-            if any(i["state"] in ("queued", "running", "landed", "review", "handed") for i in tickets):
+            if any(i["state"] in ("queued", "running", "asks", "landed", "review", "handed") for i in tickets):
                 return
             ended = [i for i in tickets if i["state"] in ("done", "failed", "skipped") and not i.get("digested")]
             if not ended:
@@ -8257,7 +8332,7 @@ def make_handler(hub):
                 elif path == "/api/unlock":
                     out = hub.unlock(d["key"], d["by"])
                 elif path == "/api/ask":
-                    out = hub.ask(d["agent"], d["q"], d["options"], d["default"], d["wait"])
+                    out = hub.ask(d["agent"], d["q"], d["options"], d["default"], d["wait"], d.get("worker") is True)
                     alert = ("sb hub: question", "{}: {}".format(d["agent"], d["q"]))
                 elif path == "/api/answer":
                     out = hub.answer(d["qid"], d["answer"], d.get("by", "you"), d.get("typed") is True)
@@ -8444,12 +8519,32 @@ def cmd_lock(a, verb):
     return 1
 
 
+def asker(agent=None, environ=None):
+    """(agent, worker): who a question is asked as. A worker the hub started for a queued ticket (SB_HUB_PARENT
+    queue) asks as its ticket key, and its question pauses its run (ticket 134); anyone else asks as `agent`."""
+    environ = os.environ if environ is None else environ
+    key = environ.get("SB_HUB_AGENT")
+    if environ.get("SB_HUB_PARENT") == "queue" and key:
+        return key, True
+    return agent or "chat", False
+
+
+# what a queue worker's sb_ask (or `sbhub.py ask`) answers when its run pauses for the owner
+WORKER_PAUSE = ("Asked [{qid}]. Your run pauses here: end your turn now, with no more tool calls and no summary. "
+                "The hub keeps this session; the owner's answer resumes it as your next message, in this same "
+                "worktree, however long they take.")
+
+
 def cmd_ask(a):
     options = a.options.split("|")
-    code, out = call(a.port, "/api/ask", {"agent": a.agent, "q": a.q, "options": options,
-                                          "default": a.default, "wait": a.wait})
+    agent, worker = asker(a.agent)
+    code, out = call(a.port, "/api/ask", {"agent": agent, "q": a.q, "options": options,
+                                          "default": a.default, "wait": a.wait, "worker": worker})
     if code != 200:
         print(a.default)
+        return 0
+    if out.get("pause"):
+        print(WORKER_PAUSE.format(qid=out["id"]))
         return 0
     qid, deadline = out["id"], time.time() + a.wait
     while time.time() < deadline:

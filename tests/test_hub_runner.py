@@ -1802,6 +1802,96 @@ class RetryTest(RunnerCase):
         self.assertIn("## This is try 2 of 5", self.runs("repo/one#1")[1]["brief"])
 
 
+class WorkerAsksTest(RunnerCase):
+    """A queue worker that asks the owner (sb_ask; ticket 134) ends its turn: its item waits in `asks`, holding no
+    worker slot, its claim, worktree and session kept; the owner's answer resumes that session in that worktree.
+    The fake worker asks through the hub's own HTTP route as the worker's sb_ask does (sbhub.asker, /api/ask)."""
+
+    def setUp(self):
+        super().setUp()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), sbhub.make_handler(self.hub))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = self.sup.port = self.sup.runner.port = server.server_address[1]
+        self.sessions, self.modes = True, {"repo/one#1": "ask"}
+
+    def asked(self, *nums):
+        self.only(*nums)
+        self.until(lambda: self.state_of("repo/one#1") == "asks")
+        return self.items()["repo/one#1"]
+
+    def test_a_worker_that_asks_ends_in_asks_and_frees_its_slot(self):
+        item = self.asked(1, 2)  # the repo runs one ticket at a time (no sb.parallel): #2 needs #1's slot
+        argv, cwd = self.printed(self.launched[0]["log"], 1)[0], self.printed(self.launched[0]["log"], 1, "cwd")[0]
+        sid = argv[argv.index("--session-id") + 1]
+        asks = item["asks"]
+        self.assertEqual((asks["session"], asks["tree"], asks["answer"]), (sid, cwd, None))
+        self.assertEqual(item["session"], sid)
+        self.assertIn("waits for you: Which name for the file?", item["note"])
+        self.assertIsNone(item.get("pid"))
+        self.assertNotIn("repo/one#1", self.sup.procs)
+        self.assertEqual(item.get("tries") or 0, 0)  # asking is no try and no failure
+        self.assertEqual(self.sup.streak, (None, 0))
+        self.assertEqual(self.open_tickets()[1]["status"], "claimed")  # the hub still holds it
+        q = self.hub.state()["questions"][asks["qid"]]
+        self.assertEqual((q["agent"], q["answer"]), ("repo/one#1", None))
+        self.assertIn('"pause": true', Path(self.launched[0]["log"]).read_text(encoding="utf-8"))
+        # its slot is free: #2 runs and lands meanwhile, while #1 still waits (no time limit: a week on)
+        self.until(lambda: self.state_of("repo/one#2") in ("landed", "done"))
+        self.clock.t += 7 * 86400
+        for _ in range(3):
+            self.sup.tick()
+        self.assertEqual(self.state_of("repo/one#1"), "asks")
+        self.assertIsNone(self.hub.state()["questions"][asks["qid"]]["answer"])
+        self.assertEqual(self.reviewed, [])  # its map's second pass waits for it: it keeps its place in the map
+        # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
+        state_fixture(self.hub.state(), self.root, "asks.json")
+
+    def test_an_answer_resumes_the_same_session_in_the_same_worktree(self):
+        git(self.repos["repo/one"], "config", "sb.parallel", "2")  # its own worktree, as side-by-side tickets get
+        item = self.asked(1)
+        self.assertTrue(item["tree"] and item["tree"] != str(self.repos["repo/one"]))
+        sid, tree = item["session"], item["tree"]
+        # the page's answer, through the hub's HTTP route, typed in the owner's own words
+        self.assertEqual(sbhub.call(self.port, "/api/answer", {"qid": item["asks"]["qid"], "answer": "call it done.txt",
+                                                               "by": "you", "typed": True})[0], 200)
+        self.until(lambda: len([x for x in self.launched if x["key"] == "repo/one#1"]) == 2)
+        again = [x for x in self.launched if x["key"] == "repo/one#1"][1]
+        log = self.launched[0]["log"]
+        argv, cwd = self.printed(log, 2)[1], self.printed(log, 2, "cwd")
+        self.assertEqual(argv[argv.index("--resume") + 1], sid)
+        self.assertNotIn("--session-id", argv)
+        self.assertEqual(cwd[1], tree)
+        self.assertEqual(cwd[0], tree)
+        self.assertTrue(again["brief"].startswith('The owner answered your question "Which name for the file?":\n\n'
+                                                  "call it done.txt\n"), again["brief"])
+        self.assertIn("  Ticket: repo/one/001\n", again["brief"])
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "done"))
+        done = self.items()["repo/one#1"]
+        self.assertEqual(done["session"], sid)  # one session across both runs
+        self.assertNotIn("asks", done)
+        self.assertEqual(done.get("tries") or 0, 0)
+        self.assertIn("Ticket: repo/one/001", git(self.repos["repo/one"], "log", "-1", "--format=%B", done["commit"]))
+
+    def test_an_answer_that_comes_while_the_worker_still_runs_resumes_it_once_it_ends(self):
+        self.only(1)
+        self.until(lambda: (self.items().get("repo/one#1") or {}).get("asks"))
+        qid = self.items()["repo/one#1"]["asks"]["qid"]
+        self.hub.answer(qid, "done.txt")
+        self.until(lambda: len(self.launched) == 2)
+        argv = self.printed(self.launched[0]["log"], 2)[1]
+        self.assertIn("--resume", argv)
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "done"))
+
+    def test_a_chat_question_is_not_paused(self):
+        out = self.hub.ask("chat", "Q?", ["a", "b"], "a", 60, worker=True)  # names no running worker
+        self.assertNotIn("pause", out)
+        self.assertEqual(self.hub.state()["questions"][out["id"]]["deadline"], self.clock.t + 60)
+        self.assertEqual(sbhub.asker("me", {"SB_HUB_AGENT": "m#1", "SB_HUB_PARENT": "queue"}), ("m#1", True))
+        self.assertEqual(sbhub.asker("me", {"SB_HUB_AGENT": "x"}), ("me", False))
+
+
 class OwnerStopTest(RunnerCase):
     """The page's Stop (POST /api/queue/stop): the worker's whole group ends within seconds, its work stays, the
     ticket says stopped by you with the reason and is unclaimed, and the queue moves on."""

@@ -141,8 +141,10 @@ export type Installed = z.infer<typeof Installed>;
  * (`blocking`): it waits on its branch and lands once they are saved or cleared, rebased when the checkout moved.
  * handed: its checks passed and it waits, rebased on its branch, for the joined chat it was handed to (`handed.to`),
  * which reviews it and lands it or sends it back (ticket 172).
+ * asks: its worker asked the owner (sb_ask) and ended its turn; it holds no worker slot and waits, with no time limit,
+ * for the answer, which queues it again to resume the same session in the same worktree (ticket 134).
  */
-export const ItemState = z.enum(["queued", "running", "landed", "review", "recheck", "unclean", "handed", "done", "failed", "skipped"]);
+export const ItemState = z.enum(["queued", "running", "asks", "landed", "review", "recheck", "unclean", "handed", "done", "failed", "skipped"]);
 export type ItemState = z.infer<typeof ItemState>;
 
 /** The Opus second pass's judgement of a ticket against its Done when: only finished resolves it. */
@@ -300,6 +302,17 @@ export const TicketItem = z.strictObject({
   integrate: z.record(z.string(), z.unknown()).optional(),
   /** Queued for a Unity pass: its work is already in the main folder, so no worker runs; the integrator plays it. */
   integrate_only: z.boolean().optional(),
+  /** Its worker's open question (ticket 134): the question card's id and words, the session and worktree that asked,
+   * when, and the owner's answer once given (null before); dropped once the resumed run starts. */
+  asks: z.strictObject({
+    qid: z.string(),
+    q: z.string(),
+    session: z.string().nullable(),
+    session_dir: z.string().nullable(),
+    tree: z.string().nullable(),
+    at: Seconds,
+    answer: z.string().nullable(),
+  }).optional(),
   /** The chat that queued it: its finished work goes to that chat while it is joined to the run (ticket 172). */
   by: z.string().optional(),
   /** While `handed`: the chat it waits for, and since when. */

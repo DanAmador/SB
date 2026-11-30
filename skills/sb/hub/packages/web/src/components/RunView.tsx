@@ -177,6 +177,7 @@ const MARKS: Readonly<Record<Mark, [typeof IconCircleCheck, "ok" | "bad" | "warn
   done: [IconCircleCheck, "ok"],
   landed: [IconGitCommit, "warn"],
   running: [IconLoader2, "brand"],
+  asks: [IconMessages, "warn"],
   checking: [IconHourglass, "brand"],
   next: [IconCircleDashed, "muted"],
   short: [IconX, "bad"],
