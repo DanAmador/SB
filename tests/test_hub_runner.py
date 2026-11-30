@@ -2117,7 +2117,8 @@ class LaunchAndHookTest(RunnerCase):
         (repo / ".sb" / "env").write_text("UNITY_PATH\n# c\n\n", encoding="utf-8")
         (repo / ".mcp.json").write_text("{}", encoding="utf-8")
         with mock.patch.dict(os.environ, {"UNITY_PATH": "u", "OPENAI_API_KEY": "k", "LC_ALL": "C", "SB_HUB_PORT": "1"}), \
-                mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", return_value="claude"):
+                mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", return_value="claude"), \
+                mock.patch.object(sbhub, "_git_common", return_value=""):
             sbhub.launch({"kind": "claude", "dir": "/cfg"}, "b", str(repo), "sonnet", {"SB_HUB_AGENT": "a"}, str(self.root / "l"))
             sbhub.launch({"kind": "agy"}, "b", str(self.root), "m", {}, str(self.root / "l"))
         argv, env = popen.call_args_list[0].args[0], popen.call_args_list[0].kwargs["env"]
@@ -2161,7 +2162,56 @@ class LaunchAndHookTest(RunnerCase):
                                       "FAKE_WORKER_MODE": "nothing"}, str(log))
         self.assertEqual(os.getpgid(p.pid), p.pid)
         self.assertEqual(p.wait(timeout=10), 1)
-        self.assertIn('argv: ["--model", "gemini-x", "--output-format", "json"]', log.read_text(encoding="utf-8"))
+        self.assertIn('argv: ["--model", "gemini-x", "--output-format", "json", "--sandbox", "--add-dir"',
+                      log.read_text(encoding="utf-8"))
+
+    def test_launch_runs_agy_in_its_sandbox_and_on_linux_inside_bwrap(self):
+        repo = str(self.repos["repo/one"])
+        with mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", side_effect=lambda n, e: n), \
+                mock.patch.object(sbhub.sys, "platform", "linux"), \
+                mock.patch.object(sbhub, "_git_common", return_value="/main/.git"):
+            sbhub.launch({"kind": "agy"}, "b", repo, "gemini-x", {"SB_HUB_RUN": "/runs/r1"}, str(self.root / "l"))
+            sbhub.launch({"kind": "agy", "sandbox": "off"}, "b", repo, None, {}, str(self.root / "l"))
+        argv, env = popen.call_args_list[0].args[0], popen.call_args_list[0].kwargs["env"]
+        git = "/main/.git"
+        self.assertEqual(argv[:4], ["bwrap", "--ro-bind", "/", "/"])
+        cut = argv.index("--")
+        binds = argv[:cut]
+        for r in (repo, git, "/runs/r1", str(Path(env["HOME"]) / ".gemini")):
+            self.assertIn(["--bind-try", r, r], [binds[i:i + 3] for i in range(len(binds))])
+        agy = argv[cut + 1:]
+        self.assertEqual(agy[0], "agy")
+        self.assertEqual(agy[3:], ["--model", "gemini-x", "--output-format", "json", "--sandbox",
+                                   "--add-dir", git, "--add-dir", "/runs/r1"])
+        self.assertIn("these are not allowed, and neither are sbmap resolve", agy[2])  # no hook guards agy
+        self.assertNotIn("hook", agy[2])
+        self.assertEqual(env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
+        off = popen.call_args_list[1].args[0]
+        self.assertEqual((off[0], off[3:]), ("agy", ["--output-format", "json"]))  # sandbox: off, as before
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bwrap"), "bwrap is Linux's")
+    def test_inside_bwrap_agy_writes_its_repo_but_nothing_outside_it(self):
+        out_dir = Path(tempfile.mkdtemp(dir="/var/tmp"))  # not temp (/tmp stays writable, as for Codex)
+        self.addCleanup(shutil.rmtree, out_dir, True)
+        outside = out_dir / "escaped.txt"
+        log = self.root / "agy-bwrap.log"
+        p = sbhub.launch({"kind": "agy"}, "Ticket: m/001\n", str(self.repos["repo/one"]), None,
+                         {"FAKE_WORKER_MODE": "nothing", "FAKE_ESCAPE": str(outside)}, str(log))
+        p.wait(timeout=20)
+        text = log.read_text(encoding="utf-8")
+        if "escape:" not in text:
+            self.skipTest("bwrap cannot start here (user namespaces refused): " + text[-300:])
+        self.assertIn("escape: refused: Read-only file system", text)
+        self.assertFalse(outside.exists())
+
+    def test_an_agy_run_reads_its_response_its_refusals_and_its_sign_in_error(self):
+        line = json.dumps({"status": "SUCCESS", "response": "done: 237ca10", "denied_actions": [
+            {"action": "write_file", "display_name": "Edit"}, {"action": "command", "display_name": "Bash"},
+            {"action": "write_file", "display_name": "Edit"}]})
+        self.assertEqual(sbhub._job_result(line), "done: 237ca10")
+        self.assertEqual(sbhub._refused("noise\n" + line), "Edit, Bash")
+        self.assertEqual(sbhub._refused('{"status": "SUCCESS", "response": "ok"}'), "")
+        self.assertTrue(sbhub.logged_out(sbhub._said('{"status": "ERROR", "error": "authentication required"}')))
 
     def test_serve_finds_the_agents_runs_the_queue_and_kills_its_workers_when_stopped(self):
         cfg = self.root / "home" / ".claude-x"

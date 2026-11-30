@@ -96,6 +96,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -2065,7 +2066,8 @@ OPUS_FROM = 3  # ...the first tries on its own tier, this one and later on Opus 
 OWN_MODEL = ("agy", "codex")  # agents that run their own model: never told sonnet or opus, never a Claude session
 SAME_MAX = 3  # the same failure this many tries in a row with no new commit: it waits for the owner sooner
 AUTH_PATTERNS = ("authentication_failed", "failed to authenticate", "oauth session expired",
-                 "access token could not be refreshed", "401 unauthorized")  # the last two are Codex's
+                 "access token could not be refreshed", "401 unauthorized",  # these two are Codex's
+                 "authentication required")  # agy's, run headless with no saved sign-in
 RESUME = ("\n## An earlier try stopped\n\nAn earlier try on {agent} stopped {why}. Its changes may already be in "
           "the tree, committed or not: read `git log {base}..HEAD` and {diff} first, continue from there, do not "
           "redo finished work. Its log: {log}.\n")
@@ -2269,6 +2271,21 @@ def _said(text):
     return "\n".join(out)
 
 
+def _refused(text):
+    """What an agy run says it was refused (its json's `denied_actions`), as "Edit, Bash", else ""."""
+    out = []
+    for line in text.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        for a in (d.get("denied_actions") or []) if isinstance(d, dict) else []:
+            name = (a.get("display_name") or a.get("action")) if isinstance(a, dict) else None
+            if isinstance(name, str) and name not in out:
+                out.append(name)
+    return ", ".join(out)
+
+
 def logged_out(said):
     """The agent's own output (see _said) says its login expired."""
     return any(p in said.lower() for p in AUTH_PATTERNS)
@@ -2369,11 +2386,11 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     (None for agy and Codex). A Codex worker runs `codex exec` under its account's CODEX_HOME in the `sandbox` its
     entry names (default workspace-write, with the network, the repo's git folder and the run folder writable)."""
     full = worker_env(repo, env)
-    brief += GIT_RULE_CODEX if agent.get("kind") == "codex" else GIT_RULE
+    brief += GIT_RULE_CODEX if agent.get("kind") in ("codex", "agy") else GIT_RULE
     brief += NARRATE
     session = None
     if agent.get("kind") == "agy":
-        cmd = [_exe("agy", full), "-p", brief] + (["--model", model] if model else []) + ["--output-format", "json"]
+        cmd = _agy_cmd(agent, brief, repo, model, env, full)
     elif agent.get("kind") == "codex":
         if agent.get("dir"):
             full["CODEX_HOME"] = agent["dir"]
@@ -2407,13 +2424,44 @@ def _codex_sandbox(mode, repo, env):
         return ["--dangerously-bypass-approvals-and-sandbox"]
     if mode != "workspace-write":
         return ["-s", mode]
-    try:
-        git = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo,
-                             capture_output=True, text=True, timeout=10).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        git = ""
-    roots = [r for r in (git, env.get("SB_HUB_RUN")) if r]
+    roots = [r for r in (_git_common(repo), env.get("SB_HUB_RUN")) if r]
     return ["-s", mode, "-c", "sandbox_workspace_write.network_access=true"] + [a for r in roots for a in ("--add-dir", r)]
+
+
+def _git_common(repo):
+    """The repo's git folder, absolute (a worktree's lives in the main checkout; a commit writes there), or ""."""
+    try:
+        return subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo,
+                              capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+AGY_STATE = (".gemini", ".cache")  # under HOME: agy's sign-in state and settings, and the caches checks write
+AGY_ENV = ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")  # agy reads its sign-in from the keyring over D-Bus
+
+
+def _agy_cmd(agent, brief, repo, model, env, full):
+    """`agy -p` in its terminal sandbox, with the repo's git folder and the run folder in its workspace: headless,
+    agy refuses every edit and command it cannot ask about, unless it runs sandboxed. Its model may still rerun any
+    command with BypassSandbox, and a personal account cannot forbid that, so on Linux the whole agy runs inside
+    bwrap (the AppArmor profile reference/hub.md gives for Codex): all read-only but the repo, its git folder, the
+    run folder, temp, agy's state and the keyring's socket, so a bypassed command still writes nowhere else. The
+    network stays open, as for Codex. The entry's `sandbox: off` drops both, the command as before."""
+    cmd = [_exe("agy", full), "-p", brief] + (["--model", model] if model else []) + ["--output-format", "json"]
+    if agent.get("sandbox") == "off":
+        return cmd
+    roots = [r for r in (_git_common(repo), env.get("SB_HUB_RUN")) if r]
+    cmd += ["--sandbox"] + [a for r in roots for a in ("--add-dir", r)]
+    if not sys.platform.startswith("linux"):
+        return cmd
+    full.update({k: os.environ[k] for k in AGY_ENV if k in os.environ})
+    full["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"  # its binary is read-only in here
+    home = Path(full.get("HOME") or Path.home())
+    rw = [str(repo), *roots, tempfile.gettempdir(), *(str(home / d) for d in AGY_STATE),
+          full.get("XDG_RUNTIME_DIR") or "/run/user/{}".format(os.getuid())]
+    wrap = [_exe("bwrap", full), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]
+    return wrap + [a for r in dict.fromkeys(rw) for a in ("--bind-try", r, r)] + ["--"] + cmd
 
 
 SESSION_DAY = 86400  # a session older than this is not resumed: the try starts afresh, told the old log
@@ -3845,8 +3893,9 @@ def _job_result(text):
             continue
         if not isinstance(got, dict):
             continue
-        if isinstance(got.get("result"), str):
-            return got["result"]
+        for k in ("result", "response"):  # agy's json names it `response`
+            if isinstance(got.get(k), str):
+                return got[k]
         item = got.get("item") if isinstance(got.get("item"), dict) else got.get("msg")  # Codex, new and old
         if isinstance(item, dict) and item.get("type") == "agent_message":
             said = item.get("text") or item.get("message")
@@ -4272,6 +4321,10 @@ class TicketRun:
             if run.get("integrate"):  # landed in the checkout, the Unity lock held: the Supervisor starts its stage
                 return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
                         "integrate": run["integrate"], "t": t}
+        if passed is False and run.get("log"):
+            refused = _refused(_tail(run["log"], run.get("start") or 0))
+            if refused:
+                reason += "\nThe agent was refused {} (run headless, nothing could allow it).".format(refused)
         if run.get("blocking"):
             return {**self.result(item, "unclean", "landed on its branch {}, waiting for a clean checkout: unsaved "
                                   "changes to {}".format(branch, ", ".join(run["blocking"])), run, sha, checks),

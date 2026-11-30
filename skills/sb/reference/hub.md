@@ -115,7 +115,14 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
   /etc/apparmor.d/bwrap && apparmor_parser -r /etc/apparmor.d/bwrap`. A signed-out Codex account is back once
-  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. An
+  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. An agy worker runs `agy -p --sandbox` with the
+  repo's git folder and the run folder added (headless, agy refuses every edit and command outside its sandbox).
+  Its model can rerun any command with `BypassSandbox` and a personal account cannot forbid it, so on Linux the hub
+  also runs agy inside bwrap: everything read-only but the repo, its git folder, the run folder, temp, `~/.gemini`,
+  `~/.cache` and the keyring's socket; the network stays open. agy's own sandbox needs the same AppArmor allowance as
+  bwrap, with `profile agy <path of agy> flags=(unconfined)`. Sign agy in once interactively (`agy`); a run with no
+  sign-in fails with `authentication required` and the agent waits for you. An agy entry's `sandbox: off` runs the
+  plain `agy -p`. An
   item starts on the pool agent where it fits whose week resets soonest (then whose five hours reset
   soonest, then the most room), so what is about to expire is spent first: the account's use, plus what its
   running items still need, plus this item's cost (learned per account and tier from finished

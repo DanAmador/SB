@@ -189,6 +189,13 @@ def main():
         env["SB_HUB_UNITY"] = os.environ["SB_HUB_UNITY"]
     print("env: " + json.dumps(env), flush=True)
     print("cwd: " + os.getcwd(), flush=True)
+    if os.environ.get("FAKE_ESCAPE"):  # a write outside the repo, as a sandbox-bypassing agy command would try
+        try:
+            with open(os.environ["FAKE_ESCAPE"], "w", encoding="utf-8") as f:
+                f.write("out\n")
+            print("escape: wrote", flush=True)
+        except OSError as e:
+            print("escape: refused: " + e.strerror, flush=True)
     if brief == "reply ok":  # the hub's usage probe
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok"}))
         return 0
