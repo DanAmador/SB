@@ -3077,7 +3077,13 @@ def log_spend(path, start=0):
 # On 2026-11-16 a revert met one, the broken landing stayed, and the next ticket was blamed for its error.
 GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 INDEX_LOCK_WAIT = 5
+# an undo waits longer: on 2026-11-22 (sk4te/looks#1439) a revert met a lock another git held for a moment, failed
+# after INDEX_LOCK_WAIT, and the Unity lock was held 98 minutes for it (ticket 192)
+UNDO_LOCK_WAIT = 60
 UNDO_FAILED = "could NOT be backed out"
+# a revert commit names each main-folder file whose own changes it dropped (Unity rewrote it, and the revert changes
+# it) on a line of its own, with the patch that keeps those changes
+DROPPED = "Dropped-from-main: "
 # a check that fails only in files the ticket never touched: the build is broken by something else, so it is not
 # the ticket's try; the ticket waits (`held`), its repo starts nothing new, and the failing check runs again on the
 # checkout's newest commit when that moves or every HELD_EVERY seconds until it passes
@@ -3106,10 +3112,11 @@ LAND_LOCK_POLL = 2
 MOVED = "moved"
 
 
-def _git_run(repo, *args, timeout=120, strip=True):
+def _git_run(repo, *args, timeout=120, strip=True, lock_wait=None):
     """(returncode, stdout, stderr) of one git command in `repo`; (1, '', why) when git could not run. strip=False
-    keeps stdout as git wrote it, for output whose leading spaces mean something (`status --porcelain`)."""
-    end = time.time() + INDEX_LOCK_WAIT
+    keeps stdout as git wrote it, for output whose leading spaces mean something (`status --porcelain`).
+    `lock_wait`: seconds to wait out someone else's index.lock (INDEX_LOCK_WAIT when None)."""
+    end = time.time() + (INDEX_LOCK_WAIT if lock_wait is None else lock_wait)
     while True:
         try:
             r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], capture_output=True,
@@ -4124,17 +4131,69 @@ def revert_landing(repo, before, sha, why, own=()):
                 return "git commit-tree failed: " + firstline(err), None
             top = top.strip()
     undone = own + (_git(repo, "rev-list", "{}..{}".format(before, sha)).split() if before != sha else [])
-    msg = "revert: back out {}\n\n{}\n\n{}\n{}\n".format(_git(repo, "log", "-1", "--format=%s", sha), why, mark,
-                                                       "\n".join("Undoes: " + c for c in undone))
+    touched = set(_git(repo, "diff", "--name-only", "-z", head, tree).split("\0")) - {""}
+    hit = [f for f in dirty_files(repo) if f in touched]
+    patch = _undo_patch(repo, sha)
+    msg = "revert: back out {}\n\n{}\n\n{}\n{}\n{}".format(
+        _git(repo, "log", "-1", "--format=%s", sha), why, mark, "\n".join("Undoes: " + c for c in undone),
+        "".join("{}{}\n".format(DROPPED, f) for f in hit) + ("Dropped-kept-in: {}\n".format(patch) if hit else ""))
     rc, new, err = _git_run(repo, "commit-tree", tree, "-p", head, "-m", msg)
     if rc != 0:
         return "git commit-tree failed: " + firstline(err), None
-    checkout_lock(repo)  # a crashed git's leftover lock goes first; a live one fails the merge below
+    checkout_lock(repo)  # a crashed git's leftover lock goes first; a live one is waited for (UNDO_LOCK_WAIT)
     with scenes_closed(repo):
-        rc, out, err = _git_run(repo, "merge", "--ff-only", "--quiet", new.strip(), timeout=300)
+        for _ in range(2):  # Unity may write one of them again between the drop and the merge: once more then
+            dropped = _drop_for_revert(repo, touched, patch)
+            if dropped:
+                print("sb hub: the back-out of {} dropped the main folder's own changes to {} (the revert changes "
+                      "them); they are kept in {}".format(sha[:9], ", ".join(dropped), patch), file=sys.stderr,
+                      flush=True)
+            rc, out, err = _git_run(repo, "merge", "--ff-only", "--quiet", new.strip(), timeout=300,
+                                    lock_wait=UNDO_LOCK_WAIT)
+            if rc == 0 or "would be overwritten" not in (err or out):
+                break
     if rc != 0:
         return "git merge --ff-only of the revert failed: " + firstline(err or out), None
     return None, new.strip()
+
+
+def _undo_patch(repo, sha):
+    """Where a back-out of `sha` keeps the main folder's own changes to the files it had to drop: in the checkout's
+    git folder, out of the work tree."""
+    rc, path, _ = _git_run(repo, "rev-parse", "--path-format=absolute", "--git-path",
+                           "sb-hub/undo-{}.patch".format(sha[:12]), timeout=10)
+    return path if rc == 0 and path else str(Path(repo) / ".git" / "sb-hub" / "undo-{}.patch".format(sha[:12]))
+
+
+def _drop_for_revert(repo, touched, patch):
+    """Tracked files with unsaved changes in the main folder (Unity rewrites some by itself: the Inconsolata SDF atlas
+    on 2026-11-22, sk4te/level-popit#1418) that the revert changes: their changes are added to `patch`, then the files
+    are put back to HEAD, so the fast-forward meets them clean. The revert's copy is the one that stays; a dirty file
+    the revert does not change is left as it is. The files dropped."""
+    hit = [f for f in dirty_files(repo) if f in touched]
+    if not hit:
+        return []
+    rc, out, _ = _git_run(repo, "diff", "HEAD", "--binary", "--", *hit, timeout=60, strip=False)
+    try:
+        Path(patch).parent.mkdir(parents=True, exist_ok=True)
+        with open(patch, "a", encoding="utf-8") as f:
+            f.write(out if rc == 0 else "")
+    except OSError:
+        return []  # nothing dropped when its changes could not be kept: the merge says what blocks it
+    _git_run(repo, "checkout", "HEAD", "--", *hit, timeout=120, lock_wait=UNDO_LOCK_WAIT)
+    return hit
+
+
+def dropped_of(repo, revert):
+    """The main-folder files whose own changes the revert commit `revert` dropped, and the patch keeping them: a
+    sentence for a ticket's note, '' when it dropped none."""
+    body = _git(repo, "log", "-1", "--format=%B", revert) if revert else ""
+    files = re.findall(r"^" + DROPPED + r"(.+)$", body, re.M)
+    kept = re.findall(r"^Dropped-kept-in: (.+)$", body, re.M)
+    if not files:
+        return ""
+    return ("\nThe main folder's own changes to {} (Unity's copy) were dropped for the revert's; they are kept in "
+            "{}.".format(", ".join(files), kept[-1] if kept else "no patch"))
 
 
 def replay_tree(tree, before, onto):
@@ -4173,6 +4232,74 @@ def main_backed_out(landing):
         return True
     return bool(_git(repo, "log", "--format=%H", "--fixed-strings", "--grep=Undoes-landing: {}..{}".format(before, sha),
                      "{}..{}".format(sha, head)))
+
+
+# A landing whose undo still failed (ticket 192) no longer keeps the repo's Unity lock: on 2026-11-22 that held every
+# sk4te ticket for the owner (level-popit#1418 at 14:50, looks#1439 at 19:48). Its map waits, and so does any ticket
+# whose paths touch the files the landing changed; the repo's other maps go on. The owner is asked once.
+# queue["undo_failed"][key] = {repo, map, files, before, sha, own, err, at, asked}
+UNDO_HELD = ("Its map {} waits for you, and so does any ticket touching its files; the rest of the repo goes on "
+             "and the {} lock is free. Fix the main folder, then answer the hub's question.")
+UNDO_GO_ON = "I fixed the main folder: go on"
+UNDO_LEAVE = "Leave it, morning"
+UNDO_ASK_WAIT = 12 * 3600
+
+
+def hold_undo(hub, landing, err):
+    """The undo of `landing` failed with `err`: the repo's Unity lock is let go (and any landing lock it held), and
+    the landing is kept in the queue's `undo_failed`, so its map and the tickets that touch its files wait while the
+    rest of the repo goes on; the owner is asked once, with UNDO_LEAVE the default. The record (see undo_hold)."""
+    repo, key = str(landing["repo"]), landing["key"]
+    files = sorted({f for f in "\n".join(
+        [_git(repo, "diff", "--name-only", landing["before"], landing["sha"])] +
+        [_git(repo, "show", "--name-only", "--format=", c) for c in landing.get("own") or ()]).split() if f})
+    hub.unlock(unity_lock(repo), _landing_by(landing))
+    with hub._lock:
+        q = hub._data["queue"]
+        old = (q.get("undo_failed") or {}).get(key) or {}
+        rec = {"repo": repo, "map": sbqueue.map_of(key), "files": files, "before": landing["before"],
+               "sha": landing["sha"], "own": list(landing.get("own") or ()), "err": firstline(err)[:300],
+               "at": hub.now(), "asked": old.get("asked")}
+        q.setdefault("undo_failed", {})[key] = rec
+        q["version"] += 1
+        hub._save()
+    if not rec["asked"]:
+        text = ("{} could not be backed out of {}'s main folder: {}\nIts map {} waits, and so does any ticket that "
+                "touches {}; the repo's other maps go on and the Unity lock is free. Fix the main folder (back it out "
+                "or keep it), then say go on.").format(key, Path(repo).name, rec["err"], rec["map"],
+                                                      ", ".join(files[:5]) + (" and more" if len(files) > 5 else "")
+                                                      or "its files")
+        got = hub.ask("sb-hub", text, [UNDO_LEAVE, UNDO_GO_ON], UNDO_LEAVE, UNDO_ASK_WAIT)
+        with hub._lock:
+            cur = (hub._data["queue"].get("undo_failed") or {}).get(key)
+            if cur is not None:
+                cur["asked"] = rec["asked"] = got["id"]
+                hub._data["queue"]["version"] += 1
+                hub._save()
+        threading.Thread(target=notify, daemon=True, args=("sb hub: needs you", "{}: {} could not be backed out; "
+                         "only its map waits".format(Path(repo).name, key))).start()
+    return rec
+
+
+def undo_free(q, items):
+    """`items` without those of a map whose landing could not be backed out (queue["undo_failed"])."""
+    held = {rec.get("map") for rec in (q.get("undo_failed") or {}).values()}
+    return [i for i in items if sbqueue.map_of(i["key"]) not in held] if held else items
+
+
+def undo_hold(q, repo, key, paths):
+    """(the failed landing's key, why) when a ticket of `repo` must wait for a landing whose undo failed: it is of
+    that landing's map, or its `paths` touch that landing's files (a ticket naming no path touches all); else None.
+    `paths` None: the map alone counts (a job or a ticket whose paths are not known)."""
+    for k, rec in sorted((q.get("undo_failed") or {}).items()):
+        if rec.get("repo") != str(repo):
+            continue
+        if sbqueue.map_of(key) == rec.get("map") and k != key:
+            return k, "its map waits: {} could not be backed out of the main folder".format(k)
+        if paths is not None and k != key and paths_overlap(paths, rec.get("files") or []):
+            return k, "touches {}, which {} left in the main folder (its undo failed)".format(
+                shared_path(paths, rec.get("files") or []), k)
+    return None
 
 
 REPLAY_FAILED = ("the main folder is backed out, but its work could not be replayed in its worktree ({}): {}\nThe {} "
@@ -5027,6 +5154,12 @@ class TicketRun:
             down = self.unity_down(t["repo"])
             if down:  # no landing while the repo's Unity does not answer (ticket 189)
                 return None, "could not land yet: " + unity_down_note(down), _git(tree, "rev-parse", "HEAD") or None, checks
+            with self.hub._lock:
+                stuck = undo_hold(self.hub._data["queue"], t["repo"], sbqueue.key(t),
+                                  _git(tree, "diff", "--name-only", _git(t["repo"], "rev-parse", "HEAD") + "...HEAD").split()
+                                  or list(t.get("paths") or []))
+            if stuck:  # its files meet a landing whose undo failed: it waits for the owner, no try spent (ticket 192)
+                return None, "could not land yet: " + stuck[1], _git(tree, "rev-parse", "HEAD") or None, checks
             locked = checkout_lock(t["repo"])
             if locked:  # before its checks run: they would only run again once the lock is gone
                 return None, "could not land yet: " + locked, _git(tree, "rev-parse", "HEAD") or None, checks
@@ -5106,13 +5239,13 @@ class TicketRun:
                 self.hub.unlock(unity_lock(repo), _landing_by(landing))
                 return self.fail(item, run, "{}; {}{}".format(why, REPLAY_FAILED.format(
                     landing.get("tree") or "none kept", err, unity_lock(repo)), tell), head, checks)
-            if err:  # the lock stays held, so nothing lands on top until the owner looks
+            if err:  # its map waits for the owner; the rest of the repo goes on (ticket 192)
                 self.build_mark(repo, broken=True, by=landing["key"])
-                threading.Thread(target=notify, daemon=True, args=("sb hub: needs you", "{}: {} could not be backed "
-                                 "out of the main folder".format(Path(repo).name, landing["key"]))).start()
-                return self.fail(item, run, "{}, and {}: {}\nThe {} lock stays held: fix the main folder, then free "
-                                 "it.{}".format(why, UNDO_FAILED, err, unity_lock(repo), tell), head, checks)
+                hold_undo(self.hub, landing, err)
+                return self.fail(item, run, "{}, and {}: {}\n{}{}".format(why, UNDO_FAILED, err, UNDO_HELD.format(
+                    sbqueue.map_of(landing["key"]), unity_lock(repo)), tell), head, checks)
             self.hub.unlock(unity_lock(repo), _landing_by(landing))
+            tell = dropped_of(repo, _git(repo, "rev-parse", "HEAD")) + tell
             if stage.get("only"):  # a Unity pass: its fixes undone, the ticket is the owner's again
                 return self.fail(item, run, "the Unity pass: {}; its fixes were backed out.{}".format(why, tell),
                                  stage["sha"], checks)
@@ -5172,9 +5305,9 @@ class TicketRun:
         its recheck).
         A compile that fails only in files this landing did not touch blames the earlier landing that last touched
         them since the build was last green: that one is backed out (and queued again through `backed_out`), the
-        checks run again, and this ticket stays landed when they pass. A landing that cannot be backed out keeps
-        the Unity lock, so nothing lands on a broken build until it is fixed."""
-        repo, keep = landing["repo"], False
+        checks run again, and this ticket stays landed when they pass. A landing that cannot be backed out holds
+        its map and the tickets touching its files (hold_undo), not the repo's Unity lock."""
+        repo = landing["repo"]
         self.checking(landing, True)  # a hub that stops now backs it out (Supervisor._unland), lock or none
         if cmds and all(map(sbqueue.is_unity_line, cmds)):  # Unity lines only: the Editor is free until a session
             self.hub.unlock(unity_lock(repo), _landing_by(landing))
@@ -5197,19 +5330,17 @@ class TicketRun:
             why = "{}\nIt landed on {} as {}; the hub backed it out.".format(
                 failed, Path(repo).name, landing["sha"][:9])
             err = undo_landing(landing, failed.splitlines()[0])
+            if not err:
+                why += dropped_of(repo, _git(repo, "rev-parse", "HEAD"))
             if err and failed.startswith(sbqueue.NOT_RUN) and main_backed_out(landing):  # Unity was out of reach
                 return False, "after landing, {}\nIt landed on {} as {}; {}".format(
                     failed, Path(repo).name, landing["sha"][:9], REPLAY_FAILED.format(
                         landing.get("tree") or "none kept", err, unity_lock(repo)))
-            if err:  # the checkout keeps the broken work: nothing lands on it, and the owner must see it
-                keep = True
-                self.hub.lock(unity_lock(repo), _landing_by(landing), landing=_landing_kept(landing))  # held again
+            if err:  # the checkout keeps the broken work: its map and its files wait, the owner is asked once
                 self.build_mark(repo, broken=True, errors=lines, by=landing["key"])
-                why = ("{}\nIt landed on {} as {} and " + UNDO_FAILED + ": {}\nThe {} lock stays held, so nothing "
-                       "else lands on the broken build: fix it, then free the lock.").format(
-                    failed, Path(repo).name, landing["sha"][:9], err, unity_lock(repo))
-                threading.Thread(target=notify, daemon=True, args=("sb hub: needs you", "{}: the build is broken "
-                                 "and {} could not be backed out".format(Path(repo).name, landing["key"]))).start()
+                hold_undo(self.hub, landing, err)
+                why = ("{}\nIt landed on {} as {} and " + UNDO_FAILED + ": {}\n" + UNDO_HELD).format(
+                    failed, Path(repo).name, landing["sha"][:9], err, sbqueue.map_of(landing["key"]), unity_lock(repo))
             elif elsewhere:  # backed out, its work kept on its branch: is the main folder broken without it too?
                 alone = self.run_checks(cmds, repo, _recording(checks), "", landing)
                 if alone is None:  # it builds without this landing: the clash is this ticket's to mend, its try
@@ -5222,8 +5353,7 @@ class TicketRun:
                 return None, "after landing, {} ({}): {}".format(HELD, ", ".join(elsewhere[:3]), why)
             return (None if failed.startswith(sbqueue.NOT_RUN) and not err else False), "after landing, " + why
         finally:
-            if not keep:
-                self.hub.unlock(unity_lock(repo), _landing_by(landing))
+            self.hub.unlock(unity_lock(repo), _landing_by(landing))
             self.checking(landing, False)
 
     def checking(self, landing, on):
@@ -5722,6 +5852,7 @@ class Supervisor:
         if not self.stopped:
             self._held_builds()
             self._unity_watch()
+            self._undo_watch()
             self._rechecks()
             self.hub.orphans()  # a hand-off whose chat is gone goes on before anything waits on it
             self._handoffs()
@@ -6426,11 +6557,12 @@ class Supervisor:
                 self._unstage(it, "the hub stopped during its Unity stage", landing.get("tree"))
                 continue
             err = undo_landing(landing, "the hub stopped before its after-landing checks passed")
-            if err:  # the lock stays, so nothing else lands on top until the owner looks
+            if err:  # its map and its files wait for the owner; the rest of the repo goes on (ticket 192)
                 print("sb hub: could not undo the landing of {}: {}".format(landing["key"], err), file=sys.stderr,
                       flush=True)
-                if k is None:  # held now, so nothing else lands on top until the owner looks
-                    self.hub.lock(unity_lock(landing["repo"]), _landing_by(landing), landing=landing)
+                if k is not None and k != unity_lock(landing["repo"]):
+                    self.hub.unlock(k, v["by"])
+                hold_undo(self.hub, landing, err)
                 continue
             if k is not None:
                 self.hub.unlock(k, v["by"])
@@ -6520,9 +6652,10 @@ class Supervisor:
                    "{}-unity-leftovers.patch".format(item["key"].rsplit("#", 1)[-1]))
         landing = {**stage, "tree": tree or stage.get("tree"), "own": stage_commits(repo, stage["sha"], stage["key"])}
         err = undo_landing(landing, why)
-        if err:  # the lock stays, so nothing else lands on top until the owner looks
+        if err:  # its map and its files wait for the owner; the rest of the repo goes on (ticket 192)
             print("sb hub: could not undo the Unity stage of {}: {}".format(item["key"], err), file=sys.stderr,
                   flush=True)
+            hold_undo(self.hub, landing, err)
             return
         self.hub.unlock(unity_lock(repo), _landing_by(landing))
         if requeue and stage.get("only") and item["state"] == "running":  # a Unity pass starts over
@@ -6901,6 +7034,36 @@ class Supervisor:
                     and (i.get("unity_down") or i["state"] == "recheck")]
         for key in keys:
             self._update(key, drop=("unity_down",), recheck_at=now, note="Unity was restarted: it lands now")
+        self.hub.queue_kick.set()
+
+    def _undo_watch(self):
+        """A landing whose undo failed (hold_undo) stops holding its map and files once the main folder no longer
+        holds it (backed out by hand), once the owner answers UNDO_GO_ON, or once the owner queues its ticket again.
+        A night that ends lifts nothing: the main folder still holds the work."""
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            recs = {k: dict(r) for k, r in (q.get("undo_failed") or {}).items()}
+            answers = {k: (self.hub._data["questions"].get(r.get("asked") or "") or {}).get("answer")
+                       for k, r in recs.items()}
+            states = {i["key"]: i["state"] for i in q["items"]}
+        gone = []
+        for k, r in recs.items():
+            why = ("the owner said go on" if answers.get(k) == UNDO_GO_ON else
+                   "its ticket was queued again" if states.get(k) == "queued" else
+                   "the main folder no longer holds it" if main_backed_out({**r, "key": k}) else None)
+            if why:
+                gone.append((k, why))
+        if not gone:
+            return
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            for k, why in gone:
+                (q.get("undo_failed") or {}).pop(k, None)
+                print("sb hub: {}'s failed undo holds nothing now: {}".format(k, why), file=sys.stderr, flush=True)
+            if not q.get("undo_failed"):
+                q.pop("undo_failed", None)
+            q["version"] += 1
+            self.hub._save()
         self.hub.queue_kick.set()
 
     def _unity_watch(self):
@@ -7575,7 +7738,8 @@ class Supervisor:
             self.hub._sync_maps(q)
             # whole maps first: in each repo only the first queued map with work or something to start runs; a map
             # with neither is stuck, and what is left of it is skipped naming the ticket it is stuck on
-            current, stuck = sbqueue.current_maps(q["items"], mine, q["maps"], live)
+            # a map whose landing could not be backed out waits whole, and is not its repo's current map (ticket 192)
+            current, stuck = sbqueue.current_maps(undo_free(q, q["items"]), mine, q["maps"], live)
             downs = q.get("unity_down") or {}
 
             def unity_held(k, repo):  # its repo's Unity does not answer and the ticket it waits on did not really fail
@@ -7643,6 +7807,8 @@ class Supervisor:
                     continue  # an earlier map of its repo is not finished: it waits its map's turn
                 if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
                     continue  # its repo's build is broken outside any ticket: nothing new starts on it
+                if undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
+                    continue  # its map's landing, or one its paths touch, could not be backed out: it waits for you
                 if item.get("integrate_only") and str(repo) in (q.get("unity_down") or {}):
                     continue  # a Unity pass is an integrator: none starts while the repo's Unity does not answer
                 if first.get(repo, item["key"]) != item["key"]:
@@ -7718,7 +7884,7 @@ class Supervisor:
                     par[repo] = parallel_of(repo) if repo and usable_project(repo) else 1
                 return par[repo]
             try:
-                current, _ = sbqueue.current_maps(items, by, q.get("maps") or [], self.hub._live_keys())
+                current, _ = sbqueue.current_maps(undo_free(q, items), by, q.get("maps") or [], self.hub._live_keys())
             except (KeyError, TypeError, ValueError):
                 current = {}
             queued_paths = {}
@@ -7751,6 +7917,8 @@ class Supervisor:
                     h = q["builds"][str(repo)]["held"]
                     w = ("build", None, "{}'s build is broken in {}: nothing new starts until it builds again".format(
                         Path(repo or "").name, ", ".join(Path(f).name for f in h.get("files") or []) or "files"))
+                elif i["kind"] == "ticket" and undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None):
+                    w = ("build", None, undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None)[1])
                 elif i.get("integrate_only") and str(repo) in (q.get("unity_down") or {}):
                     w = ("unity", None, unity_down_note(q["unity_down"][str(repo)]))
                 elif t is not None and ahead(t):

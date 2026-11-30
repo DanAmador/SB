@@ -407,6 +407,24 @@ export const Queue = z.strictObject({
   /** Repo -> since when its Unity Editor does not answer editor_status, when it was last asked and why it failed
    * (ticket 189): nothing lands and no integrator starts there until it answers. */
   unity_down: z.record(z.string(), z.strictObject({ since: Seconds, at: Seconds, why: z.string() })).optional(),
+  /** Queue key -> a landing whose undo failed (sbhub hold_undo, ticket 192): its map and the tickets whose paths touch
+   * its files wait for the owner, who is asked once (`asked`: the question's id); the repo's other maps go on. */
+  undo_failed: z
+    .record(
+      z.string(),
+      z.strictObject({
+        repo: z.string(),
+        map: z.string(),
+        files: z.array(z.string()),
+        before: z.string(),
+        sha: z.string(),
+        own: z.array(z.string()),
+        err: z.string(),
+        at: Seconds,
+        asked: z.string().nullable(),
+      }),
+    )
+    .optional(),
 });
 export type Queue = z.infer<typeof Queue>;
 

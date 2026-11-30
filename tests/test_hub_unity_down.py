@@ -218,14 +218,16 @@ class UnityDownTest(RunnerCase):
         self.assertIn("The {} lock was given back".format(sbhub.unity_lock(self.repo)), note)
         self.assertNotIn(sbhub.UNDO_FAILED, note)
 
-    def test_a_landing_whose_revert_itself_failed_still_keeps_the_lock(self):
+    def test_a_landing_whose_revert_itself_failed_holds_its_map_not_the_unity_lock(self):
+        # ticket 192: the lock is free and only the map waits (test_hub_undo has the whole story)
         os.environ["FAKE_INTEGRATE"] = "no unity"
         with mock.patch.object(sbhub, "revert_landing", lambda *a, **k: ("git merge --ff-only of the revert failed: "
                                                                          "boom", None)):
             self.only(1)
             self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=120)
-        self.assertIn(sbhub.unity_lock(self.repo), self.hub.state()["locks"])  # main still holds it: nothing lands on top
+        self.assertNotIn(sbhub.unity_lock(self.repo), self.hub.state()["locks"])
         self.assertIn(sbhub.UNDO_FAILED, self.items()["repo/one#1"]["note"])
+        self.assertEqual(self.hub.state()["queue"]["undo_failed"]["repo/one#1"]["map"], "repo/one")
 
 
 class ScenesClosedTest(unittest.TestCase):

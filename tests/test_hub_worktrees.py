@@ -534,28 +534,30 @@ class BlameTest(RunnerCase):
         self.assertFalse(self.build().get("broken"))
         self.assertEqual(self.hub.state()["locks"], {})
 
-    def test_a_landing_that_cannot_be_backed_out_keeps_the_lock_so_nothing_lands_on_the_broken_build(self):
+    def test_a_landing_that_cannot_be_backed_out_holds_its_map_not_the_unity_lock(self):
+        # ticket 192: the Unity lock no longer stays held for the whole repo (2026-11-22, sk4te 1418 and 1439)
         os.environ.update(FAKE_COMPILE="broken", FAKE_COMPILE_LOCK="keep")
-        with mock.patch.multiple(sbhub, INDEX_LOCK_WAIT=0.3, LAND_LOCK_WAIT=0.2):
+        with mock.patch.multiple(sbhub, INDEX_LOCK_WAIT=0.3, UNDO_LOCK_WAIT=0.3, LAND_LOCK_WAIT=0.2):
             self.only(1)
             a = self.until(lambda: self.state_of("repo/one#1") == "failed" and self.items()["repo/one#1"])
             # its work is still in the checkout: it waits for the owner instead of landing again on top
             self.assertIn("could NOT be backed out", a["note"])
-            self.assertIn("lock stays held", a["note"])
+            self.assertIn("Its map repo/one waits for you", a["note"])
             self.assertEqual(len(a["fails"]), 1)
             self.assertEqual(self.reverts(), [])
-            self.assertEqual(self.hub.state()["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
+            self.assertNotIn(self.lock, self.hub.state()["locks"])
+            self.assertIn("repo/one#1", self.hub.state()["queue"]["undo_failed"])
             build = self.build()
             self.assertTrue(build["broken"])
             self.assertEqual(build["errors_by"], "repo/one#1")
             head = git(self.repo, "rev-parse", "HEAD")
             self.only(2)
-            # the next ticket's work waits on its branch: it does not land on the broken build
-            b = self.until(lambda: "could not land yet" in ((self.items().get("repo/one#2") or {}).get("note") or "")
-                           and self.items()["repo/one#2"])
-            # held by the Unity lock or, first, by the index.lock the compile left in the checkout
-            self.assertTrue(self.lock in b["note"] or sbhub.CHECKOUT_LOCKED in b["note"], b["note"])
-            self.assertEqual(self.hub.state()["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
+            # the next ticket of its map waits in the queue: it does not start, nor land on the broken build
+            b = self.until(lambda: (self.items().get("repo/one#2") or {}).get("waits") and self.items()["repo/one#2"])
+            for _ in range(5):
+                self.sup.tick()
+            self.assertEqual(self.items()["repo/one#2"]["state"], "queued")
+            self.assertIn("its map waits: repo/one#1", b["waits"]["text"])
             self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
 
     def test_a_check_that_could_not_run_says_what_was_last_known_broken(self):
