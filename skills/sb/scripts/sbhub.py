@@ -7938,6 +7938,7 @@ class Supervisor:
             print("sb hub queue: close-off template: {}".format(e), file=sys.stderr, flush=True)
             return
         prompt = (template.replace("{date}", day).replace("{port}", str(self.port))
+                  .replace("{hub_script}", str(Path(__file__).resolve()))
                   .replace("{maps}", "\n".join("- " + m for m in maps) or "- (none: only jobs ran)"))
         folder = self.hub.home / "close-off"  # its working folder: it changes no repo
         folder.mkdir(parents=True, exist_ok=True)
@@ -8942,36 +8943,58 @@ def _interrupt(*_):
 
 def take_queue_lock(home):
     """Take the exclusive flock on <home>/queue.lock for this process. Returns (fd, None) when it is ours (the
-    file then names this pid), or (None, holder) when another hub holds it; holder is what that hub wrote."""
+    file then names this pid), or (None, holder) when another hub holds it; holder is what that hub wrote.
+    A lock whose named process is dead is taken over: a worker the dead hub started can inherit the locked file
+    and keep it locked, so the pid in it, not the flock alone, says whether a hub is alive."""
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
-    f = open(home / "queue.lock", "a+")
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    path = home / "queue.lock"
+    for attempt in (0, 1):
+        f = open(path, "a+")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.seek(0)
+            who = f.read().strip() or "unknown"
+            f.close()
+            m = re.match(r"pid (\d+)", who)
+            if attempt == 0 and m and not _pid_exists(int(m.group(1))):
+                try:
+                    path.unlink()  # the dead hub's file: a new file is a new lock
+                except OSError:
+                    pass
+                continue
+            return None, who
         f.seek(0)
-        who = f.read().strip() or "unknown"
-        f.close()
-        return None, who
-    f.seek(0)
-    f.truncate()
-    f.write("pid {} since {}\n".format(os.getpid(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-    f.flush()
-    return f, None
+        f.truncate()
+        f.write("pid {} since {}\n".format(os.getpid(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        f.flush()
+        return f, None
+    return None, "unknown"
+
+
+def hub_port_file(home):
+    return Path(home) / "hub.port"
 
 
 def serve(port):
     home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
     lock, holder = take_queue_lock(home)
-    hub = Hub(home)
-    hub.queue_lock = {"mine": lock is not None, "holder": ("pid {}".format(os.getpid()) if lock else holder)}
     if lock is None:
-        print("sb hub: {} holds {} - this hub serves read-only and starts no run".format(
-            holder, home / "queue.lock"), file=sys.stderr, flush=True)
+        try:
+            on = " on port {}".format(hub_port_file(home).read_text().strip())
+        except OSError:
+            on = ""
+        print("sb hub: not started: a hub is already running ({}{}), holding {}. Use that one, or stop it first.".format(
+            holder, on, home / "queue.lock"), file=sys.stderr, flush=True)
+        return 1
+    hub = Hub(home)
+    hub.queue_lock = {"mine": True, "holder": "pid {}".format(os.getpid())}
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
+    hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")
     threading.Thread(target=refresh_loop, args=(hub,), daemon=True).start()
     supervisor = None
-    if lock is not None and os.environ.get("SB_HUB_QUEUE") != "0":
+    if os.environ.get("SB_HUB_QUEUE") != "0":
         supervisor = Supervisor(hub, port=server.server_address[1])
         if (_vault() / "wayfinder").is_dir():
             supervisor.note_path = _vault() / "wayfinder" / "runs" / "hub-now.md"
@@ -8986,6 +9009,61 @@ def serve(port):
         server.server_close()
         if supervisor:
             supervisor.stop()
+        try:
+            hub_port_file(home).unlink()
+        except OSError:
+            pass
+    return 0
+
+
+def close_off_check(home, folder, date, port=None):
+    """The close-off job's first step: is the hub answering? 0 when it is. When it is not, write the phone note
+    (`morning-note.md` in `folder`) from the saved state, its first line saying the hub was down and how to
+    restart it, and return 3."""
+    if port is None:
+        try:
+            port = int(hub_port_file(home).read_text().strip())
+        except (OSError, ValueError):
+            port = default_port()
+    if call(port, "/api/state")[0] == 200:
+        print("hub answering on port {}".format(port))
+        return 0
+    try:
+        saved = json.loads((Path(home) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    items = [i for i in ((saved.get("queue") or {}).get("items") or []) if isinstance(i, dict)]
+    restart = "python3 {} serve".format(Path(__file__).resolve())
+    lines = ["The hub was down at the {} close-off (nothing answered on port {}). Restart it with `{}`.".format(
+        date, port, restart), "",
+        "This note is from the hub's saved state, not from a live read: no usage figures, no map summaries.", ""]
+    groups = (("Landed", ("landed", "done")), ("Failed", ("failed", "unclean", "stopped")))
+    seen = set()
+    for title, states in groups:
+        rows = [i for i in items if i.get("state") in states and i.get("kind") == "ticket"]
+        seen.update(id(i) for i in rows)
+        lines.append("## " + title)
+        for i in rows:
+            sha = (i.get("commit") or "")[:9]
+            checks = [c for c in (i.get("checks") or []) if isinstance(c, dict)]
+            ok = "checks " + ("pass" if checks and all(c.get("code") == 0 for c in checks)
+                             else "fail" if checks else "none")
+            note = (i.get("note") or "").strip().splitlines()
+            lines.append("- {} {} {} {}".format(i.get("key"), sha, ok, note[0] if note else "").rstrip())
+        if not rows:
+            lines.append("- none")
+        lines.append("")
+    rest = [i for i in items if id(i) not in seen and i.get("kind") == "ticket"]
+    lines.append("## Waiting or running")
+    for i in rest:
+        lines.append("- {} ({})".format(i.get("key"), i.get("state")))
+    if not rest:
+        lines.append("- none")
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "morning-note.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("hub not answering: wrote {}".format(out / "morning-note.md"))
+    return 3
 
 
 def call(port, path, data=None, timeout=2):
@@ -9845,6 +9923,7 @@ def main(argv=None):
         return sp
 
     add("serve")
+    add("close-off-check", ("--folder", {"required": True}), ("--date", {"required": True}))
     add("report", ("--agent", {"required": True}),
         *[("--" + f, {}) for f in AGENT_FIELDS])
     add("lock", ("key", {}), ("--by", {"required": True}))
@@ -9877,8 +9956,10 @@ def main(argv=None):
     if a.cmd == "status":
         return cmd_status(a)
     if a.cmd == "serve":
-        serve(a.port)
-        return 0
+        return serve(a.port)
+    if a.cmd == "close-off-check":
+        explicit = any(x == "--port" or x.startswith("--port=") for x in argv)
+        return close_off_check(_hub_home(), a.folder, a.date, a.port if explicit else None)
     if a.cmd == "hook":
         return cmd_hook(a.port, event=a.event)
     if a.cmd == "report":
