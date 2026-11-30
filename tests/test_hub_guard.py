@@ -263,6 +263,14 @@ class UnityTestRunRefusalTest(RefusedTest):
                 self.deny(bash(c, env=env), "`unity command sb_tests --filter <name>`")  # the way out, by name
         self.deny(bash(self.REAL, env={"SB_HUB_UNITY": "off"}), "last stage")  # a worker: no unity at all, as before
 
+    def test_the_run_tests_of_the_2026_11_20_review_log_is_refused(self):
+        # copied from sk4te runs/2026-11-20-read-the-card/1368-review.log: its run_tests timed out at 600000 ms behind
+        # 'Scene(s) Have Been Modified'; the option and its number come before the subcommand
+        real = "unity command --timeout 600 run_tests --mode EditMode --filter ModuleGlyphTableTests 2>&1 | tail -40"
+        for env in (INTEGRATOR, {"SB_HUB_AGENT": "review-1"}, {}):
+            self.deny(bash(real, env=env), "`unity command sb_tests --filter <name>`")
+        self.deny(bash("unity cmd --timeout 600 run_tests", env=INTEGRATOR), "save the open scenes")
+
     def test_an_eval_file_that_starts_the_test_runner_is_refused_and_another_is_not(self):
         with tempfile.TemporaryDirectory() as d:
             runner, probe = Path(d) / "run_tests.cs", Path(d) / "probe.cs"

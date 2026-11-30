@@ -163,7 +163,10 @@ def unity_test_refusal(command, cwd=None):
         toks = _bare(toks)
         if not toks or toks[0].rsplit("/", 1)[-1] != "unity":
             continue
-        words = [t for t in toks[1:] if not t.startswith("-")]
+        # an option's number (`--timeout 600`) sits before the subcommand in the real logs: it is not a word
+        words = [t for t in toks[1:] if not t.startswith("-") and not re.fullmatch(r"[\d.]+", t)]
+        if words[:1] in (["command"], ["cmd"]):
+            words[0] = "command"
         if words[:1] == ["test"] or (words[:1] == ["command"] and "run_tests" in words[1:2]):
             return "`{}` is refused. {}".format(" ".join(toks[:3]), UNITY_TEST_WAY_OUT)
         if words[:1] == ["command"] and words[1:2] == ["eval_file"] and "--file" in toks[:-1]:
