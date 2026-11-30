@@ -3272,6 +3272,47 @@ def make_tree(repo, tree, branch, base):
     return None
 
 
+def tree_unsaved(tree):
+    """The paths with unsaved work in a worktree (changed, staged or new files; the links `ready_tree` excludes do
+    not count); [] when it is clean."""
+    rc, out, _ = _git_run(tree, "status", "--porcelain", timeout=60, strip=False)
+    return [l[3:] for l in out.splitlines() if len(l) > 3] if rc == 0 else ["(git status failed)"]
+
+
+def place_tree(repo, tree, branch, base):
+    """(tree, branch, base, note, why) for a ticket's first start. A branch that already has a worktree (an earlier
+    try's, git's 'already used by worktree') is not an error: a clean one is reused as it is (`base` becomes its fork
+    point from `base`), a dirty one (or the main folder) is kept and the try goes on in a new worktree on `branch-2`,
+    `-3`, ... cut from `base`. `note` names both folders (None when there was no clash); `why`: it could not be made."""
+    found = checked_out(repo, branch)
+    if found and Path(found).resolve() != Path(repo).resolve() and Path(found).is_dir():
+        unsaved = tree_unsaved(found)
+        if not unsaved:
+            fork = _git(found, "merge-base", "HEAD", base)
+            return found, branch, fork or base, "The branch {} already had its worktree {}; it was clean, so this try started in it.".format(
+                branch, found), None
+        n = 2
+        while True:
+            new_tree, new_branch = "{}-{}".format(tree, n), "{}-{}".format(branch, n)
+            if not Path(new_tree).exists() and _git_run(repo, "rev-parse", "--verify", "--quiet",
+                                                         "refs/heads/" + new_branch)[0] != 0:
+                break
+            n += 1
+        why = make_tree(repo, new_tree, new_branch, base)
+        return new_tree, new_branch, base, (
+            "The branch {} already had its worktree {} with unsaved work ({}); it is kept as it was, and this try "
+            "runs on the new branch {} in {}.".format(branch, found, ", ".join(unsaved[:5]), new_branch, new_tree)), why
+    if found:  # the repo's main folder holds the branch: never touched, a new branch is made
+        n = 2
+        while _git_run(repo, "rev-parse", "--verify", "--quiet", "refs/heads/{}-{}".format(branch, n))[0] == 0:
+            n += 1
+        new_tree, new_branch = "{}-{}".format(tree, n), "{}-{}".format(branch, n)
+        why = make_tree(repo, new_tree, new_branch, base)
+        return new_tree, new_branch, base, "The branch {} is checked out in the main folder; this try runs on {} in {}.".format(
+            branch, new_branch, new_tree), why
+    return tree, branch, base, None, make_tree(repo, tree, branch, base)
+
+
 def modules_source(repo):
     """The checkout whose installed packages a hub worktree of `repo` links in: `git config sb.nodeModules <path>`
     (a checkout, or its node_modules folder) when it names a folder, else the repo's main folder. The main folder
@@ -4688,8 +4729,11 @@ class TicketRun:
         if board is None or not base:
             return None, self.result(item, "failed", "could not start: " + (
                 "sbmap run failed" if board is None else "the repo has no commit to start from"), bare)
+        note = None
         if tree and not reuse:
-            why = make_tree(t["repo"], tree, branch, base)
+            tree, branch, base, note, why = place_tree(t["repo"], tree, branch, base)
+            bare.update(tree=tree, branch=branch)
+            where = tree
             if why:
                 return None, self.result(item, "failed", "could not start: could not make its worktree: " + firstline(why),
                                          bare)
@@ -4698,6 +4742,8 @@ class TicketRun:
         rc, out, err = self.sbmap("claim", t["map"], nnn, "--by", "hub " + name)
         if rc != 0:
             return None, self.result(item, "skipped", "could not claim it: " + (err or out), bare)
+        if note:
+            self.sbmap("comment", t["map"], nnn, "--text", note)
         folder = Path(board).parent
         log = str(folder / "{}.log".format(int(t["num"])))
         # a stop, a restart or the review's one more try goes on with the try's own session (an opus retry is a new
@@ -4916,8 +4962,9 @@ class TicketRun:
             _git(t["repo"], "rev-parse", "HEAD"))
         if not base:
             return None, None, "the repo has no commit to start from"
+        note = None
         if not reuse:
-            why = make_tree(t["repo"], tree, branch, base)
+            tree, branch, base, note, why = place_tree(t["repo"], tree, branch, base)
             if why:
                 return None, None, "could not make its worktree: " + firstline(why)
         if _hub_holds(t):  # an earlier try's claim: reopened, then claimed for the chat
@@ -4925,6 +4972,8 @@ class TicketRun:
         rc, out, err = self.sbmap("claim", t["map"], nnn, "--by", "hub chat " + chat)
         if rc != 0:
             return None, None, "could not claim it: " + (err or out)
+        if note:
+            self.sbmap("comment", t["map"], nnn, "--text", note)
         folder = Path(board).parent
         fields = {"repo": t["repo"], "map": t["map"], "title": t["title"], "tree": tree, "branch": branch,
                   "paths": list(t.get("paths") or []), "base_sha": base, "first_base": item.get("first_base") or base,
@@ -7843,6 +7892,7 @@ class Supervisor:
         p = run["p"]
         sess = {"session": run["session"], "session_dir": run["session_dir"]} if run.get("session") else {}
         self._update(key, drop=() if sess else ("session", "session_dir"), base_sha=base,
+                     tree=run.get("tree"), branch=run.get("branch"),  # place_tree may have chosen another folder
                      first_base=run.get("first_base") or base, log=run["log"], log_start=run["start"], run=run["folder"],
                      pid=p.pid, pid_start=_proc_start(p.pid), note="running on {} ({})".format(name, model_for(inst, item["model"])),
                      **sess)
