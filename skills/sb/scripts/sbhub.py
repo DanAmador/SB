@@ -8055,7 +8055,7 @@ class Supervisor:
     def _retry_first(items, by):
         """{repo: key} of the first queued ticket on a later try that a queued ticket of its map waits on: nothing
         else of its repo starts before it goes again."""
-        waited = {sbqueue._blocker_key(by[i["key"]], b) for i in items if i["state"] == "queued" and i["key"] in by
+        waited = {sbqueue._blocker_key(by[i["key"]], b, list(by.values())) for i in items if i["state"] == "queued" and i["key"] in by
                   for b in by[i["key"]]["blocked_by_open"]}
         out = {}
         for i in items:
@@ -8235,7 +8235,7 @@ class Supervisor:
                     item.update(state="skipped", note=skip, ended=now, **({"title": t["title"] if t else gone} if t or gone else {}))
                     changed = True
                     continue
-                if any(sbqueue._blocker_key(t, b) not in landed for b in t["blocked_by_open"]):
+                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):
                     continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
                 members = None
                 if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
@@ -8308,7 +8308,7 @@ class Supervisor:
             first = self._retry_first(items, by)
 
             def ahead(t):  # a blocker still in the queue that has not landed
-                return next((k for k in (sbqueue._blocker_key(t, b) for b in t["blocked_by_open"])
+                return next((k for k in (sbqueue._blocker_key(t, b, list(by.values())) for b in t["blocked_by_open"])
                              if k in keys and k not in landed), None)
             for i in items:
                 if i["state"] != "queued":

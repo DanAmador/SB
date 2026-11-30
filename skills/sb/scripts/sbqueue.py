@@ -47,8 +47,17 @@ def key(t):
     return f"{t['map']}#{int(t['num'])}"
 
 
-def _blocker_key(t, b):
-    return f"{t['map']}#{int(b)}" if isinstance(b, int) else None
+def _blocker_key(t, b, tickets=()):
+    """The queue key of ticket `t`'s blocker number `b`. Numbers are unique per repo, so a blocker is the ticket with
+    that number in `t`'s repo, whichever map it is in; with no match it is a ticket of `t`'s own map."""
+    if not isinstance(b, int):
+        return None
+    for o in tickets:
+        if isinstance(o, dict) and "num" in o and int(o["num"]) == int(b) and o.get("repo") == t.get("repo") \
+                and o.get("map") not in (None, t["map"]):
+            if not any(x.get("map") == t["map"] and int(x["num"]) == int(b) for x in tickets):
+                return f"{o['map']}#{int(b)}"
+    return f"{t['map']}#{int(b)}"
 
 
 def _rank(t):
@@ -70,15 +79,16 @@ def classify(t, queued, tickets=()):
         return "not ready", "no done-when"
     # no check commands on any layer: it still runs, and the Opus review of its Done when is its only check
     for b in t["blocked_by_open"]:
-        if _blocker_key(t, b) not in queued:
+        if _blocker_key(t, b, tickets) not in queued:
             return "blocked", f"after {_title(t, b, tickets)}"
     return "ready", "ready"
 
 
 def _title(t, b, tickets):
     """A blocker's title if `tickets` has it, else its reference."""
+    k = _blocker_key(t, b, tickets)
     for o in tickets:
-        if o["map"] == t["map"] and isinstance(b, int) and int(o["num"]) == b:
+        if k is not None and key(o) == k:
             return o["title"]
     return f"ticket {b}" if isinstance(b, int) else str(b)
 
@@ -107,10 +117,10 @@ def _live_deps(tickets, queued):
     while changed:
         changed = False
         for k, t in list(live.items()):
-            if any(_blocker_key(t, b) not in live for b in t["blocked_by_open"]):
+            if any(_blocker_key(t, b, tickets) not in live for b in t["blocked_by_open"]):
                 del live[k]
                 changed = True
-    return live, {k: {_blocker_key(t, b) for b in t["blocked_by_open"]} for k, t in live.items()}
+    return live, {k: {_blocker_key(t, b, tickets) for b in t["blocked_by_open"]} for k, t in live.items()}
 
 
 def chains(tickets, queued):
@@ -232,7 +242,7 @@ def map_queueable(tickets, name, live):
 def stuck_on(k, by, live, items=None):
     """(key, words) of the ticket queued key `k` is stuck behind: its first open blocker that is neither resolved
     nor queued nor at work, followed through the queued ones; `k` itself when nothing blocks it."""
-    seen = set()
+    seen, rows = set(), list(by.values())
     while k not in seen:
         seen.add(k)
         t = by.get(k)
@@ -240,7 +250,7 @@ def stuck_on(k, by, live, items=None):
             return k, "no longer open"
         nxt = None
         for b in t["blocked_by_open"]:
-            bk = _blocker_key(t, b)
+            bk = _blocker_key(t, b, rows)
             if bk is None:
                 return k, "after {}".format(b)
             if bk not in live:
@@ -248,7 +258,7 @@ def stuck_on(k, by, live, items=None):
                 return bk, {"failed": "failed", "skipped": "skipped", "done": "not resolved"}.get(state, "not queued")
             nxt = nxt or bk
         if nxt is None:
-            return k, classify(t, live)[1]
+            return k, classify(t, live, rows)[1]
         k = nxt
     return k, "a dependency cycle"
 
@@ -260,7 +270,7 @@ def current_maps(items, by, maps, live, repo_of=None):
     on what is neither queued nor at work is stuck. The maps before a repo's current one, and every map of a repo
     with no current one, give their queued tickets as stuck. Repos are independent. `by`: key -> fresh row."""
     repo_of = repo_of or (lambda i: (by.get(i["key"]) or {}).get("repo") or i.get("repo"))
-    tickets = [i for i in items if i["kind"] == "ticket" and "#" in i["key"]]
+    tickets, rows = [i for i in items if i["kind"] == "ticket" and "#" in i["key"]], list(by.values())
     order_ = map_list(maps, [i["key"] for i in tickets])
     acting, queued = {}, {}  # (repo, map) -> True when it has work or something to act on; its queued keys
     for i in tickets:
@@ -270,8 +280,8 @@ def current_maps(items, by, maps, live, repo_of=None):
         elif i["state"] == "queued":
             queued.setdefault(rm, []).append(i["key"])
             t = by.get(i["key"])
-            waits = t is not None and any(_blocker_key(t, b) not in live for b in t["blocked_by_open"])  # stuck
-            if t is None or not waits and (not t["blocked_by_open"] or classify(t, live)[0] != "ready"):
+            waits = t is not None and any(_blocker_key(t, b, rows) not in live for b in t["blocked_by_open"])  # stuck
+            if t is None or not waits and (not t["blocked_by_open"] or classify(t, live, rows)[0] != "ready"):
                 acting[rm] = True
     current, stuck = {}, {}
     for repo in dict.fromkeys(r for r, _ in list(acting) + list(queued)):
@@ -289,10 +299,10 @@ def move(order_keys, k, to_index, tickets):
     by = {key(t): t for t in tickets}
     rest = [x for x in order_keys if x != k]
     t = by.get(k)
-    blockers = {_blocker_key(t, b) for b in t["blocked_by_open"]} if t else set()
+    blockers = {_blocker_key(t, b, tickets) for b in t["blocked_by_open"]} if t else set()
     lo = max((i + 1 for i, x in enumerate(rest) if x in blockers), default=0)
     hi = min((i for i, x in enumerate(rest)
-              if x in by and k in {_blocker_key(by[x], b) for b in by[x]["blocked_by_open"]}),
+              if x in by and k in {_blocker_key(by[x], b, tickets) for b in by[x]["blocked_by_open"]}),
              default=len(rest))
     rest.insert(max(lo, min(to_index, hi)), k)
     return rest
