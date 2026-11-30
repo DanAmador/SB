@@ -157,13 +157,13 @@ def order(tickets, queued, maps=()):
     return out
 
 
-HOLDING = ("running", "landed", "review", "recheck", "unclean", "handed")  # at work or not judged yet: its map stays current
+HOLDING = ("running", "checking", "landing", "landed", "review", "recheck", "unclean", "handed")  # at work or not judged yet: its map stays current
 
 # ---- stack layers (ticket 194): a map's `stack` names its git branches bottom to top, each merged into the next; a
 # ticket's `layer` is the one it is built on. The hub cuts its worktree from the layer's tip, lands it on the layer,
 # then merges the layer up into every branch above it. A layer ticket that is queued or in one of OFF_LAYER has not
 # reached its layer yet: tickets of higher layers of its stack wait for it.
-OFF_LAYER = ("queued", "running", "recheck", "unclean", "handed")
+OFF_LAYER = ("queued", "running", "checking", "landing", "recheck", "unclean", "handed")
 
 
 def stack_of(t):

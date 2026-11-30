@@ -34,6 +34,14 @@
      "one/done.txt"
     ],
     "branch": "sb/repo-one-001",
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "7d1f8da0405e",
+     "over": false,
+     "recheck": false,
+     "sha": "0000000000000000000000000000000000000000"
+    },
     "checked": null,
     "checks": [
      {
@@ -92,7 +100,7 @@
    "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
   },
   "seeded": true,
-  "version": 9
+  "version": 11
  },
  "seen": []
 }

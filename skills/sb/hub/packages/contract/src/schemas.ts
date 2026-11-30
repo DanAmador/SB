@@ -141,8 +141,11 @@ export type Installed = z.infer<typeof Installed>;
  * (`blocking`): it waits on its branch and lands once they are saved or cleared, rebased when the checkout moved.
  * handed: its checks passed and it waits, rebased on its branch, for the joined chat it was handed to (`handed.to`),
  * which reviews it and lands it or sends it back (ticket 172).
+ * checking: its worker ended and the hub runs its checks; landing: they passed and its work goes into the checkout
+ * (or its layer) now. Both are saved before they start, so a restarted hub goes on from them and never runs the
+ * worker again (ticket 141).
  */
-export const ItemState = z.enum(["queued", "running", "landed", "review", "recheck", "unclean", "handed", "done", "failed", "skipped"]);
+export const ItemState = z.enum(["queued", "running", "checking", "landing", "landed", "review", "recheck", "unclean", "handed", "done", "failed", "skipped"]);
 export type ItemState = z.infer<typeof ItemState>;
 
 /** The Opus second pass's judgement of a ticket against its Done when: only finished resolves it. */
@@ -302,6 +305,31 @@ export const TicketItem = z.strictObject({
   integrate_only: z.boolean().optional(),
   /** The chat that queued it: its finished work goes to that chat while it is joined to the run (ticket 172). */
   by: z.string().optional(),
+  /** Its last check (ticket 141): the id its check's writes carry, when it began, the state it came from, whether
+   * the worker ran past its limit or only the checks run again, and the commit once it began landing. */
+  check: z
+    .strictObject({
+      id: z.string(),
+      at: Seconds.optional(),
+      from: z.string().nullable().optional(),
+      over: z.boolean().optional(),
+      recheck: z.boolean().optional(),
+      sha: z.string().optional(),
+    })
+    .optional(),
+  /** Its Opus review's process while it is in review (ticket 141): a restarted hub adopts it by pid and start time. */
+  review_run: z
+    .strictObject({
+      pid: z.number().int().nullable(),
+      pid_start: z.string().nullable(),
+      agent: z.string().nullable(),
+      log: z.string().nullable(),
+      start: z.number(),
+      limit: z.number(),
+      fit: z.string().nullable(),
+      at: Seconds,
+    })
+    .optional(),
   /** While `handed`: the chat it waits for, and since when. */
   handed: z.strictObject({ to: z.string(), at: Seconds }).optional(),
   /** That chat asked to land it or send it back; the hub does it at its next tick. */

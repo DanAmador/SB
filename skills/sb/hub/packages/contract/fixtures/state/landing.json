@@ -49,6 +49,14 @@
     "agent": null,
     "base_sha": "0000000000000000000000000000000000000000",
     "branch": "sb/repo-one-001",
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "99ff06fba4c7",
+     "over": false,
+     "recheck": false,
+     "sha": "0000000000000000000000000000000000000000"
+    },
     "commit": null,
     "ended": null,
     "first_base": "0000000000000000000000000000000000000000",
@@ -61,19 +69,19 @@
     "map_title": "repo/one",
     "model": "sonnet",
     "night": "night-20261113-010000",
-    "note": "running on main (sonnet)",
+    "note": "its checks passed; it lands",
     "paths": [
      "one/"
     ],
-    "pid": 0,
-    "pid_start": "Mon Nov 16 10:05:45 2026",
+    "pid": null,
+    "pid_start": null,
     "repo": "/tmp/sb/game",
     "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
     "runner": "main",
     "session": "00000000-0000-0000-0000-000000000000",
     "session_dir": "/tmp/sb/.claude-main",
     "started": 1794528000.0,
-    "state": "running",
+    "state": "landing",
     "title": "A",
     "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001",
     "tries": 0
@@ -95,7 +103,7 @@
    "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
   },
   "seeded": true,
-  "version": 4
+  "version": 6
  },
  "seen": []
 }

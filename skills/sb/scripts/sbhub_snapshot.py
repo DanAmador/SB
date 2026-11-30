@@ -62,18 +62,18 @@ def night_note(queue, rows, now, files=None, steps=None, reports=None):
             label = key
         return "[[{}|{}]]".format(files[key], label) if key in files else label
 
-    live = [i for i in items if i["state"] in ("queued", "running", "review", "recheck")]
+    live = [i for i in items if i["state"] in ("queued", "running", "checking", "landing", "review", "recheck")]
     kind = "paused" if queue.get("paused") else "running" if live else "empty"
     out = ["---", "tags:", "  - wayfinder/run", "---",
            "Written {} \u00b7 queue {}".format(time.strftime("%Y-%m-%d %H:%M", time.localtime(now)), kind)]
     maps = {}
     for i in items:
         ended = i["state"] in ("done", "failed", "skipped") and (i.get("ended") or 0) >= day
-        if i["state"] in ("queued", "running", "review", "recheck") or ended:
+        if i["state"] in ("queued", "running", "checking", "landing", "review", "recheck") or ended:
             maps.setdefault(i["key"].rsplit("#", 1)[0], []).append(i)
     for m, its in maps.items():
         by = lambda *s: [i for i in its if i["state"] in s]
-        run, nxt, rec, rev = by("running"), by("queued"), by("recheck"), by("review")
+        run, nxt, rec, rev = by("running", "checking", "landing"), by("queued"), by("recheck"), by("review")
         end = sorted(by("done", "failed", "skipped"), key=lambda i: -(i.get("ended") or 0))
         counts = ["{} {}".format(n, w) for w, n in (("running", len(run)), ("in review", len(rev)), ("queued", len(nxt)), ("rechecking", len(rec)),
                   ("done", len(by("done"))), ("failed", len(by("failed"))), ("skipped", len(by("skipped")))) if n]

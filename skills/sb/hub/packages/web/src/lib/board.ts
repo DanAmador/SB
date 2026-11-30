@@ -101,7 +101,7 @@ export function queueView(state: Pick<State, "queue" | "now">): QueueView {
     running: items.filter((i) => i.state === "running"),
     next,
     queuedKeys: next.filter((i) => i.kind === "ticket").map((i) => i.key),
-    live: new Set(items.filter((i) => i.state === "queued" || i.state === "running").map((i) => i.key)),
+    live: new Set(items.filter((i) => i.state === "queued" || i.state === "running" || i.state === "checking" || i.state === "landing").map((i) => i.key)),
     rechecking: items.filter((i) => i.state === "recheck"),
     done: ended(items, ["done"], false),
     doneCleared: ended(cleared, ["done"], false),
@@ -132,7 +132,7 @@ export function ticketIndex(tickets: readonly TicketRow[], state: Pick<State, "q
   const items = state.queue.items;
   return {
     byKey: new Map(tickets.map((t) => [tkey(t), t])),
-    live: new Set(items.filter((i) => i.state === "queued" || i.state === "running").map((i) => i.key)),
+    live: new Set(items.filter((i) => i.state === "queued" || i.state === "running" || i.state === "checking" || i.state === "landing").map((i) => i.key)),
     doneKeys: new Set(items.filter((i) => i.kind === "ticket" && i.state === "done").map((i) => i.key)),
     order: new Map(
       [...items.filter((i) => i.state === "running"), ...items.filter((i) => i.state === "queued")].map((i, n) => [i.key, n]),

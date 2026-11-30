@@ -114,7 +114,7 @@ def summary(s):
     need += ["{} {}: {}".format(a.get("name") or a.get("agent"), a["state"], a.get("note", ""))
              for a in agents.values() if a.get("state") in ALERT]
     lines = ["Needs you: " + "; ".join(need) if need else "Nothing needs you."]
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     for i in run[:3]:
         mins = int((now - i["started"]) // 60) if i.get("started") else 0
         lines.append("Running: {} on {}, {} min".format((i.get("name") or i["key"])[:50], i.get("agent") or "default", mins))
@@ -148,7 +148,7 @@ def ends(s):
     """HH:MM the queue should finish ('' when it holds nothing to run)."""
     q, now = s.get("queue") or {}, s.get("now") or time.time()
     items = q.get("items", [])
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     wait = [i for i in items if i["state"] == "queued"]
     if not run and not wait:
         return ""
@@ -160,7 +160,7 @@ def queue_line(s):
     """One line on tonight's queue ('' when it holds nothing to run), the numbers the hub page shows."""
     q, now = s.get("queue") or {}, s.get("now") or time.time()
     items = q.get("items", [])
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     wait = [i for i in items if i["state"] == "queued"]
     if not run and not wait:
         return ""
@@ -172,7 +172,7 @@ def queue_text(q, s=None):
     """The queue as a few text lines: the summary, then each live item."""
     lines = [queue_line({"queue": q, "now": (s or {}).get("now")}) or "queue: empty"]
     for i in q.get("items", []):
-        if i["state"] in ("queued", "running"):
+        if i["state"] in ("queued", "running", "checking", "landing"):
             lines.append("- {} [{}]{}".format(i["key"], i["state"], " " + i["name"] if i.get("name") else ""))
     return "\n".join(lines[:9] + (["..."] if len(lines) > 9 else []))
 

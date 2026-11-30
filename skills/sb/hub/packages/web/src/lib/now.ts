@@ -5,7 +5,7 @@
 import type { QueueItem, Run } from "@sb-hub/contract";
 
 /** A worker has it or the hub is checking what it landed. */
-const BUSY: readonly string[] = ["running", "landed", "review", "recheck"];
+const BUSY: readonly string[] = ["running", "checking", "landing", "landed", "review", "recheck"];
 
 export interface NowNext {
   readonly running: readonly QueueItem[];

@@ -136,7 +136,7 @@ function Body(): React.JSX.Element {
                     {titleOf(i)}
                   </TicketTitle>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {[i.kind === "job" ? "job" : "", i.state === "running" ? (i.runner ?? i.agent ?? "") : i.state === "review" ? "second pass" : "in checks", i.started != null ? `${String(Math.floor((state.now - i.started) / 60))} min` : ""].filter(Boolean).join(" · ")}
+                    {[i.kind === "job" ? "job" : "", i.state === "running" ? (i.runner ?? i.agent ?? "") : i.state === "review" ? "second pass" : i.state === "landing" ? "landing" : "in checks", i.started != null ? `${String(Math.floor((state.now - i.started) / 60))} min` : ""].filter(Boolean).join(" · ")}
                   </span>
                   <StuckFlag item={i} />
                 </span>
