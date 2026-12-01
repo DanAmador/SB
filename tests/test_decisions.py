@@ -56,6 +56,23 @@ class Decisions(VaultCase):
         self.assertEqual(json.loads(self.sb("tickets", "--json").stdout), [])  # no ruled decision listed as open
         self.assertIn('"resolved"', self.sb("tickets", "--json", "--map", MAP).stdout)
 
+    def old_ruled(self):
+        """A ticket ruled before `rule` resolved: still open, with a ruling property."""
+        self.grill("--option", "Badges", "--option", "Text", "--default", "1")
+        f = next((self.vault / "wayfinder" / MAP / "issues").glob("**/001 *.md"))
+        f.write_text(f.read_text().replace("---\n", "---\nruling: Badges\n", 1))
+
+    def test_a_decision_ruled_before_but_still_open_is_not_listed_as_open_and_settle_resolves_it(self):
+        self.old_ruled()
+        self.assertEqual(json.loads(self.sb("tickets", "--json").stdout), [])
+        self.assertIn("1 ruled", self.sb("settle", "--dry").stdout)
+        self.assertIn("status/open", self.one())  # a dry run changes nothing
+        self.sb("settle", MAP)
+        text = self.one()
+        self.assertIn("status/resolved", text)
+        self.assertIn("## Answer\n\nBadges", text)
+        self.assertIn("0 ruled", self.sb("settle").stdout)
+
     def test_ruling_a_resolved_ticket_again_asks_before_replacing_the_answer(self):
         self.grill("--option", "Badges", "--option", "Text", "--default", "1")
         self.sb("rule", MAP, "001", "--pick", "1")
