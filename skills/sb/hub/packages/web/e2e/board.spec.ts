@@ -708,6 +708,23 @@ test.describe("The live run and its history", () => {
     await expect(head(page).getByTestId("run-name")).toHaveText("The big night");
   });
 
+  test("Fresh run asks once, ends the run into History and carries what is unfinished into a new live run", async ({ page, request }) => {
+    await page.goto("/next/");
+    const before = await head(page).getByTestId("head-counts").textContent();
+    await head(page).getByRole("button", { name: "Fresh run" }).click();
+    const ask = head(page).getByRole("group", { name: "Start a fresh run?" });
+    await expect(ask).toContainText("End this run now and open a fresh one.");
+    await ask.getByRole("button", { name: "Keep this run" }).click();
+    await expect(ask).toHaveCount(0);
+    await head(page).getByRole("button", { name: "Fresh run" }).click();
+    await head(page).getByRole("button", { name: "Start fresh run" }).click();
+    await expect(head(page)).toHaveAttribute("data-live", "true");
+    await expect(head(page).getByTestId("head-counts")).not.toHaveText(before ?? "");
+    const nights = (await (await request.get("/api/nights")).json()) as { nights: { state: string; how: string | null }[] };
+    expect(nights.nights.filter((n) => n.how === "fresh").map((n) => n.state)).toEqual(["ended"]);
+    await request.post("/api/__restore");
+  });
+
   test("Stop run asks once, posts mode after, and the head reads stopping and names what still runs", async ({ page, request }) => {
     await page.goto("/next/");
     await head(page).getByRole("button", { name: "Stop run" }).click();

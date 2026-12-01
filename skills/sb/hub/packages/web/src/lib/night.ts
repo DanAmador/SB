@@ -270,6 +270,14 @@ export function stopAsk(items: readonly QueueItem[]): { running: number; notReac
   return { running, notReached, text: `Let the ${String(running)} running ticket${running === 1 ? "" : "s"} finish, then end the run. ${t(notReached)} will not be reached.` };
 }
 
+/** What Fresh run asks before it ends the live run: the finished stay on it, the rest move to the fresh one. */
+export function freshAsk(items: readonly QueueItem[]): { finished: number; carried: number; text: string } {
+  const finished = items.filter((i) => ["done", "failed", "skipped"].includes(i.state)).length;
+  const carried = items.length - finished;
+  const t = (n: number): string => `${String(n)} item${n === 1 ? "" : "s"}`;
+  return { finished, carried, text: `End this run now and open a fresh one. ${t(finished)} already finished stay on this run in History; the ${t(carried)} queued or at work move to the fresh run. Nothing stops.` };
+}
+
 /** While a run stops: the titles of what still runs, 'Stopping: waiting for A, B to finish'. */
 export function stoppingWords(items: readonly QueueItem[], titleOf: (i: QueueItem) => string): string {
   const on = items.filter((i) => ["running", "landed", "review", "recheck", "unclean", "handed"].includes(i.state)).map(titleOf);
@@ -280,7 +288,7 @@ export function stoppingWords(items: readonly QueueItem[], titleOf: (i: QueueIte
 export const liveRecord = (nights: readonly NightRecord[], id: string | null | undefined): NightRecord | null => nights.find((n) => n.id === id && n.state !== "ended") ?? null;
 
 /** The words for how a run ended. */
-export const HOW_WORDS: Readonly<Record<string, string>> = { finished: "Finished", stopped: "Stopped by you", stop_time: "Stop time reached" };
+export const HOW_WORDS: Readonly<Record<string, string>> = { finished: "Finished", stopped: "Stopped by you", stop_time: "Stop time reached", fresh: "Carried into a fresh run" };
 export const stateWords = (n: Pick<NightRecord, "state" | "how">): string => (n.state === "live" ? "Live" : n.state === "stopping" ? "Stopping" : (HOW_WORDS[n.how ?? "finished"] ?? "Finished"));
 
 // ---- why a queued item waits, and the limits the Run tab sets ----

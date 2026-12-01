@@ -1198,6 +1198,36 @@ class NightTest(unittest.TestCase):
         self.assertNotEqual(self.q()["night"], nid)
         self.assertEqual([n["state"] for n in self.h.nights()["nights"]], ["live", "ended"])  # newest first
 
+    def test_a_fresh_run_keeps_the_finished_on_the_old_run_and_carries_the_rest_over(self):
+        self.set(1, 4, 5)
+        nid = self.h.night_start("Long one")["night"]["id"]
+        self.h.join("chat-a", "integrator")
+        self.judge("repo/one#1")
+        with self.h._lock:
+            next(i for i in self.h._data["queue"]["items"] if i["key"] == "repo/one#4").update(state="running")
+        self.clock[0] += 60
+        out = self.h.night_fresh()
+        self.assertEqual(out["carried"], 2)
+        new = out["night"]
+        self.assertNotEqual(new["id"], nid)
+        self.assertEqual((new["state"], new["name"], new["drain"]), ("live", "Long one", False))
+        old = self.h.night(nid)["night"]
+        self.assertEqual((old["state"], old["how"], old["ended"]), ("ended", "fresh", self.clock[0]))
+        self.assertEqual([i["key"] for i in old["items"]], ["repo/one#1"])
+        q = self.q()
+        self.assertEqual(q["night"], new["id"])
+        self.assertEqual({i["key"]: (i["state"], i["night"]) for i in q["items"]},
+                         {"repo/one#4": ("running", new["id"]), "repo/one#5": ("queued", new["id"])})
+        self.assertEqual(self.h.state()["agents"]["chat-a"]["joined"]["night"], new["id"])  # still joined
+        self.assertEqual(self.h.night_fresh("Next")["night"]["name"], "Next")
+        self.h.night_stop("after")
+        with self.assertRaisesRegex(ValueError, "stopping"):
+            self.h.night_fresh()
+
+    def test_a_fresh_run_needs_a_live_run(self):
+        with self.assertRaisesRegex(ValueError, "no night is live"):
+            self.h.night_fresh()
+
     def test_stop_after_starts_nothing_new_lets_the_running_one_finish_and_lists_the_unreached(self):
         self.set(1, 4)
         nid = self.h.night_start()["night"]["id"]

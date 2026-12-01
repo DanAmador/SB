@@ -447,6 +447,8 @@ class ContractFixturesTest(unittest.TestCase):
         typed = r("ask", {"agent": "sess-1", "q": "Which colour?", "options": ["red", "blue"], "default": "red", "wait": 600})["id"]
         self.record("answer-typed", "/api/answer", {"qid": typed, "answer": "green, please", "typed": True})
         self.record("answer-defaults", "/api/answer/defaults", {})
+        fresh = self.record("night-fresh", "/api/night/fresh", {"name": "Fresh start", "by": "sess-1"})
+        self.assertEqual((fresh["ended"]["how"], fresh["night"]["name"]), ("fresh", "Fresh start"))
 
         stale = sorted(p.name for p in FIXTURES.glob("*.json") if p.name not in self.written)
         self.assertEqual(stale, [], "fixtures no route writes any more: delete them")

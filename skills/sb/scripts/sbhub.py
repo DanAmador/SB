@@ -25,6 +25,8 @@ and never fail a session when it is down.
                                       start is refused. Queueing never opens a run: with none live, work waits for
                                       Start. A run stays open until stopped; --drain (sb tonight) ends it by itself
                                       once its work is judged
+  sbhub.py night fresh [--name N]     Fresh run: end the live run now and open a new one with what it has not
+                                      finished (queued or at work); the finished stays on the old run in History
   sbhub.py night stop [--mode after]  start nothing new, let what runs finish, end the night as stopped; lists what it never reached
   sbhub.py night [show]               every night, newest first, with its counts
   sbhub.py night join --agent X [--role integrator|implementer]
@@ -1325,6 +1327,44 @@ class Hub:
             self._data["queue"]["version"] += 1
             self._save()
             return {"ok": True, "night": self._night_view(night)}
+
+    def night_fresh(self, name=None, by=None):
+        """Fresh run: end the live run now as `fresh` and open a new one with what it has not finished. Its done,
+        failed and stopped items stay on its record in History; everything still queued or at work (landed, in
+        review, handed, unclean) moves to the new run, and the chats joined to it stay joined. The new run keeps
+        the old one's name unless `name` says another, and drains or stays open as the old one did."""
+        name = str(name).strip() if name else ""
+        with self._lock:
+            old = self._night_live()
+            if old is None:
+                raise ValueError("no night is live")
+            if old["state"] != "live":
+                raise ValueError("the night is stopping: start a fresh one once it has ended")
+            q = self._data["queue"]
+            mine = [i for i in q["items"] if i.get("night") == old["id"]]
+            ended = [i for i in mine if i.get("state") in self.NIGHT_ENDED]
+            carried = [i for i in mine if i not in ended]
+            # the old run ends the way _night_settle ends one, its graph frozen for History (ticket 169)
+            mine_maps = {sbqueue.map_of(i["key"]) for i in mine if i.get("kind") == "ticket"}
+            order = [m for m in q.get("maps") or [] if m in mine_maps]
+            old.pop("stop_time", None)
+            old.update(state="ended", ended=self.now(), how="fresh", items=ended,
+                       maps=order + sorted(mine_maps - set(order)), repos=json.loads(json.dumps(q.get("repos") or {})))
+            q["items"] = [i for i in q["items"] if i not in ended]
+            q["night"] = None
+            night = self._night_start(name or old["name"], by, old.get("drain", True))
+            for i in carried:
+                i["night"] = night["id"]
+            for a in self._data["agents"].values():  # joined chats follow the run
+                if (a.get("joined") or {}).get("night") == old["id"]:
+                    a["joined"]["night"] = night["id"]
+            q["maps"] = [m for m in q.get("maps") or [] if any(sbqueue.map_of(i["key"]) == m for i in q["items"])]
+            self._night_settle()
+            q["version"] += 1
+            self._save()
+            self.queue_kick.set()
+            return {"ok": True, "night": self._night_view(night), "ended": self._night_view(old),
+                    "carried": len(carried)}
 
     def night_stop(self, mode):
         """Stop after: nothing new starts, what runs finishes and is judged, then the night ends as stopped by
@@ -8009,6 +8049,8 @@ def make_handler(hub):
                     out = hub.night_stop(d["mode"])
                 elif path == "/api/night/rename":
                     out = hub.night_rename(d["name"])
+                elif path == "/api/night/fresh":
+                    out = hub.night_fresh(d.get("name"), d.get("by"))
                 elif path == "/api/run/join":
                     out = hub.join(d["agent"], d["role"])
                 elif path == "/api/run/leave":
@@ -8545,6 +8587,13 @@ def cmd_night(a):
                                                     "drain": bool(a.drain)})
     elif a.action == "stop":
         code, out = call(a.port, "/api/night/stop", {"mode": a.mode})
+    elif a.action == "fresh":
+        code, out = call(a.port, "/api/night/fresh", {"name": a.name, "by": a.by or os.environ.get("SB_HUB_AGENT")})
+        if code == 200:
+            e = out["ended"]
+            print("{} ended (fresh): {} done, {} failed, {} skipped kept in History".format(
+                e["id"], e["counts"]["done"], e["counts"]["failed"], e["counts"]["skipped"]))
+            print("carried {} items over".format(out["carried"]))
     elif a.action == "show":
         code, out = call(a.port, "/api/nights")
         if code == 200:
@@ -8555,7 +8604,7 @@ def cmd_night(a):
                     c["skipped"], c["queued"], c["running"], c["not_reached"]))
             return 0
     else:
-        print("usage: night start|stop|show|join|leave", file=sys.stderr)
+        print("usage: night start|stop|fresh|show|join|leave", file=sys.stderr)
         return 1
     if code == 0:
         print("sbhub: not running", file=sys.stderr)

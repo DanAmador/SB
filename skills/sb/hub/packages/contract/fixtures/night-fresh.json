@@ -1,0 +1,61 @@
+{
+  "body": {
+    "carried": 0,
+    "ended": {
+      "by": "sess-1",
+      "counts": {
+        "done": 0,
+        "failed": 0,
+        "items": 0,
+        "not_reached": 0,
+        "queued": 0,
+        "running": 0,
+        "skipped": 0
+      },
+      "drain": false,
+      "ended": 1794528060.0,
+      "how": "fresh",
+      "id": "night-fixture-2",
+      "maps": [],
+      "name": "Late shift",
+      "not_reached": [],
+      "repos": {
+        "/fixture/repo": {
+          "at_once": 2,
+          "running": 0,
+          "side_by_side": 3
+        }
+      },
+      "started": 1794528060.0,
+      "state": "ended"
+    },
+    "night": {
+      "by": "sess-1",
+      "counts": {
+        "done": 0,
+        "failed": 0,
+        "items": 0,
+        "not_reached": 0,
+        "queued": 0,
+        "running": 0,
+        "skipped": 0
+      },
+      "drain": false,
+      "ended": null,
+      "how": null,
+      "id": "night-fixture-3",
+      "name": "Fresh start",
+      "not_reached": [],
+      "started": 1794528060.0,
+      "state": "live"
+    },
+    "ok": true
+  },
+  "contentType": "application/json",
+  "request": {
+    "by": "sess-1",
+    "name": "Fresh start"
+  },
+  "route": "POST /api/night/fresh",
+  "status": 200
+}

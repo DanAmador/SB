@@ -134,7 +134,7 @@ function listOf(done: readonly { q: string; answer: string }[]): string {
 /** The outcome of a write, in the words the page shows. */
 export type Outcome = { ok: true; words: string } | { ok: false; words: string };
 
-type NightRoute = "POST /api/night/start" | "POST /api/night/stop" | "POST /api/night/rename";
+type NightRoute = "POST /api/night/start" | "POST /api/night/stop" | "POST /api/night/rename" | "POST /api/night/fresh";
 
 function putQueue(qc: QueryClient, queue: Queue): void {
   qc.setQueryData<State>(["state"], (s) => (s ? { ...s, queue } : s));
@@ -142,7 +142,7 @@ function putQueue(qc: QueryClient, queue: Queue): void {
 
 export interface Writes {
   queue: <K extends QueueRoute>(route: K, body: RouteBody<K>, done: string | ((answer: RouteAnswer<K>) => string)) => Promise<Outcome>;
-  /** Rename the live run, or stop it after what runs. */
+  /** Rename the live run, stop it after what runs, or end it into a fresh run. */
   night: <K extends NightRoute>(route: K, body: RouteBody<K>, done: string) => Promise<Outcome>;
   ticket: (action: TicketAction, body: RouteBody<"POST /api/ticket/:action">, done: string) => Promise<Outcome>;
   /** Answer a question card: one of its options, or with `typed` the owner's own words. */

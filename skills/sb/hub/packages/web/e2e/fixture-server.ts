@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketRow } from "@sb-hub/contract";
+import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -141,7 +141,9 @@ const freshNights = (): NightRec[] => [
 ];
 let nights = freshNights();
 let oldRun = oldItems();
-const nightItems = (id: string): Raw<QueueItem>[] => (id === queue.night ? queue.items.filter((i) => i.night === id) : id === "n-old" ? oldRun : []);
+/** The items each Fresh run left on the run it ended. */
+const freshEnded = new Map<string, Raw<QueueItem>[]>();
+const nightItems = (id: string): Raw<QueueItem>[] => (id === queue.night ? queue.items.filter((i) => i.night === id) : id === "n-old" ? oldRun : freshEnded.get(id) ?? []);
 const nightView = (n: NightRec): Record<string, unknown> => {
   const items = nightItems(n.id);
   const c = (...st: string[]): number => items.filter((i) => st.includes(i.state)).length;
@@ -486,6 +488,27 @@ createServer((req, res) => {
       syncMaps();
       queue.version += 1;
       send(res, 200, { ok: true, night: nightView(n) });
+      return;
+    }
+    if (req.method === "POST" && path === "/api/night/fresh") {
+      const b = NightFreshBody.parse(await body(req));
+      const old = liveNight();
+      if (old?.state !== "live") { send(res, 400, { ok: false, error: "no night is live" }); return; }
+      // the finished stay on the old run; what is queued or at work moves to the fresh one
+      const done = queue.items.filter((i) => i.night === old.id && ["done", "failed", "skipped"].includes(i.state));
+      freshEnded.set(old.id, done);
+      Object.assign(old, { state: "ended", ended: now(), how: "fresh" });
+      queue.items = queue.items.filter((i) => !done.includes(i));
+      queue.night = null;
+      startNight();
+      const n = liveNight();
+      if (n === undefined) { send(res, 400, { ok: false, error: "no night is live" }); return; }
+      n.name = b.name ?? old.name;
+      const carried = queue.items.filter((i) => i.night === old.id);
+      for (const i of carried) i.night = n.id;
+      syncMaps();
+      queue.version += 1;
+      send(res, 200, { ok: true, night: nightView(n), ended: nightView(old), carried: carried.length });
       return;
     }
     if (req.method === "POST" && path === "/api/night/start") {

@@ -412,8 +412,9 @@ export type Queue = z.infer<typeof Queue>;
 
 export const NightState = z.enum(["live", "stopping", "ended"]);
 export type NightState = z.infer<typeof NightState>;
-/** finished: its last item was judged; stopped: you stopped it after what ran; stop_time: the queue's stop time passed. */
-export const NightHow = z.enum(["finished", "stopped", "stop_time"]);
+/** finished: its last item was judged; stopped: you stopped it after what ran; stop_time: the queue's stop time passed;
+ * fresh: you started a fresh run, which took over what it had not finished. */
+export const NightHow = z.enum(["finished", "stopped", "stop_time", "fresh"]);
 export type NightHow = z.infer<typeof NightHow>;
 
 export const NightCounts = z.strictObject({
@@ -453,6 +454,10 @@ export const NightAnswer = z.strictObject({ ok: z.literal(true), night: Night })
 export const NightStartBody = z.strictObject({ name: z.string().nullable().optional(), by: z.string().nullable().optional(), drain: z.boolean().optional() });
 export const NightRenameBody = z.strictObject({ name: z.string() });
 export const NightStopBody = z.strictObject({ mode: z.literal("after") });
+/** Fresh run: the live run ends now and a new one takes over what it has not finished; no name keeps the old one. */
+export const NightFreshBody = z.strictObject({ name: z.string().nullable().optional(), by: z.string().nullable().optional() });
+/** The new run, the one that ended, and how many items moved over. */
+export const NightFreshAnswer = z.strictObject({ ok: z.literal(true), night: Night, ended: Night, carried: z.number().int() });
 
 /** A chat joins the live run (ticket 170): only joined chats show on the board, and the hub keeps only their hooks. */
 export const RunJoinBody = z.strictObject({ agent: z.string(), role: JoinRole });
