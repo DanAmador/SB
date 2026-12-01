@@ -124,14 +124,20 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   worktree, the whole common dir but `objects/`, `refs/`, `logs/` and the worktree's own git folder, whose
   `commondir` and `gitdir` stay read-only, as does its `.git` file. So in a worktree a worker cannot delete a ref
   (git locks the common dir's `packed-refs`: `branch -D`/`-m`, `tag -d`, `fetch --prune`, `bisect start` fail;
-  `rebase` and `stash pop` print the error and go on), nor run `gc` (auto-gc included), `maintenance`,
-  `worktree add` or `rerere`. In the checkout itself `worktrees/` is read-only (`gc` fails when the repo has
-  worktrees), and `objects/info` everywhere (commit-graph writes fail). A `commondir` planted in the checkout's own
-  `.git` makes the hub's git (the dashboard's included) refuse that checkout until the run ends, when it is removed
-  and fails the run; git you run there by hand meanwhile follows it. Refused: a `.git` symlink, a symlinked
-  `hooks/`, `config`, `objects/info` or `worktrees/`, and a `.git` file naming the git folder itself (a separate git
-  dir, a submodule). Still writable, as for Codex: refs and objects, so a worker can move a branch or replace an
-  object and change what lands outside the reviewed diff.
+  `rebase` and `stash pop` print the error and go on), nor run `gc` or `maintenance` (auto-gc fails without failing
+  its command), `worktree add` or an enabled `rerere`. In the checkout itself `worktrees/` is read-only (made if
+  missing) and `objects/` a mount of its own (it cannot be renamed); `gc` fails there too. Everywhere `objects/info`
+  is read-only (commit-graph writes fail) and so is `config` (`git config`, `remote add` fail; `branch -D` in the
+  checkout deletes the branch but prints that it could not write the config). The hub's git in the checkout names
+  its git folder (`GIT_DIR`, `GIT_COMMON_DIR`), so a `commondir` a worker plants in the checkout's own `.git` is
+  never followed; the hub's git and the dashboard refuse that checkout until the run ends, when the file (whatever
+  its kind) is removed and fails the run (a Unity repo whose editor does not answer rechecks first, so it stays
+  until then); git you run there by hand meanwhile follows it. Refused at the start: a `.git` symlink, symlinked
+  git-folder parts (`hooks/`, `config`, `objects/`, `objects/info`, `worktrees/`, `config.worktree`, a worktree's
+  `commondir` and `gitdir`), a `.git` file naming a folder that is not a linked worktree's (a separate git dir, a
+  submodule), a `commondir` a killed run left in the checkout, and a `.git` git cannot read. Still writable, as for
+  Codex: refs and objects, so a worker can move a branch or replace an object and change what lands outside the
+  reviewed diff.
   `/tmp` is the run's own,
   `~/.gemini` a copy made for the run and `~/.cache` an empty folder, all dropped after it (a box a SIGKILL left is
   swept when the hub starts); the runtime folder an empty tmpfs holding one socket, a D-Bus proxy (`xdg-dbus-proxy`)
@@ -139,8 +145,9 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   outside the repo with shell commands (its edit tool cannot), and a run agy ended with refused actions and no answer
   fails. **Not contained:** a worker can read files under HOME and the login keyring's secrets, use the network, and
   reach abstract sockets, X11's among them (there is no network namespace), so on a machine with an X session the
-  sandbox does not contain a worker; and the hub's checks run the repo's code, the worker's included, unsandboxed
-  after every run, for every kind of worker. agy's own sandbox needs the same AppArmor allowance as bwrap:
+  sandbox does not contain a worker; and the hub runs the repo's code, the worker's included, unsandboxed, for every
+  kind of worker: its checks after every run, and a trusted project's dashboard providers (`.sb/providers/`) every
+  refresh during it. agy's own sandbox needs the same AppArmor allowance as bwrap:
   `profile agy <path of agy> flags=(unconfined) {\n  userns,\n}`. Every hour the hub tries `bwrap ... true` (no
   model call); an agy account whose bwrap cannot start takes nothing. Sign agy in once interactively (`agy`); a run
   with no sign-in fails with `authentication required` and the agent waits for you. An agy entry's `sandbox: off`

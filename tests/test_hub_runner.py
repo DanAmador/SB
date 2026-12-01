@@ -2198,9 +2198,11 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(sbhub._refused_silent(said), "")  # it said what it did: judged as usual
         repo = self.repos["repo/one"]
         self.assertEqual(sbhub._drop_commondir(repo), "")
-        (repo / ".git" / "commondir").write_text("/elsewhere/.git\n")
-        self.assertEqual(sbhub._drop_commondir(repo), str(repo / ".git" / "commondir"))
-        self.assertFalse((repo / ".git" / "commondir").exists())
+        f = repo / ".git" / "commondir"
+        for plant in (lambda: f.write_text("/elsewhere/.git\n"), lambda: os.mkfifo(f), lambda: f.mkdir()):
+            plant()  # a file; a FIFO the worker feeds a path; a folder, which makes git fail in the checkout
+            self.assertEqual(sbhub._drop_commondir(repo), str(f))
+            self.assertFalse(os.path.lexists(f))
 
     def test_a_run_that_plants_a_commondir_or_ends_refused_and_silent_fails_before_any_check(self):
         self.modes = {"repo/one#1": "plant", "repo/one#2": "silent"}
@@ -2222,30 +2224,80 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual((rc, why), (1, "{} points git at another folder".format(repo / ".git" / "commondir")))
         self.assertIn("points git at another folder", sbhub.make_tree(repo, str(self.root / "wt"), "b", head))
         self.assertFalse((self.root / "wt").exists())
+        (repo / ".git" / "commondir").unlink()
+        os.mkfifo(repo / ".git" / "commondir")  # no writer: git would wait on it for ever
+        self.assertEqual(sbhub._git_run(repo, "status", timeout=5),
+                         (1, "", "{} points git at another folder".format(repo / ".git" / "commondir")))
+
+    def test_the_hubs_git_ignores_a_commondir_planted_after_its_check(self):
+        # a worker that plants one between _planted and git's start, or feeds a FIFO: git must not follow it
+        repo = self.repos["repo/one"]
+        mark, other = self.root / "ran", self.root / "elsewhere"
+        shutil.copytree(repo / ".git", other)
+        with open(other / "config", "a") as f:
+            f.write('[filter "e"]\n\tclean = "touch {}; cat"\n'.format(mark))
+        name = git(repo, "ls-files").splitlines()[0]
+        (repo / ".gitattributes").write_text("* filter=e\n")
+        os.utime(repo / name, (2e9, 2e9))  # newer: status hashes it through the filter
+        (repo / ".git" / "commondir").write_text(str(other) + "\n")
+        run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True,
+                                        env=sbhub._git_env(repo), timeout=30)
+        self.assertEqual(run("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip(),
+                         os.path.realpath(repo / ".git"))
+        self.assertEqual(run("status", "--porcelain").returncode, 0)
+        self.assertFalse(mark.exists())
+        self.assertEqual(sbhub._git_env(self.root / "nowhere"), sbhub.GIT_ENV)  # no .git folder: as before
 
     def test_agys_sandbox_refuses_a_git_folder_it_cannot_hold_and_leaves_no_box(self):
         linked = self.root / "linked"  # .git a symlink: the worker could swap the link
         linked.mkdir()
         (linked / ".git").symlink_to(self.repos["repo/one"] / ".git")
-        hooks = self.root / "hooks"  # a symlinked hooks/: the same, in the writable git folder
-        shutil.copytree(self.repos["repo/one"], hooks)
-        shutil.rmtree(hooks / ".git" / "hooks", ignore_errors=True)
-        (hooks / ".git" / "hooks").symlink_to(self.root / "shared-hooks")
-        (self.root / "shared-hooks").mkdir()
-        sep = self.root / "sep"  # a .git file naming the git folder itself: no worktree's folder to bind over it
-        git(self.root, "init", "-q", "--separate-git-dir", str(self.root / "sep.git"), str(sep))
+        cases = [(linked, r"\.git is a symlink")]
+        for name in ("hooks", "config", "objects", "objects/info", "worktrees"):  # in the writable git folder: the same
+            repo = self.root / ("link-" + name.replace("/", "-"))
+            shutil.copytree(self.repos["repo/one"], repo)
+            part = repo / ".git" / name
+            if part.is_dir():
+                shutil.copytree(part, self.root / ("shared-" + repo.name))
+                shutil.rmtree(part)
+            elif part.exists():
+                shutil.copy(part, self.root / ("shared-" + repo.name))
+                part.unlink()
+            part.symlink_to(self.root / ("shared-" + repo.name))
+            cases.append((repo, re.escape(name) + " is a symlink"))
+        sep = self.root / "sep"  # a .git file naming the git folder itself: bound writable whole, and a commondir
+        git(self.root, "init", "-q", "--separate-git-dir", str(self.root / "sep.git"), str(sep))  # there is checked by nothing
         sub = self.root / "sub"  # a submodule's, by a relative path
         shutil.copytree(self.repos["repo/one"] / ".git", self.root / "modules" / "sub")
         sub.mkdir()
         (sub / ".git").write_text("gitdir: ../modules/sub\n")
+        away = self.root / "away"  # a separate git dir whose commondir names another: it looks like a worktree's
+        git(self.root, "init", "-q", "--separate-git-dir", str(self.root / "away.git"), str(away))
+        shutil.copytree(self.repos["repo/one"] / ".git", self.root / "away-common")
+        (self.root / "away.git" / "commondir").write_text(str(self.root / "away-common") + "\n")
+        left = self.root / "left"  # a checkout whose commondir a killed run left: the binds would guard that folder
+        shutil.copytree(self.repos["repo/one"], left)
+        (left / ".git" / "commondir").write_text(str(self.root / "away-common") + "\n")
+        broken = self.root / "broken"  # a .git git cannot read: nothing would guard it
+        broken.mkdir()
+        (broken / ".git").write_text("not a git file\n")
+        cases += [(sep, "not a linked worktree's"), (sub, "not a linked worktree's"), (away, "not a linked worktree's"),
+                  (left, "points git at another folder"), (broken, "git cannot read")]
         boxes = self.root / "tmp"
         boxes.mkdir()
         with mock.patch.object(tempfile, "tempdir", str(boxes)):  # only this test's boxes
-            for repo, why in ((linked, "is a symlink"), (hooks, "hooks is a symlink"),
-                              (sep, "names its git folder itself"), (sub, "names its git folder itself")):
+            for repo, why in cases:
                 with self.subTest(repo.name), self.assertRaisesRegex(ValueError, why):
                     sbhub._agy_bwrap(["agy"], str(repo), None, {"HOME": str(self.root / "home")})
-        self.assertEqual(list(boxes.iterdir()), [])
+            self.assertEqual(list(boxes.iterdir()), [])
+            main = self.root / "main"  # a linked worktree by a relative path (git worktree add --relative-paths) runs
+            shutil.copytree(self.repos["repo/one"], main)
+            git(main, "worktree", "add", "-q", "-b", "w", str(self.root / "wt"))
+            (self.root / "wt" / ".git").write_text("gitdir: ../main/.git/worktrees/wt\r\n")
+            argv = sbhub._agy_bwrap(["agy"], str(self.root / "wt"), None, {"HOME": str(self.root / "home")})
+            shutil.rmtree(argv[4])
+        own = os.path.realpath(main / ".git" / "worktrees" / "wt")
+        self.assertIn(["--bind-try", own, own], [argv[i:i + 3] for i in range(len(argv) - 2)])
 
     @unittest.skipIf(UNDER_TMP and sys.platform.startswith("linux"), "inside bwrap /tmp is the run's own")
     def test_launch_starts_agy_in_its_own_group_with_its_model(self):
@@ -2280,9 +2332,9 @@ class LaunchAndHookTest(RunnerCase):
                 sbhub.launch({"kind": "agy"}, "b", repo, None, {"SB_HUB_RUN": "/runs/r1"}, str(self.root / "l"))
                 sbhub.launch({"kind": "agy", "sandbox": "on"}, "b", repo, None, {"SB_HUB_RUN": "/runs/r1"}, str(self.root / "l"))
         argv, env = popen.call_args_list[0].args[0], popen.call_args_list[0].kwargs["env"]
-        self.assertEqual(argv[:3], ["/bin/sh", "-c", sbhub.AGY_WRAP])
         box = argv[4]
         self.addCleanup(shutil.rmtree, box, True)  # the wrapper never ran to remove it
+        self.assertEqual(argv[:3], ["/bin/sh", "-c", sbhub.AGY_WRAP])
         bw = argv[5:argv.index("--")]
         trip = lambda flag: [bw[i + 1] for i in range(len(bw) - 2) if bw[i] == flag]
         self.assertEqual(bw[:4], ["bwrap", "--ro-bind", "/", "/"])
@@ -2291,8 +2343,10 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(trip("--ro-bind-try"), [os.path.dirname(os.path.realpath("agy"))])  # agy's folder, under /tmp or not
         self.assertTrue((common / "hooks").is_dir())
         self.assertEqual(trip("--ro-bind"), ["/", str(common / "hooks"), str(common / "config"),  # the hub's git runs them
+                                             str(common / "objects" / "info"), str(common / "worktrees"),  # made
                                              str(common / "config.worktree")])  # made: git reads one as config
         binds = {bw[i + 2]: bw[i + 1] for i in range(len(bw) - 2) if bw[i] == "--bind"}
+        self.assertEqual(binds[str(common / "objects")], str(common / "objects"))  # a mount: cannot be renamed
         self.assertEqual(binds[str(home / ".gemini")], os.path.join(box, ".gemini"))  # a copy for this run only
         self.assertEqual(binds[str(home / ".cache")], os.path.join(box, ".cache"))  # empty
         self.assertEqual(binds["/tmp"], os.path.join(box, "tmp"))  # the run's own: no other socket or run's box
@@ -2349,14 +2403,16 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual([git(d, "rev-parse", "--git-common-dir") for d in (repo, sib)], [str(common)] * 2)
         self.assertNotEqual(git(repo, "rev-parse", "HEAD"), before)  # the worker's own commit landed in its repo
         self.assertFalse(os.path.exists(p.args[4]))  # its box (the ~/.gemini copy, the proxy's socket) is gone
-        # in the checkout itself its git folder stays writable, but no worktree's and not objects/info
-        routes = [other / "commondir", other, common / "objects" / "info" / "alternates"]
+        # in the checkout itself its git folder stays writable, but no worktree's and not objects/info, nor objects/
+        # renamed away to swap in an objects/info of its own
+        routes = [other / "commondir", other, common / "objects" / "info" / "alternates", common / "objects"]
         log = self.root / "agy-bwrap-main.log"
         p = sbhub.launch({"kind": "agy"}, "Ticket: repo/one/002\n", str(main), None,
                          {"FAKE_ESCAPE_GIT": os.pathsep.join(map(str, routes))}, str(log))
         p.wait(timeout=30)
         self.assertEqual(re.findall(r"git escape: (\w+) (.+)", log.read_text(encoding="utf-8")),
                          [("refused", str(r)) for r in routes])
+        self.assertFalse(os.path.exists(p.args[4]))
 
     def test_an_agy_run_reads_its_response_its_refusals_and_its_sign_in_error(self):
         line = json.dumps({"status": "SUCCESS", "response": "done: 237ca10", "denied_actions": [

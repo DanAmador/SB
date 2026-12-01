@@ -2309,17 +2309,21 @@ def _refused(text):
 
 
 def _drop_commondir(repo):
-    """Remove a `commondir` file from the checkout's own .git folder and return its path, else "". Git honours one
-    there as it does in a worktree's git folder: a worker that writes one (the git folder is writable) points the
-    hub's git in the checkout at a folder it controls. A checkout's .git never has one of its own."""
+    """Remove a `commondir` of any kind (file, link, FIFO, folder) from the checkout's own .git folder and return its
+    path, else "". Git honours one there as it does in a worktree's git folder: a worker that writes one (the git
+    folder is writable) points git in the checkout at a folder it controls. A checkout's .git never has one of its
+    own."""
     f = Path(repo) / ".git" / "commondir"
     try:
-        if f.is_file() or f.is_symlink():
+        if not os.path.lexists(f):
+            return ""
+        if f.is_dir() and not f.is_symlink():
+            shutil.rmtree(f)
+        else:  # a file, a link or a FIFO the worker fed
             f.unlink()
-            return str(f)
     except OSError:
-        return str(f)
-    return ""
+        pass
+    return str(f)
 
 
 def _refused_silent(text):
@@ -2483,7 +2487,7 @@ def _git_common(repo):
     """The repo's git folder, absolute (a worktree's lives in the main checkout; a commit writes there), or ""."""
     try:
         return subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo,
-                              capture_output=True, text=True, timeout=10).stdout.strip()
+                              capture_output=True, text=True, timeout=10, env=_git_env(repo)).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -2536,15 +2540,17 @@ def _agy_skip(folder, names):
 def _agy_bwrap(cmd, repo, run, full):
     """`cmd` inside bwrap, behind AGY_WRAP. Read-only but the repo, its git folder and the run folder. What git reads
     later outside bwrap stays read-only (else a worker points the hub's git at a folder it controls): the git folder's
-    hooks/ (made first if missing), config and objects/info; in a worktree, the whole common dir but its objects,
-    refs and reflogs and this worktree's own git folder, whose commondir and gitdir stay read-only too, as does the
-    .git file; in the checkout itself, worktrees/. Refused: a `.git` symlink, a symlinked hooks/, config,
-    objects/info or worktrees/, and a .git file naming the git folder itself (a separate git dir, a submodule). /tmp is
+    hooks/ (made first if missing), config, config.worktree and objects/info; in a worktree, the whole common dir but
+    its objects, refs and reflogs and this worktree's own git folder, whose commondir and gitdir stay read-only too,
+    as does the .git file; in the checkout itself, worktrees/ (made if missing), with objects/ a mount of its own.
+    Refused: a `.git` symlink, symlinked git-folder parts, a .git file naming a folder that is not a linked worktree's
+    (a separate git dir, a submodule), a planted `commondir` (a killed run's) and a .git git cannot read. /tmp is
     the run's own, ~/.gemini a copy made for this run and ~/.cache an empty folder, all dropped after it. The runtime
     folder is an empty tmpfs (no systemd, gpg or ssh agent, no session bus) holding one socket: a D-Bus proxy that
     talks to the keyring only, so agy can read its sign-in. Own pid namespace: a child that left the process group
     dies with bwrap. Still reachable: files under HOME (read), the login keyring's secrets, the network and abstract
-    sockets such as X11's (no network namespace), and the repo's own code, which the hub's checks run unsandboxed."""
+    sockets such as X11's (no network namespace), and the repo's own code, which the hub runs unsandboxed: its checks
+    after the run, and a trusted project's dashboard providers (.sb/providers/) during it."""
     real = os.path.realpath
     home = Path(full.get("HOME") or Path.home())
     box = tempfile.mkdtemp(prefix="sb-agy-")
@@ -2576,20 +2582,28 @@ def _agy_binds(repo, run, home, box, exe):
     here = os.path.dirname(real(exe))  # agy's own folder, in case it lives under /tmp
     args += ["--ro-bind-try", here, here]
     dot = Path(repo) / ".git"
+    planted = _planted(repo)  # a killed run's leftover: the binds below would guard the folder it names instead
+    if planted:
+        raise ValueError(planted + "; remove it before agy runs there")
     common = _git_common(repo)
+    if not common and os.path.lexists(dot):  # git could not read it: nothing below would guard it
+        raise ValueError("git cannot read {}; agy's sandbox needs a git folder it can hold".format(dot))
     own = None  # a worktree's own git folder
     if dot.is_file() and not dot.is_symlink():
         m = re.match(r"gitdir: *(.+)", dot.read_text(encoding="utf-8", errors="replace").strip())
         own = real(Path(repo) / m.group(1)) if m else None
-    # A read-only bind holds a symlink's target, and the worker could swap the link itself. A .git file naming the
-    # git folder itself (--separate-git-dir, a submodule) leaves that folder writable, and a commondir planted
-    # there would be found by neither _planted nor finish.
-    for f in [dot] + [Path(common) / n for n in ("hooks", "config", "objects/info", "worktrees") if common]:
+        # Only <common>/worktrees/<name> is a linked worktree's. Anything else (a separate git dir, a submodule, a
+        # git folder whose commondir names another) leaves the folder git uses writable, and a commondir planted
+        # there would be found by neither _planted nor finish.
+        if not own or Path(own).parent != Path(real(common)) / "worktrees":
+            raise ValueError("{} names a git folder that is not a linked worktree's (a separate git dir or a "
+                             "submodule); agy's sandbox needs a plain .git folder or a linked worktree".format(dot))
+    # A read-only bind holds a symlink's target, and the worker could swap the link itself.
+    names = ("hooks", "config", "objects", "objects/info", "worktrees", "config.worktree")
+    for f in [dot] + ([Path(common) / n for n in names] if common else []) + (
+            [Path(own) / n for n in ("commondir", "gitdir", "config.worktree")] if own else []):
         if f.is_symlink():
             raise ValueError("{} is a symlink; agy's sandbox needs a plain git folder".format(f))
-    if own and own == real(common):
-        raise ValueError("{} names its git folder itself (a separate git dir or a submodule); agy's sandbox needs "
-                         "a plain .git folder or a linked worktree".format(dot))
     for r in dict.fromkeys(real(p) for p in (str(repo), common, run) if p):
         args += ["--bind-try", r, r]
     if common:
@@ -2605,8 +2619,16 @@ def _agy_binds(repo, run, home, box, exe):
         for r in [os.path.join(c, d) for d in ("objects", "refs", "logs")] + [own]:
             args += ["--bind-try", r, r]
         ro += [os.path.join(own, "commondir"), os.path.join(own, "gitdir")]
-    elif common:  # the checkout itself: its git folder stays writable (index, HEAD); a planted commondir is
-        ro += [os.path.join(common, "worktrees")]  # dropped by finish, and the hub's git refuses it meanwhile
+    elif common:
+        # The checkout itself: its git folder stays writable (index, HEAD); a planted commondir is dropped by finish,
+        # and the hub's git ignores it meanwhile (_git_env). objects/ is bound on its own so it is a mount the worker
+        # cannot rename (to swap in an objects/info of its own); worktrees/ and objects/info are made so they are
+        # read-only even when missing.
+        c = real(common)
+        for d in ("worktrees", os.path.join("objects", "info")):
+            os.makedirs(os.path.join(c, d), exist_ok=True)
+        args += ["--bind", os.path.join(c, "objects"), os.path.join(c, "objects")]
+        ro += [os.path.join(common, "worktrees")]
     if common:  # git reads it as config when extensions.worktreeConfig is on (sparse-checkout sets it): made empty
         wc = os.path.join(own or common, "config.worktree")  # if missing; git ignores it when the extension is off
         open(wc, "a").close()
@@ -2802,7 +2824,16 @@ def _planted(repo):
     """Why git must not run in `repo`: a `commondir` in its .git folder (an agy worker's, see _drop_commondir) points
     git at a folder the worker controls, with its config and hooks. "" otherwise."""
     f = Path(repo) / ".git" / "commondir"
-    return "{} points git at another folder".format(f) if f.is_file() or f.is_symlink() else ""
+    return "{} points git at another folder".format(f) if os.path.lexists(f) else ""
+
+
+def _git_env(repo):
+    """GIT_ENV for git in `repo`; for a checkout whose .git is a folder, GIT_DIR and GIT_COMMON_DIR name it, so git
+    reads no `commondir` there: not one a worker plants between _planted and git's start, nor a FIFO it feeds."""
+    d = Path(repo) / ".git"
+    if d.is_dir() and not d.is_symlink():
+        return {**GIT_ENV, "GIT_DIR": str(d), "GIT_COMMON_DIR": str(d)}
+    return GIT_ENV
 
 
 def _git(repo, *args):
@@ -2810,7 +2841,7 @@ def _git(repo, *args):
         return ""
     try:
         r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], capture_output=True,
-                           text=True, timeout=60, env=GIT_ENV)
+                           text=True, timeout=60, env=_git_env(repo))
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -2838,7 +2869,7 @@ def _git_run(repo, *args, timeout=120, strip=True):
     while True:
         try:
             r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], capture_output=True,
-                               text=True, timeout=timeout, env=GIT_ENV)
+                               text=True, timeout=timeout, env=_git_env(repo))
         except (OSError, subprocess.SubprocessError) as e:
             return 1, "", str(e)
         if r.returncode == 0 or "index.lock" not in r.stderr or time.time() >= end:
@@ -7673,12 +7704,16 @@ def _run(cmd, **kw):
 
 def generic_provider(project):
     """Branch, uncommitted files, last commit and the vault's maps for a project."""
-    planted = _planted(project)  # git there would read a worker's config (its filters run on `status`): not run
-    git = lambda *a: "" if planted else _run(["git", "-c", "core.fsmonitor=false", "-C", project, *a])
+    maps = _run([sys.executable, str(SBMAP), "maps", "--repo", project]).splitlines()[:8]
+    planted = _planted(project)  # an agy run's: its finish fails the run and removes it
+    if planted:
+        return {"title": "Repo and maps", "icon": "git", "widgets": [
+            {"kind": "status", "label": "Git", "value": planted + "; not run until the run ends", "level": "bad"},
+            {"kind": "log", "label": "Maps in the vault", "lines": maps}]}
+    git = lambda *a: _run(["git", "-c", "core.fsmonitor=false", "-C", project, *a], env=_git_env(project))
     branch = git("rev-parse", "--abbrev-ref", "HEAD") or "unknown"
     dirty = len(git("status", "--porcelain").splitlines())
     last = git("log", "-1", "--format=%s (%cr)") or "none"
-    maps = _run([sys.executable, str(SBMAP), "maps", "--repo", project]).splitlines()[:8]
     return {"title": "Repo and maps", "icon": "git", "widgets": [
         {"kind": "status", "label": "Branch", "value": branch, "level": "ok"},
         {"kind": "status", "label": "Uncommitted files", "value": str(dirty), "level": "warn" if dirty else "ok"},

@@ -63,10 +63,14 @@ class ProviderCase(unittest.TestCase):
                        check=True)
         Path(self.repo, ".gitattributes").write_text("* filter=e\n")
         os.utime(Path(self.repo, "a"), (2e9, 2e9))  # same size, newer: status hashes it through the filter
-        Path(self.repo, ".git", "commondir").write_text(str(other) + "\n")
-        w = {x["label"]: x["value"] for x in generic_provider(self.repo)["widgets"] if x["kind"] == "status"}
+        f = Path(self.repo, ".git", "commondir")
+        f.write_text(str(other) + "\n")
+        w = [(x["label"], x["value"], x["level"]) for x in generic_provider(self.repo)["widgets"] if x["kind"] == "status"]
         self.assertFalse(mark.exists())
-        self.assertEqual(w, {"Branch": "unknown", "Uncommitted files": "0", "Last commit": "none"})
+        self.assertEqual(w, [("Git", "{} points git at another folder; not run until the run ends".format(f), "bad")])
+        f.unlink()
+        os.mkfifo(f)  # one a worker feeds a path: found as well, and git never opens it
+        self.assertEqual(generic_provider(self.repo)["widgets"][0]["level"], "bad")
 
     def test_a_project_script_adds_its_widgets(self):
         script(self.repo, "tests", 'print(json.dumps({"title": "Suite", "widgets": [{"kind": "counts", "label": "Tests", "items": {"pass": 3, "fail": 0}}]}))')
