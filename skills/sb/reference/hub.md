@@ -122,11 +122,16 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   read-only but the repo, its git folder and the run folder; what git reads later outside bwrap stays read-only: the
   git folder's `hooks/` (made first if missing), `config`, `config.worktree` (made empty) and `objects/info`; in a
   worktree, the whole common dir but `objects/`, `refs/`, `logs/` and the worktree's own git folder, whose
-  `commondir` and `gitdir` stay read-only, as does its `.git` file (a worker there cannot delete a ref: git locks
-  the common dir's `packed-refs`); in the checkout itself, `worktrees/`. A `commondir` planted in the checkout's own
-  `.git` makes the hub's git refuse that checkout until the run ends, when it is removed and fails the run; git
-  you run there by hand meanwhile follows it. A `.git` symlink is refused. Still writable, as for Codex: refs and
-  objects, so a worker can move a branch or replace an object and change what lands outside the reviewed diff.
+  `commondir` and `gitdir` stay read-only, as does its `.git` file. So in a worktree a worker cannot delete a ref
+  (git locks the common dir's `packed-refs`: `branch -D`/`-m`, `tag -d`, `fetch --prune`, `bisect start` fail;
+  `rebase` and `stash pop` print the error and go on), nor run `gc` (auto-gc included), `maintenance`,
+  `worktree add` or `rerere`. In the checkout itself `worktrees/` is read-only (`gc` fails when the repo has
+  worktrees), and `objects/info` everywhere (commit-graph writes fail). A `commondir` planted in the checkout's own
+  `.git` makes the hub's git (the dashboard's included) refuse that checkout until the run ends, when it is removed
+  and fails the run; git you run there by hand meanwhile follows it. Refused: a `.git` symlink, a symlinked
+  `hooks/`, `config`, `objects/info` or `worktrees/`, and a `.git` file naming the git folder itself (a separate git
+  dir, a submodule). Still writable, as for Codex: refs and objects, so a worker can move a branch or replace an
+  object and change what lands outside the reviewed diff.
   `/tmp` is the run's own,
   `~/.gemini` a copy made for the run and `~/.cache` an empty folder, all dropped after it (a box a SIGKILL left is
   swept when the hub starts); the runtime folder an empty tmpfs holding one socket, a D-Bus proxy (`xdg-dbus-proxy`)

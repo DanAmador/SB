@@ -2538,7 +2538,8 @@ def _agy_bwrap(cmd, repo, run, full):
     later outside bwrap stays read-only (else a worker points the hub's git at a folder it controls): the git folder's
     hooks/ (made first if missing), config and objects/info; in a worktree, the whole common dir but its objects,
     refs and reflogs and this worktree's own git folder, whose commondir and gitdir stay read-only too, as does the
-    .git file; in the checkout itself, worktrees/. A `.git` symlink is refused. /tmp is
+    .git file; in the checkout itself, worktrees/. Refused: a `.git` symlink, a symlinked hooks/, config,
+    objects/info or worktrees/, and a .git file naming the git folder itself (a separate git dir, a submodule). /tmp is
     the run's own, ~/.gemini a copy made for this run and ~/.cache an empty folder, all dropped after it. The runtime
     folder is an empty tmpfs (no systemd, gpg or ssh agent, no session bus) holding one socket: a D-Bus proxy that
     talks to the keyring only, so agy can read its sign-in. Own pid namespace: a child that left the process group
@@ -2575,17 +2576,24 @@ def _agy_binds(repo, run, home, box, exe):
     here = os.path.dirname(real(exe))  # agy's own folder, in case it lives under /tmp
     args += ["--ro-bind-try", here, here]
     dot = Path(repo) / ".git"
-    if dot.is_symlink():  # the read-only bind would hold its target, and the worker could swap the link itself
-        raise ValueError("{} is a symlink; agy's sandbox needs a plain .git".format(dot))
     common = _git_common(repo)
+    own = None  # a worktree's own git folder
+    if dot.is_file() and not dot.is_symlink():
+        m = re.match(r"gitdir: *(.+)", dot.read_text(encoding="utf-8", errors="replace").strip())
+        own = real(Path(repo) / m.group(1)) if m else None
+    # A read-only bind holds a symlink's target, and the worker could swap the link itself. A .git file naming the
+    # git folder itself (--separate-git-dir, a submodule) leaves that folder writable, and a commondir planted
+    # there would be found by neither _planted nor finish.
+    for f in [dot] + [Path(common) / n for n in ("hooks", "config", "objects/info", "worktrees") if common]:
+        if f.is_symlink():
+            raise ValueError("{} is a symlink; agy's sandbox needs a plain git folder".format(f))
+    if own and own == real(common):
+        raise ValueError("{} names its git folder itself (a separate git dir or a submodule); agy's sandbox needs "
+                         "a plain .git folder or a linked worktree".format(dot))
     for r in dict.fromkeys(real(p) for p in (str(repo), common, run) if p):
         args += ["--bind-try", r, r]
     if common:
         os.makedirs(os.path.join(common, "hooks"), exist_ok=True)  # a missing one would be the worker's to make
-    own = None  # a worktree's own git folder
-    if dot.is_file():
-        m = re.match(r"gitdir: *(.+)", dot.read_text(encoding="utf-8", errors="replace").strip())
-        own = real(Path(repo) / m.group(1)) if m else None
     ro = []
     if common and own:
         # A worktree: the common dir read-only but what a commit writes (objects, refs, reflogs) and this worktree's
@@ -7665,10 +7673,11 @@ def _run(cmd, **kw):
 
 def generic_provider(project):
     """Branch, uncommitted files, last commit and the vault's maps for a project."""
-    git = ["git", "-c", "core.fsmonitor=false", "-C", project]
-    branch = _run(git + ["rev-parse", "--abbrev-ref", "HEAD"]) or "unknown"
-    dirty = len(_run(git + ["status", "--porcelain"]).splitlines())
-    last = _run(git + ["log", "-1", "--format=%s (%cr)"]) or "none"
+    planted = _planted(project)  # git there would read a worker's config (its filters run on `status`): not run
+    git = lambda *a: "" if planted else _run(["git", "-c", "core.fsmonitor=false", "-C", project, *a])
+    branch = git("rev-parse", "--abbrev-ref", "HEAD") or "unknown"
+    dirty = len(git("status", "--porcelain").splitlines())
+    last = git("log", "-1", "--format=%s (%cr)") or "none"
     maps = _run([sys.executable, str(SBMAP), "maps", "--repo", project]).splitlines()[:8]
     return {"title": "Repo and maps", "icon": "git", "widgets": [
         {"kind": "status", "label": "Branch", "value": branch, "level": "ok"},

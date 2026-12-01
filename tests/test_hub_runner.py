@@ -2223,14 +2223,29 @@ class LaunchAndHookTest(RunnerCase):
         self.assertIn("points git at another folder", sbhub.make_tree(repo, str(self.root / "wt"), "b", head))
         self.assertFalse((self.root / "wt").exists())
 
-    def test_agys_sandbox_refuses_a_git_symlink_and_leaves_no_box(self):
-        repo = self.root / "linked"
-        repo.mkdir()
-        (repo / ".git").symlink_to(self.repos["repo/one"] / ".git")
-        before = set(Path(tempfile.gettempdir()).glob("sb-agy-*"))
-        with self.assertRaisesRegex(ValueError, "is a symlink"):
-            sbhub._agy_bwrap(["agy"], str(repo), None, {"HOME": str(self.root / "home")})
-        self.assertEqual(set(Path(tempfile.gettempdir()).glob("sb-agy-*")), before)
+    def test_agys_sandbox_refuses_a_git_folder_it_cannot_hold_and_leaves_no_box(self):
+        linked = self.root / "linked"  # .git a symlink: the worker could swap the link
+        linked.mkdir()
+        (linked / ".git").symlink_to(self.repos["repo/one"] / ".git")
+        hooks = self.root / "hooks"  # a symlinked hooks/: the same, in the writable git folder
+        shutil.copytree(self.repos["repo/one"], hooks)
+        shutil.rmtree(hooks / ".git" / "hooks", ignore_errors=True)
+        (hooks / ".git" / "hooks").symlink_to(self.root / "shared-hooks")
+        (self.root / "shared-hooks").mkdir()
+        sep = self.root / "sep"  # a .git file naming the git folder itself: no worktree's folder to bind over it
+        git(self.root, "init", "-q", "--separate-git-dir", str(self.root / "sep.git"), str(sep))
+        sub = self.root / "sub"  # a submodule's, by a relative path
+        shutil.copytree(self.repos["repo/one"] / ".git", self.root / "modules" / "sub")
+        sub.mkdir()
+        (sub / ".git").write_text("gitdir: ../modules/sub\n")
+        boxes = self.root / "tmp"
+        boxes.mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(boxes)):  # only this test's boxes
+            for repo, why in ((linked, "is a symlink"), (hooks, "hooks is a symlink"),
+                              (sep, "names its git folder itself"), (sub, "names its git folder itself")):
+                with self.subTest(repo.name), self.assertRaisesRegex(ValueError, why):
+                    sbhub._agy_bwrap(["agy"], str(repo), None, {"HOME": str(self.root / "home")})
+        self.assertEqual(list(boxes.iterdir()), [])
 
     @unittest.skipIf(UNDER_TMP and sys.platform.startswith("linux"), "inside bwrap /tmp is the run's own")
     def test_launch_starts_agy_in_its_own_group_with_its_model(self):
@@ -2267,6 +2282,7 @@ class LaunchAndHookTest(RunnerCase):
         argv, env = popen.call_args_list[0].args[0], popen.call_args_list[0].kwargs["env"]
         self.assertEqual(argv[:3], ["/bin/sh", "-c", sbhub.AGY_WRAP])
         box = argv[4]
+        self.addCleanup(shutil.rmtree, box, True)  # the wrapper never ran to remove it
         bw = argv[5:argv.index("--")]
         trip = lambda flag: [bw[i + 1] for i in range(len(bw) - 2) if bw[i] == flag]
         self.assertEqual(bw[:4], ["bwrap", "--ro-bind", "/", "/"])
@@ -2315,6 +2331,7 @@ class LaunchAndHookTest(RunnerCase):
         git(main, "worktree", "add", "-q", "-b", "s", str(sib))
         common = main / ".git"
         own, other = common / "worktrees" / "wt", common / "worktrees" / "sib"
+        shutil.rmtree(common / "logs")  # no reflogs yet: the common dir is read-only, so the hub makes logs/
         before = git(repo, "rev-parse", "HEAD")
         # every way to point the hub's git at a folder the worker controls, in a worktree run
         routes = [repo / ".git", own / "commondir", own / "gitdir", own, other / "commondir", other,

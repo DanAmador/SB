@@ -51,6 +51,23 @@ class ProviderCase(unittest.TestCase):
         self.assertIn("first commit", w["Last commit"]["value"])
         self.assertEqual(w["Maps in the vault"]["kind"], "log")
 
+    def test_a_checkout_whose_git_folder_points_elsewhere_runs_no_git(self):
+        # an agy worker's commondir names a git folder of its own, whose config runs a clean filter on `status`
+        mark, other = Path(self._tmp.name, "ran"), Path(self._tmp.name, "other.git")
+        subprocess.run(["cp", "-r", str(Path(self.repo, ".git")), str(other)], check=True)
+        (other / "config").write_text('[core]\n\trepositoryformatversion = 0\n[filter "e"]\n\tclean = "touch {}; cat"\n'
+                                      .format(mark))
+        Path(self.repo, "a").write_text("a\n")
+        subprocess.run(["git", "-C", self.repo, "add", "a"], check=True)
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"],
+                       check=True)
+        Path(self.repo, ".gitattributes").write_text("* filter=e\n")
+        os.utime(Path(self.repo, "a"), (2e9, 2e9))  # same size, newer: status hashes it through the filter
+        Path(self.repo, ".git", "commondir").write_text(str(other) + "\n")
+        w = {x["label"]: x["value"] for x in generic_provider(self.repo)["widgets"] if x["kind"] == "status"}
+        self.assertFalse(mark.exists())
+        self.assertEqual(w, {"Branch": "unknown", "Uncommitted files": "0", "Last commit": "none"})
+
     def test_a_project_script_adds_its_widgets(self):
         script(self.repo, "tests", 'print(json.dumps({"title": "Suite", "widgets": [{"kind": "counts", "label": "Tests", "items": {"pass": 3, "fail": 0}}]}))')
         self.assertEqual([p["title"] for p in run_providers(self.repo)], ["Repo and maps", "Suite"])
