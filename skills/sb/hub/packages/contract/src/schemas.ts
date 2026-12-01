@@ -304,6 +304,8 @@ export const TicketItem = z.strictObject({
   by: z.string().optional(),
   /** While `handed`: the chat it waits for, and since when. */
   handed: z.strictObject({ to: z.string(), at: Seconds }).optional(),
+  /** The chats it was handed to that let it lie (Hub.orphans took it back): it never goes back to one of them. */
+  orphaned_from: z.array(z.string()).optional(),
   /** That chat asked to land it or send it back; the hub does it at its next tick. */
   integrate_ask: z.strictObject({ action: z.enum(["land", "back"]), by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** While a joined chat builds it itself (`runner` "chat", `agent` that chat, ticket 173): the account choice it had

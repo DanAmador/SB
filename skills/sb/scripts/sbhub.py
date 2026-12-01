@@ -131,6 +131,18 @@ OWNER = "owner"  # `sbhub integrate KEY land --agent owner`: the owner lands a t
 CHAT_RUNS_KEPT = 7 * 86400
 AGENT_FIELDS = ("name", "title", "asked", "project", "role", "parent", "ticket", "map", "state", "note", "done", "total")
 ALERT_STATES = ("needs you", "blocked")
+# the states a session may report (the contract's AgentState); any other word is stored as `waiting`, the word kept
+# in the note, so one odd report (a chat said "queued") never puts an unknown state on the board
+AGENT_STATES = ("idle", "working", "waiting", "your turn", "needs you", "blocked", "done")
+
+
+def agent_state(d):
+    """A report with its state made one the board knows: an unknown word becomes `waiting` and leads the note."""
+    st = d.get("state")
+    if st in (None, "", "gone") or st in AGENT_STATES:
+        return d
+    note = d.get("note") or ""
+    return {**d, "state": "waiting", "note": "{}: {}".format(st, note) if note else str(st)}
 SILENT_LIMIT = 86400
 ORPHAN_LOCK_LIMIT = 600
 SILENT_LOCK_LIMIT = 1800  # a lock whose holder has not reported this long is let go: a dead session held Unity 5 h
@@ -274,6 +286,9 @@ class Hub:
         if isinstance(saved, dict):
             self._data.update(saved)
         self._migrate_nights()
+        for a in self._data["agents"].values():  # a row saved with a state the board does not know
+            if isinstance(a, dict) and a.get("state") not in (None, *AGENT_STATES):
+                a.update(agent_state(a))
         for e in self._data["installed"].values():
             e.setdefault("models", models_of(e))  # an entry from before per-agent models
         self._sync_maps(self._data["queue"])  # a queue saved before maps: its maps in their first tickets' order
@@ -483,6 +498,7 @@ class Hub:
             if isinstance(alias, str) and alias and alias != sid:
                 self._alias(sid, alias)
             agent = self._resolve(sid)
+            d = agent_state(d)
             if d.get("state") == "gone":
                 self._remove(agent)
                 self._save()
