@@ -10,6 +10,10 @@ from pathlib import Path
 
 from helpers import HubCase
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+import guard_git as guard  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1] / "skills" / "sb"
 GUARD = ROOT / "hooks" / "guard_git.py"
 SBMAP = "python3 ~/.agents/skills/sb/scripts/sbmap.py"
@@ -255,21 +259,53 @@ class UnityTestRunRefusalTest(RefusedTest):
     REAL = ("cd /Users/danamador/Documents/Coding/sk4te; unity command run_tests --mode editor --filter MousePickTests "
             "--timeout 300 --format json 2>&1 | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d)'")
 
-    def test_a_test_run_is_refused_to_an_integrator_a_review_and_a_worker(self):
+    def test_a_test_start_other_than_run_tests_is_refused_to_an_integrator_a_review_and_a_worker(self):
         for env in (INTEGRATOR, {"SB_HUB_AGENT": "review-1"}, {}):
-            for c in (self.REAL, "unity test Assets/Tests --mode EditMode", "unity command run_tests",
+            for c in ("unity test Assets/Tests --mode EditMode",
                       "unity command eval --code 'var api = ScriptableObject.CreateInstance<TestRunnerApi>(); api.Execute(s);'"):
                 self.deny(bash(c, env=env), "written and compiles")
                 self.deny(bash(c, env=env), "`unity command sb_tests --filter <name>`")  # the way out, by name
         self.deny(bash(self.REAL, env={"SB_HUB_UNITY": "off"}), "last stage")  # a worker: no unity at all, as before
 
-    def test_the_run_tests_of_the_2026_11_20_review_log_is_refused(self):
-        # copied from sk4te runs/2026-11-20-read-the-card/1368-review.log: its run_tests timed out at 600000 ms behind
-        # 'Scene(s) Have Been Modified'; the option and its number come before the subcommand
-        real = "unity command --timeout 600 run_tests --mode EditMode --filter ModuleGlyphTableTests 2>&1 | tail -40"
-        for env in (INTEGRATOR, {"SB_HUB_AGENT": "review-1"}, {}):
-            self.deny(bash(real, env=env), "`unity command sb_tests --filter <name>`")
-        self.deny(bash("unity cmd --timeout 600 run_tests", env=INTEGRATOR), "save the open scenes")
+    def test_run_tests_drops_the_unsaved_scenes_first_and_is_allowed(self):
+        # the lines are copied from the 2026-11-20 review log and the 2026-11-22 integrator logs
+        for c in (self.REAL, "unity command --timeout 600 run_tests --mode EditMode --filter ModuleGlyphTableTests 2>&1 | tail -40",
+                  "unity cmd --timeout 600 run_tests", "unity command run_tests"):
+            for env in (INTEGRATOR, {"SB_HUB_AGENT": "review-1"}, {}):
+                calls = []
+                why = guard.refusal(c, "/nonexistent-dir", env=env, drop=lambda repo: calls.append(repo) or [])
+                self.assertIsNone(why, c)
+                self.assertEqual(len(calls), 1, c)
+
+    def test_the_drop_runs_before_the_command_and_targets_the_project_path(self):
+        calls = []
+        guard.refusal("unity command run_tests --project-path /p/game --mode EditMode", "/x", drop=lambda r: calls.append(r) or [])
+        self.assertEqual(calls, ["/p/game"])
+
+    def test_the_drop_is_sbhubs_close_scenes(self):
+        # the hook's drop is the hub's own code: it reaches sbhub.close_scenes with the project folder
+        import sbhub
+        with tempfile.TemporaryDirectory() as d:
+            seen = []
+            real = sbhub.close_scenes
+            sbhub.close_scenes = lambda repo, run=None: seen.append(str(repo)) or []
+            try:
+                self.assertEqual(guard.unity_test_drop("unity command run_tests --project-path " + d, "/x", guard.drop_scenes), d)
+            finally:
+                sbhub.close_scenes = real
+            self.assertEqual(seen, [d])
+
+    def test_other_unity_commands_drop_nothing(self):
+        for c in ("unity command sb_tests --filter SbChecksTests", "unity command recompile", "unity command --timeout 600 sb_check",
+                  "unity command test_status --format json", "unity command editor_status", "tools/compile", "git status"):
+            calls = []
+            self.assertIsNone(guard.refusal(c, "/nonexistent-dir", env=INTEGRATOR, drop=calls.append), c)
+            self.assertEqual(calls, [], c)
+
+    def test_a_failing_drop_does_not_stop_the_command(self):
+        def boom(repo):
+            raise RuntimeError("no editor")
+        self.assertIsNone(guard.refusal("unity command run_tests", "/x", drop=boom))
 
     def test_an_eval_file_that_starts_the_test_runner_is_refused_and_another_is_not(self):
         with tempfile.TemporaryDirectory() as d:

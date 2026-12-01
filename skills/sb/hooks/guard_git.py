@@ -8,8 +8,10 @@ Reads one Claude Code hook event on stdin and denies:
         the hub closes the ticket); `rm`, `mv` or a `>` redirect aimed inside a `.git` folder;
         with SB_HUB_UNITY=off (a ticket worker of a Unity project), any `unity` command: the Unity stage is the
         integrator's, on the main folder, after the work lands.
-        For every worker, integrator and review: a test run in the Unity Editor (`unity test`, `unity command
-        run_tests`, an eval or eval_file that calls the Test Runner), whose save-scenes box freezes the night.
+        For every worker, integrator and review: a Test Runner start in the Unity Editor other than `unity command
+        run_tests` (the CLI's test command, an eval or eval_file that calls the Test Runner), whose save-scenes box
+        freezes the night. A `unity command run_tests` is allowed, after the open scenes' unsaved changes are dropped
+        (sbhub.close_scenes), so that box never opens.
   Write, Edit, MultiEdit, NotebookEdit  a file outside the worker's repo or worktree, its run folder
         (SB_HUB_RUN) and the system temp folder.
 Anything else is allowed; a hook that cannot read its event allows too (exit 0, no output).
@@ -155,10 +157,48 @@ def _file_text(path, cwd):
         return ""
 
 
+def unity_run_tests_project(command, cwd=None):
+    """The Unity project folder a `unity command run_tests` in the line targets (`--project-path`, else the git
+    top-level of cwd), or None when the line runs no run_tests."""
+    for toks in segments(command):
+        toks = _bare(toks)
+        if not toks or toks[0].rsplit("/", 1)[-1] != "unity":
+            continue
+        words = [t for t in toks[1:] if not t.startswith("-") and not re.fullmatch(r"[\d.]+", t)]
+        if words[:2] in (["command", "run_tests"], ["cmd", "run_tests"]):
+            if "--project-path" in toks[:-1]:
+                return toks[toks.index("--project-path") + 1]
+            return _toplevel(cwd or ".")
+    return None
+
+
+def drop_scenes(repo):
+    """The open scenes' unsaved changes dropped: sbhub.close_scenes, the code the hub runs before a git write."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+    try:
+        import sbhub
+        return sbhub.close_scenes(repo)
+    finally:
+        sys.path.pop(0)
+
+
+def unity_test_drop(command, cwd=None, drop=drop_scenes):
+    """`unity command run_tests` in the line: the Editor's unsaved scene changes are dropped first, so Unity's Test
+    Runner has no 'Scene(s) Have Been Modified' box to open (it froze the 2026-11-20 and 2026-11-23 nights). Returns
+    the project dropped for, or None when the line runs no run_tests or nothing could be dropped."""
+    repo = unity_run_tests_project(command, cwd)
+    if repo is None:
+        return None
+    try:
+        return repo if drop(repo) is not None else None
+    except Exception:  # a drop that fails must not stop the command
+        return None
+
+
 def unity_test_refusal(command, cwd=None):
-    """Any hub session: a test run in the live Editor is refused (`unity test`, `unity command run_tests`, and an eval
-    or eval_file whose code calls the Test Runner). Unity's Test Runner asks to save modified scenes first, and that
-    native box freezes the Editor's main thread until someone clicks it."""
+    """Any hub session: a Test Runner start other than `unity command run_tests` is refused (the CLI's test command,
+    and an eval or eval_file whose code calls the Test Runner); run_tests is allowed, after unity_test_drop.
+    Unity's Test Runner asks to save modified scenes first, and that native box freezes the Editor's main thread."""
     for toks in segments(command):
         toks = _bare(toks)
         if not toks or toks[0].rsplit("/", 1)[-1] != "unity":
@@ -167,7 +207,7 @@ def unity_test_refusal(command, cwd=None):
         words = [t for t in toks[1:] if not t.startswith("-") and not re.fullmatch(r"[\d.]+", t)]
         if words[:1] in (["command"], ["cmd"]):
             words[0] = "command"
-        if words[:1] == ["test"] or (words[:1] == ["command"] and "run_tests" in words[1:2]):
+        if words[:1] == ["test"]:
             return "`{}` is refused. {}".format(" ".join(toks[:3]), UNITY_TEST_WAY_OUT)
         if words[:1] == ["command"] and words[1:2] == ["eval_file"] and "--file" in toks[:-1]:
             if "TestRunnerApi" in _file_text(toks[toks.index("--file") + 1], cwd):
@@ -205,12 +245,14 @@ def unity_poll_refusal(command, env=os.environ):
     return None
 
 
-def refusal(command, cwd, main=in_main_checkout, env=os.environ):
-    """The reason to refuse this command line, or None."""
+def refusal(command, cwd, main=in_main_checkout, env=os.environ, drop=drop_scenes):
+    """The reason to refuse this command line, or None. A line that runs `unity command run_tests` and is not refused
+    has the open scenes' unsaved changes dropped here, before it runs."""
     other = (other_refusal(command) or unity_refusal(command, env) or unity_test_refusal(command, cwd)
              or unity_poll_refusal(command, env))
     if other:
         return other
+    unity_test_drop(command, cwd, drop)
     for where, sub, args in git_calls(command):
         if sub in ALWAYS:
             return "`git stash` is refused: the stash stack is shared by every worktree, and a pop can apply another run's stash. " + WAY_OUT
