@@ -128,11 +128,13 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   its command), `worktree add` or an enabled `rerere`. In the checkout itself `worktrees/` is read-only (made if
   missing) and `objects/` a mount of its own (it cannot be renamed); `gc` fails there too. Everywhere `objects/info`
   is read-only (commit-graph writes fail) and so is `config` (`git config`, `remote add` fail; `branch -D` in the
-  checkout deletes the branch but prints that it could not write the config). The hub's git in the checkout names
-  its git folder (`GIT_DIR`, `GIT_COMMON_DIR`), so a `commondir` a worker plants in the checkout's own `.git` is
-  never followed; the hub's git and the dashboard refuse that checkout until the run ends, when the file (whatever
-  its kind) is removed and fails the run (a Unity repo whose editor does not answer rechecks first, so it stays
-  until then); git you run there by hand meanwhile follows it. Refused at the start: a `.git` symlink, symlinked
+  checkout deletes the branch but prints that it could not write the config). While an agy run works in the
+  checkout (its box in temp, `sb-agy-<repo key>-*`, exists), the hub's git there names its git folder (`GIT_DIR`,
+  `GIT_COMMON_DIR`), so a `commondir` a worker plants in the checkout's own `.git` is never followed; hooks that
+  git runs meanwhile (a landing's `post-merge`) inherit both, so their git in another repo would use this one. The
+  hub's git and the dashboard refuse that checkout until the run ends, when the file (whatever its kind) is moved
+  away, removed and fails the run (a Unity repo whose editor does not answer rechecks first, so it stays until
+  then); git you run there by hand meanwhile follows it. Refused at the start: a `.git` symlink, symlinked
   git-folder parts (`hooks/`, `config`, `objects/`, `objects/info`, `worktrees/`, `config.worktree`, a worktree's
   `commondir` and `gitdir`), a `.git` file naming a folder that is not a linked worktree's (a separate git dir, a
   submodule), a `commondir` a killed run left in the checkout, and a `.git` git cannot read. Still writable, as for

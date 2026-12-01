@@ -2309,21 +2309,29 @@ def _refused(text):
 
 
 def _drop_commondir(repo):
-    """Remove a `commondir` of any kind (file, link, FIFO, folder) from the checkout's own .git folder and return its
-    path, else "". Git honours one there as it does in a worktree's git folder: a worker that writes one (the git
-    folder is writable) points git in the checkout at a folder it controls. A checkout's .git never has one of its
-    own."""
+    """Take a `commondir` of any kind (file, link, FIFO, folder) out of the checkout's own .git folder: (its path,
+    what became of it), else ("", ""). Git honours one there as it does in a worktree's git folder: a worker that
+    writes one (the git folder is writable) points git in the checkout at a folder it controls. A checkout's .git
+    never has one of its own. It is renamed first, which a folder too deep or unreadable to remove does not stop, so
+    git and the hub stop seeing it at once; then removed."""
     f = Path(repo) / ".git" / "commondir"
+    if not os.path.lexists(f):
+        return "", ""
+    aside = f.with_name("commondir.removed-{}".format(time.time_ns()))
     try:
-        if not os.path.lexists(f):
-            return ""
-        if f.is_dir() and not f.is_symlink():
-            shutil.rmtree(f)
+        os.replace(f, aside)
+    except OSError as e:
+        return str(f), "it could not be moved away ({}): remove it by hand".format(e.strerror)
+    try:
+        if aside.is_dir() and not aside.is_symlink():
+            shutil.rmtree(aside)
         else:  # a file, a link or a FIFO the worker fed
-            f.unlink()
-    except OSError:
+            aside.unlink()
+    except (OSError, RecursionError):  # a folder deeper than rmtree's recursion
         pass
-    return str(f)
+    if os.path.lexists(aside):
+        return str(f), "it is moved to {}, which could not be removed: remove that by hand".format(aside)
+    return str(f), "it is removed"
 
 
 def _refused_silent(text):
@@ -2553,7 +2561,7 @@ def _agy_bwrap(cmd, repo, run, full):
     after the run, and a trusted project's dashboard providers (.sb/providers/) during it."""
     real = os.path.realpath
     home = Path(full.get("HOME") or Path.home())
-    box = tempfile.mkdtemp(prefix="sb-agy-")
+    box = tempfile.mkdtemp(prefix="sb-agy-{}-".format(_agy_key(repo)))  # its name says the run is live (_agy_live)
     try:
         args = _agy_binds(repo, run, home, box, cmd[0])
     except Exception:
@@ -2621,9 +2629,9 @@ def _agy_binds(repo, run, home, box, exe):
         ro += [os.path.join(own, "commondir"), os.path.join(own, "gitdir")]
     elif common:
         # The checkout itself: its git folder stays writable (index, HEAD); a planted commondir is dropped by finish,
-        # and the hub's git ignores it meanwhile (_git_env). objects/ is bound on its own so it is a mount the worker
-        # cannot rename (to swap in an objects/info of its own); worktrees/ and objects/info are made so they are
-        # read-only even when missing.
+        # and the hub's git ignores it meanwhile (_git_env, while this run's box exists). objects/ is bound on its own
+        # so it is a mount the worker cannot rename (to swap in an objects/info of its own); worktrees/ and
+        # objects/info are made so they are read-only even when missing.
         c = real(common)
         for d in ("worktrees", os.path.join("objects", "info")):
             os.makedirs(os.path.join(c, d), exist_ok=True)
@@ -2827,11 +2835,30 @@ def _planted(repo):
     return "{} points git at another folder".format(f) if os.path.lexists(f) else ""
 
 
+def _agy_key(repo):
+    """The part of an agy run's box name that names its repo."""
+    return hashlib.sha1(os.path.realpath(repo).encode()).hexdigest()[:12]
+
+
+def _agy_live(repo):
+    """Whether an agy run works in `repo`: its box (temp's sb-agy-<key>-*, this user's) exists. The wrapper removes
+    the box when bwrap ends, and every process of the run ends with it; one a SIGKILL left counts until it is swept.
+    A worker cannot remove its own: its /tmp is another folder."""
+    for d in Path(tempfile.gettempdir()).glob("sb-agy-{}-*".format(_agy_key(repo))):
+        try:
+            if d.is_dir() and not d.is_symlink() and d.lstat().st_uid == os.getuid():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _git_env(repo):
-    """GIT_ENV for git in `repo`; for a checkout whose .git is a folder, GIT_DIR and GIT_COMMON_DIR name it, so git
-    reads no `commondir` there: not one a worker plants between _planted and git's start, nor a FIFO it feeds."""
-    d = Path(repo) / ".git"
-    if d.is_dir() and not d.is_symlink():
+    """GIT_ENV for git in `repo`. While an agy run works in a checkout whose .git is a folder, GIT_DIR and
+    GIT_COMMON_DIR name it, so git reads no `commondir` there: not one a worker plants between _planted and git's
+    start, nor a FIFO it feeds. Only then: hooks inherit both, and a hook's git in another repo would use this one."""
+    d = Path(repo).absolute() / ".git"
+    if d.is_dir() and not d.is_symlink() and _agy_live(repo):
         return {**GIT_ENV, "GIT_DIR": str(d), "GIT_COMMON_DIR": str(d)}
     return GIT_ENV
 
@@ -4522,10 +4549,10 @@ class TicketRun:
         if down:  # nothing is checked or landed while the repo's Unity does not answer: no try, it waits (ticket 189)
             return self.result(item, "recheck", unity_down_note(down), run, item.get("commit"), checks)
         silent = _refused_silent(_tail(run["log"], run.get("start") or 0)) if run.get("log") and not over else ""
-        planted = _drop_commondir(t["repo"])
+        planted, fate = _drop_commondir(t["repo"])
         if planted:  # git in the checkout read another folder's config and hooks: nothing of this run is checked
             return self.fail(item, run, "the worker added {}, which points git in the checkout at another folder; "
-                             "it is removed and nothing of this run was checked or landed".format(planted), None, [])
+                             "{} and nothing of this run was checked or landed".format(planted, fate), None, [])
         if over:
             passed, reason, sha = False, ran_past(self.limit), None
         elif silent:  # agy refused what it could not ask about, said nothing and stopped: nothing it left is checked
