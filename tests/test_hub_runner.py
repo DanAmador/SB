@@ -51,6 +51,13 @@ def git(repo, *a):
     return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def live_box(boxes, repo):
+    """An agy run's box in `boxes` for `repo` whose wrapper runs (this process stands in for it)."""
+    box = Path(tempfile.mkdtemp(prefix="sb-agy-{}-".format(sbhub._agy_key(repo)), dir=str(boxes)))
+    (box / "live").write_text(str(os.getpid()))
+    return box
+
+
 def make_repo(repo):
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
@@ -2184,11 +2191,24 @@ class LaunchAndHookTest(RunnerCase):
         (tmp / "sb-agy-link").symlink_to(target)  # an old link to a folder: neither it nor its target goes
         os.utime(tmp / "sb-agy-link", (1, 1), follow_symlinks=False)
         os.utime(target, (1, 1))
+        live, dead, locked = tmp / "sb-agy-live", tmp / "sb-agy-dead", tmp / "sb-agy-locked"
+        live.mkdir()  # an adopted run never stopped: its wrapper still runs, however old the box
+        (live / "live").write_text(str(os.getpid()))
+        dead.mkdir()  # a SIGKILLed wrapper's: its pid is gone
+        (dead / "live").write_text("999999999")
+        (locked / "tmp" / "go" / "m").mkdir(parents=True)  # a worker's Go module cache, read-only, and a shut folder
+        (locked / "tmp" / "go" / "m" / "go.mod").touch()
+        (locked / "tmp" / "go" / "m").chmod(0o555)
+        (locked / "tmp" / "shut").mkdir()
+        (locked / "tmp" / "shut").chmod(0)
+        for d in (live, dead, locked):
+            os.utime(d, (1, 1))
         with mock.patch.object(sbhub.os, "getuid", return_value=os.getuid() + 1):  # another user's boxes stay
             self.assertEqual(sbhub.sweep_agy_boxes(tmp=str(tmp)), [])
         # a running run's box is younger than AGY_BOX_AGE (a worker is stopped at 90 minutes): it stays
-        self.assertEqual(sbhub.sweep_agy_boxes(now=time.time() + sbhub.AGY_BOX_AGE - 60, tmp=str(tmp)), [str(old)])
-        self.assertEqual(sorted(x.name for x in tmp.iterdir()), ["sb-agy-link", "sb-agy-new"])
+        self.assertEqual(sorted(sbhub.sweep_agy_boxes(now=time.time() + sbhub.AGY_BOX_AGE - 60, tmp=str(tmp))),
+                         sorted(map(str, (old, dead, locked))))
+        self.assertEqual(sorted(x.name for x in tmp.iterdir()), ["sb-agy-link", "sb-agy-live", "sb-agy-new"])
         self.assertTrue(target.is_dir())
 
     def test_a_silent_refusal_and_a_planted_commondir_are_caught(self):
@@ -2204,25 +2224,16 @@ class LaunchAndHookTest(RunnerCase):
             self.assertEqual(sbhub._drop_commondir(repo), (str(f), "it is removed"))
             self.assertFalse(os.path.lexists(f))
             self.assertEqual(list(f.parent.glob("commondir.removed-*")), [])
-        # a folder too deep for rmtree's recursion, or one it cannot read: moved out of git's way all the same, and
-        # what is left is named
-        f.mkdir()
-        fd = os.open(f, os.O_RDONLY)
-        for _ in range(1100):
-            os.mkdir("d", dir_fd=fd)
-            fd, old = os.open("d", os.O_RDONLY, dir_fd=fd), fd
-            os.close(old)
-        os.close(fd)
-        path, fate = sbhub._drop_commondir(repo)  # never raises (RecursionError is not an OSError)
-        self.assertEqual((path, sbhub._planted(repo)), (str(f), ""))
-        for left in f.parent.glob("commondir.removed-*"):  # a Python whose rmtree recurses could not remove it
-            self.assertIn("it is moved to {}, which could not be removed".format(left), fate)
-            subprocess.run(["rm", "-rf", str(left)], check=True)
-        (f / "locked" / "x").mkdir(parents=True)
+        (f / "locked" / "x").mkdir(parents=True)  # a folder it made unreadable: made the owner's first, removed
         (f / "locked").chmod(0)
-        path, fate = sbhub._drop_commondir(repo)
+        self.assertEqual(sbhub._drop_commondir(repo), (str(f), "it is removed"))
+        self.assertEqual(list(f.parent.glob("commondir.removed-*")), [])
+        # one rmtree cannot remove (deeper than its recursion, on a Python whose rmtree recurses): moved out of git's
+        # way all the same, and what is left is named
+        f.mkdir()
+        with mock.patch.object(sbhub.shutil, "rmtree", side_effect=RecursionError):  # not an OSError: never raised
+            path, fate = sbhub._drop_commondir(repo)
         left = next(f.parent.glob("commondir.removed-*"))
-        (left / "locked").chmod(0o755)
         self.addCleanup(shutil.rmtree, left, True)
         self.assertEqual((path, sbhub._planted(repo)), (str(f), ""))
         self.assertEqual(fate, "it is moved to {}, which could not be removed: remove that by hand".format(left))
@@ -2251,6 +2262,21 @@ class LaunchAndHookTest(RunnerCase):
         os.mkfifo(repo / ".git" / "commondir")  # no writer: git would wait on it for ever
         self.assertEqual(sbhub._git_run(repo, "status", timeout=5),
                          (1, "", "{} points git at another folder".format(repo / ".git" / "commondir")))
+        # one planted after the hub's check, while git runs: git's ref store reads it whatever the env says, so main
+        # would be the planted folder's; the command fails instead
+        (repo / ".git" / "commondir").unlink()
+        planted = git(repo, "commit-tree", "-m", "planted", "HEAD^{tree}")
+        (self.root / "elsewhere" / "refs" / "heads" / "main").write_text(planted + "\n")
+        (self.root / "elsewhere" / "packed-refs").unlink(missing_ok=True)
+        (repo / ".git" / "commondir").write_text(str(self.root / "elsewhere") + "\n")
+        real = sbhub._planted
+        for call in (lambda: sbhub._git_run(repo, "rev-parse", "main"), lambda: sbhub._git(repo, "rev-parse", "main")):
+            checks = []
+            late = lambda r: (checks.append(r), "" if len(checks) == 1 else real(r))[1]  # the first check saw none
+            with mock.patch.object(sbhub, "_planted", late), mock.patch.object(sbhub, "_agy_live", return_value=True):
+                got = call()
+            self.assertNotIn(planted, str(got))
+            self.assertIn(got, ("", (1, "", "{} points git at another folder".format(repo / ".git" / "commondir"))))
 
     def test_the_hubs_git_ignores_a_commondir_planted_after_its_check(self):
         # while an agy run works in the checkout, a worker that plants one between _planted and git's start, or feeds
@@ -2265,8 +2291,8 @@ class LaunchAndHookTest(RunnerCase):
         os.utime(repo / name, (2e9, 2e9))  # newer: status hashes it through the filter
         boxes = self.root / "boxes"
         boxes.mkdir()
-        with mock.patch.object(tempfile, "tempdir", str(boxes)):  # only this test's boxes
-            box = tempfile.mkdtemp(prefix="sb-agy-{}-".format(sbhub._agy_key(repo)))  # the run's, live
+        with mock.patch.object(sbhub, "AGY_BOXES", str(boxes)):  # only this test's boxes
+            box = live_box(boxes, repo)
             (repo / ".git" / "commondir").write_text(str(other) + "\n")
             run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True,
                                             env=sbhub._git_env(repo), timeout=30)
@@ -2277,7 +2303,9 @@ class LaunchAndHookTest(RunnerCase):
             env = sbhub._git_env(os.path.relpath(repo))  # a relative repo: git reads GIT_DIR after -C took it there
             self.assertTrue(os.path.isabs(env["GIT_DIR"]) and os.path.samefile(env["GIT_DIR"], repo / ".git"))
             self.assertEqual(sbhub._git_env(self.root / "nowhere"), sbhub.GIT_ENV)  # no .git folder: as before
-            os.rmdir(box)  # the run ended
+            (box / "live").write_text("999999999")  # its wrapper is gone (a SIGKILL): the box no longer counts
+            self.assertEqual(sbhub._git_env(repo), sbhub.GIT_ENV)
+            (box / "live").unlink()  # the wrapper ended but could not remove the box: it does not count either
             self.assertEqual(sbhub._git_env(repo), sbhub.GIT_ENV)
 
     def test_a_landings_hooks_see_gits_own_env_unless_an_agy_run_works_in_the_checkout(self):
@@ -2298,11 +2326,10 @@ class LaunchAndHookTest(RunnerCase):
             return seen.read_text().split()
         boxes = self.root / "boxes"
         boxes.mkdir()
-        with mock.patch.object(tempfile, "tempdir", str(boxes)):
+        with mock.patch.object(sbhub, "AGY_BOXES", str(boxes)):
             self.assertEqual(land(), ["unset", "unset"])
-            box = tempfile.mkdtemp(prefix="sb-agy-{}-".format(sbhub._agy_key(repo)))
+            live_box(boxes, repo)
             self.assertEqual(land(), [str(repo / ".git")] * 2)  # while the run works there: both (hub.md says so)
-            os.rmdir(box)
 
     def test_agys_sandbox_refuses_a_git_folder_it_cannot_hold_and_leaves_no_box(self):
         linked = self.root / "linked"  # .git a symlink: the worker could swap the link
@@ -2353,7 +2380,7 @@ class LaunchAndHookTest(RunnerCase):
             cases.append((tree, re.escape(os.path.join(os.path.realpath(part.parent), name)) + " is a symlink"))
         boxes = self.root / "tmp"
         boxes.mkdir()
-        with mock.patch.object(tempfile, "tempdir", str(boxes)):  # only this test's boxes
+        with mock.patch.object(sbhub, "AGY_BOXES", str(boxes)):  # only this test's boxes
             for repo, why in cases:
                 with self.subTest(repo.name), self.assertRaisesRegex(ValueError, why):
                     sbhub._agy_bwrap(["agy"], str(repo), None, {"HOME": str(self.root / "home")})
@@ -2362,7 +2389,9 @@ class LaunchAndHookTest(RunnerCase):
             shutil.copytree(self.repos["repo/one"], main)
             git(main, "worktree", "add", "-q", "-b", "w", str(self.root / "wt"))
             (self.root / "wt" / ".git").write_text("gitdir: ../main/.git/worktrees/wt\r\n")
-            argv = sbhub._agy_bwrap(["agy"], str(self.root / "wt"), None, {"HOME": str(self.root / "home")})
+            with mock.patch.object(tempfile, "tempdir", str(self.root)):  # another TMPDIR: the box goes to AGY_BOXES
+                argv = sbhub._agy_bwrap(["agy"], str(self.root / "wt"), None, {"HOME": str(self.root / "home")})
+            self.assertEqual(os.path.dirname(argv[4]), str(boxes))
             shutil.rmtree(argv[4])
         own = os.path.realpath(main / ".git" / "worktrees" / "wt")
         self.assertIn(["--bind-try", own, own], [argv[i:i + 3] for i in range(len(argv) - 2)])
@@ -2404,7 +2433,8 @@ class LaunchAndHookTest(RunnerCase):
         self.addCleanup(shutil.rmtree, box, True)  # the wrapper never ran to remove it
         self.assertEqual(argv[:3], ["/bin/sh", "-c", sbhub.AGY_WRAP])
         self.assertTrue(os.path.basename(box).startswith("sb-agy-{}-".format(sbhub._agy_key(repo))))
-        self.assertTrue(sbhub._agy_live(repo))  # its box names its repo: the hub's git there names the git folder
+        self.assertEqual(os.path.dirname(box), sbhub.AGY_BOXES)  # whatever TMPDIR says
+        self.assertFalse(sbhub._agy_live(repo))  # live once its wrapper runs and writes its pid (the real test)
         bw = argv[5:argv.index("--")]
         trip = lambda flag: [bw[i + 1] for i in range(len(bw) - 2) if bw[i] == flag]
         self.assertEqual(bw[:4], ["bwrap", "--ro-bind", "/", "/"])
@@ -2483,6 +2513,37 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(re.findall(r"git escape: (\w+) (.+)", log.read_text(encoding="utf-8")),
                          [("refused", str(r)) for r in routes])
         self.assertFalse(os.path.exists(p.args[4]))
+
+    def test_an_agy_run_is_live_while_its_wrapper_runs_and_its_read_only_box_still_goes(self):
+        if subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-pid", "--", "true"], capture_output=True).returncode:
+            self.skipTest("bwrap cannot start here (user namespaces refused)")
+        out_dir = Path(tempfile.mkdtemp(dir="/var/tmp"))  # not temp: inside bwrap /tmp is the run's own
+        self.addCleanup(shutil.rmtree, out_dir, True)
+        repo = out_dir / "main"
+        shutil.copytree(self.repos["repo/one"], repo)
+        go = repo / "go-on"
+        # an honest worker's Go module cache in its /tmp (read-only folders) and a folder it shut; it waits for the
+        # test, then exits
+        script = ("mkdir -p /tmp/go/pkg/mod/m && touch /tmp/go/pkg/mod/m/go.mod && chmod 555 /tmp/go/pkg/mod/m && "
+                  "mkdir /tmp/shut && chmod 0 /tmp/shut; i=0; while [ ! -e {} ] && [ $i -lt 400 ]; do sleep 0.05; "
+                  "i=$((i+1)); done").format(go)
+        full = {**os.environ, "HOME": str(self.root / "home")}
+        argv = sbhub._agy_bwrap(["sh", "-c", script], str(repo), None, full)
+        box = Path(argv[4])
+        p = subprocess.Popen(argv, env=full, start_new_session=True)  # its own group, as launch starts it
+        self.addCleanup(lambda: (p.poll() is None and sbhub._kill_group(p, grace=3),
+                                 subprocess.run(["chmod", "-R", "u+rwX", str(box)], capture_output=True),
+                                 shutil.rmtree(box, True)))
+        end = time.time() + 10
+        while not (box / "live").exists() and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue(sbhub._agy_live(str(repo)))
+        self.assertEqual(sbhub._git_env(str(repo))["GIT_COMMON_DIR"], str(repo / ".git"))
+        go.touch()
+        self.assertEqual(p.wait(timeout=30), 0)
+        self.assertFalse(box.exists())
+        self.assertFalse(sbhub._agy_live(str(repo)))
+        self.assertEqual(sbhub._git_env(str(repo)), sbhub.GIT_ENV)
 
     def test_an_agy_run_reads_its_response_its_refusals_and_its_sign_in_error(self):
         line = json.dumps({"status": "SUCCESS", "response": "done: 237ca10", "denied_actions": [

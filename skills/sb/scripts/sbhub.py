@@ -2312,8 +2312,8 @@ def _drop_commondir(repo):
     """Take a `commondir` of any kind (file, link, FIFO, folder) out of the checkout's own .git folder: (its path,
     what became of it), else ("", ""). Git honours one there as it does in a worktree's git folder: a worker that
     writes one (the git folder is writable) points git in the checkout at a folder it controls. A checkout's .git
-    never has one of its own. It is renamed first, which a folder too deep or unreadable to remove does not stop, so
-    git and the hub stop seeing it at once; then removed."""
+    never has one of its own. It is renamed first, which a folder too deep to remove does not stop, so git and the
+    hub stop seeing it at once; then removed."""
     f = Path(repo) / ".git" / "commondir"
     if not os.path.lexists(f):
         return "", ""
@@ -2324,7 +2324,7 @@ def _drop_commondir(repo):
         return str(f), "it could not be moved away ({}): remove it by hand".format(e.strerror)
     try:
         if aside.is_dir() and not aside.is_symlink():
-            shutil.rmtree(aside)
+            _rmtree_owned(aside)
         else:  # a file, a link or a FIFO the worker fed
             aside.unlink()
     except (OSError, RecursionError):  # a folder deeper than rmtree's recursion
@@ -2507,12 +2507,18 @@ AGY_SKIP = ("conversations", "brain", "log", "crashes", "history", "tmp", "oauth
 AGY_FILES = ("\n\nWrite every file outside the repo (your report, anything in the run folder) with a shell command, "
              "for example `cat > <path> <<'EOF'`: your edit tool cannot write there.\n")
 AGY_BOX_AGE = 3 * 3600  # a run's box older than this is a killed run's leftover (a worker is stopped at 90 minutes)
+# where agy runs' boxes live, whatever TMPDIR says: a hub started with another one, adopting running workers, looks
+# in the same place (_agy_live). Not under HOME: HOME is readable inside bwrap, and a box holds a run's proxy socket.
+AGY_BOXES = "/tmp"
 # the one D-Bus service an agy worker reaches: the keyring (Secret Service), where agy keeps its sign-in
 AGY_BUS_TALK = "org.freedesktop.secrets"
-# a POSIX sh around bwrap: starts the filtered D-Bus proxy (when SB_AGY_BUS names the session bus), waits up to 5 s
-# for its socket, runs bwrap; on exit or a TERM it stops the proxy and removes the run's box. A SIGKILL leaves the box:
-# sweep_agy_boxes removes it when the hub next starts.
-AGY_WRAP = ('d="$1"; shift; p=; trap \'[ -n "$p" ] && kill "$p" 2>/dev/null; rm -rf "$d"\' EXIT; '
+# a POSIX sh around bwrap: writes its pid to the box's `live` (the run is live while that file names a live process,
+# _agy_live), starts the filtered D-Bus proxy (when SB_AGY_BUS names the session bus), waits up to 5 s for its
+# socket, runs bwrap; on exit or a TERM it stops the proxy, removes `live`, then the box, its folders made writable
+# first (a worker's Go module cache is read-only). A SIGKILL leaves the box: sweep_agy_boxes removes it when the hub
+# next starts.
+AGY_WRAP = ('d="$1"; shift; echo $$ > "$d/live"; p=; trap \'[ -n "$p" ] && kill "$p" 2>/dev/null; rm -f "$d/live"; '
+            'chmod -R u+rwX "$d" 2>/dev/null; rm -rf "$d"\' EXIT; '
             'trap "exit 143" TERM INT HUP; if [ -n "$SB_AGY_BUS" ]; then xdg-dbus-proxy "$SB_AGY_BUS" "$d/bus" '
             '--filter --talk=' + AGY_BUS_TALK + ' & p=$!; i=0; while [ ! -S "$d/bus" ] && [ $i -lt 100 ]; do '
             'sleep 0.05; i=$((i+1)); done; fi; "$@"')
@@ -2561,7 +2567,7 @@ def _agy_bwrap(cmd, repo, run, full):
     after the run, and a trusted project's dashboard providers (.sb/providers/) during it."""
     real = os.path.realpath
     home = Path(full.get("HOME") or Path.home())
-    box = tempfile.mkdtemp(prefix="sb-agy-{}-".format(_agy_key(repo)))  # its name says the run is live (_agy_live)
+    box = tempfile.mkdtemp(prefix="sb-agy-{}-".format(_agy_key(repo)), dir=AGY_BOXES)  # names its repo (_agy_live)
     try:
         args = _agy_binds(repo, run, home, box, cmd[0])
     except Exception:
@@ -2629,9 +2635,9 @@ def _agy_binds(repo, run, home, box, exe):
         ro += [os.path.join(own, "commondir"), os.path.join(own, "gitdir")]
     elif common:
         # The checkout itself: its git folder stays writable (index, HEAD); a planted commondir is dropped by finish,
-        # and the hub's git ignores it meanwhile (_git_env, while this run's box exists). objects/ is bound on its own
-        # so it is a mount the worker cannot rename (to swap in an objects/info of its own); worktrees/ and
-        # objects/info are made so they are read-only even when missing.
+        # and meanwhile the hub's git takes no config or hooks from it and fails a command that met one (_git_env,
+        # _git_run). objects/ is bound on its own so it is a mount the worker cannot rename (to swap in an
+        # objects/info of its own); worktrees/ and objects/info are made so they are read-only even when missing.
         c = real(common)
         for d in ("worktrees", os.path.join("objects", "info")):
             os.makedirs(os.path.join(c, d), exist_ok=True)
@@ -2656,19 +2662,44 @@ def _agy_binds(repo, run, home, box, exe):
 
 
 def sweep_agy_boxes(now=None, tmp=None):
-    """Remove agy run boxes (temp's sb-agy-*, this user's) older than AGY_BOX_AGE: a killed run's leftovers, which
-    hold a copy of its ~/.gemini. The paths removed."""
+    """Remove agy run boxes (AGY_BOXES' sb-agy-*, this user's) older than AGY_BOX_AGE whose run is not live: a killed
+    run's leftovers, which hold a copy of its ~/.gemini. An adopted run that was never stopped keeps its box. The
+    paths removed."""
     now = now or time.time()
     gone = []
-    for d in Path(tmp or tempfile.gettempdir()).glob("sb-agy-*"):
+    for d in Path(tmp or AGY_BOXES).glob("sb-agy-*"):
         try:
             st = d.lstat()
-            if d.is_dir() and not d.is_symlink() and st.st_uid == os.getuid() and now - st.st_mtime > AGY_BOX_AGE:
-                shutil.rmtree(d)
+            if d.is_dir() and not d.is_symlink() and st.st_uid == os.getuid() and now - st.st_mtime > AGY_BOX_AGE \
+                    and not _box_live(d):
+                _rmtree_owned(d)
                 gone.append(str(d))
-        except OSError:
+        except (OSError, RecursionError):  # a folder deeper than rmtree's recursion
             continue
     return gone
+
+
+def _box_live(box):
+    """Whether the wrapper that made this agy box still runs: its `live` file names a live process."""
+    try:
+        os.kill(int(Path(box, "live").read_text().strip()), 0)
+    except PermissionError:  # alive, another user's (pid reuse): counted, it errs towards the run being live
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _rmtree_owned(path):
+    """Remove a folder a worker filled, its subfolders made the owner's first (a Go module cache is read-only, a
+    folder can be made unreadable); links are not followed."""
+    os.chmod(path, 0o700)
+    for root, dirs, _ in os.walk(path):
+        for d in dirs:
+            p = os.path.join(root, d)
+            if not os.path.islink(p):
+                os.chmod(p, 0o700)
+    shutil.rmtree(path)
 
 
 SESSION_DAY = 86400  # a session older than this is not resumed: the try starts afresh, told the old log
@@ -2841,12 +2872,13 @@ def _agy_key(repo):
 
 
 def _agy_live(repo):
-    """Whether an agy run works in `repo`: its box (temp's sb-agy-<key>-*, this user's) exists. The wrapper removes
-    the box when bwrap ends, and every process of the run ends with it; one a SIGKILL left counts until it is swept.
-    A worker cannot remove its own: its /tmp is another folder."""
-    for d in Path(tempfile.gettempdir()).glob("sb-agy-{}-*".format(_agy_key(repo))):
+    """Whether an agy run works in `repo`: its box (AGY_BOXES' sb-agy-<key>-*, this user's) holds a `live` file naming
+    the wrapper, still running. The wrapper removes `live` when bwrap ends, and every process of the run ends with it;
+    a box it could not remove, or one a SIGKILL left, does not count. A worker cannot touch its box: its /tmp is
+    another folder."""
+    for d in Path(AGY_BOXES).glob("sb-agy-{}-*".format(_agy_key(repo))):
         try:
-            if d.is_dir() and not d.is_symlink() and d.lstat().st_uid == os.getuid():
+            if d.is_dir() and not d.is_symlink() and d.lstat().st_uid == os.getuid() and _box_live(d):
                 return True
         except OSError:
             continue
@@ -2855,8 +2887,10 @@ def _agy_live(repo):
 
 def _git_env(repo):
     """GIT_ENV for git in `repo`. While an agy run works in a checkout whose .git is a folder, GIT_DIR and
-    GIT_COMMON_DIR name it, so git reads no `commondir` there: not one a worker plants between _planted and git's
-    start, nor a FIFO it feeds. Only then: hooks inherit both, and a hook's git in another repo would use this one."""
+    GIT_COMMON_DIR name it, so git takes no config, hooks or objects from a `commondir` a worker plants there between
+    _planted and git's start, or a FIFO it feeds. Git's ref store reads that file itself, so refs may still come from
+    the planted folder: _git and _git_run check again after git. Only while a run is live: hooks inherit both, and a
+    hook's git in another repo would use this one."""
     d = Path(repo).absolute() / ".git"
     if d.is_dir() and not d.is_symlink() and _agy_live(repo):
         return {**GIT_ENV, "GIT_DIR": str(d), "GIT_COMMON_DIR": str(d)}
@@ -2870,6 +2904,8 @@ def _git(repo, *args):
         r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], capture_output=True,
                            text=True, timeout=60, env=_git_env(repo))
     except (OSError, subprocess.SubprocessError):
+        return ""
+    if _planted(repo):  # one planted while git ran: the refs it read may be the planted folder's
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
@@ -2899,6 +2935,9 @@ def _git_run(repo, *args, timeout=120, strip=True):
                                text=True, timeout=timeout, env=_git_env(repo))
         except (OSError, subprocess.SubprocessError) as e:
             return 1, "", str(e)
+        planted = _planted(repo)
+        if planted:  # one planted while git ran: git's ref store read and wrote refs in the folder it names
+            return 1, "", planted
         if r.returncode == 0 or "index.lock" not in r.stderr or time.time() >= end:
             return r.returncode, r.stdout.strip() if strip else r.stdout, r.stderr.strip()
         time.sleep(0.25)  # another git in this checkout holds its index for a moment: wait it out
