@@ -277,9 +277,16 @@ def hub_state(env=os.environ, timeout=2):
         return None
 
 
+# What a queued item's wait (sbhub's item["waits"].kind) says about it starting: none, or only a free slot (limit,
+# files, account) before it, and a live run starts it soon. start/paused (no live run), time (a set hour), after (a
+# blocker that must land first, itself running or queued if it ever will), build and unity (a repo that is broken)
+# do not: a repo whose queue holds only those is idle, as the hub has it after every run.
+STARTS_SOON = (None, "limit", "files", "account")
+
+
 def busy_repos(state):
     """{repo folder (real path): what the hub does there} for each repo the queue runs now: a ticket running or
-    landing in it, or (the queue not paused) tickets queued for it that a live run will start."""
+    landing in it, or (the queue not paused) a ticket queued for that repo that a live run starts soon (STARTS_SOON)."""
     if not isinstance(state, dict):
         return {}
     q = state.get("queue") or {}
@@ -288,14 +295,15 @@ def busy_repos(state):
         landing = (lock or {}).get("landing") or {}
         if landing.get("repo"):
             out[os.path.realpath(landing["repo"])] = "it is landing {}".format(landing.get("key") or "a ticket")
-    will_run = any(i.get("state") == "queued" and (i.get("waits") or {}).get("kind") not in ("start", "paused")
-                   for i in q.get("items") or [])
     for repo, r in (q.get("repos") or {}).items():
         running = (r or {}).get("running") or 0
         if running:
             out.setdefault(os.path.realpath(repo), "{} ticket{} running".format(running, "" if running == 1 else "s"))
-        elif not q.get("paused") and will_run:
-            out.setdefault(os.path.realpath(repo), "tickets queued for it")
+    if not q.get("paused"):
+        for i in q.get("items") or []:
+            if i.get("state") == "queued" and i.get("repo") and \
+                    (i.get("waits") or {}).get("kind") in STARTS_SOON:
+                out.setdefault(os.path.realpath(i["repo"]), "tickets queued for it")
     return out
 
 
