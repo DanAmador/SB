@@ -722,11 +722,22 @@ class Hub:
             self.queue_kick.set()
             return {"ok": True, "queue": json.loads(json.dumps(q))}
 
+    def _serves(self, who, item):
+        """(the lock is held) Whether chat `who` may be handed `item`: it queued it, or it works in the ticket's
+        repo (its folder is the repo or inside it). A chat whose folder the hub does not know serves any repo.
+        On 2026-12-01 a sk4te chat held 13 sb-workflow tickets it never looked at, so none of them landed."""
+        if item.get("by") and self._resolve(item["by"]) == who:
+            return True
+        project, repo = (self._data["agents"].get(who) or {}).get("project"), item.get("repo")
+        if not project or not repo:
+            return True
+        return Path(project) == Path(repo) or Path(repo) in Path(project).parents
+
     def _integrator_for(self, item):
         """(the lock is held) The chat a finished ticket goes to (ticket 172): the chat that queued it while it is
-        joined to the live run, else the free-est joined integrator (fewest tickets waiting for it, the earliest to
-        join first), else None: the hub lands and reviews it itself. A chat already quiet for ORPHAN_AFTER is passed
-        over: Hub.orphans would only take the ticket back from it that long after the hand-off."""
+        joined to the live run, else the free-est joined integrator of its repo (Hub._serves; fewest tickets waiting
+        for it, the earliest to join first), else None: the hub lands and reviews it itself. A chat already quiet for
+        ORPHAN_AFTER is passed over: Hub.orphans would only take the ticket back from it that long after the hand-off."""
         night = self._night_live()
         if night is None:
             return None
@@ -737,7 +748,7 @@ class Hub:
             a = agents.get(who) or {}
             joined = a.get("joined") or {}
             return (who not in gone and joined.get("night") == night["id"]
-                    and now - max(a.get("at") or 0, joined.get("at") or 0) < ORPHAN_AFTER)
+                    and now - max(a.get("at") or 0, joined.get("at") or 0) < ORPHAN_AFTER and self._serves(who, item))
         by = self._resolve(item["by"]) if item.get("by") else None
         if by and on(by):
             return by
@@ -782,7 +793,7 @@ class Hub:
         return None
 
     def orphans(self):
-        """Each handed ticket whose chat is gone or quiet (Hub._chat_gone) goes to another joined integrator, or with
+        """Each handed ticket whose chat is gone, quiet (Hub._chat_gone) or of another repo (Hub._serves) goes to another joined integrator, or with
         none to the hub's own landing; its note says so once. The chat it left is never handed it again. The keys."""
         moved = []
         with self._lock:
@@ -790,7 +801,8 @@ class Hub:
                 if i.get("kind") != "ticket" or i.get("state") != "handed" or i.get("integrate_ask"):
                     continue
                 h = i.get("handed") or {}
-                why = self._chat_gone(h.get("to"), h.get("at"))
+                why = self._chat_gone(h.get("to"), h.get("at")) or (
+                    None if self._serves(h.get("to"), i) else "{} works on another project".format(short_chat(h.get("to"))))
                 if why:
                     i["orphaned_from"] = list(dict.fromkeys((i.get("orphaned_from") or []) + [h.get("to")]))
                     self._rehand(i, why)
@@ -2178,6 +2190,10 @@ TICKETS_FAILED_FOR = 5  # after a failed sbmap, no new try for this long
 # ---- the runner: the hub starts a headless worker per queued ticket and checks it in code ----
 
 WORKER_LIMIT = 90 * 60  # a worker still running after this long has its process group killed
+# a worker whose log has not grown for this long is hung (a command waiting for a key, a dead connection): it is
+# killed like one past WORKER_LIMIT and tried again. No tool call of a worker may run longer than 10 minutes, so
+# 20 minutes of nothing is never honest work. On 2026-12-01 an agy worker sat 90 minutes on a y/N prompt.
+WORKER_SILENT = 20 * 60
 TICK_EVERY = 5
 RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
 RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
@@ -4771,7 +4787,7 @@ class TicketRun:
         if down:  # nothing is checked or landed while the repo's Unity does not answer: no try, it waits (ticket 189)
             return self.result(item, "recheck", unity_down_note(down), run, item.get("commit"), checks)
         if over:
-            passed, reason, sha = False, ran_past(self.limit), None
+            passed, reason, sha = False, run.get("over_why") or ran_past(self.limit), None
         elif not tree:
             report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
             passed, reason, sha = sbqueue.verdict(t, t["repo"], run["base"], run=_recording(checks), report=report,
@@ -6116,6 +6132,17 @@ class Supervisor:
 
     # ---- workers that ended, ran too long, or were lost with a restart ----
 
+    @staticmethod
+    def _silent(run):
+        """Whether a running worker's log has not grown for WORKER_SILENT, by the real clock, counted from when this
+        hub first watched the run (so a restart, or an old log from an earlier try, never ends one at once)."""
+        seen = run.setdefault("seen", time.time())
+        try:
+            wrote = os.path.getmtime(run["log"]) if run.get("log") else None
+        except OSError:
+            wrote = None
+        return wrote is not None and time.time() - max(wrote, seen) > WORKER_SILENT
+
     def _reap(self):
         with self.hub._lock:
             running = [dict(i) for i in self.hub._data["queue"]["items"]
@@ -6136,6 +6163,8 @@ class Supervisor:
                 continue
             ended = run["p"].poll() is not None
             over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self.limit
+            if not (ended or over) and self._silent(run):
+                over, run["over_why"] = True, "wrote nothing for {} minutes, so it was hung".format(WORKER_SILENT // 60)
             if not (ended or over):
                 continue
             if not run.get("adopted") or over and run["p"].sure:  # an ended adopted pid may be reused: left alone

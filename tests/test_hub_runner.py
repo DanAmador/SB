@@ -1559,6 +1559,19 @@ class StopsTest(RunnerCase):
         self.assertIsNone(sbhub.resumable({**item, "session": "s2"}, claude, self.root))
         self.assertIsNone(sbhub.resumable(item, {"kind": "agy", "dir": None}, self.root))
 
+    def test_a_worker_whose_log_stays_silent_is_killed_and_tried_again_long_before_the_time_limit(self):
+        self.modes = {"repo/one#1": "hang", "repo/one#2": "nothing"}
+        self.resume()
+        with mock.patch.object(sbhub, "WORKER_SILENT", 0.3):
+            self.sup.tick()  # started
+            self.sup.tick()  # the hub watches it from now
+            self.assertEqual(self.items()["repo/one#1"]["state"], "running")
+            time.sleep(0.6)
+            self.sup.tick()  # nothing written since: killed, then tried again at once
+        runs = [x for x in self.launched if x["key"] == "repo/one#1"]
+        self.assertEqual(len(runs), 2)
+        self.assertIn("wrote nothing", runs[1]["brief"])
+
     def test_a_worker_past_its_time_limit_has_its_whole_group_killed_and_is_tried_again_then_waits_for_you(self):
         self.sup.limit = 1
         self.modes = {"repo/one#1": "hang", "repo/one#2": "nothing"}

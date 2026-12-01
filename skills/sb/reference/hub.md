@@ -333,6 +333,7 @@ A queue item records the chat that queued it (`by`, from `sb_queue` `agent` or `
 checks pass and a chat is joined, the hub does not land it: it rebases it onto the checkout's newest commit, runs its
 checks there in its worktree and hands it over (state `handed`, `handed: {to, at}`, "To integrate · chat" on the
 graph). It goes to the chat that queued it while that chat is joined (either role), else to the joined integrator
+of its repo (a chat working in the repo's folder or inside it; one whose folder the hub does not know serves any)
 with the fewest tickets waiting (the earliest to join first); with no chat joined the hub lands it and its map's Opus
 review judges it, as before. A handed ticket keeps its map current, so the map's review and the run's end wait for it.
 
@@ -346,7 +347,11 @@ run. The chat reviews the branch, then `sb_integrate(agent, key, action)` / `POS
   Opus review follows. One that cannot land yet goes back to the chat; a failed landing is a try, as for a worker.
 - `back` (a note is required): it is queued again at the front as its next try, the worker told the note.
 
-A chat that leaves hands its waiting tickets to the next integrator, or, with none, to the hub, which lands them.
+A chat that leaves hands its waiting tickets to the next integrator, or, with none, to the hub, which lands them. A ticket
+held by a chat of another repo goes the same way at the hub's next tick.
+
+A worker whose log has not grown for 20 minutes (`WORKER_SILENT`) is hung: it is killed and tried again like one
+past its time limit, its note saying "wrote nothing for 20 minutes".
 
 ### A chat builds a ticket itself
 
