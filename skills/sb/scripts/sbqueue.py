@@ -2,6 +2,7 @@
 
 Tickets are the dicts `sbmap tickets --json` prints. Nothing here reads the vault or the hub's state.
 """
+import hashlib
 import heapq
 import os
 import re
@@ -593,15 +594,19 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
                 f" and {len(stray) - 10} more" if len(stray) > 10 else "")
     changed = run(["git", "-C", str(repo), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha],
                   capture_output=True, text=True).stdout.strip()
-    before = _tracked_dirty(repo, run)
+    before = _dirty_state(repo, run)
     failed = _run_checks(t["checks"], repo, run, changed, unity)
-    touched = [f for f in _tracked_dirty(repo, run) if f not in before]
-    if touched and not failed:
-        _restore(repo, touched, run)
-        shown = ", ".join(touched[:10]) + (f" and {len(touched) - 10} more" if len(touched) > 10 else "")
-        return False, f"check changed tracked files: {shown}\nA check must not edit tracked files; the hub restored them.", sha
+    after = _dirty_state(repo, run)
+    # a file the checks touched: dirty now and not as it was before (new, or already dirty and rewritten)
+    touched = sorted(f for f, st in after.items() if before.get(f) != st)
     if touched:
         _restore(repo, touched, run)
+        shown = ", ".join(touched[:10]) + (f" and {len(touched) - 10} more" if len(touched) > 10 else "")
+        note = f"check changed tracked files: {shown}\nA check must not edit tracked files; the hub restored them."
+        if not failed:
+            return False, note, sha
+        if not (failed.startswith(NOT_RUN) or SETUP_WRONG in failed):  # a check that never ran did not touch them
+            return False, failed + "\n" + note, sha
     if not failed:
         return True, "commit and checks all good" + outside, sha
     if SETUP_WRONG in failed:  # never reaches Unity from here: no retry, no clean copy
@@ -685,6 +690,20 @@ def _tracked_dirty(repo, run):
             if e[0] in "RC":
                 i += 1  # a rename's old path follows
     return sorted(set(out))
+
+
+def _dirty_state(repo, run):
+    """{tracked dirty file: (size, mtime_ns, content hash)}: a file already dirty before the checks and rewritten by
+    them differs between two snapshots even when it was dirty both times."""
+    out = {}
+    for f in _tracked_dirty(repo, run):
+        p = Path(repo) / f
+        try:
+            st = p.stat()
+            out[f] = (st.st_size, st.st_mtime_ns, hashlib.sha1(p.read_bytes()).hexdigest())
+        except OSError:
+            out[f] = None  # deleted
+    return out
 
 
 def _restore(repo, files, run):
