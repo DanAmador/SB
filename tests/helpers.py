@@ -36,7 +36,8 @@ class VaultCase(unittest.TestCase):
         """Run sbmap; ok=True asserts exit 0, ok=False asserts non-zero, ok=None asserts nothing."""
         env = self.env(path)
         r = subprocess.run([sys.executable, str(SBMAP), *args], capture_output=True, text=True,
-                           env=env, input=stdin, cwd=self.vault)
+                           env=env, cwd=self.vault,  # never the caller's terminal: a prompt there waits forever
+                           **({"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}))
         if ok is True:
             self.assertEqual(r.returncode, 0, f"sbmap {' '.join(args)}\n{r.stdout}{r.stderr}")
         elif ok is False:
