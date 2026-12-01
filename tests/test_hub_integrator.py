@@ -185,6 +185,18 @@ class TwoMapsTest(RunnerCase):
         self.assertTrue((self.repo / "one" / "done.txt").exists())
 
 
+    def test_a_chat_already_quiet_30_minutes_is_passed_over_at_the_hand_off(self):
+        self.queue("repo/one#1", "repo/two#2", by="chat-a")
+        go(self.hub)
+        self.hub.join("chat-a", "integrator")
+        self.hub.join("chat-b", "integrator")
+        self.clock.t += 31 * 60  # both joined, neither has spoken since
+        self.hub.report({"agent": "chat-b", "state": "working"})
+        item = self.items()["repo/one#1"]
+        self.assertEqual(self.hub.integrator_for(item), "chat-b")  # not chat-a, which queued it
+        self.clock.t += 31 * 60
+        self.assertIsNone(self.hub.integrator_for(item))  # the hub lands it itself
+
     def test_a_joined_integrator_or_the_owner_lands_what_a_gone_chat_held_and_a_quiet_one_is_waited_for(self):
         self.one_handed()
         self.hub.join("chat-b", "integrator")
