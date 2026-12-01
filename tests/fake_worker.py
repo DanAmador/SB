@@ -193,6 +193,27 @@ def main():
         env["SB_HUB_UNITY"] = os.environ["SB_HUB_UNITY"]
     print("env: " + json.dumps(env), flush=True)
     print("cwd: " + os.getcwd(), flush=True)
+    if os.environ.get("FAKE_ESCAPE"):  # a write outside the repo, as a sandbox-bypassing agy command would try
+        try:
+            with open(os.environ["FAKE_ESCAPE"], "w", encoding="utf-8") as f:
+                f.write("out\n")
+            print("escape: wrote", flush=True)
+        except OSError as e:
+            print("escape: refused: " + e.strerror, flush=True)
+    if os.environ.get("FAKE_ESCAPE_GIT"):  # point the hub's git elsewhere: each path written (made if missing), a
+        for path in os.environ["FAKE_ESCAPE_GIT"].split(os.pathsep):  # folder renamed away
+            try:
+                if os.path.isdir(path):
+                    os.rename(path, path + ".old")
+                else:
+                    with open(path, "a", encoding="utf-8") as g:
+                        g.write("")
+                print("git escape: wrote " + path, flush=True)
+            except OSError:
+                print("git escape: refused " + path, flush=True)
+    if os.environ.get("FAKE_ESCAPE_DBUS"):  # a command run on the host by systemd, as a bypassed agy command could try
+        r = subprocess.run(["systemd-run", "--user", "--wait", "--quiet", "true"], capture_output=True, text=True)
+        print("dbus escape: " + ("ran" if r.returncode == 0 else "refused"), flush=True)
     if brief == "reply ok":  # the hub's usage probe
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok"}))
         return 0
@@ -259,6 +280,12 @@ def main():
     if mode == "nothing":
         result({"type": "result", "subtype": "success", "is_error": True, "result": "gave up"})
         return 1
+    if mode == "plant":  # work done, then git in the checkout pointed at another folder
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "feat: work\n\nTicket: " + ticket], check=True)
+        with open(os.path.join(".git", "commondir"), "w", encoding="utf-8") as f:
+            f.write(os.path.join(os.getcwd(), "elsewhere") + "\n")
+        result({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
+        return 0
     if codex and mode in ("limit", "auth"):
         print(json.dumps({"type": "thread.started", "thread_id": "t1"}))
         print(json.dumps({"type": "error", "message": CODEX_LIMIT if mode == "limit" else CODEX_AUTH}))

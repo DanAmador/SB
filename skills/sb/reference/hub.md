@@ -117,7 +117,48 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
   /etc/apparmor.d/bwrap && apparmor_parser -r /etc/apparmor.d/bwrap`. A signed-out Codex account is back once
-  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. An
+  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. An agy worker runs `agy -p
+  --dangerously-skip-permissions` (headless it cannot ask), the repo its only workspace (it runs its commands in the
+  first of its workspaces by name, so an added folder would take the repo's place). It approves every tool call
+  itself, so on Linux the hub runs agy inside bwrap: `/`
+  read-only but the repo, its git folder and the run folder; what git reads later outside bwrap stays read-only: the
+  git folder's `hooks/` (made first if missing), `config`, `config.worktree` (made empty) and `objects/info`; in a
+  worktree, the whole common dir but `objects/`, `refs/`, `logs/` and the worktree's own git folder, whose
+  `commondir` and `gitdir` stay read-only, as does its `.git` file. So in a worktree a worker cannot delete a ref
+  (git locks the common dir's `packed-refs`: `branch -D`/`-m`, `tag -d`, `fetch --prune`, `bisect start` fail;
+  `rebase` and `stash pop` print the error and go on), nor run `gc` or `maintenance` (auto-gc fails without failing
+  its command), `worktree add` or an enabled `rerere`. In the checkout itself `worktrees/` is read-only (made if
+  missing) and `objects/` a mount of its own (it cannot be renamed); `gc` fails there too. Everywhere `objects/info`
+  is read-only (commit-graph writes fail) and so is `config` (`git config`, `remote add` fail; `branch -D` in the
+  checkout deletes the branch but prints that it could not write the config). While an agy run works in the
+  checkout (its box, `/tmp/sb-agy-<repo key>-*` whatever `TMPDIR` says, holds a `live` file naming its running
+  wrapper), the hub's git there names its git folder (`GIT_DIR`, `GIT_COMMON_DIR`), so it takes no config, hooks,
+  filters or objects from a `commondir` a worker plants in the checkout's own `.git`, even between the hub's check
+  and git's start. Git's ref store reads that file itself, so refs can still come from the planted folder in that
+  window: the hub's git checks again after each command and fails one that met it (one planted and removed while
+  git ran goes unseen, like a worker moving a branch), and a FIFO planted there stalls it until its timeout. Hooks
+  that git runs meanwhile (a landing's `post-merge`) inherit both variables, so their git in another repo would use
+  this one. The hub's git and the dashboard refuse that checkout until the run ends, when the file (whatever its
+  kind) is moved away, removed and fails the run (a Unity repo whose editor does not answer rechecks first, so it
+  stays until then); git you run there by hand meanwhile follows it. Refused at the start: a `.git` symlink, symlinked
+  git-folder parts (`hooks/`, `config`, `objects/`, `objects/info`, `worktrees/`, `config.worktree`, a worktree's
+  `commondir` and `gitdir`), a `.git` file naming a folder that is not a linked worktree's (a separate git dir, a
+  submodule), a `commondir` a killed run left in the checkout, and a `.git` git cannot read. Still writable, as for
+  Codex: refs and objects, so a worker can move a branch or replace an object and change what lands outside the
+  reviewed diff.
+  `/tmp` is the run's own, `~/.gemini` a copy made for the run (but agy's `antigravity-cli/conversations/` and
+  `brain/`, bound writable so a stopped ticket's next try resumes its conversation) and `~/.cache` an empty folder,
+  all dropped after it, read-only folders a worker made there included (a box a SIGKILL left is swept when the hub
+  starts, once it is 3 h old and its wrapper is gone); the runtime folder an empty tmpfs holding one socket, a D-Bus
+  proxy (`xdg-dbus-proxy`) that talks to the keyring only, where agy keeps its sign-in; its own pid namespace. **Not
+  contained:** a worker can read files under HOME and the login keyring's secrets, use the network, and reach abstract
+  sockets, X11's among them (there is no network namespace), so on a machine with an X session the
+  sandbox does not contain a worker; and the hub runs the repo's code, the worker's included, unsandboxed, for every
+  kind of worker: its checks after every run, and a trusted project's dashboard providers (`.sb/providers/`) every
+  refresh during it. Every hour the hub tries `bwrap ... true` (no
+  model call); an agy account whose bwrap cannot start takes nothing. Sign agy in once interactively (`agy`); a run
+  with no sign-in fails with `authentication required` and the agent waits for you. An agy entry's `sandbox: off`
+  runs the plain `agy -p`; on macOS it always does, as no bwrap contains it there. An
   item starts on the pool agent where it fits whose week resets soonest (then whose five hours reset
   soonest, then the most room), so what is about to expire is spent first: the account's use, plus what its
   running items still need, plus this item's cost (learned per account and tier from finished
