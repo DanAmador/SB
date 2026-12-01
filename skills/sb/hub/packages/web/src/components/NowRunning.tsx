@@ -7,7 +7,7 @@ import { IconHourglass, IconMail, IconMessages, IconRobot } from "@tabler/icons-
 import type * as React from "react";
 import type { QueueItem, State } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
-import { ago, dur, itemInScope, itemTitle, runRows, sessionOf, tryOf, type RunRow, type RunTone, type Scope, type TicketIndex } from "@/lib/board.ts";
+import { ago, dur, EVERYTHING, itemInScope, itemTitle, runRows, sessionOf, tryOf, type RunRow, type RunTone, type Scope, type TicketIndex } from "@/lib/board.ts";
 import { useTrail } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { liveState, nightBlocks, pairNight, type Pairing } from "@/lib/night.ts";
@@ -28,7 +28,7 @@ const DOT: Readonly<Record<RunTone, [string, string]>> = {
 
 const CHECKING: readonly QueueItem["state"][] = ["landed", "review", "recheck"];
 
-/** What the Running heading counts: the workers and the tickets in their checks, in the sidebar's pick. */
+/** What the Running heading counts: the workers and the tickets in their checks, in the given pick. */
 export function runningOf(state: State, ix: TicketIndex, scope: Scope): { rows: RunRow[]; between: QueueItem[] } {
   return {
     rows: runRows(state, ix).filter((r) => itemInScope(scope, r.item)),
@@ -36,11 +36,18 @@ export function runningOf(state: State, ix: TicketIndex, scope: Scope): { rows: 
   };
 }
 
-/** Every worker of the queue and every ticket in its checks, in the sidebar's pick. */
-export function RunningNow(): React.JSX.Element {
-  const { state, ix, scope } = useBoard();
+/** Every worker of the queue and every ticket in its checks, in the sidebar's pick (or the whole hub's, `all`). */
+export function RunningNow(props: { all?: boolean }): React.JSX.Element {
+  const all = props.all === true;
+  const board = useBoard();
+  const { state, ix } = board;
+  const scope = all ? EVERYTHING : board.scope;
   const { rows, between } = runningOf(state, ix, scope);
-  if (rows.length === 0 && between.length === 0) return <p className="text-sm text-muted-foreground">No worker is running.</p>;
+  if (rows.length === 0 && between.length === 0) {
+    // the pick has none, but the hub does: say so, so "No worker" never reads as the whole hub idle
+    const rest = runRows(state, ix).length;
+    return <p className="text-sm text-muted-foreground">{rest > 0 && !all ? `None in this pick · ${String(rest)} running elsewhere.` : "No worker is running."}</p>;
+  }
   return (
     <ul aria-label="Running now" className="-mx-2 flex flex-col">
       {rows.map((r) => (
