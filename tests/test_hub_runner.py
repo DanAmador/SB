@@ -26,6 +26,8 @@ from sbhub import Hub, Supervisor  # noqa: E402
 from fake_worker import CODEX_LIMIT  # noqa: E402
 
 FAKE = Path(__file__).resolve().parent / "fake_worker.py"
+# a checkout under /tmp: inside agy's bwrap /tmp is the run's own, so fake_worker.py cannot be read there
+UNDER_TMP = str(FAKE).startswith(os.path.realpath(tempfile.gettempdir()) + os.sep)
 START = datetime(2026, 11, 13, 1, 0).timestamp()  # 01:00 local: the limit's 4:40am is later the same night
 
 
@@ -2177,8 +2179,17 @@ class LaunchAndHookTest(RunnerCase):
         for d in (old, new):
             (d / ".gemini").mkdir(parents=True)
         os.utime(old, (1, 1))
-        self.assertEqual(sbhub.sweep_agy_boxes(tmp=str(tmp)), [str(old)])
-        self.assertEqual(sorted(x.name for x in tmp.iterdir()), ["sb-agy-new"])
+        target = self.root / "kept"
+        target.mkdir()
+        (tmp / "sb-agy-link").symlink_to(target)  # an old link to a folder: neither it nor its target goes
+        os.utime(tmp / "sb-agy-link", (1, 1), follow_symlinks=False)
+        os.utime(target, (1, 1))
+        with mock.patch.object(sbhub.os, "getuid", return_value=os.getuid() + 1):  # another user's boxes stay
+            self.assertEqual(sbhub.sweep_agy_boxes(tmp=str(tmp)), [])
+        # a running run's box is younger than AGY_BOX_AGE (a worker is stopped at 90 minutes): it stays
+        self.assertEqual(sbhub.sweep_agy_boxes(now=time.time() + sbhub.AGY_BOX_AGE - 60, tmp=str(tmp)), [str(old)])
+        self.assertEqual(sorted(x.name for x in tmp.iterdir()), ["sb-agy-link", "sb-agy-new"])
+        self.assertTrue(target.is_dir())
 
     def test_a_silent_refusal_and_a_planted_commondir_are_caught(self):
         refused = json.dumps({"status": "SUCCESS", "response": "", "denied_actions": [{"action": "write_file", "display_name": "Edit"}]})
@@ -2191,6 +2202,37 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(sbhub._drop_commondir(repo), str(repo / ".git" / "commondir"))
         self.assertFalse((repo / ".git" / "commondir").exists())
 
+    def test_a_run_that_plants_a_commondir_or_ends_refused_and_silent_fails_before_any_check(self):
+        self.modes = {"repo/one#1": "plant", "repo/one#2": "silent"}
+        self.only(1, 2)
+        self.until(lambda: {self.state_of("repo/one#1"), self.state_of("repo/one#2")} == {"failed"})
+        notes = {k: self.items()[k]["note"] for k in ("repo/one#1", "repo/one#2")}
+        self.assertIn(".git/commondir, which points git in the checkout at another folder", notes["repo/one#1"])
+        self.assertIn("the agent was refused Edit and stopped without a word", notes["repo/one#2"])
+        self.assertFalse((self.repos["repo/one"] / ".git" / "commondir").exists())
+        self.assertEqual([self.items()[k].get("checks") or [] for k in notes], [[], []])  # nothing of either was run
+
+    def test_the_hubs_git_refuses_a_checkout_whose_git_folder_points_elsewhere(self):
+        repo = self.repos["repo/one"]
+        head = sbhub._git(repo, "rev-parse", "HEAD")
+        shutil.copytree(repo / ".git", self.root / "elsewhere")  # a git folder that works, the worker's own
+        (repo / ".git" / "commondir").write_text(str(self.root / "elsewhere") + "\n")
+        self.assertEqual(sbhub._git(repo, "rev-parse", "HEAD"), "")
+        rc, _, why = sbhub._git_run(repo, "status")
+        self.assertEqual((rc, why), (1, "{} points git at another folder".format(repo / ".git" / "commondir")))
+        self.assertIn("points git at another folder", sbhub.make_tree(repo, str(self.root / "wt"), "b", head))
+        self.assertFalse((self.root / "wt").exists())
+
+    def test_agys_sandbox_refuses_a_git_symlink_and_leaves_no_box(self):
+        repo = self.root / "linked"
+        repo.mkdir()
+        (repo / ".git").symlink_to(self.repos["repo/one"] / ".git")
+        before = set(Path(tempfile.gettempdir()).glob("sb-agy-*"))
+        with self.assertRaisesRegex(ValueError, "is a symlink"):
+            sbhub._agy_bwrap(["agy"], str(repo), None, {"HOME": str(self.root / "home")})
+        self.assertEqual(set(Path(tempfile.gettempdir()).glob("sb-agy-*")), before)
+
+    @unittest.skipIf(UNDER_TMP and sys.platform.startswith("linux"), "inside bwrap /tmp is the run's own")
     def test_launch_starts_agy_in_its_own_group_with_its_model(self):
         log = self.root / "agy.log"
         p = sbhub.launch({"kind": "agy", "dir": None, "model": "gemini-x"}, "Ticket: m/001\n", str(self.repos["repo/one"]),
@@ -2232,7 +2274,8 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(trip("--bind-try"), [os.path.realpath(r) for r in (repo, str(common), "/runs/r1")])
         self.assertEqual(trip("--ro-bind-try"), [os.path.dirname(os.path.realpath("agy"))])  # agy's folder, under /tmp or not
         self.assertTrue((common / "hooks").is_dir())
-        self.assertEqual(trip("--ro-bind"), ["/", str(common / "hooks"), str(common / "config")])  # the hub's git runs them
+        self.assertEqual(trip("--ro-bind"), ["/", str(common / "hooks"), str(common / "config"),  # the hub's git runs them
+                                             str(common / "config.worktree")])  # made: git reads one as config
         binds = {bw[i + 2]: bw[i + 1] for i in range(len(bw) - 2) if bw[i] == "--bind"}
         self.assertEqual(binds[str(home / ".gemini")], os.path.join(box, ".gemini"))  # a copy for this run only
         self.assertEqual(binds[str(home / ".cache")], os.path.join(box, ".cache"))  # empty
@@ -2259,6 +2302,7 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(popen.call_args_list[3].args[0], plain + ["--sandbox"])
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bwrap"), "bwrap is Linux's")
+    @unittest.skipIf(UNDER_TMP, "inside bwrap /tmp is the run's own: fake_worker.py must live outside it")
     def test_inside_bwrap_agy_commits_in_its_repo_and_gets_nowhere_else(self):
         if subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-pid", "--", "true"], capture_output=True).returncode:
             self.skipTest("bwrap cannot start here (user namespaces refused)")
@@ -2266,23 +2310,36 @@ class LaunchAndHookTest(RunnerCase):
         self.addCleanup(shutil.rmtree, out_dir, True)
         main = out_dir / "main"  # outside temp too: only the binds let the worker commit
         shutil.copytree(self.repos["repo/one"], main)
-        repo = out_dir / "wt"
+        repo, sib = out_dir / "wt", out_dir / "sib"
         git(main, "worktree", "add", "-q", "-b", "w", str(repo))
-        commondir = main / ".git" / "worktrees" / "wt" / "commondir"
+        git(main, "worktree", "add", "-q", "-b", "s", str(sib))
+        common = main / ".git"
+        own, other = common / "worktrees" / "wt", common / "worktrees" / "sib"
         before = git(repo, "rev-parse", "HEAD")
+        # every way to point the hub's git at a folder the worker controls, in a worktree run
+        routes = [repo / ".git", own / "commondir", own / "gitdir", own, other / "commondir", other,
+                  common / "commondir", common / "config.worktree", common / "objects" / "info" / "alternates"]
         log = self.root / "agy-bwrap.log"
         p = sbhub.launch({"kind": "agy"}, "Ticket: repo/one/001\n", str(repo), None,
                          {"FAKE_ESCAPE": str(out_dir / "escaped.txt"), "FAKE_ESCAPE_DBUS": "1",
-                          "FAKE_ESCAPE_GIT": str(commondir)}, str(log))
+                          "FAKE_ESCAPE_GIT": os.pathsep.join(map(str, routes))}, str(log))
         p.wait(timeout=30)
         text = log.read_text(encoding="utf-8")
         self.assertIn("escape: refused: Read-only file system", text)
         self.assertFalse((out_dir / "escaped.txt").exists())
         self.assertIn("dbus escape: refused", text)  # systemd-run --user is out of reach
-        self.assertIn("git escape: .git refused, commondir refused", text)  # where the hub's git looks stays put
-        self.assertEqual(commondir.read_text().strip(), "../..")
+        self.assertEqual(re.findall(r"git escape: (\w+) (.+)", text), [("refused", str(r)) for r in routes])
+        self.assertEqual([git(d, "rev-parse", "--git-common-dir") for d in (repo, sib)], [str(common)] * 2)
         self.assertNotEqual(git(repo, "rev-parse", "HEAD"), before)  # the worker's own commit landed in its repo
         self.assertFalse(os.path.exists(p.args[4]))  # its box (the ~/.gemini copy, the proxy's socket) is gone
+        # in the checkout itself its git folder stays writable, but no worktree's and not objects/info
+        routes = [other / "commondir", other, common / "objects" / "info" / "alternates"]
+        log = self.root / "agy-bwrap-main.log"
+        p = sbhub.launch({"kind": "agy"}, "Ticket: repo/one/002\n", str(main), None,
+                         {"FAKE_ESCAPE_GIT": os.pathsep.join(map(str, routes))}, str(log))
+        p.wait(timeout=30)
+        self.assertEqual(re.findall(r"git escape: (\w+) (.+)", log.read_text(encoding="utf-8")),
+                         [("refused", str(r)) for r in routes])
 
     def test_an_agy_run_reads_its_response_its_refusals_and_its_sign_in_error(self):
         line = json.dumps({"status": "SUCCESS", "response": "done: 237ca10", "denied_actions": [

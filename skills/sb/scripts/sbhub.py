@@ -2535,8 +2535,10 @@ def _agy_skip(folder, names):
 
 def _agy_bwrap(cmd, repo, run, full):
     """`cmd` inside bwrap, behind AGY_WRAP. Read-only but the repo, its git folder and the run folder. What git reads
-    later outside bwrap stays read-only: the git folder's hooks/ (made first if missing) and config, a worktree's
-    .git file and its git folder's commondir (else a worker points the hub's git at a folder it controls). /tmp is
+    later outside bwrap stays read-only (else a worker points the hub's git at a folder it controls): the git folder's
+    hooks/ (made first if missing), config and objects/info; in a worktree, the whole common dir but its objects,
+    refs and reflogs and this worktree's own git folder, whose commondir and gitdir stay read-only too, as does the
+    .git file; in the checkout itself, worktrees/. A `.git` symlink is refused. /tmp is
     the run's own, ~/.gemini a copy made for this run and ~/.cache an empty folder, all dropped after it. The runtime
     folder is an empty tmpfs (no systemd, gpg or ssh agent, no session bus) holding one socket: a D-Bus proxy that
     talks to the keyring only, so agy can read its sign-in. Own pid namespace: a child that left the process group
@@ -2572,19 +2574,39 @@ def _agy_binds(repo, run, home, box, exe):
     args += ["--bind", os.path.join(box, "tmp"), "/tmp"]  # first: what is bound below may live under /tmp
     here = os.path.dirname(real(exe))  # agy's own folder, in case it lives under /tmp
     args += ["--ro-bind-try", here, here]
+    dot = Path(repo) / ".git"
+    if dot.is_symlink():  # the read-only bind would hold its target, and the worker could swap the link itself
+        raise ValueError("{} is a symlink; agy's sandbox needs a plain .git".format(dot))
     common = _git_common(repo)
     for r in dict.fromkeys(real(p) for p in (str(repo), common, run) if p):
         args += ["--bind-try", r, r]
     if common:
         os.makedirs(os.path.join(common, "hooks"), exist_ok=True)  # a missing one would be the worker's to make
-    dot = Path(repo) / ".git"
-    gitdir = dot
+    own = None  # a worktree's own git folder
     if dot.is_file():
         m = re.match(r"gitdir: *(.+)", dot.read_text(encoding="utf-8", errors="replace").strip())
-        gitdir = Path(repo) / m.group(1) if m else dot
-    for f in ([os.path.join(common, "hooks"), os.path.join(common, "config")] if common else []) + [
-            str(dot) if dot.is_file() else "", str(gitdir / "commondir") if gitdir != dot else ""]:
-        if f and os.path.exists(f):
+        own = real(Path(repo) / m.group(1)) if m else None
+    ro = []
+    if common and own:
+        # A worktree: the common dir read-only but what a commit writes (objects, refs, reflogs) and this worktree's
+        # own git folder, so a worker plants no commondir there, renames or rewrites no worktree's git folder. It
+        # cannot delete a ref there either (git locks the common dir's packed-refs).
+        c = real(common)
+        os.makedirs(os.path.join(c, "logs"), exist_ok=True)
+        args += ["--ro-bind", c, c]
+        for r in [os.path.join(c, d) for d in ("objects", "refs", "logs")] + [own]:
+            args += ["--bind-try", r, r]
+        ro += [os.path.join(own, "commondir"), os.path.join(own, "gitdir")]
+    elif common:  # the checkout itself: its git folder stays writable (index, HEAD); a planted commondir is
+        ro += [os.path.join(common, "worktrees")]  # dropped by finish, and the hub's git refuses it meanwhile
+    if common:  # git reads it as config when extensions.worktreeConfig is on (sparse-checkout sets it): made empty
+        wc = os.path.join(own or common, "config.worktree")  # if missing; git ignores it when the extension is off
+        open(wc, "a").close()
+        ro.append(wc)
+    for f in ([os.path.join(common, "hooks"), os.path.join(common, "config"),
+               os.path.join(common, "objects", "info")] if common else []) + ro + (
+            [str(dot)] if dot.is_file() else []):  # objects/info: alternates would let the repo rest on the run folder
+        if os.path.exists(f):
             args += ["--ro-bind", real(f), real(f)]
     for name, src in ((".gemini", home / ".gemini"), (".cache", None)):
         if (home / name).is_dir():
@@ -2768,7 +2790,16 @@ HELD = "the build is broken outside its files"
 HELD_EVERY = 5 * 60
 
 
+def _planted(repo):
+    """Why git must not run in `repo`: a `commondir` in its .git folder (an agy worker's, see _drop_commondir) points
+    git at a folder the worker controls, with its config and hooks. "" otherwise."""
+    f = Path(repo) / ".git" / "commondir"
+    return "{} points git at another folder".format(f) if f.is_file() or f.is_symlink() else ""
+
+
 def _git(repo, *args):
+    if _planted(repo):
+        return ""
     try:
         r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], capture_output=True,
                            text=True, timeout=60, env=GIT_ENV)
@@ -2792,6 +2823,9 @@ MOVED = "moved"
 def _git_run(repo, *args, timeout=120, strip=True):
     """(returncode, stdout, stderr) of one git command in `repo`; (1, '', why) when git could not run. strip=False
     keeps stdout as git wrote it, for output whose leading spaces mean something (`status --porcelain`)."""
+    planted = _planted(repo)
+    if planted:
+        return 1, "", planted
     end = time.time() + INDEX_LOCK_WAIT
     while True:
         try:

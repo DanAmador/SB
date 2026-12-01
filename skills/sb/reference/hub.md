@@ -119,9 +119,15 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   only workspace (headless, agy refuses every edit and command outside its sandbox; it runs its commands in the
   first of its workspaces by name, so an added folder would take the repo's place). Its model can rerun any command
   with `BypassSandbox` and a personal account cannot forbid it, so on Linux the hub runs agy inside bwrap: `/`
-  read-only but the repo, its git folder and the run folder; what git reads later outside bwrap stays read-only (the
-  git folder's `hooks/`, made first if missing, and `config`; a worktree's `.git` file and its `commondir`), and a
-  `commondir` planted in the checkout's own `.git` is removed and fails the run; `/tmp` is the run's own,
+  read-only but the repo, its git folder and the run folder; what git reads later outside bwrap stays read-only: the
+  git folder's `hooks/` (made first if missing), `config`, `config.worktree` (made empty) and `objects/info`; in a
+  worktree, the whole common dir but `objects/`, `refs/`, `logs/` and the worktree's own git folder, whose
+  `commondir` and `gitdir` stay read-only, as does its `.git` file (a worker there cannot delete a ref: git locks
+  the common dir's `packed-refs`); in the checkout itself, `worktrees/`. A `commondir` planted in the checkout's own
+  `.git` makes the hub's git refuse that checkout until the run ends, when it is removed and fails the run; git
+  you run there by hand meanwhile follows it. A `.git` symlink is refused. Still writable, as for Codex: refs and
+  objects, so a worker can move a branch or replace an object and change what lands outside the reviewed diff.
+  `/tmp` is the run's own,
   `~/.gemini` a copy made for the run and `~/.cache` an empty folder, all dropped after it (a box a SIGKILL left is
   swept when the hub starts); the runtime folder an empty tmpfs holding one socket, a D-Bus proxy (`xdg-dbus-proxy`)
   that talks to the keyring only, where agy keeps its sign-in; its own pid namespace. agy's brief says to write files
