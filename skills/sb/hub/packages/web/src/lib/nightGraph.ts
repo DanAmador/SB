@@ -27,7 +27,7 @@ export const SLOT = 1800;
 /** An empty stretch longer than this (seconds; nothing shown runs or starts in it) is drawn one slot tall. */
 export const LONG_EMPTY = 2 * 3600;
 /** A clock covering this long (seconds) names the day on each day's first label. */
-const DAY_LONG = 20 * 3600;
+export const DAY_LONG = 20 * 3600;
 /** Clock labels closer than this (px) drop the less telling one. */
 const LABEL_APART = 28;
 export const JOBS = "Jobs";
@@ -279,12 +279,12 @@ interface Label {
   phase: Phase;
 }
 /** The local calendar day of a time, as a key. */
-const dayOf = (sec: number): string => new Date(sec * 1000).toDateString();
+export const dayOf = (sec: number): string => new Date(sec * 1000).toDateString();
 /** 'Tue', local. */
-const weekday = (sec: number): string => new Date(sec * 1000).toLocaleDateString("en-GB", { weekday: "short" });
+export const weekday = (sec: number): string => new Date(sec * 1000).toLocaleDateString("en-GB", { weekday: "short" });
 /** The hub still has it (checks, second pass, a clean checkout, an integrator) and kept no time for it. */
 const WAITING: readonly QueueItem["state"][] = ["landed", "review", "recheck", "unclean", "handed"];
-const timeless = (i: QueueItem): boolean => i.started == null && i.ended == null && i.landed_at == null && WAITING.includes(i.state);
+export const timeless = (i: QueueItem): boolean => i.started == null && i.ended == null && i.landed_at == null && WAITING.includes(i.state);
 export const projectOf = (i: QueueItem): string => (i.kind === "job" ? folder(i.project) : projOf(itemMapKey(i)));
 /** The rows to come by the hub's rules: queued row (0 first) and lane in its column per queued key. */
 function queueRows(all: readonly QueueItem[], maps: readonly string[], after: (k: string) => string[], atOnce: ReadonlyMap<string, number> | undefined) {

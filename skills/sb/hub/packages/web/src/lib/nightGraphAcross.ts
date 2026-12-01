@@ -9,7 +9,7 @@
 import type { QueueItem } from "@sb-hub/contract";
 import { ESTIMATE, itemInScope, itemMapKey, itemTitle, projOf, type Scope } from "./board.ts";
 import { NODE_H, NODE_W } from "./map.ts";
-import { boxState, tally, footOf, HUES, JOB_HUE, JOBS, countsLine, outcomeOf, projectOf, clock, type NightCard, type TicketInfo, type Counts } from "./nightGraph.ts";
+import { boxState, tally, footOf, HUES, JOB_HUE, JOBS, countsLine, outcomeOf, projectOf, clock, timeless, dayOf, weekday, DAY_LONG, type NightCard, type TicketInfo, type Counts } from "./nightGraph.ts";
 
 /** Between steps, and between lanes of a band. */
 export const GAP = 24;
@@ -69,7 +69,7 @@ export interface NightBand {
 export interface NightTick {
   tick: number;
   x: number;
-  /** The night's first start, a half hour, a start after a long empty stretch, 'now hh:mm', or '≈hh:mm' for a queued step. */
+  /** The night's first start, a half hour, a start after a long empty stretch, 'now hh:mm', 'waiting', or '≈hh:mm' for a queued step; a run over a day puts the weekday before each day's first. */
   clock: string;
   phase: Phase;
 }
@@ -205,7 +205,13 @@ function slotsBetween(from: number, to: number): number[] {
   return out;
 }
 
-/** How long a run took, in words: "25 min", "1 h 5 min". */
+/** A clock label before it is drawn: where, its time (none for the waiting step), and what goes before the time. */
+interface Label {
+  at: number;
+  t: number | null;
+  pre: string;
+  phase: Phase;
+}
 
 export function nightGraph(input: NightInput): NightGraph {
   const { info, scope, maps } = input;
@@ -261,12 +267,15 @@ export function nightGraph(input: NightInput): NightGraph {
   const prevCols = input.prev?.cols ?? [];
   const projects = [...new Set([...prevCols, ...mapOrder.map(projOf), ...shown.map(projectOf)])].filter((p) => shown.some((i) => projectOf(i) === p));
   const phaseOf = (i: QueueItem): Phase => (i.state === "running" ? "now" : i.state === "queued" ? "next" : "ran");
-  const live = shown.some((i) => phaseOf(i) !== "ran");
+  // still in the hub's hands with no time kept: it waits now, so it sits right of the now line, not at the run's start
+  // (a run days long would draw it days to the left, its arrows across the whole graph)
+  const waits = shown.filter(timeless);
+  const live = shown.some((i) => phaseOf(i) !== "ran") || waits.length > 0;
 
   // what ran and runs: at its start on the timeline, measured from the night's first start
   const t = input.now ?? Date.now() / 1000;
-  const started = shown.filter((i) => phaseOf(i) !== "next");
-  const startAt = (i: QueueItem): number | null => i.started ?? i.ended ?? (i.state === "running" ? t : null);
+  const started = shown.filter((i) => phaseOf(i) !== "next" && !timeless(i));
+  const startAt = (i: QueueItem): number | null => i.started ?? i.ended ?? i.landed_at ?? (i.state === "running" ? t : null);
   const known = started.map(startAt).filter((s): s is number => s !== null);
   // a clock behind a start still draws the now line below it
   const nowT = Math.max(t, ...known);
@@ -307,9 +316,21 @@ export function nightGraph(input: NightInput): NightGraph {
   }
   const nowX = live ? xAt(nowT) : null;
 
-  // what is queued: right of the now line, a step at a time; a step nothing shown sits in drops out
+  // what waits with no time: right of the now line, its project's at-once one under the other, a step at a time
+  const wLeft = nowX === null ? LEFT : Math.max(nowX + SLOT_W / 2, furthest + GAP);
+  const waitStep = new Map<string, number>();
+  for (const i of waits) {
+    const p = projectOf(i);
+    const n = waitStep.get(p) ?? 0;
+    const across = Math.max(1, input.atOnce?.get(p) ?? 1);
+    where.set(i.key, { x: wLeft + Math.floor(n / across) * SLOT_W, lane: n % across, w: NODE_W });
+    waitStep.set(p, n + 1);
+  }
+  const waitSteps = Math.max(0, ...[...waitStep].map(([p, n]) => Math.ceil(n / Math.max(1, input.atOnce?.get(p) ?? 1))));
+
+  // what is queued: right of the now line (and what waits), a step at a time; a step nothing shown sits in drops out
   const qSteps = [...new Set(shown.filter((i) => phaseOf(i) === "next").map((i) => plan.row.get(i.key) ?? 0))].sort((a, b) => a - b);
-  const qLeft = nowX === null ? LEFT : Math.max(nowX + SLOT_W / 2, furthest + GAP);
+  const qLeft = wLeft + waitSteps * SLOT_W;
   const qX = (o: number): number => qLeft + Math.max(0, qSteps.indexOf(o)) * SLOT_W;
   for (const i of shown) if (phaseOf(i) === "next") where.set(i.key, { x: qX(plan.row.get(i.key) ?? 0), lane: plan.lane.get(i.key) ?? 0, w: NODE_W });
 
@@ -337,18 +358,31 @@ export function nightGraph(input: NightInput): NightGraph {
   const usual = runs[Math.floor(runs.length / 2)] ?? ESTIMATE;
   const running = all.filter((i) => i.state === "running");
   const nextAt = Math.max(t, ...running.map((i) => (i.started ?? t) + usual));
-  const labels: { at: number; clock: string; phase: Phase }[] = [];
-  if (nowX !== null) labels.push({ at: nowX, clock: `now ${clock(t)}`, phase: "now" });
+  // a run over more than one day names the day on the first label of each day, so 10:00 never reads as the same hour
+  const labels: Label[] = [];
+  if (nowX !== null) labels.push({ at: nowX, t, pre: "now ", phase: "now" });
   if (started.length > 0) {
-    labels.push({ at: xAt(t0), clock: clock(t0), phase: "ran" });
-    for (const g of breaks) labels.push({ at: xAt(g.to), clock: clock(g.to), phase: "ran" });
+    labels.push({ at: xAt(t0), t: t0, pre: "", phase: "ran" });
+    for (const g of breaks) labels.push({ at: xAt(g.to), t: g.to, pre: "", phase: "ran" });
     const end = Math.max(live ? nowT : t0, ...[...spans.values()].map((s) => s.to));
-    for (const h of slotsBetween(t0, end)) if (!breaks.some((g) => h > g.from && h < g.to)) labels.push({ at: xAt(h), clock: clock(h), phase: "ran" });
+    for (const h of slotsBetween(t0, end)) if (!breaks.some((g) => h > g.from && h < g.to)) labels.push({ at: xAt(h), t: h, pre: "", phase: "ran" });
   }
-  for (const [n, o] of qSteps.entries()) labels.push({ at: qLeft + n * SLOT_W, clock: `≈${clock(nextAt + o * usual)}`, phase: "next" });
-  const kept: typeof labels = [];
+  if (waitSteps > 0 && nowX !== null) labels.push({ at: wLeft, t: null, pre: "waiting", phase: "next" });
+  for (const [n, o] of qSteps.entries()) labels.push({ at: qLeft + n * SLOT_W, t: nextAt + o * usual, pre: "≈", phase: "next" });
+  const kept: Label[] = [];
   for (const l of labels) if (kept.every((k) => Math.abs(k.at - l.at) >= LABEL_APART)) kept.push(l);
-  const ticks: NightTick[] = kept.sort((a, b) => a.at - b.at).map((l, n) => ({ tick: n, x: l.at, clock: l.clock, phase: l.phase }));
+  kept.sort((a, b) => a.at - b.at);
+  // an overnight run reads fine without days; once its clock covers about a day, an hour could repeat
+  const times = kept.flatMap((l) => (l.t === null ? [] : [l.t]));
+  const named = times.length > 0 && Math.max(...times) - Math.min(...times) >= DAY_LONG;
+  let lastDay = "";
+  const ticks: NightTick[] = kept.map((l, n) => {
+    if (l.t === null) return { tick: n, x: l.at, clock: l.pre, phase: l.phase };
+    const day = dayOf(l.t);
+    const withDay = named && day !== lastDay && l.phase !== "now";
+    lastDay = day;
+    return { tick: n, x: l.at, clock: `${l.pre}${withDay ? `${weekday(l.t)} ` : ""}${clock(l.t)}`, phase: l.phase };
+  });
 
   const shownKeys = new Set(shown.map((i) => i.key));
   const edges: NightEdge[] = [];
