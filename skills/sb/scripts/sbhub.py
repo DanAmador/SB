@@ -2680,14 +2680,13 @@ def sweep_agy_boxes(now=None, tmp=None):
 
 
 def _box_live(box):
-    """Whether the wrapper that made this agy box still runs: its `live` file names a live process."""
+    """Whether the wrapper that made this agy box still runs: its `live` file names a process whose arguments name
+    the box (the wrapper's `sh -c AGY_WRAP sh <box> …`), so a pid reused after a SIGKILL does not count."""
     try:
-        os.kill(int(Path(box, "live").read_text().strip()), 0)
-    except PermissionError:  # alive, another user's (pid reuse): counted, it errs towards the run being live
-        return True
+        pid = int(Path(box, "live").read_text())
+        return os.fsencode(str(box)) in Path("/proc/{}/cmdline".format(pid)).read_bytes().split(b"\0")
     except (OSError, ValueError):
         return False
-    return True
 
 
 def _rmtree_owned(path):

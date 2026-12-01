@@ -51,10 +51,20 @@ def git(repo, *a):
     return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def live_box(boxes, repo):
-    """An agy run's box in `boxes` for `repo` whose wrapper runs (this process stands in for it)."""
+def wrapper_for(case, box):
+    """A process standing in for `box`'s running wrapper: its arguments name the box, as AGY_WRAP's do, and `live`
+    names it. Stopped when the test ends."""
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", str(box)], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)  # one process: nothing outlives its kill
+    case.addCleanup(lambda: (p.kill(), p.wait()))
+    (Path(box) / "live").write_text(str(p.pid))
+    return p
+
+
+def live_box(case, boxes, repo):
+    """An agy run's box in `boxes` for `repo` whose wrapper runs (wrapper_for)."""
     box = Path(tempfile.mkdtemp(prefix="sb-agy-{}-".format(sbhub._agy_key(repo)), dir=str(boxes)))
-    (box / "live").write_text(str(os.getpid()))
+    wrapper_for(case, box)
     return box
 
 
@@ -2191,23 +2201,26 @@ class LaunchAndHookTest(RunnerCase):
         (tmp / "sb-agy-link").symlink_to(target)  # an old link to a folder: neither it nor its target goes
         os.utime(tmp / "sb-agy-link", (1, 1), follow_symlinks=False)
         os.utime(target, (1, 1))
-        live, dead, locked = tmp / "sb-agy-live", tmp / "sb-agy-dead", tmp / "sb-agy-locked"
+        live, dead, reused = tmp / "sb-agy-live", tmp / "sb-agy-dead", tmp / "sb-agy-reused"
+        locked = tmp / "sb-agy-locked"
         live.mkdir()  # an adopted run never stopped: its wrapper still runs, however old the box
-        (live / "live").write_text(str(os.getpid()))
+        wrapper_for(self, live)
         dead.mkdir()  # a SIGKILLed wrapper's: its pid is gone
         (dead / "live").write_text("999999999")
+        reused.mkdir()  # a SIGKILLed wrapper's whose pid now runs something else, another user's or ours
+        (reused / "live").write_text("1")
         (locked / "tmp" / "go" / "m").mkdir(parents=True)  # a worker's Go module cache, read-only, and a shut folder
         (locked / "tmp" / "go" / "m" / "go.mod").touch()
         (locked / "tmp" / "go" / "m").chmod(0o555)
         (locked / "tmp" / "shut").mkdir()
         (locked / "tmp" / "shut").chmod(0)
-        for d in (live, dead, locked):
+        for d in (live, dead, reused, locked):
             os.utime(d, (1, 1))
         with mock.patch.object(sbhub.os, "getuid", return_value=os.getuid() + 1):  # another user's boxes stay
             self.assertEqual(sbhub.sweep_agy_boxes(tmp=str(tmp)), [])
         # a running run's box is younger than AGY_BOX_AGE (a worker is stopped at 90 minutes): it stays
         self.assertEqual(sorted(sbhub.sweep_agy_boxes(now=time.time() + sbhub.AGY_BOX_AGE - 60, tmp=str(tmp))),
-                         sorted(map(str, (old, dead, locked))))
+                         sorted(map(str, (old, dead, reused, locked))))
         self.assertEqual(sorted(x.name for x in tmp.iterdir()), ["sb-agy-link", "sb-agy-live", "sb-agy-new"])
         self.assertTrue(target.is_dir())
 
@@ -2292,7 +2305,7 @@ class LaunchAndHookTest(RunnerCase):
         boxes = self.root / "boxes"
         boxes.mkdir()
         with mock.patch.object(sbhub, "AGY_BOXES", str(boxes)):  # only this test's boxes
-            box = live_box(boxes, repo)
+            box = live_box(self, boxes, repo)
             (repo / ".git" / "commondir").write_text(str(other) + "\n")
             run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True,
                                             env=sbhub._git_env(repo), timeout=30)
@@ -2305,6 +2318,9 @@ class LaunchAndHookTest(RunnerCase):
             self.assertEqual(sbhub._git_env(self.root / "nowhere"), sbhub.GIT_ENV)  # no .git folder: as before
             (box / "live").write_text("999999999")  # its wrapper is gone (a SIGKILL): the box no longer counts
             self.assertEqual(sbhub._git_env(repo), sbhub.GIT_ENV)
+            for pid in (1, os.getpid()):  # nor once that pid runs something else, another user's or ours
+                (box / "live").write_text(str(pid))
+                self.assertEqual(sbhub._git_env(repo), sbhub.GIT_ENV)
             (box / "live").unlink()  # the wrapper ended but could not remove the box: it does not count either
             self.assertEqual(sbhub._git_env(repo), sbhub.GIT_ENV)
 
@@ -2328,7 +2344,7 @@ class LaunchAndHookTest(RunnerCase):
         boxes.mkdir()
         with mock.patch.object(sbhub, "AGY_BOXES", str(boxes)):
             self.assertEqual(land(), ["unset", "unset"])
-            live_box(boxes, repo)
+            live_box(self, boxes, repo)
             self.assertEqual(land(), [str(repo / ".git")] * 2)  # while the run works there: both (hub.md says so)
 
     def test_agys_sandbox_refuses_a_git_folder_it_cannot_hold_and_leaves_no_box(self):
@@ -2535,9 +2551,9 @@ class LaunchAndHookTest(RunnerCase):
                                  subprocess.run(["chmod", "-R", "u+rwX", str(box)], capture_output=True),
                                  shutil.rmtree(box, True)))
         end = time.time() + 10
-        while not (box / "live").exists() and time.time() < end:
+        while not sbhub._agy_live(str(repo)) and time.time() < end:  # `live` is empty for a moment after it appears
             time.sleep(0.05)
-        self.assertTrue(sbhub._agy_live(str(repo)))
+        self.assertTrue(sbhub._agy_live(str(repo)))  # the real wrapper's arguments name its box
         self.assertEqual(sbhub._git_env(str(repo))["GIT_COMMON_DIR"], str(repo / ".git"))
         go.touch()
         self.assertEqual(p.wait(timeout=30), 0)
