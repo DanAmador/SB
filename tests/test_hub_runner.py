@@ -968,6 +968,69 @@ class ReviewTest(RunnerCase):
             self.assertIsNone(self.sup.runner.rebuild_after(repo, sha + "~1", sha))
         self.assertEqual(self.calls, [])
 
+    def loop_fails(self, times, text="session-brief.md names tickets, which the hub cannot fill"):
+        for _ in range(times):
+            with mock.patch("sys.stderr"):
+                self.sup._tick_failed(KeyError(text))
+
+    def told(self):
+        return [q["q"] for q in self.hub.state()["questions"].values() if q["q"].startswith("The queue loop")]
+
+    def test_a_queue_loop_that_fails_the_same_way_three_times_on_old_code_restarts_the_hub_once(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True  # the checkout holds hub code this process did not start on
+        self.loop_fails(2)
+        self.assertEqual(self.calls, [])
+        self.loop_fails(1)
+        self.until(lambda: self.calls == ["build", "restart"])
+        self.loop_fails(20)
+        time.sleep(0.2)
+        self.assertEqual((self.calls, self.told()), (["build", "restart"], []))
+
+    def test_the_same_failure_after_that_restart_tells_the_owner_and_restarts_no_more(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True
+        self.loop_fails(3)
+        self.until(lambda: self.calls == ["build", "restart"])
+        again = Supervisor(self.hub, port=4321)  # the restarted hub: a new process, the same home
+        again.runner.rebuild = rb
+        self.sup = again
+        self.loop_fails(3)
+        time.sleep(0.2)
+        self.assertEqual(self.calls, ["build", "restart"])
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn("3 passes in a row", self.told()[0])
+        self.assertIn("did not clear it", self.told()[0])
+
+    def test_a_queue_loop_that_keeps_failing_on_current_code_tells_the_owner_once(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: False
+        self.loop_fails(50)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn("session-brief.md names tickets", self.told()[0])
+        self.assertNotIn("did not clear it", self.told()[0])
+
+    def test_two_different_failures_in_turn_are_not_a_stuck_loop(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True
+        for _ in range(5):
+            self.loop_fails(2)
+            self.loop_fails(2, "another")
+        self.assertEqual((self.calls, self.told()), ([], []))
+
+    def test_stale_is_a_committed_change_to_the_hubs_own_code_since_it_started(self):
+        repo = self.repos["repo/one"]
+        rb = sbhub.Rebuild(self.hub, root=str(repo), build=lambda: (True, ""), restart=lambda: (True, ""))
+        self.assertFalse(rb.stale())
+        for path, stale in (("notes.txt", False), ("skills/sb/templates/session-brief.md", True)):
+            f = repo / path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x\n")
+            subprocess.run(["git", "-C", str(repo), "add", path], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-qm", "c"], check=True)
+            self.assertEqual(rb.stale(), stale, path)
+
     def test_a_ticket_that_waits_on_a_landed_one_starts_and_both_are_judged_at_the_map_end(self):
         # the owner's default: what comes after a landed-but-unjudged ticket may start, the review judging it later
         self.sb("block", "repo/one", "002", "1", "--no-sync")

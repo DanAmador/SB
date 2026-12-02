@@ -102,6 +102,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import uuid
@@ -2226,6 +2227,7 @@ WORKER_LIMIT = 90 * 60  # a worker still running after this long has its process
 # 20 minutes of nothing is never honest work. On 2026-12-01 an agy worker sat 90 minutes on a y/N prompt.
 WORKER_SILENT = 20 * 60
 TICK_EVERY = 5
+TICK_FAILS = 3  # the same error this many passes in a row: the queue loop is stuck, not unlucky
 RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
 RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
 REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 minutes plus 5 per ticket, then it is killed
@@ -4807,6 +4809,14 @@ class Rebuild:
     def mine(self, repo):
         return bool(self.root) and os.path.realpath(str(repo)) == os.path.realpath(self.root)
 
+    def stale(self):
+        """The checkout holds hub code this process did not start on: a landing whose restart never came, or a merge
+        by hand. Only commits count; an edit someone has open is not restarted onto."""
+        if not (self.root and self.head):
+            return False
+        rc, out, _ = _git_run(self.root, "diff", "--name-only", self.head, "HEAD")
+        return rc == 0 and rebuild_kind(out.split()) == "restart"
+
     def loaded(self, repo, sha):
         """`sha` was in the checkout when this hub started, so its code is the code that runs."""
         return bool(self.mine(repo) and self.head and sha and _git_run(
@@ -6035,6 +6045,7 @@ class Supervisor:
         self.editor_dialogs = lambda repo: editor_dialogs(repo, self.unity_cmd)
         self.unity_asking = set()  # repos whose Unity is asked editor_status again right now (_unity_watch)
         self.stopped = False
+        self.tick_error = [None, 0, None]  # the last pass's error, how many passes in a row it ended, since when
         self.unlanded = False  # the landings an earlier hub left half done are undone at the first tick
         self.note_path = None  # wayfinder/runs/hub-now.md: `serve` sets it; tests leave the vault alone
         self.note_seen = (None, 0, "")  # (the queue's shape at the last write, when, the text written)
@@ -6058,10 +6069,38 @@ class Supervisor:
         while not self.stopped:
             try:
                 self.tick()
+                self.tick_error = [None, 0, None]
             except Exception as e:  # one bad pass never stops the queue
-                print("sb hub queue: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
+                self._tick_failed(e)
             self.hub.queue_kick.wait(every)  # or sooner, when the owner changes the queue (a resume)
             self.hub.queue_kick.clear()
+
+    def _tick_failed(self, e):
+        """A pass of the queue ended in an error. A new error is printed once, with where it came from. The same one
+        TICK_FAILS passes in a row means nothing starts, ends or lands until something changes (the night of
+        2026-12-02: 5,755 passes, 14 hours): when the checkout holds newer hub code than this process runs, the hub
+        restarts onto it, once per error; otherwise, or when that restart did not clear it, the owner is told."""
+        sig = "{}: {}".format(type(e).__name__, e)
+        if sig != self.tick_error[0]:
+            self.tick_error = [sig, 0, self.hub.now()]
+            print("sb hub queue: {}\n{}".format(sig, "".join(traceback.format_exception(e)).rstrip()),
+                  file=sys.stderr, flush=True)
+        self.tick_error[1] += 1
+        n, since = self.tick_error[1], self.tick_error[2]
+        if n % 360 == 0:  # about every half hour: the log says it goes on, without a line per pass
+            print("sb hub queue: {} ({} passes in a row)".format(sig, n), file=sys.stderr, flush=True)
+        if n != TICK_FAILS:
+            return
+        rb = self.runner.rebuild
+        stale = rb.stale()
+        if stale and self._restart_once("queue loop " + str(rb.root), sig):
+            print("sb hub queue: {} passes failed the same way and the hub's code on disk is newer: restarting"
+                  .format(n), file=sys.stderr, flush=True)
+            rb.ask(rb.root, "restart")
+            return
+        rb._tell("The queue loop has failed the same way {} passes in a row since {}: {}. Nothing starts, ends or "
+                 "lands until it is fixed.{}".format(n, time.strftime("%H:%M", time.localtime(since)), sig,
+                 " A restart onto the hub's newer code did not clear it." if stale else ""))
 
     def _dialog_loop(self):
         """Look for Unity dialogs on a thread of its own: the tick is held for as long as a check runs (a Unity compile
