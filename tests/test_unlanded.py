@@ -1,7 +1,7 @@
 """Every branch the hub made is landed or listed with why (ticket 162): drop_tree removes a worktree and branch only
 once their commits are on the session branch (by id or by patch), and `unlanded` is read from real git, also in a
 fresh Hub on the same home (a restart)."""
-import subprocess, sys, tempfile, unittest
+import subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
@@ -88,6 +88,50 @@ class Unlanded(unittest.TestCase):
         git(self.repo, "worktree", "remove", "--force", t4)  # a branch without its worktree is still listed
         rows = {r["branch"]: r for r in sbhub.Hub(self.home).state()["unlanded"]}
         self.assertIsNone(rows[b4]["tree"])
+
+    def test_a_poll_reads_git_once_until_the_queue_changes_or_the_scan_is_old(self):
+        t7, b7 = self.ticket(7, "seven.txt")
+        clock = [1000.0]
+        hub = sbhub.Hub(self.home, now=lambda: clock[0])
+        with hub._lock:
+            hub._data["queue"]["items"] = self.items({(7, b7): "queued"})
+        scans, real = [], sbhub.unlanded_scan
+
+        def counted(*a, **k):
+            scans.append(1)
+            return real(*a, **k)
+        sbhub.unlanded_scan = counted
+        try:
+            first = hub.state()["unlanded"]
+            self.assertEqual([r["reason"] for r in first], ["waiting"])
+            self.assertEqual(hub.state()["unlanded"], first)
+            self.assertEqual(len(scans), 1)  # the second poll ran no git
+            with hub._lock:
+                hub._data["queue"]["items"][0]["state"] = "stopped"
+            self.assertEqual([r["reason"] for r in hub.state()["unlanded"]], ["stopped"])
+            self.assertEqual(len(scans), 2)  # a changed row is read anew, on that poll
+            b8 = "sb/by-hand"  # a branch made outside the hub: no row changed, no git of the hub's ran
+            git(self.repo, "branch", b8)
+            git(self.repo, "checkout", "-q", b8)
+            (self.repo / "eight.txt").write_text("work\n")
+            git(self.repo, "add", "eight.txt")
+            git(self.repo, "commit", "-q", "-m", "by hand")
+            git(self.repo, "checkout", "-q", "main")
+            self.assertEqual(len(hub.state()["unlanded"]), 1)
+            self.assertEqual(len(scans), 2)
+            self.assertEqual(sbhub._git_run(str(self.repo), "branch", "sb/made-by-the-hub", "main")[0], 0)  # a git write of the hub's own
+            hub.state()
+            self.assertEqual(len(scans), 3)  # read anew on the next poll
+            clock[0] += sbhub.UNLANDED_CACHED_FOR
+            hub.state()  # answers with the kept scan and starts a new one
+            for _ in range(200):
+                if len(scans) == 4 and not hub._scanning:
+                    break
+                time.sleep(0.05)
+            self.assertIn(b8, {r["branch"] for r in hub.state()["unlanded"]})
+            self.assertEqual(len(scans), 4)
+        finally:
+            sbhub.unlanded_scan = real
 
     def test_no_stash_or_save_branch_in_the_hub(self):
         src = (Path(sbhub.__file__)).read_text()
