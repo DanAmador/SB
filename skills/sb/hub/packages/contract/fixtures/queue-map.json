@@ -43,6 +43,13 @@
         },
         {
           "agent": null,
+          "bundle": {
+            "keys": [
+              "repo/two#5",
+              "repo/two#6"
+            ],
+            "name": "pair"
+          },
           "commit": null,
           "ended": null,
           "key": "repo/two#5",
@@ -52,19 +59,6 @@
           "started": null,
           "state": "queued",
           "title": "E",
-          "tries": 0
-        },
-        {
-          "agent": null,
-          "commit": null,
-          "ended": null,
-          "key": "repo/two#6",
-          "kind": "ticket",
-          "night": "night-20261113-010100",
-          "note": "",
-          "started": null,
-          "state": "queued",
-          "title": "F",
           "tries": 0
         }
       ],

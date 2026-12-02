@@ -24,15 +24,18 @@ class DriverRegistryTest(unittest.TestCase):
 
     def test_agy_command_adds_run_dir_and_supports_resume(self):
         drv = sbhub.driver_for("agy")
+        home = tempfile.TemporaryDirectory()  # the agy guard plugin is written under this HOME, not the owner's
+        self.addCleanup(home.cleanup)
+        full = {"PATH": "/usr/bin", "HOME": home.name}
         with mock.patch.object(sbhub, "_exe", return_value="/usr/local/bin/agy"):
             cmd, _, sid = drv.command({"kind": "agy"}, "brief", "/repo", "gemini-4-neon-medium",
-                                      {"PATH": "/usr/bin"}, {"SB_HUB_RUN": "/vault/run-1"})
+                                      dict(full), {"SB_HUB_RUN": "/vault/run-1"})
         self.assertIsNone(sid)
         self.assertIn("--add-dir", cmd)
         self.assertEqual(cmd[cmd.index("--add-dir") + 1], "/vault/run-1")
         with mock.patch.object(sbhub, "_exe", return_value="/usr/local/bin/agy"):
             cmd2, _, sid2 = drv.command({"kind": "agy"}, "brief", "/repo", "gemini-4-neon-medium",
-                                        {"PATH": "/usr/bin"}, {}, resume="conv-99")
+                                        dict(full), {}, resume="conv-99")
         self.assertEqual(sid2, "conv-99")
         self.assertNotIn("--add-dir", cmd2)
         self.assertEqual(cmd2[cmd2.index("--resume") + 1], "conv-99")
