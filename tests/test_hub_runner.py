@@ -1077,6 +1077,50 @@ class ReviewTest(RunnerCase):
         self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertEqual(len(self.reviewed), 1)
 
+    def a_rebuild_step_raises(self, step):
+        # ticket 105: the rebuild raised in a step; the hub lets go of its repo and the landed ticket gets its review
+        rb, repo = self.own_rebuild()
+
+        def boom():
+            self.calls.append(step)
+            raise RuntimeError(step + " blew up")
+        setattr(rb, step, boom)
+        rb.pending[repo] = "restart"  # a hub change landed: the review waits for its rebuild
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "landed")
+        for _ in range(3):
+            self.sup.tick()
+        self.assertEqual(self.reviewed, [])
+        rb.ask(repo, "restart", "abc").join(10)  # the rebuild runs, and its step raises
+        self.assertFalse(rb.busy(repo))
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(len(self.reviewed), 1)
+        told = [q["q"] for q in self.hub.state()["questions"].values() if "rebuild stopped on an error" in q["q"]]
+        self.assertEqual(len(told), 1)
+        self.assertIn(step + " blew up", told[0])
+
+    def test_a_rebuild_whose_build_step_raises_leaves_the_hub_not_busy_and_a_review_then_starts(self):
+        self.a_rebuild_step_raises("build")
+        self.assertEqual(self.calls, ["build"])
+
+    def test_a_rebuild_whose_restart_step_raises_leaves_the_hub_not_busy_and_a_review_then_starts(self):
+        self.a_rebuild_step_raises("restart")
+        self.assertEqual(self.calls, ["build", "restart"])
+
+    def test_no_review_starts_during_the_restart_hold_and_one_starts_once_it_is_over(self):
+        # the real restart was sent: the service is ending this process, so no review starts on the code it ran
+        rb, repo = self.own_rebuild()
+        rb.going[repo] = time.time() + 3600
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "landed")
+        for _ in range(5):
+            self.sup.tick()
+            time.sleep(0.05)
+        self.assertEqual((self.state_of("repo/one#1"), self.reviewed), ("landed", []))
+        rb.going[repo] = time.time() - 1  # the hold ran out and this process was never ended
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(len(self.reviewed), 1)
+
     def test_a_review_template_naming_a_field_the_hub_cannot_fill_asks_for_one_restart_not_a_recheck(self):
         rb, repo = self.own_rebuild()
         real, tries = self.sup.runner.review_start, []

@@ -102,6 +102,7 @@ class Rebuild:
         self.shown = None  # what queue["hub_update"] says now
         self.poll = HOLD_POLL
         self.thread = None
+        self.step = "waiting"  # what the rebuild thread is doing: named to the owner when it raises
 
     def mine(self, repo):
         return bool(self.root) and os.path.realpath(str(repo)) == os.path.realpath(self.root)
@@ -177,8 +178,46 @@ class Rebuild:
         return sup.restart_hold(repo) if sup is not None else None
 
     def _run(self, repo):
+        """The rebuild thread. However it ends, it lets go of `repo`: an error in a step (ticket 105) is told to the
+        owner and leaves the hub not busy, so reviews start again instead of waiting for a restart by hand."""
+        self.step = "waiting"
+        try:
+            self._steps(repo)
+        except BaseException as e:
+            self._wedged(repo, self.step, e)
+            if not isinstance(e, Exception):
+                raise
+
+    def _wedged(self, repo, step, err):
+        """`_steps` raised while it held `repo`: drop what it was doing (the owner is told, and the next hub change
+        that lands asks again), clear a restart hold that was sent but never took, and free the thread."""
+        with self.cond:
+            self.pending.pop(repo, None)
+            self.changes.pop(repo, None)
+            self.since.pop(repo, None)
+            self.urgent.discard(repo)
+            self.working.discard(repo)
+            if self.going.get(repo, 0) <= time.time():
+                self.switch_until = 0  # the restart never went: landings and reviews go on with this process
+            if self.thread is threading.current_thread():
+                self.thread = None  # a later ask() starts a new one
+            self.cond.notify_all()
+        try:
+            self._show(repo, None, False)
+        except Exception:  # noqa: BLE001 - the board line is cosmetic; the owner is told below
+            pass
+        try:
+            self._tell("The hub's rebuild stopped on an error while {}; the running hub is unchanged and reviews go "
+                       "on. The changes it held switch on with the next hub change that lands. Error: {}: {}".format(
+                           step, type(err).__name__, hub_base.firstline(str(err)) or "(no message)"))
+        except Exception as e:  # noqa: BLE001 - telling the owner failed too: the log is the last place left
+            print("sbhub: the rebuild stopped while {} ({!r}) and could not tell the owner ({!r})".format(
+                step, err, e), file=sys.stderr)
+
+    def _steps(self, repo):
         kind, built = None, False
         while True:
+            self.step = "waiting"
             with self.cond:
                 new = self.pending.pop(repo, None)
                 if new:
@@ -189,6 +228,7 @@ class Rebuild:
                     self._show(repo, None, False)
                     return
                 self.working.add(repo)
+            self.step = "looking at what a {} waits for".format("restart" if kind == "restart" else "page build")
             why = self.held(repo, kind)
             if why:
                 self._show(repo, why)
@@ -197,8 +237,10 @@ class Rebuild:
                         self.cond.wait(self.poll)  # a landing that ends or a change that lands wakes it sooner
                 continue
             if not built:
+                self.step = "building the hub's page"
                 ok, text = self.build()
                 if not ok:
+                    self.step = "telling the owner the build failed"
                     self._tell("The hub's page did not build after a merge; the running hub is unchanged. Last lines:\n"
                                + "\n".join(text.strip().splitlines()[-REBUILD_TAIL:]))
                     kind = None
@@ -219,6 +261,7 @@ class Rebuild:
                     real = self.restart == self._restart
                     if real:
                         self.switch_until = time.time() + RESTART_HOLD
+                self.step = "restarting the hub"
                 self._show(repo, None, False)
                 ok, text = self.restart()
                 with self.cond:
@@ -228,6 +271,7 @@ class Rebuild:
                     elif real:  # the service is ending this process: no review starts on the old code meanwhile
                         self.going[repo] = time.time() + RESTART_HOLD
                 if not ok:
+                    self.step = "telling the owner the restart failed"
                     self._tell("The hub was rebuilt but did not restart: " + hub_base.firstline(text))
             kind = None
 
