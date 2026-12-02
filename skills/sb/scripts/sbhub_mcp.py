@@ -27,10 +27,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from mcp.server.apps import Apps, client_supports_apps
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.context import Context
-from mcp.types import CallToolResult, TextContent
+from mcp.server.apps import Apps, client_supports_apps  # pyright: ignore[reportMissingImports]
+from mcp.server.mcpserver import MCPServer  # pyright: ignore[reportMissingImports]
+from mcp.server.mcpserver.context import Context  # pyright: ignore[reportMissingImports]
+from mcp.types import CallToolResult, TextContent  # pyright: ignore[reportMissingImports]
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -39,7 +39,7 @@ import sbhub  # noqa: E402
 BOARD_URI = "ui://sbhub/board.html"
 DIST = HERE.parent / "hub" / "packages" / "web" / "dist"  # the new board's build: pnpm --dir skills/sb/hub build
 BRIDGE = HERE / "sbhub_widget_bridge.js"
-PORT = sbhub.default_port()
+PORT = sbhub.default_port()  # pyright: ignore[reportAttributeAccessIssue]
 # The hub's state is near 1 MB; a host refuses or cuts a tool result that size, so sb_api sends it in parts.
 API_PART = 150_000
 API_CACHE = {}
@@ -68,9 +68,9 @@ def board_html():
 
 def hub(path, data=None, timeout=2):
     """sbhub.call, starting the hub once if it cannot be reached."""
-    code, out = sbhub.call(PORT, path, data, timeout)
+    code, out = sbhub.call(PORT, path, data, timeout)  # pyright: ignore[reportAttributeAccessIssue]
     if code == 0 and start_hub():
-        code, out = sbhub.call(PORT, path, data, timeout)
+        code, out = sbhub.call(PORT, path, data, timeout)  # pyright: ignore[reportAttributeAccessIssue]
     return code, out
 
 
@@ -94,7 +94,7 @@ def start_hub():
         return False
     for _ in range(40):
         time.sleep(0.1)
-        if sbhub.call(PORT, "/api/state", timeout=0.5)[0] == 200:
+        if sbhub.call(PORT, "/api/state", timeout=0.5)[0] == 200:  # pyright: ignore[reportAttributeAccessIssue]
             return True
     return False
 
@@ -280,7 +280,7 @@ def build_server():
                            "turn, and the answer resumes its session, with no time limit.")
     def sb_ask(question: str, options: list[str], default: str, agent: str = "chat",
                default_after: float = 600, block_seconds: float = 0) -> CallToolResult:
-        agent, worker = sbhub.asker(agent)  # a queue worker asks as its ticket, and its run pauses (ticket 134)
+        agent, worker = sbhub.asker(agent)  # a queue worker asks as its ticket, and its run pauses (ticket 134)  # pyright: ignore[reportAttributeAccessIssue]
         code, out = hub("/api/ask", {"agent": agent, "q": question, "options": options,
                                      "default": default, "wait": default_after, "worker": worker})
         if code != 200:
@@ -289,10 +289,10 @@ def build_server():
             return result(out.get("error") or "the hub refused the question", error=True)
         qid = out["id"]
         if out.get("pause"):
-            return result(sbhub.WORKER_PAUSE.format(qid=qid), snapshot(qid))
+            return result(sbhub.WORKER_PAUSE.format(qid=qid), snapshot(qid))  # pyright: ignore[reportAttributeAccessIssue]
         deadline = time.time() + max(0.0, min(block_seconds, 3600))
         while time.time() < deadline:
-            c, q = sbhub.call(PORT, "/api/question/" + qid)
+            c, q = sbhub.call(PORT, "/api/question/" + qid)  # pyright: ignore[reportAttributeAccessIssue]
             if c == 200 and q.get("answer") is not None:
                 return result("The owner chose: {} ({}).".format(q["answer"], "by default" if q["by"] == "default" else "by them"),
                               snapshot(qid, answer=q["answer"]))

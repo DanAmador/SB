@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """What every part of the hub shares: paths, limits, the stoppable check runner and small text helpers."""
+from __future__ import annotations
+
 import os
 import re
 import signal
@@ -8,6 +11,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, Callable, Sequence, TypedDict
 
 
 SBMAP = Path(__file__).resolve().parent / "sbmap.py"
@@ -32,7 +36,7 @@ FIX_MODEL = "opus"
 FIX_ASK_WAIT = 12 * 3600
 
 
-def next_clock(hhmm, now):
+def next_clock(hhmm: str | None, now: float) -> float:
     """The next epoch time (after `now`) the local clock shows "HH:MM"; ValueError for anything else."""
     m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(hhmm or "").strip())
     if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
@@ -48,13 +52,13 @@ class StopAsked(BaseException):
     BaseException, so no `except Exception` of the checks' callers turns it into a failed check."""
 
 
-_STOP_ASKED = set()  # keys of tickets Stop was pressed for, until their worker's end is dealt with
-_LIVE_CHECKS = {}  # key -> the check processes running now for that ticket
+_STOP_ASKED: set[str] = set()  # keys of tickets Stop was pressed for, until their worker's end is dealt with
+_LIVE_CHECKS: dict[str, set[subprocess.Popen[Any]]] = {}  # key -> the check processes running now for that ticket
 _CHECK_LOCK = threading.Lock()
 _CHECKING = threading.local()  # .key: the ticket whose try the calling thread is judging
 
 
-def stop_checks(key):
+def stop_checks(key: str) -> None:
     """Stop was pressed for `key`: its checks that run now end at once, and one that would start raises StopAsked."""
     with _CHECK_LOCK:
         _STOP_ASKED.add(key)
@@ -68,7 +72,8 @@ def stop_checks(key):
         hub_agents._signal_all(kids, signal.SIGKILL)
 
 
-def _stoppable_run(cmd, timeout=None, capture_output=False, input=None, check=False, **kw):
+def _stoppable_run(cmd: str | Sequence[str], timeout: float | None = None, capture_output: bool = False,
+                   input: Any = None, check: bool = False, **kw: Any) -> subprocess.CompletedProcess[Any]:
     """subprocess.run for a ticket's check: in its own process group, so Stop (stop_checks) can end it and what it
     started; plain subprocess.run for a thread judging no ticket."""
     key = getattr(_CHECKING, "key", None)
@@ -97,10 +102,18 @@ def _stoppable_run(cmd, timeout=None, capture_output=False, input=None, check=Fa
     return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
-def _recording(checks):
+class CheckRecord(TypedDict):
+    """One check a ticket's verdict ran, as _recording keeps it and the report's `## Hub checks` shows it."""
+    cmd: str
+    code: int | None  # None: it timed out
+    secs: float
+    tail: str  # its last CHECK_TAIL output lines
+
+
+def _recording(checks: list[CheckRecord]) -> Callable[..., subprocess.CompletedProcess[Any]]:
     """A `run` for sbqueue.verdict that also keeps each check (the shell commands) as {cmd, code, secs, tail}:
     code None when it timed out, tail its last CHECK_TAIL output lines."""
-    def run(cmd, **kw):
+    def run(cmd: Any, **kw: Any) -> subprocess.CompletedProcess[Any]:  # Any: a str whenever shell=True, the one case kept
         if not kw.get("shell"):
             return subprocess.run(cmd, **kw)
         began = time.time()
@@ -117,7 +130,8 @@ def _recording(checks):
     return run
 
 
-def hub_checks_section(passed, reason, sha, checks, report_text, stamp):
+def hub_checks_section(passed: bool | None, reason: str, sha: str | None, checks: Sequence[CheckRecord],
+                       report_text: str | None, stamp: str) -> str:
     """The `## Hub checks` section the hub appends to a worker's report: the verdict, each check, and the
     worker's own `## Self-checks` section (or "none reported")."""
     lines = ["", "## Hub checks", "", "Checked by the sb hub at {}: {}{}.".format(
@@ -143,7 +157,7 @@ STEER = {"done_when": ("Done when", "done_when"), "paths": ("files", "paths"), "
 WHILE_RUNNING = ("comment", "done_when", "paths")  # saved while its worker runs, and the worker is told (ticket 197)
 
 
-def sbmap_call(*args):
+def sbmap_call(*args: str) -> tuple[int, str, str]:
     """(exit code, stdout, stderr) of one sbmap command, run as the agents run it."""
     try:
         r = subprocess.run([sys.executable, str(SBMAP), *args], capture_output=True, text=True, errors="replace",
@@ -153,14 +167,14 @@ def sbmap_call(*args):
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
-def obsidian_uri(path):
+def obsidian_uri(path: str | os.PathLike[str]) -> str:
     """The obsidian:// link `sbmap uri` prints for a vault file, or '' when it has none."""
     rc, out, _ = sbmap_call("uri", str(path))
     i = out.rfind("](obsidian://")
     return out[i + 2:-1] if rc == 0 and i >= 0 and out.endswith(")") else ""
 
 
-def _first_words(path, heading=False):
+def _first_words(path: str | os.PathLike[str], heading: bool = False) -> str:
     """A note's first line of prose (after its properties and headings): what a handoff says first."""
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
@@ -175,7 +189,7 @@ def _first_words(path, heading=False):
     return next((l for l in lines if not l.startswith(("#", ">", "```"))), lines[0].lstrip("# ") if lines else "")[:200]
 
 
-def firstline(text):
+def firstline(text: object) -> str:
     return next((l.strip() for l in str(text or "").splitlines() if l.strip()), "")
 REFRESH_EVERY = 15
 TICKETS_CACHED_FOR = 15
@@ -196,7 +210,7 @@ RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
 REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 minutes plus 5 per ticket, then it is killed
 
 
-def review_limit(n):
+def review_limit(n: int) -> int:
     """Seconds a second pass over `n` tickets may run before it is killed (the review could not run)."""
     return REVIEW_BASE + REVIEW_EACH * max(1, n)
 

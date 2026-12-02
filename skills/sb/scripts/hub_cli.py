@@ -333,13 +333,13 @@ def cmd_hook(port, event=None):
             if is_agy:
                 who = queued or e.get("conversationId")
                 if isinstance(who, str) and who and ev_name in AGY_DELIVERS:
-                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)
+                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)  # pyright: ignore[reportArgumentType]
                     msgs = got.get("messages") if code == 200 else None
                     out = agy_delivery(ev_name, [m for m in msgs if isinstance(m, str)] if isinstance(msgs, list) else [])
             else:
                 who = e.get("agent_id") or queued or e.get("session_id")
                 if isinstance(who, str) and who and ev_name in DELIVERS:
-                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)
+                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)  # pyright: ignore[reportArgumentType]
                     msgs = got.get("messages") if code == 200 else None
                     out = delivery(e, [m for m in msgs if isinstance(m, str)] if isinstance(msgs, list) else [])
     except Exception:

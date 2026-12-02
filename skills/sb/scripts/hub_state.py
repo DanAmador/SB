@@ -115,14 +115,14 @@ def decision_ask(text, comments):
     answer is the newest `R: ... (the owner's ruling)` comment, else the `ruling` property, as `sbmap rule` writes."""
     sec = lambda name: (re.search(r"^## {}[^\n]*\n(.*?)(?=^## |\Z)".format(name), text, re.M | re.S) or [None, ""])[1]
     options = []
-    for line in sec("Options").splitlines():
+    for line in sec("Options").splitlines():  # pyright: ignore[reportOptionalMemberAccess]
         item = re.match(r"\s*(?:[-*]|\d+[.)])\s+(.*\S)", line)
         if item:
             options.append(item.group(1))
         elif line.strip() and options:
             options[-1] += " " + line.strip()  # a wrapped line continues the option above
     pick = next((n for n, o in enumerate(options, 1) if o.startswith(TALK_PICK)), None)
-    prose = " ".join(l for l in sec("Question").splitlines() if not l.lstrip().startswith(">"))
+    prose = " ".join(l for l in sec("Question").splitlines() if not l.lstrip().startswith(">"))  # pyright: ignore[reportOptionalMemberAccess]
     prose = " ".join(prose.split())
     if pick is None or not prose:
         return None, None
@@ -596,7 +596,7 @@ class Hub:
             self._save()
             before = dict(item)
         try:
-            got, brief, why = sup.runner.taken(before, t, chat)
+            got, brief, why = sup.runner.taken(before, t, chat)  # pyright: ignore[reportGeneralTypeIssues]
         except Exception as e:  # the item never stays taken by a take that broke
             got, brief, why = None, None, "{}: {}".format(type(e).__name__, e)
         with self._lock:
@@ -612,7 +612,7 @@ class Hub:
             self.queue_kick.set()
         if why:
             raise ValueError("could not take {}: {}".format(key, why))
-        return {"ok": True, "key": key, "tree": got["tree"], "branch": got["branch"], "base": got["base_sha"],
+        return {"ok": True, "key": key, "tree": got["tree"], "branch": got["branch"], "base": got["base_sha"],  # pyright: ignore[reportOptionalSubscript]
                 "brief": brief}
 
     def ticket_done(self, agent, key, note=""):
@@ -1683,13 +1683,13 @@ class Hub:
             size = f.seek(0, os.SEEK_END)
             fresh = log != name or after is None or not start <= after <= size
             begin = max(start, size - hub_base.FEED_FIRST) if fresh else after
-            f.seek(begin)
-            data = f.read(min(size - begin, hub_base.FEED_STEP))
-        cut = fresh and begin > start
+            f.seek(begin)  # pyright: ignore[reportArgumentType]
+            data = f.read(min(size - begin, hub_base.FEED_STEP))  # pyright: ignore[reportOperatorIssue]
+        cut = fresh and begin > start  # pyright: ignore[reportOptionalOperand]
         skip = data.find(b"\n") + 1 if cut else 0  # opened inside a line: it starts at the next one
         end = data.rfind(b"\n") + 1  # a line still being written waits for the next read
         body = data[skip:end] if end > skip else b""
-        return {"log": name, "offset": begin + max(end, skip), "live": run is not None, "cut": cut,
+        return {"log": name, "offset": begin + max(end, skip), "live": run is not None, "cut": cut,  # pyright: ignore[reportOptionalOperand]
                 "events": sbruns.feed_events(body.decode("utf-8", "replace"))}
 
     def _run_items(self):
@@ -1728,7 +1728,7 @@ class Hub:
             raise KeyError(name)
         d = self._media_dir(item)
         f = d and (d / name).resolve()
-        if not f or f.parent != d.resolve() or f.suffix.lower() not in hub_base.MEDIA_TYPES or not f.is_file():
+        if not f or f.parent != d.resolve() or f.suffix.lower() not in hub_base.MEDIA_TYPES or not f.is_file():  # pyright: ignore[reportOptionalMemberAccess]
             raise KeyError(name)
         return f, hub_base.MEDIA_TYPES[f.suffix.lower()]
 
@@ -1815,12 +1815,12 @@ class Hub:
         if action == "done":
             sha = str(commit or "").strip()
             calls = [["resolve", name, nnn, "--gist", words, "--answer", "Closed from the hub page: " + words]
-                     + (["--commit", sha] if sha else []) + (["--repo-root", row["repo"]] if sha and row.get("repo") else [])]
+                     + (["--commit", sha] if sha else []) + (["--repo-root", row["repo"]] if sha and row.get("repo") else [])]  # pyright: ignore[reportOptionalMemberAccess, reportOptionalSubscript]
         elif action == "drop":
             calls = [["comment", name, nnn, "--text", "Dropped from the hub page: " + words],
                      ["set", name, nnn, "status=out-of-scope"]]
         elif action == "release":
-            if row.get("status") != "claimed":
+            if row.get("status") != "claimed":  # pyright: ignore[reportOptionalMemberAccess]
                 raise ValueError("it is not claimed")
             calls = [["set", name, nnn, "status=open"]]
         elif action == "comment":
@@ -1850,7 +1850,7 @@ class Hub:
             calls = [["set", name, nnn, "tier=" + words]]
         elif action in hub_base.STEER:
             label, old_key = hub_base.STEER[action]
-            old = row.get(old_key) or ""
+            old = row.get(old_key) or ""  # pyright: ignore[reportOptionalMemberAccess]
             old = "; ".join(str(x) for x in old) if isinstance(old, list) else str(old)
             if action == "done_when":
                 change = ["set", name, nnn, "done_when=" + str(text).strip().replace("\n", "\\n")]

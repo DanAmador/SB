@@ -332,7 +332,7 @@ def link_target(ref):
 class Ticket:
     def __init__(self, path):
         self.path = path
-        self.num = int(re.match(r"(\d+)", path.name).group(1))
+        self.num = int(re.match(r"(\d+)", path.name).group(1))  # pyright: ignore[reportOptionalMemberAccess]
         self.text = path.read_text(encoding="utf-8")
         self.props, self.body, self.has_fm = split_fm(self.text)
         fields = dict(self.props) if self.has_fm else legacy_fields(self.body)
@@ -376,7 +376,7 @@ class Map:
         self.md = self.md_path.read_text(encoding="utf-8") if self.md_path.exists() else ""
         self.props, self.body, self.has_fm = split_fm(self.md)
         fields = self.props if self.has_fm else legacy_fields(self.body)
-        self.title = (re.search(r"^# (.+)$", self.body, re.M) or [None, folder.name])[1].strip()
+        self.title = (re.search(r"^# (.+)$", self.body, re.M) or [None, folder.name])[1].strip()  # pyright: ignore[reportOptionalMemberAccess]
         raw_status = str(fields.get("status") or "open").lower()
         self.raw_status = fields.get("status") or "open"
         self.status = OPERON_TO_WF_STATUS.get(raw_status, raw_status)
@@ -808,7 +808,7 @@ def cmd_lanes(args):
 
 
 def next_number(m):
-    nums = [int(re.match(r"\d+", f.name).group()) for f in repo_tickets(m.repo)
+    nums = [int(re.match(r"\d+", f.name).group()) for f in repo_tickets(m.repo)  # pyright: ignore[reportOptionalMemberAccess]
             if re.match(r"\d+", f.name)]
     return (max(nums) if nums else 0) + 1
 
@@ -1575,9 +1575,9 @@ def cmd_set(args):
             body = replace_section(body if body is not None else t.body, name, text)
             if k == "options" and "## Options" not in t.body and "## Done when" in body:  # keep Options above Done when
                 sec = re.search(r"^## Options[ \t]*\n.*?(?=^## |\Z)", body, re.M | re.S)
-                body = body[:sec.start()] + body[sec.end():]
-                at = re.search(r"^## Done when", body, re.M).start()
-                body = body[:at] + sec.group(0).rstrip() + "\n\n" + body[at:]
+                body = body[:sec.start()] + body[sec.end():]  # pyright: ignore[reportOptionalMemberAccess]
+                at = re.search(r"^## Done when", body, re.M).start()  # pyright: ignore[reportOptionalMemberAccess]
+                body = body[:at] + sec.group(0).rstrip() + "\n\n" + body[at:]  # pyright: ignore[reportOptionalMemberAccess]
             continue
         if k == "status":
             wf_stat = OPERON_TO_WF_STATUS.get(v.lower(), v.lower())
@@ -1604,7 +1604,7 @@ def cmd_set(args):
         if k == "checks":
             v = split_checks(v)
         if k == "layer":
-            v = v.strip()
+            v = v.strip()  # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]
             stack = stack_of(m)
             if v and stack and v not in stack:
                 sys.exit(f"sbmap: layer {v} is not in the map's stack ({', '.join(stack)})")
@@ -1663,7 +1663,7 @@ def try_lock(fd):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         else:  # msvcrt: untested, no Windows machine
             os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]
         return True
     except OSError:
         return False
@@ -1749,7 +1749,7 @@ def cmd_move(args):
     rewrites, _ = move_files([(t.path, new)])
     t = Ticket(new)
     props = dict(t.props, map=dst.link())
-    props["tags"] = [f"wayfinder/map/{dst.effort_slug}" if str(x) == f"wayfinder/map/{m.effort_slug}" else x
+    props["tags"] = [f"wayfinder/map/{dst.effort_slug}" if str(x) == f"wayfinder/map/{m.effort_slug}" else x  # pyright: ignore[reportArgumentType]
                      for x in props.get("tags", [])]
     t.save(props)
     cmd_comment([dst.rel_name, str(t.num), "--text", f"Moved from {m.link()} to {dst.link()}."])
@@ -2400,7 +2400,7 @@ def run_project(texts, frontmatter, maps):
             for p in owners & score.keys():
                 score[p] += n
     total = sum(score.values())
-    best = max(score, key=score.get) if total else None
+    best = max(score, key=score.get) if total else None  # pyright: ignore[reportArgumentType, reportCallIssue]
     return best if best and score[best] * 4 >= total * 3 else None
 
 
@@ -2418,9 +2418,9 @@ def migrate_runs(write):
             maps.setdefault(m.folder.name, set()).add(m.repo)
     texts = {s: p.read_text(encoding="utf-8") for s, p in loose.items()}
     elsewhere = []  # (path, text) of every note outside runs/: who links to a run says whose it is
-    for root, dirs, names in os.walk(VAULT):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and Path(root, d) != RUNS]
-        elsewhere += [(rel(Path(root, n)), Path(root, n).read_text(encoding="utf-8", errors="replace"))
+    for root, dirs, names in os.walk(VAULT):  # pyright: ignore[reportAssignmentType]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and Path(root, d) != RUNS]  # pyright: ignore[reportArgumentType]
+        elsewhere += [(rel(Path(root, n)), Path(root, n).read_text(encoding="utf-8", errors="replace"))  # pyright: ignore[reportArgumentType]
                       for n in names if n.endswith(".md")]
 
     def parent(s):
@@ -2491,7 +2491,7 @@ def rewrite_run_paths(renames, write):
         s, tail = mm.group(1), mm.group(2) or ""
         if tail == ".md" and s in board:
             return board[s] + ".md"
-        return folder.get(s, board.get(s)) + tail
+        return folder.get(s, board.get(s)) + tail  # pyright: ignore[reportOperatorIssue]
 
     count, changed = 0, set()
     for root, dirs, names in os.walk(VAULT):
@@ -2581,7 +2581,7 @@ def wiki_module():
             sources = [f for f in os.environ.get("WIKIBRAIN_SOURCES", "").split(",") if f.strip()]
             os.environ["WIKIBRAIN_SOURCES"] = ",".join(dict.fromkeys(sources + ["wayfinder"]))  # tickets are cited
             sys.path.insert(0, str(d))
-            import wikibrain
+            import wikibrain  # pyright: ignore[reportMissingImports]
             return wikibrain
     sys.exit("sbmap: the wikibrain skill is missing: run install.sh (it is pinned in skills-lock.json)")
 

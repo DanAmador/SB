@@ -1,0 +1,7 @@
+{
+  "include": ["skills/sb/scripts"],
+  "exclude": ["**/__pycache__", "**/node_modules"],
+  "typeCheckingMode": "basic",
+  "extraPaths": ["skills/sb/scripts"],
+  "reportMissingModuleSource": "none"
+}

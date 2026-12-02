@@ -160,7 +160,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve")
     s.add_argument("--port", type=int, default=LAN_PORT)
-    s.add_argument("--hub-port", type=int, default=sbhub.default_port())
+    s.add_argument("--hub-port", type=int, default=sbhub.default_port())  # pyright: ignore[reportAttributeAccessIssue]
     s.add_argument("--bind", default="0.0.0.0", help=argparse.SUPPRESS)  # tests: 127.0.0.1
     u = sub.add_parser("url")
     u.add_argument("--port", type=int, default=LAN_PORT)

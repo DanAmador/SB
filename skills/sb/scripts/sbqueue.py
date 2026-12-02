@@ -255,7 +255,7 @@ def stuck_on(k, by, live, items=None):
                 return k, "after {}".format(b)
             if bk not in live:
                 state = next((i["state"] for i in items or () if i["key"] == bk), None)
-                return bk, {"failed": "failed", "skipped": "skipped", "done": "not resolved"}.get(state, "not queued")
+                return bk, {"failed": "failed", "skipped": "skipped", "done": "not resolved"}.get(state, "not queued")  # pyright: ignore[reportArgumentType, reportCallIssue]
             nxt = nxt or bk
         if nxt is None:
             return k, classify(t, live, rows)[1]

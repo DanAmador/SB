@@ -116,7 +116,7 @@ def earlier_notes(folder, num):
             cur.rename(folder / "{}-try{}.md".format(num, k))
     except OSError:
         pass
-    tries = sorted(folder.glob("{}-try*.md".format(num)), key=lambda f: int(re.search(r"-try(\d+)\.md$", f.name).group(1)))
+    tries = sorted(folder.glob("{}-try*.md".format(num)), key=lambda f: int(re.search(r"-try(\d+)\.md$", f.name).group(1)))  # pyright: ignore[reportOptionalMemberAccess]
     return folder / "{}-progress.md".format(num), (tries[-1] if tries else None)
 
 
@@ -186,16 +186,16 @@ def readings(text):
         if not isinstance(d, dict) or d.get("type") != "rate_limit_event":
             continue
         info = d.get("rate_limit_info") if isinstance(d.get("rate_limit_info"), dict) else {}
-        wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {
-            info.get("rateLimitType"): info}
-        five, week = (w if isinstance(w, dict) else {} for w in (wins.get("five_hour"), wins.get("seven_day")))
+        wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {  # pyright: ignore[reportOptionalMemberAccess]
+            info.get("rateLimitType"): info}  # pyright: ignore[reportOptionalMemberAccess]
+        five, week = (w if isinstance(w, dict) else {} for w in (wins.get("five_hour"), wins.get("seven_day")))  # pyright: ignore[reportOptionalMemberAccess]
         if _num(five.get("utilization")) is None:
             continue
         u = {"five_hour": _num(five["utilization"]), "five_hour_resets": _num(five.get("resetsAt")),
              "seven_day": _num(week.get("utilization")), "seven_day_resets": _num(week.get("resetsAt"))}
-        rejected = [_num(w.get("resetsAt")) for w in (five, week, info)
-                    if w.get("status") == "rejected" and _num(w.get("resetsAt")) is not None]
-        out.append((u, max(rejected) if rejected else None))
+        rejected = [_num(w.get("resetsAt")) for w in (five, week, info)  # pyright: ignore[reportOptionalMemberAccess]
+                    if w.get("status") == "rejected" and _num(w.get("resetsAt")) is not None]  # pyright: ignore[reportOptionalMemberAccess]
+        out.append((u, max(rejected) if rejected else None))  # pyright: ignore[reportArgumentType]
     return out
 
 
@@ -215,14 +215,14 @@ def _codex_reading(line):
     except ValueError:
         return None
     payload = d.get("payload") if isinstance(d, dict) and isinstance(d.get("payload"), dict) else {}
-    rl = payload.get("rate_limits")
+    rl = payload.get("rate_limits")  # pyright: ignore[reportOptionalMemberAccess]
     if not isinstance(rl, dict):
         return None
     u = {}
     for w in (rl.get("primary"), rl.get("secondary")):
-        key = CODEX_WINDOWS.get(w.get("window_minutes")) if isinstance(w, dict) else None
-        if key and _num(w.get("used_percent")) is not None:
-            u[key], u[key + "_resets"] = _num(w["used_percent"]) / 100, _num(w.get("resets_at"))
+        key = CODEX_WINDOWS.get(w.get("window_minutes")) if isinstance(w, dict) else None  # pyright: ignore[reportArgumentType]
+        if key and _num(w.get("used_percent")) is not None:  # pyright: ignore[reportOptionalMemberAccess]
+            u[key], u[key + "_resets"] = _num(w["used_percent"]) / 100, _num(w.get("resets_at"))  # pyright: ignore[reportOptionalMemberAccess, reportOptionalOperand, reportOptionalSubscript]
     if "five_hour" not in u:
         return None
     return {"five_hour": u["five_hour"], "five_hour_resets": u.get("five_hour_resets"),
@@ -336,7 +336,7 @@ def _agy_conversation_id(text):
             continue
         su = d.get("step_update") if isinstance(d.get("step_update"), dict) else {}
         res = d.get("result") if isinstance(d.get("result"), dict) else {}
-        cid = d.get("conversation_id") or su.get("conversation_id") or res.get("conversation_id")
+        cid = d.get("conversation_id") or su.get("conversation_id") or res.get("conversation_id")  # pyright: ignore[reportOptionalMemberAccess]
         if isinstance(cid, str) and cid:
             return cid
     return None

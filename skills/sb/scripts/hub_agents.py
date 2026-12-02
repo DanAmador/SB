@@ -429,7 +429,7 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     with open(log, "ab") as out:
         p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL, stdout=out,
                              stderr=subprocess.STDOUT, start_new_session=True)
-    p.session = session
+    p.session = session  # pyright: ignore[reportAttributeAccessIssue]
     return p
 
 
@@ -569,7 +569,7 @@ class _Adopted:
         end = time.time() + (timeout or 0)
         while self.poll() is None:
             if time.time() >= end:
-                raise subprocess.TimeoutExpired("worker {}".format(self.pid), timeout)
+                raise subprocess.TimeoutExpired("worker {}".format(self.pid), timeout)  # pyright: ignore[reportArgumentType]
             time.sleep(0.05)
         return 0
 

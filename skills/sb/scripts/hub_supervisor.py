@@ -27,7 +27,7 @@ class Supervisor:
     def __init__(self, hub, port=None, limit=hub_base.WORKER_LIMIT, probe=None):
         self.hub, self.port = hub, port or hub_http.default_port()
         self.runner = hub_run.TicketRun(hub, self.port, limit, stopping=lambda: self.stopped)  # every ticket's try runs here
-        self.runner.backed_out = self._backed_out
+        self.runner.backed_out = self._backed_out  # pyright: ignore[reportAttributeAccessIssue]
         self.probe = probe or hub_usage.probe_usage  # (agent entry, cwd) -> its output; tests hand in their own
         self.probe_async, self.probing = True, []  # probes run in their own thread (tests may run them inline)
         self.codex_usage = os.environ.get("SB_HUB_CODEX_USAGE") != "0"  # read Codex accounts' session files
@@ -240,7 +240,7 @@ class Supervisor:
 
     def _note_on_disk(self):
         try:
-            return Path(self.note_path).read_text(encoding="utf-8")
+            return Path(self.note_path).read_text(encoding="utf-8")  # pyright: ignore[reportArgumentType]
         except OSError:
             return None
 
@@ -677,7 +677,7 @@ class Supervisor:
         note = "stopped by you: " + asked["reason"]
         if left:
             note += "; its process {} could not be confirmed as the worker, so it was left alone".format(
-                run["p"].pid)
+                run["p"].pid)  # pyright: ignore[reportOptionalSubscript]
         if item["kind"] == "ticket":
             num = "{:03d}".format(int(key.rsplit("#", 1)[1]))
             self.sbmap("comment", sbqueue.map_of(key), num, "--text",
@@ -884,7 +884,7 @@ class Supervisor:
         tree, branch = item.get("tree"), item.get("branch")
         if not tree or not branch:
             m = re.fullmatch(r"(.+)#(\d+)", key)
-            tree, branch = hub_git.tree_of(self.hub.home, repo, m.group(1), m.group(2))
+            tree, branch = hub_git.tree_of(self.hub.home, repo, m.group(1), m.group(2))  # pyright: ignore[reportOptionalMemberAccess]
         err = hub_git.make_tree(repo, tree, branch, c["sha"]) or hub_undo.replay_tree(tree, c["before"], c["revert"])
         self._update(key, front=True, state="queued", tries=len(fails), fails=fails, retry=why, commit=c["sha"],
                      tree=None if err else tree, branch=None if err else branch, first_base=c["revert"],
@@ -1240,7 +1240,7 @@ class Supervisor:
                     if sha else ""), title=t["title"])
             if part:
                 res = d.get("res") or {}
-                part["check_minutes"] = round(part.get("check_minutes", 0) + sum(
+                part["check_minutes"] = round(part.get("check_minutes", 0) + sum(  # pyright: ignore[reportArgumentType]
                     c.get("secs") or 0 for c in res.get("checks") or []) / 60, 4)
                 it["spend"] = part
             made.append(it)
@@ -2378,7 +2378,7 @@ class Supervisor:
                     item.update(state="running", runner=name, started=now, ended=None, note="starting")
                     take(name, need)
                     busy.setdefault(item.get("repo"), []).append(None)
-                    picks.append((dict(item), None, name, dict(inst)))
+                    picks.append((dict(item), None, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue]
                     changed = True
                     continue
                 t = by.get(item["key"])
@@ -2419,7 +2419,7 @@ class Supervisor:
                     item.update(state="skipped", note=skip, ended=now, **({"title": t["title"] if t else gone} if t or gone else {}))
                     changed = True
                     continue
-                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):
+                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):  # pyright: ignore[reportOptionalSubscript]
                     continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
                 members = None
                 if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
@@ -2431,26 +2431,26 @@ class Supervisor:
                     else:
                         item["bundle"] = {"name": item["bundle"]["name"], "keys": [sbqueue.key(m) for m in members]}
                 model = item.get("model") or (max((m.get("tier") or "sonnet" for m in members), key=hub_usage._tier_rank)
-                                              if members else t.get("tier")) or "sonnet"
+                                              if members else t.get("tier")) or "sonnet"  # pyright: ignore[reportOptionalMemberAccess]
                 layer = sbqueue.layer_of(t)
                 if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
                     tree, branch = hub_git.bundle_tree(self.hub.home, t)
                     paths = hub_git.bundle_paths(item, t, by)
-                elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (
+                elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]
                         item.get("from_bundle") and item.get("tree") and item.get("branch")):  # its own worktree; a later
                     # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
                     # ticket that failed, which goes on from its commit
                     tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
-                                    else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))
-                    paths = list(t.get("paths") or [])
+                                    else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]
+                    paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]
                 else:
                     tree, branch, paths = None, None, None
-                item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],
+                item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]
                             model=model, started=now, ended=None, note="starting", tree=tree, branch=branch,
                             paths=paths, layer=layer, **hub_run.frozen_of(t))
                 take(name, need)
-                busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)
-                picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))
+                busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]
+                picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportGeneralTypeIssues]
                 changed = True
             for bundled, name, k, why in split:  # after its bundle, each as a single item, judged at the next pass
                 q["items"].insert(q["items"].index(bundled) + 1, self._single(bundled, k, "queued", why, name=name))
@@ -2516,7 +2516,7 @@ class Supervisor:
                     w = ("build", None, "{}'s build is broken in {}: nothing new starts until it builds again".format(
                         Path(repo or "").name, ", ".join(Path(f).name for f in h.get("files") or []) or "files"))
                 elif i["kind"] == "ticket" and hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None):
-                    w = ("build", None, hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None)[1])
+                    w = ("build", None, hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None)[1])  # pyright: ignore[reportOptionalSubscript]
                 elif i.get("integrate_only") and str(repo) in (q.get("unity_down") or {}):
                     w = ("unity", None, hub_unity.unity_down_note(q["unity_down"][str(repo)]))
                 elif t is not None and ahead(t):
@@ -2544,7 +2544,7 @@ class Supervisor:
                 if w is None:
                     name, _, why = self._pick(q, i, t, load, now)
                     if name is None:
-                        w = ("account", None, why[len("waits: "):] if why.startswith("waits: ") else
+                        w = ("account", None, why[len("waits: "):] if why.startswith("waits: ") else  # pyright: ignore[reportAttributeAccessIssue, reportIndexIssue]
                              "no account has room right now")
                 new = {"kind": w[0], "with": w[1], "text": w[2]} if w else None
                 if i.get("waits") != new:

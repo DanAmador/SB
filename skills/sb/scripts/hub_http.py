@@ -75,7 +75,7 @@ def make_handler(hub):
 
         def for_this_hub(self):
             """The Host must name the hub itself: a page that rebinds its own name to 127.0.0.1 gets nothing."""
-            port = self.server.server_address[1]
+            port = self.server.server_address[1]  # pyright: ignore[reportIndexIssue]
             if self.headers.get("Host") in ("127.0.0.1:{}".format(port), "localhost:{}".format(port)):
                 return True
             self.send(403, {"ok": False, "error": "forbidden"})
@@ -174,7 +174,7 @@ def make_handler(hub):
             """A POST must be JSON and not from another origin: a web page cannot post to the hub."""
             if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
                 return False
-            port = self.server.server_address[1]
+            port = self.server.server_address[1]  # pyright: ignore[reportIndexIssue]
             origin = self.headers.get("Origin")
             return origin is None or origin in ("http://127.0.0.1:{}".format(port), "http://localhost:{}".format(port))
 
@@ -353,7 +353,7 @@ def serve(port):
             holder, on, home / "queue.lock"), file=sys.stderr, flush=True)
         return 1
     hub = hub_state.Hub(home)
-    hub.queue_lock = {"mine": True, "holder": "pid {}".format(os.getpid())}
+    hub.queue_lock = {"mine": True, "holder": "pid {}".format(os.getpid())}  # pyright: ignore[reportAttributeAccessIssue]
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
     hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")
     threading.Thread(target=hub_providers.refresh_loop, args=(hub,), daemon=True).start()
@@ -361,7 +361,7 @@ def serve(port):
     if os.environ.get("SB_HUB_QUEUE") != "0":
         supervisor = hub_supervisor.Supervisor(hub, port=server.server_address[1])
         if (hub_run._vault() / "wayfinder").is_dir():
-            supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"
+            supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"  # pyright: ignore[reportAttributeAccessIssue]
         threading.Thread(target=supervisor.run, daemon=True).start()
     signal.signal(signal.SIGTERM, _interrupt)  # a stopped hub kills its workers, as Ctrl-C does
     print("sb hub on http://127.0.0.1:{}".format(server.server_address[1]), flush=True)
