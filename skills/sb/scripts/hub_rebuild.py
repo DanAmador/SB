@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """The hub's own code: which landed paths need a build or a restart, and doing it (class Rebuild)."""
+from __future__ import annotations
+
 import ast
 import json
 import os
@@ -10,7 +13,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
+from typing import Any, Literal, NotRequired, Protocol, TypedDict, cast
 
 
 # ---- a landed change to the hub's own code: the page is rebuilt (not in git) and the hub restarts itself ----
@@ -28,15 +33,60 @@ PIN_FILE = "hub-pinned.json"  # in the hub's home: the previous build the hub ru
 
 SCRIPTS = "skills/sb/scripts/"
 TEMPLATES = "skills/sb/templates/"
-_LOADED = {}
+_LOADED: dict[Path, set[str]] = {}
+
+RebuildKind = Literal["restart", "web"]
 
 
-def hub_modules():
+class HubUpdate(TypedDict):
+    """queue["hub_update"]: how many landed hub changes wait to switch on and what they wait for."""
+    changes: int
+    waits: str | None
+    since: float
+
+
+class PinnedBuild(TypedDict):
+    """hub-pinned.json in the hub's home: the previous build the hub runs after a failed switch."""
+    dir: str
+    sha: str
+    main: str
+    to: str | None
+    why: str
+    at: float
+
+
+# hub-switch.json written by Rebuild.switch_plan and updated by SwitchWatch with the check's outcome
+SwitchPlan = TypedDict("SwitchPlan", {
+    "from": str | None,
+    "to": str | None,
+    "main": str,
+    "home": str,
+    "service": str,
+    "port": int,
+    "log": str,
+    "log_at": int,
+    "changes": list[str],
+    "at": float,
+    "checked": NotRequired[float],
+    "ok": NotRequired[bool],
+    "why": NotRequired[str],
+    "back": NotRequired[PinnedBuild | None],
+    "told": NotRequired[str],
+})
+
+
+class _FetchFn(Protocol):
+    """SwitchWatch's HTTP probe: GET path (body=None) or POST JSON body, returning the HTTP status (0 on error)."""
+    def __call__(self, path: str, body: Mapping[str, Any] | None = None) -> int: ...
+
+
+def hub_modules() -> set[str]:
     """The scripts the hub loads: sbhub.py's imports that live beside it, and theirs in turn (read from the code,
     not listed by hand), as repo paths. A change to any of them is not in the running hub until it restarts."""
     here = Path(__file__).resolve().parent
     if here not in _LOADED:
-        seen, todo = set(), [hub_base.SBHUB.stem]
+        seen: set[str] = set()
+        todo: list[str] = [hub_base.SBHUB.stem]
         while todo:
             name = todo.pop()
             f = here / (name + ".py")
@@ -56,10 +106,10 @@ def hub_modules():
     return _LOADED[here]
 
 
-def rebuild_kind(paths):
+def rebuild_kind(paths: Iterable[str]) -> RebuildKind | None:
     """What a landed change to `paths` needs: "restart" (the hub's server, the scripts it imports or the templates
     it fills: build, then restart), "web" (only the page: build, no restart) or None (nothing of the hub's)."""
-    kind = None
+    kind: RebuildKind | None = None
     for p in paths:
         if p.startswith(HUB_WEB) or p == HUB_DIR + "/README.md":
             kind = kind or "web"
@@ -80,34 +130,38 @@ class Rebuild:
     one restart, and the board's Run tab names how many and what they wait for (queue["hub_update"]). A failed build
     or restart leaves the running hub alone and puts a line in Waits for you."""
 
-    def __init__(self, hub, root=None, build=None, restart=None, wait=True):
-        self.hub, self.wait = hub, wait
-        here = root or hub_git._git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel")
+    def __init__(self, hub: Any, root: Path | str | None = None,
+                 build: Callable[[], tuple[bool, str]] | None = None,
+                 restart: Callable[[], tuple[bool, str]] | None = None, wait: bool = True) -> None:
+        # hub is Hub from hub_state (untyped until its ticket)
+        self.hub: Any = hub
+        self.wait: bool = wait
+        here: Path | str | None = root or hub_git._git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel")
         # run from the previous build (hub-pinned.json): the checkout whose changes switch on is still the main one
-        self.root = root or pinned_main(here, getattr(hub, "home", None))
-        self.head = hub_git._git(self.root, "rev-parse", "HEAD") if self.root else None  # the commit this hub started on
-        self.runs = hub_git._git(here, "rev-parse", "HEAD") if here else None  # the build this process runs
-        self.build = build or self._build
-        self.restart = restart or self._restart
+        self.root: Path | str | None = root or pinned_main(here, getattr(hub, "home", None))
+        self.head: str | None = hub_git._git(self.root, "rev-parse", "HEAD") if self.root else None  # the commit this hub started on
+        self.runs: str | None = hub_git._git(here, "rev-parse", "HEAD") if here else None  # the build this process runs
+        self.build: Callable[[], tuple[bool, str]] = build or self._build
+        self.restart: Callable[[], tuple[bool, str]] = restart or self._restart
         self.cond = threading.Condition()
-        self.landing = {}  # repo -> tickets landing now
-        self.pending = {}  # repo -> "web" | "restart", waiting for the build
-        self.changes = {}  # repo -> the landed hub changes (their commits) waiting to switch on in the next restart
-        self.since = {}  # repo -> when the first of them landed
-        self.urgent = set()  # repos whose restart waits only for a landing: the queue loop is stuck (ask(now=True))
-        self.working = set()  # repos whose rebuild is waiting, building or restarting
-        self.going = {}  # repo -> until when this process, restarted by the service, is about to end
-        self.switch_until = 0  # no landing starts before this: the real restart was sent and this process ends
-        self.sent = []  # the changes the restart under way switches on (the real restart writes them down)
-        self.shown = None  # what queue["hub_update"] says now
-        self.poll = HOLD_POLL
-        self.thread = None
-        self.step = "waiting"  # what the rebuild thread is doing: named to the owner when it raises
+        self.landing: dict[str, int] = {}  # repo -> tickets landing now
+        self.pending: dict[str, RebuildKind] = {}  # repo -> "web" | "restart", waiting for the build
+        self.changes: dict[str, list[str]] = {}  # repo -> the landed hub changes (their commits) waiting to switch on in the next restart
+        self.since: dict[str, float] = {}  # repo -> when the first of them landed
+        self.urgent: set[str] = set()  # repos whose restart waits only for a landing: the queue loop is stuck (ask(now=True))
+        self.working: set[str] = set()  # repos whose rebuild is waiting, building or restarting
+        self.going: dict[str, float] = {}  # repo -> until when this process, restarted by the service, is about to end
+        self.switch_until: float = 0  # no landing starts before this: the real restart was sent and this process ends
+        self.sent: list[str] = []  # the changes the restart under way switches on (the real restart writes them down)
+        self.shown: HubUpdate | None = None  # what queue["hub_update"] says now
+        self.poll: float = HOLD_POLL
+        self.thread: threading.Thread | None = None
+        self.step: str = "waiting"  # what the rebuild thread is doing: named to the owner when it raises
 
-    def mine(self, repo):
-        return bool(self.root) and os.path.realpath(str(repo)) == os.path.realpath(self.root)
+    def mine(self, repo: Path | str) -> bool:
+        return bool(self.root) and os.path.realpath(str(repo)) == os.path.realpath(self.root)  # pyright: ignore[reportArgumentType, reportCallIssue]  # guarded by bool(self.root)
 
-    def stale(self):
+    def stale(self) -> bool:
         """The checkout holds hub code this process did not start on: a landing whose restart never came, or a merge
         by hand. Only commits count; an edit someone has open is not restarted onto."""
         if not (self.root and self.head):
@@ -115,12 +169,12 @@ class Rebuild:
         rc, out, _ = hub_git._git_run(self.root, "diff", "--name-only", self.head, "HEAD")
         return rc == 0 and rebuild_kind(out.split()) == "restart"
 
-    def loaded(self, repo, sha):
+    def loaded(self, repo: Path | str, sha: str | None) -> bool:
         """`sha` was in the checkout when this hub started, so its code is the code that runs."""
         return bool(self.mine(repo) and self.head and sha and hub_git._git_run(
             self.root, "merge-base", "--is-ancestor", sha, self.head)[0] == 0)
 
-    def landing_in(self, repo, delta):
+    def landing_in(self, repo: Path | str, delta: int) -> None:
         repo = os.path.realpath(str(repo))
         with self.cond:
             while delta > 0 and time.time() < self.switch_until:  # the hub is being ended: never cut a landing
@@ -128,13 +182,13 @@ class Rebuild:
             self.landing[repo] = self.landing.get(repo, 0) + delta
             self.cond.notify_all()
 
-    def after(self, repo, paths, change=None):
+    def after(self, repo: Path | str, paths: Iterable[str], change: str | None = None) -> threading.Thread | None:
         """A ticket landed with these changed paths (its commit `change`): start a rebuild when they are the hub's
         own and the checkout is the one this hub runs from. Returns the thread (tests join it), or None."""
         kind = rebuild_kind(paths) if self.mine(repo) else None
         return self.ask(repo, kind, change) if kind else None
 
-    def busy(self, repo):
+    def busy(self, repo: Path | str) -> bool:
         """A rebuild or restart is waiting or under way for `repo`, or the hub is being ended: nothing may start a
         review on it."""
         repo = os.path.realpath(str(repo))
@@ -142,7 +196,8 @@ class Rebuild:
             return (repo in self.pending or repo in self.working or self.going.get(repo, 0) > time.time()
                     or time.time() < self.switch_until)
 
-    def ask(self, repo, kind, change=None, now=False):
+    def ask(self, repo: Path | str | None, kind: RebuildKind, change: str | None = None,
+            now: bool = False) -> threading.Thread:  # repo accepts None because hub_supervisor passes rb.root after stale()
         """Queue a rebuild of `kind` for `repo` (after() and a review that needs a restart both come here). `now`: a
         stuck queue loop (Supervisor._tick_failed) ends no worker, so the restart waits only for a landing under way;
         the next hub adopts the workers and goes on with the checks."""
@@ -162,7 +217,7 @@ class Rebuild:
             self.thread.start()
             return self.thread
 
-    def held(self, repo, kind):
+    def held(self, repo: str, kind: RebuildKind) -> str | None:
         """What a rebuild of `kind` waits for, in words ("the worker on map#12"), or None when it may go now. A page
         build waits only for a landing in its repo; a restart for anything a restart would cut (the class doc)."""
         with self.cond:
@@ -177,7 +232,7 @@ class Rebuild:
         sup = getattr(self.hub, "supervisor", None)
         return sup.restart_hold(repo) if sup is not None else None
 
-    def _run(self, repo):
+    def _run(self, repo: str) -> None:
         """The rebuild thread. However it ends, it lets go of `repo`: an error in a step (ticket 105) is told to the
         owner and leaves the hub not busy, so reviews start again instead of waiting for a restart by hand."""
         self.step = "waiting"
@@ -188,7 +243,7 @@ class Rebuild:
             if not isinstance(e, Exception):
                 raise
 
-    def _wedged(self, repo, step, err):
+    def _wedged(self, repo: str, step: str, err: BaseException) -> None:
         """`_steps` raised while it held `repo`: drop what it was doing (the owner is told, and the next hub change
         that lands asks again), clear a restart hold that was sent but never took, and free the thread."""
         with self.cond:
@@ -214,8 +269,9 @@ class Rebuild:
             print("sbhub: the rebuild stopped while {} ({!r}) and could not tell the owner ({!r})".format(
                 step, err, e), file=sys.stderr)
 
-    def _steps(self, repo):
-        kind, built = None, False
+    def _steps(self, repo: str) -> None:
+        kind: RebuildKind | None = None
+        built = False
         while True:
             self.step = "waiting"
             with self.cond:
@@ -275,12 +331,12 @@ class Rebuild:
                     self._tell("The hub was rebuilt but did not restart: " + hub_base.firstline(text))
             kind = None
 
-    def _show(self, repo, why, waiting=True):
+    def _show(self, repo: str, why: str | None, waiting: bool = True) -> None:
         """queue["hub_update"]: how many hub changes wait to switch on and what they wait for; gone once none waits."""
         with self.cond:
             n = len(self.changes.get(repo) or [])
             since = self.since.get(repo)
-        new = {"changes": n, "waits": why, "since": since} if waiting and n and since is not None else None
+        new: HubUpdate | None = {"changes": n, "waits": why, "since": since} if waiting and n and since is not None else None
         if new == self.shown:
             return
         self.shown = new
@@ -298,32 +354,32 @@ class Rebuild:
             q["version"] = q.get("version", 0) + 1
             self.hub._save()
 
-    def _tell(self, text):
+    def _tell(self, text: str) -> None:
         try:
             self.hub.ask("hub", text, ["Got it", "Dismiss"], "Got it", 10 * 365 * 86400)
         except ValueError:
             pass
 
-    def _build(self):
+    def _build(self) -> tuple[bool, str]:
         try:
-            r = subprocess.run(["pnpm", "--dir", str(Path(self.root) / HUB_DIR), "build"], capture_output=True,
+            r = subprocess.run(["pnpm", "--dir", str(Path(self.root) / HUB_DIR), "build"], capture_output=True,  # pyright: ignore[reportArgumentType]  # _build runs only after mine()/stale() checked self.root
                                text=True, timeout=600)
         except (OSError, subprocess.SubprocessError) as e:
             return False, str(e)
         return r.returncode == 0, (r.stdout + r.stderr)
 
-    def switch_plan(self):
+    def switch_plan(self) -> SwitchPlan:
         """What the switch check needs (written to hub-switch.json): the build this process runs (`from`, where a
         failed switch goes back to), the one it switches to, the service, the page's port and the log to read."""
         home = Path(self.hub.home)
         log = home / "com.sb.hub.log"
-        service = Path(self.root) / SCRIPTS / "sbhub_service.sh"
+        service = Path(self.root) / SCRIPTS / "sbhub_service.sh"  # pyright: ignore[reportArgumentType]  # switch_plan runs only after mine()/stale() checked self.root
         return {"from": self.runs, "to": hub_git._git(self.root, "rev-parse", "HEAD"), "main": str(self.root),
                 "home": str(home), "service": str(service if service.is_file() else SERVICE_SH),
                 "port": hub_http.default_port(), "log": str(log), "log_at": log.stat().st_size if log.is_file() else 0,
                 "changes": list(self.sent), "at": time.time()}
 
-    def _restart(self):
+    def _restart(self) -> tuple[bool, str]:
         home = Path(self.hub.home)
         path = home / SWITCH_FILE
         try:
@@ -338,7 +394,7 @@ class Rebuild:
         return True, ""
 
 
-def write_json(path, data):
+def write_json(path: Path | str, data: Mapping[str, Any]) -> None:
     """Write `data` to `path` whole (a temp file renamed over it)."""
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")
@@ -346,28 +402,28 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
-def pinned(home):
+def pinned(home: Path | str) -> PinnedBuild | None:
     """hub-pinned.json in the hub's home: {dir, sha, main, to, why, at} when a failed switch put the hub back on the
     previous build (SwitchWatch.back), else None."""
     try:
         pin = json.loads((Path(home) / PIN_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return None
-    return pin if isinstance(pin, dict) and pin.get("dir") and pin.get("main") else None
+    return cast(PinnedBuild, pin) if isinstance(pin, dict) and pin.get("dir") and pin.get("main") else None  # validated: dict with dir and main from hub-pinned.json
 
 
-def pinned_main(here, home):
+def pinned_main(here: Path | str | None, home: Path | str | None) -> Path | str | None:
     """The checkout whose hub changes switch on: `here`, or the main checkout when `here` is the pinned copy."""
     pin = pinned(home) if home and here else None
-    if pin and os.path.realpath(pin["dir"]) == os.path.realpath(here):
+    if pin and os.path.realpath(pin["dir"]) == os.path.realpath(here):  # pyright: ignore[reportArgumentType, reportCallIssue]  # pin is non-None only when here is truthy
         return pin["main"]
     return here
 
 
-def pin_redirect(here, home):
+def pin_redirect(here: Path | str | None, home: Path | str | None) -> Path | None:
     """The pinned copy's sbhub.py when `serve` should run that instead of this one, else None."""
     pin = pinned(home) if home and here else None
-    if not pin or os.path.realpath(pin["dir"]) == os.path.realpath(here):
+    if not pin or os.path.realpath(pin["dir"]) == os.path.realpath(here):  # pyright: ignore[reportArgumentType, reportCallIssue]  # pin is non-None only when here is truthy
         return None
     script = Path(pin["dir"]) / SCRIPTS / "sbhub.py"
     return script if script.is_file() else None
@@ -388,15 +444,17 @@ class SwitchWatch:
     PREVIOUS = "hub-previous"
     MISMATCH = "contract mismatch"
 
-    def __init__(self, path, run=None, fetch=None, sleep=None, now=None):
+    def __init__(self, path: Path | str, run: Callable[[list[str], float], tuple[int, str]] | None = None,
+                 fetch: _FetchFn | None = None, sleep: Callable[[float], None] | None = None,
+                 now: Callable[[], float] | None = None) -> None:
         self.path = Path(path)
-        self.s = json.loads(self.path.read_text(encoding="utf-8"))
-        self.run = run or self._run
-        self.fetch = fetch or self._fetch
-        self.sleep = sleep or time.sleep
-        self.now = now or time.time
+        self.s: SwitchPlan = json.loads(self.path.read_text(encoding="utf-8"))
+        self.run: Callable[[list[str], float], tuple[int, str]] = run or self._run
+        self.fetch: _FetchFn = fetch or self._fetch
+        self.sleep: Callable[[float], None] = sleep or time.sleep
+        self.now: Callable[[], float] = now or time.time
 
-    def main(self):
+    def main(self) -> str | None:
         rc, out = self.run(["bash", self.s["service"], "restart"], 120)
         why = self.judge() if rc == 0 else "the service did not restart it: " + (out.strip().splitlines() or [""])[-1]
         self.s["checked"] = self.now()
@@ -407,7 +465,7 @@ class SwitchWatch:
         self._save()
         return why
 
-    def judge(self):
+    def judge(self) -> str | None:
         """None when the restarted hub answers and its log names no contract mismatch, else why not, in words."""
         end, code = self.now() + self.WAIT, 0
         while True:
@@ -427,7 +485,7 @@ class SwitchWatch:
                 return None
             self.sleep(self.POLL)
 
-    def mismatches(self):
+    def mismatches(self) -> list[str]:
         try:
             with open(self.s["log"], "rb") as f:
                 f.seek(int(self.s.get("log_at") or 0))
@@ -436,7 +494,7 @@ class SwitchWatch:
             return []
         return [ln.strip() for ln in text.splitlines() if self.MISMATCH in ln]
 
-    def back(self, why):
+    def back(self, why: str) -> str:
         """Run the previous build: its worktree, its page, the pin, the restart; the owner is told either way."""
         main, home, sha = self.s["main"], Path(self.s["home"]), self.s.get("from")
         short = (sha or "")[:9]
@@ -456,7 +514,7 @@ class SwitchWatch:
         if rc != 0:
             return self.tell("The hub restarted onto new code that does not work ({}); the previous build {} did not "
                              "build its page, so the hub stays on the new one: {}".format(why, short, out.strip()[-300:]))
-        pin = {"dir": str(d), "sha": sha, "main": main, "to": self.s.get("to"), "why": why, "at": self.now()}
+        pin: PinnedBuild = {"dir": str(d), "sha": sha, "main": main, "to": self.s.get("to"), "why": why, "at": self.now()}
         (home / "hub-pinned.json").write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
         self.s["back"] = pin
         self.run(["bash", self.s["service"], "restart"], 120)
@@ -477,7 +535,7 @@ class SwitchWatch:
                          "restart.".format(why, short, home / "hub-pinned.json"))
 
     @staticmethod
-    def link_modules(src, dst):
+    def link_modules(src: Path, dst: Path) -> None:
         """The main checkout's installed packages linked into the copy, so its page builds with no install."""
         for nm in [src / "node_modules", *src.glob("skills/sb/hub/node_modules"),
                    *src.glob("skills/sb/hub/packages/*/node_modules")]:
@@ -485,25 +543,25 @@ class SwitchWatch:
             if nm.is_dir() and target.parent.is_dir() and not os.path.lexists(target):
                 target.symlink_to(nm, target_is_directory=True)
 
-    def tell(self, text):
+    def tell(self, text: str) -> str:
         self.s["told"] = text
         body = {"agent": "hub", "q": text, "options": ["Got it", "Dismiss"], "default": "Got it",
                 "wait": 10 * 365 * 86400}
         self.fetch("/api/ask", body)
         return text
 
-    def _save(self):
+    def _save(self) -> None:
         self.path.write_text(json.dumps(self.s, indent=2) + "\n", encoding="utf-8")
 
     @staticmethod
-    def _run(argv, timeout):
+    def _run(argv: list[str], timeout: float) -> tuple[int, str]:
         try:
             r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as e:
             return 1, str(e)
         return r.returncode, r.stdout + r.stderr
 
-    def _fetch(self, path, body=None):
+    def _fetch(self, path: str, body: Mapping[str, Any] | None = None) -> int:
         url = "http://127.0.0.1:{}{}".format(self.s["port"], path)
         req = urllib.request.Request(url) if body is None else urllib.request.Request(
             url, json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
@@ -518,7 +576,8 @@ class SwitchWatch:
 
 # The switch check as the ending hub runs it: its own source, read when this module loaded (the code on disk is
 # the new build by then), with what it needs from the standard library.
-_SWITCH_SRC = ("import json, os, shutil, subprocess, sys, time, urllib.error, urllib.request\nfrom pathlib import Path\n"
+_SWITCH_SRC = ("from __future__ import annotations\n"
+               "import json, os, shutil, subprocess, sys, time, urllib.error, urllib.request\nfrom pathlib import Path\n"
                + __import__("inspect").getsource(SwitchWatch) + "\nSwitchWatch(sys.argv[1]).main()\n")
 
 
