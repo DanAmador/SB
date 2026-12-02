@@ -1,23 +1,74 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """The board's per-project widgets: the generic provider and a project's .sb/providers scripts."""
+from __future__ import annotations
+
 import json
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Mapping, NoReturn, Sequence, TypedDict, TypeGuard, cast
 
 import sbqueue
 import hub_base
 
+if TYPE_CHECKING:
+    from hub_state import Hub
 
-def _signed_in(path):
+
+ProviderLevel = Literal["ok", "warn", "bad"]
+
+
+class StatusWidget(TypedDict):
+    """One status row in a provider panel: label, value and severity level."""
+    kind: Literal["status"]
+    label: str
+    value: str
+    level: ProviderLevel
+
+
+class LogWidget(TypedDict):
+    """One multi-line log block in a provider panel: label and lines."""
+    kind: Literal["log"]
+    label: str
+    lines: list[str]
+
+
+class RepoProvider(TypedDict):
+    """The built-in repo and maps panel generic_provider builds for every project."""
+    title: Literal["Repo and maps"]
+    icon: Literal["git"]
+    widgets: list[StatusWidget | LogWidget]
+
+
+class StatusPanel(TypedDict):
+    """A built-in panel with only status widgets, such as a provider error or untrusted notice."""
+    title: str
+    widgets: list[StatusWidget]
+
+
+class _ProviderPanelBase(TypedDict):
+    title: str
+    widgets: list[dict[str, Any]]  # Any: project scripts define their own widget kinds and keys
+
+
+class ProviderPanel(_ProviderPanelBase, total=False):
+    """A panel returned by a project's .sb/providers script (extra keys allowed)."""
+    icon: str
+
+
+Panel = RepoProvider | StatusPanel | ProviderPanel
+
+
+def _signed_in(path: Path) -> bool:
     try:
         return bool(json.loads(path.read_text(encoding="utf-8")).get("oauthAccount"))
     except (OSError, ValueError, AttributeError):
         return False
 
 
-def _run(cmd, **kw):
+def _run(cmd: Sequence[str], **kw: Any) -> str:  # Any: keyword options forwarded to subprocess.run
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=20, **kw)
     except (OSError, subprocess.SubprocessError):
@@ -25,7 +76,7 @@ def _run(cmd, **kw):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def generic_provider(project):
+def generic_provider(project: str) -> RepoProvider:
     """Branch, uncommitted files, last commit and the vault's maps for a project."""
     git = ["git", "-c", "core.fsmonitor=false", "-C", project]
     branch = _run(git + ["rev-parse", "--abbrev-ref", "HEAD"]) or "unknown"
@@ -39,12 +90,12 @@ def generic_provider(project):
         {"kind": "log", "label": "Maps in the vault", "lines": maps}]}
 
 
-def _provider_error(name, reason):
+def _provider_error(name: str, reason: object) -> StatusPanel:
     return {"title": name, "widgets": [
         {"kind": "status", "label": "provider", "value": str(reason)[:120], "level": "bad"}]}
 
 
-def ticket_ref(text, map_, project, rows):
+def ticket_ref(text: object, map_: object, project: object, rows: Sequence[Mapping[str, Any]]) -> str | None:
     """The open ticket ('<map>#<num>') a session's free-text `ticket` names, or None when it names none for sure.
     Ticket numbers are unique within a repo, so a number is enough once the project or map narrows the rows:
     'sk4te/party-playtest#1060', 'party-playtest 1060', '#1060' or '1060' with the project known, or the exact title."""
@@ -66,25 +117,25 @@ def ticket_ref(text, map_, project, rows):
     return sbqueue.key(hit[0]) if len(hit) == 1 else None
 
 
-def usable_project(p):
+def usable_project(p: object) -> TypeGuard[str]:
     """Only an absolute path to a directory that exists is a project."""
     return isinstance(p, str) and os.path.isabs(p) and os.path.isdir(p)
 
 
-def read_trusted(home):
+def read_trusted(home: str | os.PathLike[str]) -> set[str]:
     try:
         return set((Path(home) / "trusted").read_text(encoding="utf-8").split("\n")) - {""}
     except OSError:
         return set()
 
 
-def set_trusted(home, project, yes):
+def set_trusted(home: str | os.PathLike[str], project: str, yes: bool) -> None:
     paths = sorted(read_trusted(home) - {project} | ({project} if yes else set()))
     Path(home).mkdir(parents=True, exist_ok=True)
     (Path(home) / "trusted").write_text("".join(p + "\n" for p in paths), encoding="utf-8")
 
 
-def _scripts(project):
+def _scripts(project: str) -> list[Path]:
     """Executable regular files in <project>/.sb/providers/, by name; symlinks are skipped."""
     folder = Path(project) / ".sb" / "providers"
     if folder.is_symlink():
@@ -96,9 +147,9 @@ def _scripts(project):
         return []
 
 
-def run_providers(project, timeout=120, trusted=True):
+def run_providers(project: str, timeout: float = 120, trusted: bool = True) -> list[Panel]:
     """The generic provider, then each script in <project>/.sb/providers/ by name (if trusted)."""
-    out = [generic_provider(project)]
+    out: list[Panel] = [generic_provider(project)]
     files = _scripts(project)
     if files and not trusted:
         out.append({"title": "Project providers", "widgets": [
@@ -126,7 +177,7 @@ def run_providers(project, timeout=120, trusted=True):
                 raise ValueError("every widget must be an object")
             if not isinstance(d.get("title", ""), str) or not isinstance(d.get("icon", ""), str):
                 raise ValueError("title and icon must be text")
-            out.append({**d, "title": d.get("title") or f.name})
+            out.append(cast(ProviderPanel, {**d, "title": d.get("title") or f.name}))  # validated above as ProviderPanel
         except subprocess.TimeoutExpired:
             out.append(_provider_error(f.name, "timed out after {:g} s".format(timeout)))
         except (OSError, ValueError) as e:
@@ -134,7 +185,7 @@ def run_providers(project, timeout=120, trusted=True):
     return out
 
 
-def refresh_loop(hub, every=hub_base.REFRESH_EVERY):
+def refresh_loop(hub: Hub, every: float = hub_base.REFRESH_EVERY) -> NoReturn:
     """Run the providers for each project with an agent, one project at a time, forever."""
     while True:
         with hub._lock:
