@@ -1,0 +1,164 @@
+{
+ "agents": {},
+ "aliases": {},
+ "charge": {},
+ "installed": {
+  "main": {
+   "dir": "/tmp/sb/.claude-main",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null,
+   "probed": 1795132800.0
+  },
+  "spare": {
+   "dir": "/tmp/sb/.claude-spare",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null
+  }
+ },
+ "locks": {},
+ "messages": {},
+ "now": 1795132800.0,
+ "providers": {},
+ "questions": {
+  "fcffa1f7": {
+   "agent": "repo/one#1",
+   "answer": null,
+   "asked": 1794528000.0,
+   "by": null,
+   "deadline": 2109888000.0,
+   "default": "done.txt",
+   "options": [
+    "done.txt",
+    "work.txt"
+   ],
+   "q": "Which name for the file?"
+  }
+ },
+ "queue": {
+  "agent": "main",
+  "bases": {
+   "/tmp/sb/repoA": {
+    "project": "repo",
+    "sha": "0000000000000000000000000000000000000000"
+   }
+  },
+  "items": [
+   {
+    "after": [],
+    "agent": null,
+    "asks": {
+     "answer": null,
+     "at": 1794528000.0,
+     "q": "Which name for the file?",
+     "qid": "fcffa1f7",
+     "session": "00000000-0000-0000-0000-000000000000",
+     "session_dir": "/tmp/sb/.claude-main",
+     "tree": "/tmp/sb/repoA"
+    },
+    "base_sha": "0000000000000000000000000000000000000000",
+    "branch": null,
+    "commit": null,
+    "ended": null,
+    "first_base": "0000000000000000000000000000000000000000",
+    "key": "repo/one#1",
+    "kind": "ticket",
+    "layer": null,
+    "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
+    "log_start": 0,
+    "map": "repo/one",
+    "map_title": "repo/one",
+    "model": "sonnet",
+    "night": "night-20261113-010000",
+    "note": "waits for you: Which name for the file?",
+    "paths": null,
+    "pid": null,
+    "pid_start": null,
+    "repo": "/tmp/sb/repoA",
+    "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+    "runner": "main",
+    "session": "00000000-0000-0000-0000-000000000000",
+    "session_dir": "/tmp/sb/.claude-main",
+    "spend": {
+     "account": "main",
+     "check_minutes": 0,
+     "model": "sonnet",
+     "run_minutes": 0,
+     "tries": 1
+    },
+    "started": null,
+    "state": "asks",
+    "title": "A",
+    "tree": null,
+    "tries": 0
+   },
+   {
+    "after": [],
+    "agent": null,
+    "base_sha": "0000000000000000000000000000000000000000",
+    "branch": null,
+    "checked": "commit and checks all good",
+    "checks": [
+     {
+      "cmd": "true",
+      "code": 0,
+      "secs": 0,
+      "tail": ""
+     }
+    ],
+    "commit": "0000000000000000000000000000000000000000",
+    "ended": null,
+    "first_base": "0000000000000000000000000000000000000000",
+    "key": "repo/one#2",
+    "kind": "ticket",
+    "landed_at": 1794528000.0,
+    "layer": null,
+    "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2.log",
+    "log_start": 0,
+    "map": "repo/one",
+    "map_title": "repo/one",
+    "model": "sonnet",
+    "night": "night-20261113-010000",
+    "note": "landed, not judged yet: the Opus review judges it when its map's run ends",
+    "paths": null,
+    "pid": null,
+    "pid_start": null,
+    "recheck_at": null,
+    "rechecks": null,
+    "repo": "/tmp/sb/repoA",
+    "review": null,
+    "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+    "runner": "main",
+    "session": "00000000-0000-0000-0000-000000000000",
+    "session_dir": "/tmp/sb/.claude-main",
+    "spend": {
+     "account": "main",
+     "check_minutes": 0,
+     "model": "sonnet",
+     "run_minutes": 0,
+     "tries": 1
+    },
+    "started": 1794528000.0,
+    "state": "landed",
+    "title": "B",
+    "tree": null,
+    "tries": 0,
+    "verdict": null
+   }
+  ],
+  "maps": [
+   "repo/one"
+  ],
+  "night": "night-20261113-010000",
+  "paused": false,
+  "repos": {},
+  "runs": {
+   "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
+  },
+  "seeded": true,
+  "version": 12
+ },
+ "seen": [],
+ "unlanded": []
+}

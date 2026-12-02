@@ -275,16 +275,21 @@ def build_server():
                            "turn, and the owner's click arrives as their next message (if their next message is about "
                            "something else, sb_board's text lists what was decided). For subagents or unattended "
                            "runs, pass block_seconds > 0 (e.g. 600) so it waits and returns the answer. "
-                           "Unanswered after default_after seconds, the default applies and is recorded as decided by default.")
+                           "Unanswered after default_after seconds, the default applies and is recorded as decided by default. "
+                           "A worker the hub started for a queued ticket never waits: its run pauses, it ends its "
+                           "turn, and the answer resumes its session, with no time limit.")
     def sb_ask(question: str, options: list[str], default: str, agent: str = "chat",
                default_after: float = 600, block_seconds: float = 0) -> CallToolResult:
+        agent, worker = sbhub.asker(agent)  # a queue worker asks as its ticket, and its run pauses (ticket 134)
         code, out = hub("/api/ask", {"agent": agent, "q": question, "options": options,
-                                     "default": default, "wait": default_after})
+                                     "default": default, "wait": default_after, "worker": worker})
         if code != 200:
             if code == 0:
                 return result("The hub is down; take the default: {}".format(default), {"answer": default})
             return result(out.get("error") or "the hub refused the question", error=True)
         qid = out["id"]
+        if out.get("pause"):
+            return result(sbhub.WORKER_PAUSE.format(qid=qid), snapshot(qid))
         deadline = time.time() + max(0.0, min(block_seconds, 3600))
         while time.time() < deadline:
             c, q = sbhub.call(PORT, "/api/question/" + qid)

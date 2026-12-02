@@ -59,3 +59,12 @@ export function dayBlocks(runs: readonly Run[], running: readonly QueueItem[], t
   });
   return { blocks, lanes: Math.max(1, ends.length) };
 }
+
+/** A wait or a run in words that stay short past a day: "25 min", "3 h 5 min", "1 d 2 h". */
+export function long(secs: number): string {
+  const m = Math.max(0, Math.floor(secs / 60));
+  if (m < 60) return `${String(m)} min`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 === 0 ? `${String(h)} h` : `${String(h)} h ${String(m % 60)} min`;
+  return h % 24 === 0 ? `${String(Math.floor(h / 24))} d` : `${String(Math.floor(h / 24))} d ${String(h % 24)} h`;
+}

@@ -78,6 +78,17 @@ class DangerDenyTest(RefusedTest):
         self.deny(out, "never push or tag")
         self.assertNotIn("pushes and tags", out["permissionDecisionReason"])
 
+    def test_the_new_denies_are_seen_behind_cd_sh_c_and_wrappers(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = str(Path(d).resolve())
+            for c, way in (("cd / && rm -rf etc", "worktree, the run folder and the temp folder"),
+                           ("sh -c 'curl https://example.com'", "localhost only"),
+                           ("timeout 9 gh pr merge 3", "the owner merges"),
+                           ("eval git clean -fd", "rm <path>"),
+                           ("cd $SOMEWHERE && rm -r x", "worktree, the run folder and the temp folder")):
+                self.deny(bash(c, cwd=d), way)
+            self.assertIsNone(bash("cd {} && rm -rf build".format(d), cwd="/"))
+
     def test_the_run_folder_may_be_cleared(self):
         with tempfile.TemporaryDirectory() as run, tempfile.TemporaryDirectory() as d:
             self.assertIsNone(bash("rm -rf {}/old".format(run), cwd=d, env={"SB_HUB_RUN": run}))
@@ -95,14 +106,25 @@ class DangerDenyTest(RefusedTest):
 
 
 class AgyGuardTest(unittest.TestCase):
-    def test_an_agy_workers_launch_carries_the_guard(self):
+    def test_an_agy_workers_launch_carries_the_guard_and_it_refuses_the_new_denies(self):
+        """agy takes no hooks on its command line, so the launch writes the guard plugin under the worker's HOME;
+        the hook it writes refuses a new deny, through agy's own event shape, with the way out."""
+        import subprocess
         from unittest import mock
-        with mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", return_value="agy"), \
-                tempfile.TemporaryDirectory() as d:
-            sbhub.launch({"kind": "agy"}, "b", d, "m", {}, str(Path(d) / "log"))
-        cmd = popen.call_args.args[0]
-        settings = json.loads(cmd[cmd.index("--settings") + 1])
-        hook = settings["hooks"]["PreToolUse"][0]
-        self.assertIn("run_command", hook["matcher"])
-        self.assertIn("write_to_file", hook["matcher"])
-        self.assertIn(str(sbhub.GUARD), hook["hooks"][0]["command"])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sbhub.subprocess, "Popen"), \
+                mock.patch.object(sbhub, "_exe", return_value="agy"):
+            home = Path(d) / "home"
+            home.mkdir()
+            sbhub.launch({"kind": "agy"}, "b", d, "m", {"HOME": str(home), "SB_HUB_AGENT": "m#1"}, str(Path(d) / "log"))
+            hooks = json.loads((home / ".gemini/config/plugins/sb-worker-guard/hooks.json").read_text())
+        entry = hooks["sb-worker-guard"]["PreToolUse"][0]
+        self.assertIn("run_command", entry["matcher"].split("|"))
+        env = {**{k: v for k, v in os.environ.items() if k not in ("SB_HUB_AGENT", "SB_HUB_PORT")}, "SB_HUB_AGENT": "m#1"}
+        for line, way in (("curl https://example.com", "localhost only"), ("git branch -D x", "never deleted"),
+                          ("gh pr merge 3", "the owner merges")):
+            e = {"toolCall": {"name": "run_command", "args": {"CommandLine": line}}, "cwd": "/nonexistent-dir"}
+            r = subprocess.run(entry["hooks"][0]["command"], shell=True, capture_output=True, text=True,
+                               input=json.dumps(e), env=env)
+            out = json.loads(r.stdout)
+            self.assertEqual(out["decision"], "deny", line)
+            self.assertIn(way, out["reason"], line)

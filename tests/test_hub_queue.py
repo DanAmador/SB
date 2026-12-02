@@ -3,6 +3,7 @@ import http.server
 from datetime import date
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,8 +15,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
-from helpers import SBMAP, HubCase, free_port  # noqa: E402
+from helpers import SBMAP, HubCase, VaultCase, free_port  # noqa: E402
 import sbhub  # noqa: E402
+import sbqueue  # noqa: E402
 from sbhub import Hub, Supervisor, make_handler  # noqa: E402
 
 
@@ -31,6 +33,96 @@ def tk(num, blocked=(), priority="C", **kw):
 
 TICKETS = [tk(1, priority="B"), tk(2, blocked=[1], priority="A"), tk(3, type="grilling"),
            tk(4, priority="A"), tk(5, status="claimed", claimed_by="me")]
+
+
+class BundleQueueTest(VaultCase):
+    """Ticket 117 on what sbmap really prints: a map bundled with `sbmap bundle`, read back with `sbmap tickets
+    --json`, queued as one item and briefed as one bundle."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self._tmp.cleanup)
+        self.sb("init", "repo/one", "--title", "One", "--why", "Why.", "--destination", "Somewhere.", "--repo", "/r")
+        self.sb("mapset", "repo/one", "checks=true")
+        for title, path, why in (("Read", "a/", "Reading first."), ("Write", "b/", "Then writing."),
+                                 ("Ship", "c/", "Then shipping."), ("Alone", "d/", "Apart.")):
+            self.sb("new", "repo/one", "--title", title, "--why", why, "--done-when", "1. {} works. 2. It is tested."
+                    .format(title), "--paths", path, "--no-sync")
+        self.sb("set", "repo/one", "003", "checks=test -f c/done.txt", "--no-sync")
+        self.sb("set", "repo/one", "002", "tier=opus", "--no-sync")
+        self.sb("bundle", "repo/one", "3,1,2", "--name", "trio")  # bundle order is not number order
+        self.rows = json.loads(self.sb("tickets", "--json").stdout)
+        self.hub = Hub(Path(self._tmp.name) / "hub", run=lambda: json.dumps(self.rows))
+        self.hub.tickets()
+
+    def items(self):
+        return [(i["key"], i.get("bundle")) for i in self.hub.state()["queue"]["items"]]
+
+    def test_the_bundle_brief_renders_each_tickets_title_why_out_and_done_when_in_bundle_order(self):
+        rows = {t["num"]: t for t in self.rows}
+        self.assertEqual([(rows[n]["bundle"], rows[n]["position"]) for n in (3, 1, 2, 4)],
+                         [("trio", 1), ("trio", 2), ("trio", 3), (None, None)])
+        order = [rows[k] for k in (3, 1, 2)]
+        b = sbqueue.bundle_brief(order, "A tool for X.", "/runs/night", "/repo", "sb/b")
+        self.assertIn("Implement the 3 tickets of one bundle, in the order below", b)
+        heads = re.findall(r"^## (\d)\. (\w+) \(ticket (\d{3})\)$", b, re.M)
+        self.assertEqual(heads, [("1", "Ship", "003"), ("2", "Read", "001"), ("3", "Write", "002")])
+        self.assertEqual(re.findall(r"^Why: (.+)$", b, re.M), ["Then shipping.", "Reading first.", "Then writing."])
+        self.assertEqual(re.findall(r"^Leave alone: (.+)$", b, re.M), ["anything outside the ticket"] * 3)
+        self.assertEqual(re.findall(r"^Done when: (.+)$", b, re.M),
+                         ["1. {} works. 2. It is tested.".format(n) for n in ("Ship", "Read", "Write")])
+        self.assertEqual(re.findall(r"^  Ticket: (\S+)$", b, re.M), ["repo/one/003", "repo/one/001", "repo/one/002"])
+        self.assertEqual(re.findall(r"^- (.+)$", b.split("The bundle's rule")[0], re.M),
+                         ["test -f c/done.txt", "true", "true"])  # each ticket's own checks under it
+        self.assertEqual(re.findall(r"^Its report: (\S+)$", b, re.M),
+                         ["/runs/night/3.md", "/runs/night/1.md", "/runs/night/2.md"])
+        rule = b.split("The bundle's rule: ", 1)[1].split("\n", 1)[0]
+        for words in ("one commit per ticket", "run that ticket's checks", "stop at the first ticket whose checks fail"):
+            self.assertIn(words, rule)
+        self.assertNotIn("{", b)
+        self.assertEqual(sbqueue.brief(rows[4], "bg", "/runs", "/repo", "main").count("Ticket: repo/one/004"), 1)
+
+    def test_ticking_any_ticket_of_a_bundle_queues_its_tickets_as_one_item_in_bundle_order(self):
+        self.hub.queue_set(["repo/one#2", "repo/one#4"], self.hub.state()["queue"]["version"])
+        self.assertEqual(self.items(), [("repo/one#3", {"name": "trio", "keys": ["repo/one#3", "repo/one#1", "repo/one#2"]}),
+                                        ("repo/one#4", None)])
+        self.hub.queue_set(["repo/one#3", "repo/one#4"], self.hub.state()["queue"]["version"])  # the page sends the item
+        self.assertEqual([k for k, _ in self.items()], ["repo/one#3", "repo/one#4"])
+        self.hub.queue_set(["repo/one#4"], self.hub.state()["queue"]["version"])  # unticked: the bundle goes
+        self.assertEqual(self.items(), [("repo/one#4", None)])
+
+    def test_queueing_the_map_queues_the_bundle_as_one_item(self):
+        self.hub.queue_map("repo/one", self.hub.state()["queue"]["version"])
+        self.assertEqual([(k, b and b["keys"]) for k, b in self.items()],
+                         [("repo/one#3", ["repo/one#3", "repo/one#1", "repo/one#2"]), ("repo/one#4", None)])
+
+    def test_a_ticket_back_from_its_bundle_runs_alone_and_a_claimed_one_is_left_out(self):
+        with self.hub._lock:
+            self.hub._data["queue"]["items"].append({**Hub._item("repo/one#2"), "state": "failed", "from_bundle": "trio"})
+        self.hub.queue_set(["repo/one#3", "repo/one#2"], self.hub.state()["queue"]["version"])
+        self.assertEqual(self.items(), [("repo/one#3", {"name": "trio", "keys": ["repo/one#3", "repo/one#1"]}),
+                                        ("repo/one#2", None)])
+        self.sb("claim", "repo/one", "001", "--by", "someone")
+        self.rows = json.loads(self.sb("tickets", "--json").stdout)
+        fresh = Hub(Path(self._tmp.name) / "hub2", run=lambda: json.dumps(self.rows))
+        fresh.tickets()
+        fresh.queue_set(["repo/one#3"], fresh.state()["queue"]["version"])
+        self.assertEqual([(i["key"], i.get("bundle", {}).get("keys")) for i in fresh.state()["queue"]["items"]],
+                         [("repo/one#3", ["repo/one#3", "repo/one#2"])])
+
+    def test_each_ticket_gets_its_share_of_the_cost_by_the_turns_between_its_commits(self):
+        t = [{"map": "repo/one", "num": n} for n in (3, 1, 2)]
+        turn = lambda text="": json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+        log = "\n".join([turn(), turn("git commit -m 'x\n\nTicket: repo/one/003'"), turn(), turn(), turn(),
+                         turn("Ticket: repo/one/001"), turn(), "noise", turn()])
+        self.assertEqual(sbqueue.turn_shares(log, t), [2 / 8, 4 / 8, 2 / 8])  # the last two turns: ticket 2's, unfinished
+        self.assertEqual(sbqueue.turn_shares("", t), [1 / 3] * 3)
+        parts = sbqueue.split_spend({"cost_usd": 1.0, "tokens_in": 10, "run_minutes": 7.0, "tries": 1, "model": "opus"},
+                                    [1 / 3] * 3)
+        self.assertAlmostEqual(sum(p["cost_usd"] for p in parts), 1.0, places=9)
+        self.assertEqual(sum(p["tokens_in"] for p in parts), 10)
+        self.assertEqual([p["tries"] for p in parts], [1, 1, 1])
+        self.assertEqual({p["model"] for p in parts}, {"opus"})
 
 
 class QueueTest(unittest.TestCase):
@@ -1197,6 +1289,36 @@ class NightTest(unittest.TestCase):
         self.h.night_start()
         self.assertNotEqual(self.q()["night"], nid)
         self.assertEqual([n["state"] for n in self.h.nights()["nights"]], ["live", "ended"])  # newest first
+
+    def test_a_fresh_run_keeps_the_finished_on_the_old_run_and_carries_the_rest_over(self):
+        self.set(1, 4, 5)
+        nid = self.h.night_start("Long one")["night"]["id"]
+        self.h.join("chat-a", "integrator")
+        self.judge("repo/one#1")
+        with self.h._lock:
+            next(i for i in self.h._data["queue"]["items"] if i["key"] == "repo/one#4").update(state="running")
+        self.clock[0] += 60
+        out = self.h.night_fresh()
+        self.assertEqual(out["carried"], 2)
+        new = out["night"]
+        self.assertNotEqual(new["id"], nid)
+        self.assertEqual((new["state"], new["name"], new["drain"]), ("live", "Long one", False))
+        old = self.h.night(nid)["night"]
+        self.assertEqual((old["state"], old["how"], old["ended"]), ("ended", "fresh", self.clock[0]))
+        self.assertEqual([i["key"] for i in old["items"]], ["repo/one#1"])
+        q = self.q()
+        self.assertEqual(q["night"], new["id"])
+        self.assertEqual({i["key"]: (i["state"], i["night"]) for i in q["items"]},
+                         {"repo/one#4": ("running", new["id"]), "repo/one#5": ("queued", new["id"])})
+        self.assertEqual(self.h.state()["agents"]["chat-a"]["joined"]["night"], new["id"])  # still joined
+        self.assertEqual(self.h.night_fresh("Next")["night"]["name"], "Next")
+        self.h.night_stop("after")
+        with self.assertRaisesRegex(ValueError, "stopping"):
+            self.h.night_fresh()
+
+    def test_a_fresh_run_needs_a_live_run(self):
+        with self.assertRaisesRegex(ValueError, "no night is live"):
+            self.h.night_fresh()
 
     def test_stop_after_starts_nothing_new_lets_the_running_one_finish_and_lists_the_unreached(self):
         self.set(1, 4)

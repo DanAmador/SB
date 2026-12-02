@@ -94,5 +94,15 @@
   "seeded": true,
   "version": 9
  },
- "seen": []
+ "seen": [],
+ "unlanded": [
+  {
+   "branch": "sb/repo-one-001",
+   "commits": 1,
+   "reason": "unclean",
+   "repo": "/tmp/sb/repoA",
+   "ticket": "repo/one#1",
+   "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001"
+  }
+ ]
 }

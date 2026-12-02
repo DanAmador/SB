@@ -5,12 +5,13 @@ import { IDLE, type SessionCard } from "./sessions.ts";
 import { agentOf, CHAT_RUNNER, dur, landedShort, endedToday, itemInScope, itemMap, mapTitle, projOf, type Scope, type TicketIndex, itemProject, EVERYTHING } from "./board.ts";
 
 /** What a row's mark says. */
-export type Mark = "done" | "landed" | "running" | "checking" | "next" | "short" | "stopped" | "recheck" | "unclean" | "handed";
+export type Mark = "done" | "landed" | "running" | "asks" | "checking" | "next" | "short" | "stopped" | "recheck" | "unclean" | "handed";
 
 export const MARK_WORDS: Readonly<Record<Mark, string>> = {
   done: "done",
   landed: "landed, needs your look",
   running: "running",
+  asks: "waits for your answer",
   checking: "in checks or second pass",
   next: "next",
   short: "fell short",
@@ -48,13 +49,14 @@ export interface Night {
   readonly queuedMaps: readonly string[];
 }
 
-const ORDER: readonly Mark[] = ["done", "landed", "running", "checking", "handed", "recheck", "unclean", "next", "short", "stopped"];
-const WORDS: Readonly<Record<Mark, string>> = { done: "done", landed: "landed, need your look", running: "running", checking: "checking", handed: "to integrate", recheck: "check could not run", unclean: "waits for a clean checkout", next: "next", short: "fell short", stopped: "stopped" };
+const ORDER: readonly Mark[] = ["done", "landed", "running", "asks", "checking", "handed", "recheck", "unclean", "next", "short", "stopped"];
+const WORDS: Readonly<Record<Mark, string>> = { done: "done", landed: "landed, need your look", running: "running", asks: "waits for your answer", checking: "checking", handed: "to integrate", recheck: "check could not run", unclean: "waits for a clean checkout", next: "next", short: "fell short", stopped: "stopped" };
 
 export function markOf(i: QueueItem): Mark {
   switch (i.state) {
     case "queued": return "next";
     case "running": return "running";
+    case "asks": return "asks";
     case "landed":
     case "review": return "checking";
     case "recheck": return "recheck";
@@ -70,14 +72,14 @@ export function countsLine(c: Readonly<Record<Mark, number>>): string {
   return ORDER.filter((m) => c[m] > 0).map((m) => `${String(c[m])} ${WORDS[m]}`).join(" · ");
 }
 
-const GROUP_ORDER: Readonly<Record<Mark, number>> = { done: 0, landed: 0, short: 0, stopped: 0, running: 1, checking: 1, handed: 1, recheck: 2, unclean: 2, next: 3 };
+const GROUP_ORDER: Readonly<Record<Mark, number>> = { done: 0, landed: 0, short: 0, stopped: 0, running: 1, asks: 1, checking: 1, handed: 1, recheck: 2, unclean: 2, next: 3 };
 
 /** Every map with something running, queued or ended today, in the hub's map order; then Jobs. */
 export function nightBlocks(state: State, ix: TicketIndex, scope: Scope = EVERYTHING, wholeRun = false): Night {
   const q = state.queue;
   const queued = q.items.filter((i) => i.state === "queued");
   const place = new Map(queued.map((i, n) => [i.key, n + 1] as const));
-  const live = q.items.filter((i) => ["queued", "running", "landed", "review", "recheck", "unclean", "handed"].includes(i.state));
+  const live = q.items.filter((i) => ["queued", "running", "asks", "landed", "review", "recheck", "unclean", "handed"].includes(i.state));
   // a live run keeps what it finished before midnight; the hub's old line keeps what ended today
   const ended = wholeRun ? q.items.filter((i) => i.state === "done" || i.state === "failed" || i.state === "skipped") : endedToday(state);
   const all = [...live, ...ended].filter((i) => itemInScope(scope, i));
@@ -270,6 +272,14 @@ export function stopAsk(items: readonly QueueItem[]): { running: number; notReac
   return { running, notReached, text: `Let the ${String(running)} running ticket${running === 1 ? "" : "s"} finish, then end the run. ${t(notReached)} will not be reached.` };
 }
 
+/** What Fresh run asks before it ends the live run: the finished stay on it, the rest move to the fresh one. */
+export function freshAsk(items: readonly QueueItem[]): { finished: number; carried: number; text: string } {
+  const finished = items.filter((i) => ["done", "failed", "skipped"].includes(i.state)).length;
+  const carried = items.length - finished;
+  const t = (n: number): string => `${String(n)} item${n === 1 ? "" : "s"}`;
+  return { finished, carried, text: `End this run now and open a fresh one. ${t(finished)} already finished stay on this run in History; the ${t(carried)} queued or at work move to the fresh run. Nothing stops.` };
+}
+
 /** While a run stops: the titles of what still runs, 'Stopping: waiting for A, B to finish'. */
 export function stoppingWords(items: readonly QueueItem[], titleOf: (i: QueueItem) => string): string {
   const on = items.filter((i) => ["running", "landed", "review", "recheck", "unclean", "handed"].includes(i.state)).map(titleOf);
@@ -280,7 +290,7 @@ export function stoppingWords(items: readonly QueueItem[], titleOf: (i: QueueIte
 export const liveRecord = (nights: readonly NightRecord[], id: string | null | undefined): NightRecord | null => nights.find((n) => n.id === id && n.state !== "ended") ?? null;
 
 /** The words for how a run ended. */
-export const HOW_WORDS: Readonly<Record<string, string>> = { finished: "Finished", stopped: "Stopped by you", stop_time: "Stop time reached" };
+export const HOW_WORDS: Readonly<Record<string, string>> = { finished: "Finished", stopped: "Stopped by you", stop_time: "Stop time reached", fresh: "Carried into a fresh run" };
 export const stateWords = (n: Pick<NightRecord, "state" | "how">): string => (n.state === "live" ? "Live" : n.state === "stopping" ? "Stopping" : (HOW_WORDS[n.how ?? "finished"] ?? "Finished"));
 
 // ---- why a queued item waits, and the limits the Run tab sets ----

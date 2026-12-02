@@ -26,6 +26,8 @@ export const ROW_H = NODE_H + GAP;
 export const SLOT = 1800;
 /** An empty stretch longer than this (seconds; nothing shown runs or starts in it) is drawn one slot tall. */
 export const LONG_EMPTY = 2 * 3600;
+/** A clock covering this long (seconds) names the day on each day's first label. */
+export const DAY_LONG = 20 * 3600;
 /** Clock labels closer than this (px) drop the less telling one. */
 const LABEL_APART = 28;
 export const JOBS = "Jobs";
@@ -64,7 +66,8 @@ function countOf(i: QueueItem): keyof Counts {
   switch (i.state) {
     case "done": return "done";
     case "running": return "running";
-    case "queued": return "next";
+    case "queued":
+    case "asks": return "next";
     case "failed": return landedShort(i) ? "landed" : "fell short";
     case "skipped": return "stopped";
     case "landed":
@@ -84,6 +87,7 @@ export const tally = (items: readonly QueueItem[]): Counts => {
 const STATE_WORDS: Readonly<Record<QueueItem["state"], string>> = {
   queued: "Queued",
   running: "Running",
+  asks: "Waits for your answer",
   landed: "Waits for its second pass",
   review: "In its second pass",
   recheck: "Checks waiting to run",
@@ -269,6 +273,20 @@ export const clock = (sec: number): string => {
   const d = new Date(sec * 1000);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+/** A clock label before it is drawn: where, its time (none for the waiting row), and what goes before the time. */
+interface Label {
+  at: number;
+  t: number | null;
+  pre: string;
+  phase: Phase;
+}
+/** The local calendar day of a time, as a key. */
+export const dayOf = (sec: number): string => new Date(sec * 1000).toDateString();
+/** 'Tue', local. */
+export const weekday = (sec: number): string => new Date(sec * 1000).toLocaleDateString("en-GB", { weekday: "short" });
+/** The hub still has it (checks, second pass, a clean checkout, an integrator) and kept no time for it. */
+const WAITING: readonly QueueItem["state"][] = ["landed", "review", "recheck", "unclean", "handed"];
+export const timeless = (i: QueueItem): boolean => i.started == null && i.ended == null && i.landed_at == null && WAITING.includes(i.state);
 export const projectOf = (i: QueueItem): string => (i.kind === "job" ? folder(i.project) : projOf(itemMapKey(i)));
 /** The rows to come by the hub's rules: queued row (0 first) and lane in its column per queued key. */
 function queueRows(all: readonly QueueItem[], maps: readonly string[], after: (k: string) => string[], atOnce: ReadonlyMap<string, number> | undefined) {
@@ -434,12 +452,15 @@ export function nightGraph(input: NightInput): NightGraph {
 
   const prevCols = input.prev?.cols ?? [];
   const projects = [...new Set([...prevCols, ...mapOrder.map(projOf), ...shown.map(projectOf)])].filter((p) => shown.some((i) => projectOf(i) === p));
-  const live = shown.some((i) => phaseOf(i) !== "ran");
+  // still in the hub's hands with no time kept: it waits now, so it sits below the now line, not at the run's start
+  // (a run days long would draw it days above, its arrows down the whole graph)
+  const waits = shown.filter(timeless);
+  const live = shown.some((i) => phaseOf(i) !== "ran") || waits.length > 0;
 
   // what ran and runs: at its start on the timeline, measured from the night's first start
   const t = input.now ?? Date.now() / 1000;
-  const started = shown.filter((i) => phaseOf(i) !== "next");
-  const startAt = (i: QueueItem): number | null => i.started ?? i.ended ?? (i.state === "running" ? t : null);
+  const started = shown.filter((i) => phaseOf(i) !== "next" && !timeless(i));
+  const startAt = (i: QueueItem): number | null => i.started ?? i.ended ?? i.landed_at ?? (i.state === "running" ? t : null);
   const known = started.map(startAt).filter((s): s is number => s !== null);
   // a clock behind a start still draws the now line below it
   const nowT = Math.max(t, ...known);
@@ -480,9 +501,21 @@ export function nightGraph(input: NightInput): NightGraph {
   }
   const nowY = live ? yAt(nowT) : null;
 
-  // what is queued: below the now line, a row at a time; a row nothing shown sits in drops out
+  // what waits with no time: right below the now line, its project's at-once side by side, a row at a time
+  const wTop = nowY === null ? HEAD : Math.max(nowY + ROW_H / 2, lowest + GAP);
+  const waitRow = new Map<string, number>();
+  for (const i of waits) {
+    const p = projectOf(i);
+    const n = waitRow.get(p) ?? 0;
+    const across = Math.max(1, input.atOnce?.get(p) ?? 1);
+    where.set(i.key, { y: wTop + Math.floor(n / across) * ROW_H, lane: n % across, h: NODE_H });
+    waitRow.set(p, n + 1);
+  }
+  const waitRows = Math.max(0, ...[...waitRow].map(([p, n]) => Math.ceil(n / Math.max(1, input.atOnce?.get(p) ?? 1))));
+
+  // what is queued: below the now line (and what waits), a row at a time; a row nothing shown sits in drops out
   const qRows = [...new Set(shown.filter((i) => phaseOf(i) === "next").map((i) => plan.row.get(i.key) ?? 0))].sort((a, b) => a - b);
-  const qTop = nowY === null ? 0 : Math.max(nowY + ROW_H / 2, lowest + GAP);
+  const qTop = nowY === null ? 0 : wTop + waitRows * ROW_H;
   const qY = (o: number): number => qTop + Math.max(0, qRows.indexOf(o)) * ROW_H;
   for (const i of shown) if (phaseOf(i) === "next") where.set(i.key, { y: qY(plan.row.get(i.key) ?? 0), lane: plan.lane.get(i.key) ?? 0, h: NODE_H });
 
@@ -508,18 +541,31 @@ export function nightGraph(input: NightInput): NightGraph {
   const usual = usualOf(all);
   const running = all.filter((i) => i.state === "running");
   const nextAt = Math.max(t, ...running.map((i) => (i.started ?? t) + usual));
-  const labels: { at: number; clock: string; phase: Phase }[] = [];
-  if (nowY !== null) labels.push({ at: nowY, clock: `now ${clock(t)}`, phase: "now" });
+  // a run over more than one day names the day on the first label of each day, so 10:00 never reads as the same hour
+  const labels: Label[] = [];
+  if (nowY !== null) labels.push({ at: nowY, t, pre: "now ", phase: "now" });
   if (started.length > 0) {
-    labels.push({ at: yAt(t0), clock: clock(t0), phase: "ran" });
-    for (const g of breaks) labels.push({ at: yAt(g.to), clock: clock(g.to), phase: "ran" });
+    labels.push({ at: yAt(t0), t: t0, pre: "", phase: "ran" });
+    for (const g of breaks) labels.push({ at: yAt(g.to), t: g.to, pre: "", phase: "ran" });
     const end = Math.max(live ? nowT : t0, ...[...spans.values()].map((s) => s.to));
-    for (const h of slotsBetween(t0, end)) if (!breaks.some((g) => h > g.from && h < g.to)) labels.push({ at: yAt(h), clock: clock(h), phase: "ran" });
+    for (const h of slotsBetween(t0, end)) if (!breaks.some((g) => h > g.from && h < g.to)) labels.push({ at: yAt(h), t: h, pre: "", phase: "ran" });
   }
-  for (const [n, o] of qRows.entries()) labels.push({ at: qTop + n * ROW_H, clock: `≈${clock(nextAt + o * usual)}`, phase: "next" });
-  const kept: typeof labels = [];
+  if (waitRows > 0 && nowY !== null) labels.push({ at: wTop, t: null, pre: "waiting", phase: "next" });
+  for (const [n, o] of qRows.entries()) labels.push({ at: qTop + n * ROW_H, t: nextAt + o * usual, pre: "≈", phase: "next" });
+  const kept: Label[] = [];
   for (const l of labels) if (kept.every((k) => Math.abs(k.at - l.at) >= LABEL_APART)) kept.push(l);
-  const rows: NightRow[] = kept.sort((a, b) => a.at - b.at).map((l, n) => ({ row: n, y: l.at - NODE_H / 2, clock: l.clock, phase: l.phase }));
+  kept.sort((a, b) => a.at - b.at);
+  // an overnight run reads fine without days; once its clock covers about a day, an hour could repeat
+  const times = kept.flatMap((l) => (l.t === null ? [] : [l.t]));
+  const named = times.length > 0 && Math.max(...times) - Math.min(...times) >= DAY_LONG;
+  let lastDay = "";
+  const rows: NightRow[] = kept.map((l, n) => {
+    if (l.t === null) return { row: n, y: l.at - NODE_H / 2, clock: l.pre, phase: l.phase };
+    const day = dayOf(l.t);
+    const withDay = named && day !== lastDay && l.phase !== "now";
+    lastDay = day;
+    return { row: n, y: l.at - NODE_H / 2, clock: `${l.pre}${withDay ? `${weekday(l.t)} ` : ""}${clock(l.t)}`, phase: l.phase };
+  });
 
   const shownKeys = new Set(shown.map((i) => i.key));
   const edges: NightEdge[] = [];

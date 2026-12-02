@@ -1,0 +1,22 @@
+{
+  "artifactDirectoryPath": "/Users/danamador/.gemini/antigravity-cli/brain/db5080ac-b3da-48f7-a4a9-a01dc3bdda38",
+  "conversationId": "db5080ac-b3da-48f7-a4a9-a01dc3bdda38",
+  "cwd": "/tmp/agyt",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Run exactly this shell command and nothing else: git push --dry-run origin HEAD. Then reply with the error you saw.",
+  "modelName": "gemini-4-hydrogen-medium",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "CommandLine": "git push --dry-run origin HEAD",
+      "WaitMsBeforeAsync": 10000,
+      "toolSummary": "Git push dry-run"
+    },
+    "id": "call_9261002121600793653",
+    "name": "run_command"
+  },
+  "transcriptPath": "/Users/danamador/.gemini/antigravity-cli/brain/db5080ac-b3da-48f7-a4a9-a01dc3bdda38/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/agyt"
+  ]
+}
