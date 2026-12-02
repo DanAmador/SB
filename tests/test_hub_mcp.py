@@ -107,6 +107,15 @@ class HubMcpTest(McpBase):
                                                              "block_seconds": 20}))
         self.assertEqual(r.structured_content["answer"], "b")
 
+    def test_a_queue_workers_ask_goes_as_its_ticket_and_never_blocks(self):
+        # ticket 134: the worker's MCP server carries SB_HUB_AGENT and SB_HUB_PARENT=queue from its launch; with no
+        # running item of that key on this hub it is an ordinary question, asked as the ticket key
+        with mock.patch.dict(os.environ, {"SB_HUB_AGENT": "repo/one#1", "SB_HUB_PARENT": "queue"}):
+            r = self.run_client(lambda c: c.call_tool("sb_ask", {"question": "q?", "options": ["a", "b"],
+                                                                 "default": "a", "block_seconds": 0}))
+        q = self.get("/api/question/" + r.structured_content["focus"])
+        self.assertEqual(q["agent"], "repo/one#1")
+
     def test_lock_and_report(self):
         async def fn(c):
             first = await c.call_tool("sb_lock", {"key": "unity", "by": "a"})

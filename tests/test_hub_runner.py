@@ -56,7 +56,9 @@ def make_repo(repo):
     git(repo, "config", "user.name", "T")
     git(repo, "remote", "add", "origin", "https://example.invalid/t/{}.git".format(repo.name))
     (repo / "README.md").write_text("x\n")
-    git(repo, "add", "README.md")
+    (repo / ".sb").mkdir()
+    (repo / ".sb" / "branch").write_text("main\n")  # the session branch the hub lands on (ticket 160)
+    git(repo, "add", "README.md", ".sb/branch")
     git(repo, "commit", "-q", "-m", "init")
 
 
@@ -79,7 +81,11 @@ def state_fixture(state, root, name):
     text = re.sub(r'"pid_start": "[^"]+"', '"pid_start": "Mon Nov 16 10:05:45 2026"', text)
     text = re.sub(r"worktrees/[^/\"]+-[0-9a-f]{6}/", "worktrees/repoA-000000/", text)
     text = re.sub(r'"session": "[0-9a-f-]{36}"', '"session": "00000000-0000-0000-0000-000000000000"', text)
-    fixture = Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / "state" / name
+    # a check's id (ticket 141) and a question's id are random: left live, every run edits these tracked fixtures
+    text = re.sub(r'"id": "[0-9a-f]{12}"', '"id": "000000000000"', text)
+    for qid in set(re.findall(r'"qid": "([0-9a-f]{8})"', text)):
+        text = text.replace('"{}"'.format(qid), '"00000000"')
+    fixture =Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / "state" / name
     fixture.parent.mkdir(exist_ok=True)
     fixture.write_text(text + "\n", encoding="utf-8")
 
@@ -162,7 +168,7 @@ class RunnerCase(unittest.TestCase):
         nums = re.findall(r"^Write your review to: .*?(\d+)-review\.md$", brief, re.M)
         keys = [sbqueue.map_of(key) + "#" + n for n in nums]
         (self.reviewed if review else self.launched).append(
-            {"key": key, "keys": keys, "model": model, "brief": brief, "agent": agent, "log": log})
+            {"key": key, "keys": keys, "model": model, "brief": brief, "agent": agent, "log": log, "cwd": repo})
         fake = {"FAKE_WORKER_MODE": self.modes.get(key, self.mode)}
         if review and any(k in self.verdicts for k in keys):
             got = {}
@@ -863,6 +869,17 @@ class ReviewTest(RunnerCase):
         self.assertIn('"--model", "opus"', log)  # the real launch's flags
         self.assertIn('"CLAUDE_CONFIG_DIR": "{}"'.format(self.root / ".claude-main"), log)  # the worker's own account
 
+    def test_a_reviews_working_folder_is_a_throwaway_worktree_not_the_repos_main_checkout_and_is_gone_after(self):
+        self.resume()
+        self.until(lambda: self.state_of("repo/one#1") == "done" and self.state_of("repo/one#2") == "done")
+        cwd = Path(self.reviewed[0]["cwd"])
+        self.assertNotEqual(cwd.resolve(), self.repos["repo/one"].resolve())  # not the main checkout
+        self.assertIn(str(self.root / "hub" / "review-trees"), str(cwd))
+        self.assertFalse(cwd.exists())  # removed once the review ended
+        listed = subprocess.run(["git", "-C", str(self.repos["repo/one"]), "worktree", "list", "--porcelain"], capture_output=True,
+                                text=True).stdout
+        self.assertNotIn("review-trees", listed)
+
     def counting_check(self):
         script = self.root / "count.sh"
         script.write_text('n=$(cat "{c}" 2>/dev/null || echo 0); echo $((n+1)) > "{c}"\n'.format(c=self.root / "calls"))
@@ -944,6 +961,90 @@ class ReviewTest(RunnerCase):
         again = Supervisor(self.hub, port=4321)
         self.assertFalse(again._restart_once(repo, err))
         self.assertTrue(again._restart_once(repo, err.replace("diff_max", "lines")))  # a new field: one more
+
+    def test_a_landed_change_to_the_hubs_own_code_restarts_it_at_the_landing_before_any_review(self):
+        # the night of 2026-12-02: the restart waited for the review, the review for the run's end, the run for a
+        # worker, and no worker started on a template the old code could not fill
+        rb, repo = self.own_rebuild()
+        self.sup._reviews = lambda: None  # no second pass: the ticket stays landed
+        with mock.patch.object(sbhub, "rebuild_kind", lambda paths: "restart"):
+            self.only(1)
+            self.until(lambda: self.calls == ["build", "restart"])
+        self.assertEqual((self.state_of("repo/one#1"), self.reviewed), ("landed", []))
+
+    def test_a_commit_the_hub_started_on_asks_for_no_second_restart_when_its_review_resolves_it(self):
+        self.sup._reviews = lambda: None
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "landed")
+        sha = self.items()["repo/one#1"]["commit"]
+        rb, repo = self.own_rebuild()  # the restarted hub: it starts on the landed commit
+        self.assertTrue(rb.loaded(repo, sha))
+        with mock.patch.object(sbhub, "rebuild_kind", lambda paths: "restart"):
+            self.assertIsNone(self.sup.runner.rebuild_after(repo, sha + "~1", sha))
+        self.assertEqual(self.calls, [])
+
+    def loop_fails(self, times, text="session-brief.md names tickets, which the hub cannot fill"):
+        for _ in range(times):
+            with mock.patch("sys.stderr"):
+                self.sup._tick_failed(KeyError(text))
+
+    def told(self):
+        return [q["q"] for q in self.hub.state()["questions"].values() if q["q"].startswith("The queue loop")]
+
+    def test_a_queue_loop_that_fails_the_same_way_three_times_on_old_code_restarts_the_hub_once(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True  # the checkout holds hub code this process did not start on
+        self.loop_fails(2)
+        self.assertEqual(self.calls, [])
+        self.loop_fails(1)
+        self.until(lambda: self.calls == ["build", "restart"])
+        self.loop_fails(20)
+        time.sleep(0.2)
+        self.assertEqual((self.calls, self.told()), (["build", "restart"], []))
+
+    def test_the_same_failure_after_that_restart_tells_the_owner_and_restarts_no_more(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True
+        self.loop_fails(3)
+        self.until(lambda: self.calls == ["build", "restart"])
+        again = Supervisor(self.hub, port=4321)  # the restarted hub: a new process, the same home
+        again.runner.rebuild = rb
+        self.sup = again
+        self.loop_fails(3)
+        time.sleep(0.2)
+        self.assertEqual(self.calls, ["build", "restart"])
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn("3 passes in a row", self.told()[0])
+        self.assertIn("did not clear it", self.told()[0])
+
+    def test_a_queue_loop_that_keeps_failing_on_current_code_tells_the_owner_once(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: False
+        self.loop_fails(50)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn("session-brief.md names tickets", self.told()[0])
+        self.assertNotIn("did not clear it", self.told()[0])
+
+    def test_two_different_failures_in_turn_are_not_a_stuck_loop(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True
+        for _ in range(5):
+            self.loop_fails(2)
+            self.loop_fails(2, "another")
+        self.assertEqual((self.calls, self.told()), ([], []))
+
+    def test_stale_is_a_committed_change_to_the_hubs_own_code_since_it_started(self):
+        repo = self.repos["repo/one"]
+        rb = sbhub.Rebuild(self.hub, root=str(repo), build=lambda: (True, ""), restart=lambda: (True, ""))
+        self.assertFalse(rb.stale())
+        for path, stale in (("notes.txt", False), ("skills/sb/templates/session-brief.md", True)):
+            f = repo / path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x\n")
+            subprocess.run(["git", "-C", str(repo), "add", path], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-qm", "c"], check=True)
+            self.assertEqual(rb.stale(), stale, path)
 
     def test_a_ticket_that_waits_on_a_landed_one_starts_and_both_are_judged_at_the_map_end(self):
         # the owner's default: what comes after a landed-but-unjudged ticket may start, the review judging it later
@@ -1545,7 +1646,8 @@ class StopsTest(RunnerCase):
         fresh = self.launched[2]["brief"]
         self.assertIn("Files you own", fresh)
         self.assertIn("An earlier try on main stopped at its usage limit", fresh)
-        self.assertIn(self.launched[0]["log"], fresh)
+        self.assertIn("1-progress.md", fresh)  # the progress file, not the raw log
+        self.assertNotIn(self.launched[0]["log"], fresh)
         self.assertEqual((item["stops"], item["tries"]), (1, 0))  # the failed resume is no stop and no failed try
 
     def test_a_session_too_old_missing_or_on_agy_is_not_resumed(self):
@@ -1558,6 +1660,19 @@ class StopsTest(RunnerCase):
         self.assertIsNone(sbhub.resumable(item, claude, self.root, now=lambda: time.time() + sbhub.SESSION_DAY + 60))
         self.assertIsNone(sbhub.resumable({**item, "session": "s2"}, claude, self.root))
         self.assertIsNone(sbhub.resumable(item, {"kind": "agy", "dir": None}, self.root))
+
+    def test_a_worker_whose_log_stays_silent_is_killed_and_tried_again_long_before_the_time_limit(self):
+        self.modes = {"repo/one#1": "hang", "repo/one#2": "nothing"}
+        self.resume()
+        with mock.patch.object(sbhub, "WORKER_SILENT", 0.3):
+            self.sup.tick()  # started
+            self.sup.tick()  # the hub watches it from now
+            self.assertEqual(self.items()["repo/one#1"]["state"], "running")
+            time.sleep(0.6)
+            self.sup.tick()  # nothing written since: killed, then tried again at once
+        runs = [x for x in self.launched if x["key"] == "repo/one#1"]
+        self.assertEqual(len(runs), 2)
+        self.assertIn("wrote nothing", runs[1]["brief"])
 
     def test_a_worker_past_its_time_limit_has_its_whole_group_killed_and_is_tried_again_then_waits_for_you(self):
         self.sup.limit = 1
@@ -1711,6 +1826,43 @@ class RetryTest(RunnerCase):
         self.assertIn("The last try's report: /r/1.md", sbhub.retry_brief({"retry": "x"}, None, None, "abc", "/r/1.md"))
         self.assertNotIn(1, self.open_tickets())
 
+    def test_a_retry_is_told_the_progress_file_and_the_renamed_first_report_and_each_try_keeps_its_own_hub_checks(self):
+        self.sb("set", "repo/one", "001", "checks=" + self.failing_check(2), "--no-sync")
+        self.sessions = True
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        runs = self.runs("repo/one#1")
+        folder = Path(runs[0]["log"]).parent
+        self.assertIn("{}/1-progress.md".format(folder), runs[0]["brief"])  # the first brief asks for it
+        for r, first in ((runs[1], "1-try1.md"), (runs[2], "1-try2.md")):  # a retry names the file and the renamed report
+            self.assertIn("{}/1-progress.md".format(folder), r["brief"])
+            self.assertIn("{}/{}".format(folder, first), r["brief"])
+            self.assertNotIn(runs[0]["log"], r["brief"].split("## This is try")[1])  # not the raw log
+        names = sorted(f.name for f in folder.glob("1*.md") if "review" not in f.name)
+        self.assertEqual(names, ["1-try1.md", "1-try2.md", "1.md"])  # three tries, three reports
+        for n in names:
+            text = (folder / n).read_text(encoding="utf-8")
+            self.assertEqual(text.count("## Hub checks"), 1, n)
+        self.assertIn("failed", (folder / "1-try1.md").read_text(encoding="utf-8").split("## Hub checks")[1])
+        self.assertIn("passed", (folder / "1.md").read_text(encoding="utf-8").split("## Hub checks")[1])
+        self.assertIn("1-progress.md", sbhub.retry_brief({"retry": "x"}, None, None, "abc", "/r/1-try1.md", "/r/1-progress.md"))
+
+    def test_checking_a_report_twice_leaves_one_hub_checks_section(self):
+        class Fake:  # the part of the hub that report_checks reads
+            def now(self):
+                return 0
+        runner = type("R", (), {"hub": Fake()})()
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "5.md").write_text("# 5\n\n## Self-checks\n\n- ran it: 3 passed\n", encoding="utf-8")
+        run, t = {"log": str(folder / "5.log")}, {"num": 5, "map": "m"}
+        for passed in (False, True):
+            sbhub.TicketRun.report_checks(runner, t, run, passed, "check failed", "abc1234567", [])
+        text = (folder / "5.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("## Hub checks"), 1)
+        self.assertIn("passed", text)
+        self.assertIn("ran it: 3 passed", text)
+
     def test_a_ticket_its_map_waits_on_is_tried_again_before_an_unrelated_ticket_of_its_repo(self):
         self.sb("block", "repo/one", "002", "1", "--no-sync")
         self.hub.queue_set(["repo/one#1", "repo/one#2", "repo/one#3"], self.hub.state()["queue"]["version"])
@@ -1802,6 +1954,96 @@ class RetryTest(RunnerCase):
         self.assertIn("## This is try 2 of 5", self.runs("repo/one#1")[1]["brief"])
 
 
+class WorkerAsksTest(RunnerCase):
+    """A queue worker that asks the owner (sb_ask; ticket 134) ends its turn: its item waits in `asks`, holding no
+    worker slot, its claim, worktree and session kept; the owner's answer resumes that session in that worktree.
+    The fake worker asks through the hub's own HTTP route as the worker's sb_ask does (sbhub.asker, /api/ask)."""
+
+    def setUp(self):
+        super().setUp()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), sbhub.make_handler(self.hub))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = self.sup.port = self.sup.runner.port = server.server_address[1]
+        self.sessions, self.modes = True, {"repo/one#1": "ask"}
+
+    def asked(self, *nums):
+        self.only(*nums)
+        self.until(lambda: self.state_of("repo/one#1") == "asks")
+        return self.items()["repo/one#1"]
+
+    def test_a_worker_that_asks_ends_in_asks_and_frees_its_slot(self):
+        item = self.asked(1, 2)  # the repo runs one ticket at a time (no sb.parallel): #2 needs #1's slot
+        argv, cwd = self.printed(self.launched[0]["log"], 1)[0], self.printed(self.launched[0]["log"], 1, "cwd")[0]
+        sid = argv[argv.index("--session-id") + 1]
+        asks = item["asks"]
+        self.assertEqual((asks["session"], asks["tree"], asks["answer"]), (sid, cwd, None))
+        self.assertEqual(item["session"], sid)
+        self.assertIn("waits for you: Which name for the file?", item["note"])
+        self.assertIsNone(item.get("pid"))
+        self.assertNotIn("repo/one#1", self.sup.procs)
+        self.assertEqual(item.get("tries") or 0, 0)  # asking is no try and no failure
+        self.assertEqual(self.sup.streak, (None, 0))
+        self.assertEqual(self.open_tickets()[1]["status"], "claimed")  # the hub still holds it
+        q = self.hub.state()["questions"][asks["qid"]]
+        self.assertEqual((q["agent"], q["answer"]), ("repo/one#1", None))
+        self.assertIn('"pause": true', Path(self.launched[0]["log"]).read_text(encoding="utf-8"))
+        # its slot is free: #2 runs and lands meanwhile, while #1 still waits (no time limit: a week on)
+        self.until(lambda: self.state_of("repo/one#2") in ("landed", "done"))
+        self.clock.t += 7 * 86400
+        for _ in range(3):
+            self.sup.tick()
+        self.assertEqual(self.state_of("repo/one#1"), "asks")
+        self.assertIsNone(self.hub.state()["questions"][asks["qid"]]["answer"])
+        self.assertEqual(self.reviewed, [])  # its map's second pass waits for it: it keeps its place in the map
+        # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
+        state_fixture(self.hub.state(), self.root, "asks.json")
+
+    def test_an_answer_resumes_the_same_session_in_the_same_worktree(self):
+        git(self.repos["repo/one"], "config", "sb.parallel", "2")  # its own worktree, as side-by-side tickets get
+        item = self.asked(1)
+        self.assertTrue(item["tree"] and item["tree"] != str(self.repos["repo/one"]))
+        sid, tree = item["session"], item["tree"]
+        # the page's answer, through the hub's HTTP route, typed in the owner's own words
+        self.assertEqual(sbhub.call(self.port, "/api/answer", {"qid": item["asks"]["qid"], "answer": "call it done.txt",
+                                                               "by": "you", "typed": True})[0], 200)
+        self.until(lambda: len([x for x in self.launched if x["key"] == "repo/one#1"]) == 2)
+        again = [x for x in self.launched if x["key"] == "repo/one#1"][1]
+        log = self.launched[0]["log"]
+        argv, cwd = self.printed(log, 2)[1], self.printed(log, 2, "cwd")
+        self.assertEqual(argv[argv.index("--resume") + 1], sid)
+        self.assertNotIn("--session-id", argv)
+        self.assertEqual(cwd[1], tree)
+        self.assertEqual(cwd[0], tree)
+        self.assertTrue(again["brief"].startswith('The owner answered your question "Which name for the file?":\n\n'
+                                                  "call it done.txt\n"), again["brief"])
+        self.assertIn("  Ticket: repo/one/001\n", again["brief"])
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "done"))
+        done = self.items()["repo/one#1"]
+        self.assertEqual(done["session"], sid)  # one session across both runs
+        self.assertNotIn("asks", done)
+        self.assertEqual(done.get("tries") or 0, 0)
+        self.assertIn("Ticket: repo/one/001", git(self.repos["repo/one"], "log", "-1", "--format=%B", done["commit"]))
+
+    def test_an_answer_that_comes_while_the_worker_still_runs_resumes_it_once_it_ends(self):
+        self.only(1)
+        self.until(lambda: (self.items().get("repo/one#1") or {}).get("asks"))
+        qid = self.items()["repo/one#1"]["asks"]["qid"]
+        self.hub.answer(qid, "done.txt")
+        self.until(lambda: len(self.launched) == 2)
+        argv = self.printed(self.launched[0]["log"], 2)[1]
+        self.assertIn("--resume", argv)
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "done"))
+
+    def test_a_chat_question_is_not_paused(self):
+        out = self.hub.ask("chat", "Q?", ["a", "b"], "a", 60, worker=True)  # names no running worker
+        self.assertNotIn("pause", out)
+        self.assertEqual(self.hub.state()["questions"][out["id"]]["deadline"], self.clock.t + 60)
+        self.assertEqual(sbhub.asker("me", {"SB_HUB_AGENT": "m#1", "SB_HUB_PARENT": "queue"}), ("m#1", True))
+        self.assertEqual(sbhub.asker("me", {"SB_HUB_AGENT": "x"}), ("me", False))
+
+
 class OwnerStopTest(RunnerCase):
     """The page's Stop (POST /api/queue/stop): the worker's whole group ends within seconds, its work stays, the
     ticket says stopped by you with the reason and is unclaimed, and the queue moves on."""
@@ -1829,6 +2071,8 @@ class OwnerStopTest(RunnerCase):
         self.assertTrue(self.hub.queue_stop("repo/one#1", "  it edits the wrong checkout ", v)["ok"])
         self.assertEqual(self.items()["repo/one#1"]["note"], "stopping, by you: it edits the wrong checkout")
         t0 = time.time()
+        self.sup.tick()
+        self.clock.t += sbhub.STOP_WRAPUP + 1  # its minute to wrap up has passed
         self.sup.tick()
         self.assertTrue(self.gone(leader, child), "the worker or its child still runs")
         self.assertLess(time.time() - t0, 10)
@@ -1872,6 +2116,8 @@ class OwnerStopTest(RunnerCase):
         self.assertTrue(alive(leader))
         self.assertTrue(hub.queue_stop("repo/one#1", "stuck", hub.state()["queue"]["version"])["ok"])
         sup.tick()
+        self.clock.t += sbhub.STOP_WRAPUP + 1
+        sup.tick()
         self.assertTrue(self.gone(leader, child), "the worker or its child still runs")
         item = next(i for n in hub.nights()["nights"] for i in hub.night(n["id"])["night"]["items"]
                     if i["key"] == "repo/one#1")
@@ -1881,6 +2127,29 @@ class OwnerStopTest(RunnerCase):
         self.assertIn("Stopped by you from the hub page: stuck.", self.ticket_text(1))
         self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])
 
+    def test_stop_sends_the_wrap_up_message_and_kills_only_after_60_seconds(self):
+        self.modes = {"repo/one#1": "hang"}
+        self.resume()
+        self.sup.tick()
+        leader, child = self.pids()
+        self.hub.report({"agent": "repo/one#1", "role": "worker", "parent": "queue", "via": "hook",
+                         "trail": {"kind": "tool", "label": "ls"}})  # its first hook report: the hub knows it now
+        self.assertTrue(self.hub.queue_stop("repo/one#1", "enough", self.hub.state()["queue"]["version"])["ok"])
+        self.sup.tick()
+        sent = [m["text"] for m in self.hub.state()["messages"].values() if m["to"] == "repo/one#1"]
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("commit what you have and write your report", sent[0])
+        self.assertTrue(alive(leader))  # not killed at once
+        self.clock.t += sbhub.STOP_WRAPUP - 1
+        self.sup.tick()
+        self.assertTrue(alive(leader), "killed before its 60 seconds")
+        self.assertEqual(self.state_of("repo/one#1"), "running")
+        self.clock.t += 2
+        self.sup.tick()
+        self.assertTrue(self.gone(leader, child))
+        self.assertEqual(self.state_of("repo/one#1"), "skipped")
+        self.assertEqual(sbhub.STOP_WRAPUP, 60)
+
     def test_only_a_running_item_can_be_stopped_and_only_with_a_reason(self):
         self.tick_all()
         v = self.hub.state()["queue"]["version"]
@@ -1888,6 +2157,96 @@ class OwnerStopTest(RunnerCase):
             self.hub.queue_stop("repo/one#1", "why", v)
         with self.assertRaisesRegex(ValueError, "say why"):
             self.hub.queue_stop("repo/one#1", "  ", v)
+
+
+class StopKeepsWorkTest(RunnerCase):
+    """Ticket 102: Stop keeps the work for the next try, ends a child that called setsid, and does not wait for the
+    checks that run inline."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.repos["repo/one"], "config", "sb.parallel", "2")  # each ticket in its own worktree and branch
+
+    def gone(self, *pids, within=10):
+        end = time.time() + within
+        while any(map(alive, pids)) and time.time() < end:
+            time.sleep(0.05)
+        return not any(map(alive, pids))
+
+    def ticket_status(self):
+        return self.open_tickets()[1]["status"]
+
+    def stop(self, key="repo/one#1", why="not like this"):
+        self.assertTrue(self.hub.queue_stop(key, why, self.hub.state()["queue"]["version"])["ok"])
+
+    def launches(self, n, key="repo/one#1"):
+        self.until(lambda: len([x for x in self.launched if x["key"] == key]) >= n)
+
+    def test_a_ticket_queued_again_after_stop_starts_from_its_kept_worktree_and_branch_every_time(self):
+        self.modes = {"repo/one#1": "work-hang"}
+        self.only(1)
+        self.launches(1)
+        item = self.items()["repo/one#1"]
+        tree = Path(item["tree"])
+        end = time.time() + 30
+        while not (tree / "kept-loose.txt").exists() and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue((tree / "kept-loose.txt").exists())
+        sha = git(tree, "rev-parse", "HEAD")
+        self.stop()
+        self.until(lambda: self.state_of("repo/one#1") == "skipped")
+        self.modes = {"repo/one#1": "hang"}
+        for n in (2, 3):  # the second try, stopped again, then a third
+            self.only(1)
+            self.launches(n)
+            again = self.items()["repo/one#1"]
+            self.assertEqual((again["tree"], again["branch"]), (item["tree"], item["branch"]))
+            self.assertEqual((tree / "kept-loose.txt").read_text(), "not committed\n")  # the uncommitted file
+            self.assertEqual(git(tree, "rev-parse", "HEAD"), sha)  # and the commit, on the same branch
+            self.assertEqual(git(tree, "rev-parse", "--abbrev-ref", "HEAD"), item["branch"])
+            self.assertEqual(again["base_sha"], item["base_sha"])
+            self.assertIn("resume", again)
+            self.stop()
+            self.until(lambda: self.state_of("repo/one#1") == "skipped")
+        self.assertEqual((tree / "kept-loose.txt").read_text(), "not committed\n")
+
+    def test_a_child_that_called_setsid_is_gone_after_stop(self):
+        self.modes = {"repo/one#1": "hang-setsid"}
+        self.only(1)
+        self.sup.tick()
+        leader, child = self.pids()
+        pgid = lambda pid: subprocess.run(["ps", "-o", "pgid=", "-p", str(pid)], capture_output=True,
+                                          text=True).stdout.strip()
+        self.assertNotEqual(pgid(child), pgid(leader), "the child kept the group")
+        self.stop()
+        self.sup.tick()
+        self.assertTrue(self.gone(leader, child), "the worker or its setsid child still runs")
+        self.assertEqual(self.state_of("repo/one#1"), "skipped")
+
+    def test_stop_during_a_long_check_ends_the_run_within_ten_seconds(self):
+        marker = self.root / "check-pids"
+        script = self.root / "long.sh"
+        script.write_text('echo $$ > "{m}"\nsleep 120 &\necho $! >> "{m}"\nwait\n'.format(m=marker))
+        self.sb("set", "repo/one", "001", "checks=sh " + str(script), "--no-sync")
+        self.only(1)
+        ticking = threading.Thread(target=lambda: [self.sup.tick() for _ in range(40)
+                                                   if self.state_of("repo/one#1") in ("running", "queued")])
+        ticking.start()
+        end = time.time() + 30
+        while not (marker.exists() and len(marker.read_text().split()) == 2) and time.time() < end:
+            time.sleep(0.05)
+        pids = list(map(int, marker.read_text().split()))
+        self.assertEqual(len(pids), 2, "the check never started")
+        t0 = time.time()
+        self.stop("repo/one#1", "the check hangs")
+        ticking.join(timeout=10)
+        self.assertFalse(ticking.is_alive(), "the tick is still held by the check")
+        self.assertLess(time.time() - t0, 10)
+        self.assertTrue(self.gone(*pids))
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "skipped")
+        self.assertIn("stopped by you: the check hangs", item["note"])
+        self.assertEqual(self.ticket_status(), "open")
 
 
 class ConcurrencyTest(RunnerCase):
@@ -2114,7 +2473,7 @@ class JobsTest(RunnerCase):
 class LaunchAndHookTest(RunnerCase):
     def test_launch_gives_a_claude_worker_only_the_hubs_tools_and_the_named_environment(self):
         repo = self.root / "envrepo"
-        (repo / ".sb").mkdir(parents=True)
+        (repo / ".sb").mkdir(parents=True, exist_ok=True)
         (repo / ".sb" / "env").write_text("UNITY_PATH\n# c\n\n", encoding="utf-8")
         (repo / ".mcp.json").write_text("{}", encoding="utf-8")
         with mock.patch.dict(os.environ, {"UNITY_PATH": "u", "OPENAI_API_KEY": "k", "LC_ALL": "C", "SB_HUB_PORT": "1"}), \
@@ -2200,7 +2559,7 @@ class LaunchAndHookTest(RunnerCase):
         cfg.mkdir()
         (cfg / ".credentials.json").write_text("{}")
         port = free_port()
-        (self.repos["repo/one"] / ".sb").mkdir()  # a repo names the variables its tools need
+        (self.repos["repo/one"] / ".sb").mkdir(exist_ok=True)  # a repo names the variables its tools need
         (self.repos["repo/one"] / ".sb" / "env").write_text("FAKE_WORKER_MODE\nFAKE_WORKER_PIDS\n", encoding="utf-8")
         env = {**os.environ, "SB_HUB_HOME": str(self.root / "served"), "FAKE_WORKER_MODE": "hang"}
         env.pop("SB_HUB_QUEUE", None)
@@ -2245,6 +2604,320 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(list(agents), ["repo/one#1"])
         row = agents["repo/one#1"]
         self.assertEqual((row["role"], row["parent"], row["ticket"], row["state"]), ("worker", "queue", "A", "working"))
+
+
+class SavedChecksTest(RunnerCase):
+    """Ticket 141: checking and landing are saved states, run on a thread of their own; a restarted hub goes on from
+    them, adopts a review that still runs, and never starts a second worker or review. A restart here is what a
+    killed hub leaves: a new Hub reads the state.json the old one really wrote."""
+    MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/")),
+            ("repo/two", "repoB", ("C", "three/")))
+
+    def restarted(self):
+        """The hub after a restart: a new Hub and Supervisor on the same home, nothing carried over in memory."""
+        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
+        sup = Supervisor(hub, port=4321)
+        sup.close_off = False
+        self.addCleanup(sup.stop)
+        return hub, sup
+
+    @staticmethod
+    def item(hub, key):
+        out = {i["key"]: i for n in hub.nights()["nights"][::-1] for i in hub.night(n["id"])["night"]["items"]}
+        out.update({i["key"]: i for i in hub.state()["queue"]["items"]})
+        return out.get(key) or {}
+
+    def ticks(self, sup, cond, timeout=60):
+        end = time.time() + timeout
+        while time.time() < end:
+            sup.tick()
+            if cond():
+                return True
+            time.sleep(0.03)
+        self.fail("timed out; queue: {}".format(json.dumps(sup.hub.state()["queue"], indent=1)))
+
+    def freeze_checks(self, sup):
+        """The old hub dies while its checks run: its check thread never gets past the start of the checks."""
+        gone = threading.Event()
+        self.addCleanup(gone.set)
+        sup._finish = lambda item, run, over: gone.wait()
+        sup.check_async = True
+
+    def test_a_hub_killed_while_an_item_is_checking_resumes_its_checks_after_the_restart_and_starts_no_worker(self):
+        self.freeze_checks(self.sup)
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "checking")
+        saved = json.loads((self.root / "hub" / "state.json").read_text(encoding="utf-8"))
+        item = next(i for i in saved["queue"]["items"] if i["key"] == "repo/one#1")
+        self.assertEqual((item["state"], item["pid"], item["check"]["recheck"]), ("checking", None, False))
+        self.assertEqual(len(self.launched), 1)
+        hub, sup = self.restarted()
+        sup.tick()
+        got = self.item(hub, "repo/one#1")
+        self.assertIn(got["state"], ("landed", "review", "done"), got.get("note"))
+        self.assertEqual([c["cmd"] for c in got["checks"]], ["true"])  # the checks ran, in the new hub
+        self.ticks(sup, lambda: self.item(hub, "repo/one#1").get("state") == "done")
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])  # one worker, never a second
+        self.assertEqual(len(self.reviewed), 1)
+
+    def test_a_restart_during_a_landing_that_reached_the_checkout_lands_it_without_its_checks_or_a_worker(self):
+        self.modes = {"repo/one#2": "hang"}  # the map stays busy: no review starts before the restart
+        self.only(1, 2)
+        self.until(lambda: self.state_of("repo/one#1") == "landed")
+        sha = self.items()["repo/one#1"]["commit"]
+        hub, sup = self.restarted()  # as if the old hub died after the fast-forward, before it said so
+        with hub._lock:
+            it = next(i for i in hub._data["queue"]["items"] if i["key"] == "repo/one#1")
+            it.update(state="landing", check={"id": "old", "from": "running", "sha": sha}, checks=[])
+            hub._save()
+        sup.tick()
+        got = self.item(hub, "repo/one#1")
+        self.assertIn(got["state"], ("landed", "review", "done"))
+        self.assertEqual(got["commit"], sha)
+        self.assertIn("landed before the hub restarted", got["checked"] or got["note"])
+        self.assertEqual(got["checks"], [])  # nothing ran again
+        self.assertEqual([x["key"] for x in self.launched].count("repo/one#1"), 1)
+
+    def test_a_hub_killed_during_a_review_adopts_the_running_review_and_starts_no_second_one(self):
+        os.environ["FAKE_REVIEW_SLEEP"] = "6"
+        self.addCleanup(os.environ.pop, "FAKE_REVIEW_SLEEP", None)
+        self.verdicts = {"repo/one#1": "slow"}
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "review")
+        rv = self.sup.reviews["repo/one"]
+        record = self.items()["repo/one#1"]["review_run"]
+        self.assertEqual((record["pid"], record["pid_start"]), (rv["p"].pid, sbhub._proc_start(rv["p"].pid)))
+        self.assertTrue(rv.get("tree") and Path(rv["tree"]).is_dir(), "the review runs in a worktree of its own")
+        self.assertEqual((record["tree"], record["repo"]), (rv["tree"], rv["repo"]))
+        self.sup.reviews.clear()  # the old hub died without killing its review
+        self.addCleanup(lambda: rv["p"].wait(timeout=30))
+        hub, sup = self.restarted()
+        sup.tick()
+        self.assertEqual(len(self.reviewed), 1)  # adopted, not started again
+        self.assertTrue(sup.reviews["repo/one"]["adopted"])
+        self.assertEqual(sup.reviews["repo/one"]["p"].pid, rv["p"].pid)
+        self.assertIn("started before the hub restarted", self.item(hub, "repo/one#1")["note"])
+        self.ticks(sup, lambda: self.item(hub, "repo/one#1").get("state") == "done")
+        self.assertEqual(len(self.reviewed), 1)
+        self.assertEqual(self.item(hub, "repo/one#1")["verdict"], "finished")
+        self.assertFalse(Path(rv["tree"]).exists())  # the adopted review's worktree went with it
+
+    def test_a_review_whose_process_is_gone_is_started_afresh_after_a_restart(self):
+        os.environ["FAKE_REVIEW_SLEEP"] = "6"
+        self.addCleanup(os.environ.pop, "FAKE_REVIEW_SLEEP", None)
+        self.verdicts = {"repo/one#1": ["slow", "finished"]}
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "review")
+        self.sup.stop()  # a hub that stops kills its review: the next one starts it again
+        hub, sup = self.restarted()
+        self.ticks(sup, lambda: self.item(hub, "repo/one#1").get("state") == "done")
+        self.assertEqual(len(self.reviewed), 2)
+
+    def test_run_ticket_on_a_ticket_the_queue_runs_is_refused(self):
+        self.mode = "hang"
+        self.only(1)
+        self.sup.tick()
+        self.assertEqual(self.state_of("repo/one#1"), "running")
+        before = (self.root / "hub" / "state.json").read_bytes()
+        launched = []
+        with mock.patch.object(sbhub, "launch", lambda *a, **k: launched.append(a) or self.fail("a second worker")):
+            res = sbhub.run_ticket("repo/one#1", home=self.root / "hub", port=4321)
+        self.assertEqual(res["state"], "skipped")
+        self.assertIn("the queue runs it (running, on main)", res["note"])
+        self.assertEqual((launched, len(self.launched)), ([], 1))
+        self.assertEqual(self.open_tickets()[1]["claimed_by"].split(",")[0], "hub main")  # its claim untouched
+        self.assertEqual((self.root / "hub" / "state.json").read_bytes(), before)
+
+    def test_a_copy_that_does_not_own_the_queue_never_overwrites_a_newer_state_file(self):
+        copy = Hub(self.root / "hub")
+        copy.sole_writer = False  # as run-ticket's own copy
+        self.tick_all()  # the hub writes after the copy read the file
+        newer = (self.root / "hub" / "state.json").read_text(encoding="utf-8")
+        with copy._lock:
+            copy._data["queue"]["note"] = "stale"
+            self.assertFalse(copy._save())
+        self.assertEqual((self.root / "hub" / "state.json").read_text(encoding="utf-8"), newer)
+        self.assertTrue(self.hub._save())  # the queue's own hub still writes
+
+    def test_a_check_whose_item_changed_meanwhile_cannot_overwrite_it(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        real = self.sup._finish
+
+        def finish(item, run, over):
+            gate.wait(30)
+            return real(item, run, over)
+        self.sup._finish = finish
+        self.sup.check_async = True
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "checking")
+        th = self.sup.checkers["repo/one#1"]
+        self.sup._update("repo/one#1", state="recheck", recheck_at=None, note="changed by someone else")
+        gate.set()
+        th.join(30)
+        got = self.items()["repo/one#1"]
+        self.assertEqual((got["state"], got["note"]), ("recheck", "changed by someone else"))
+
+    def test_stop_on_a_running_item_takes_effect_while_another_items_checks_run(self):
+        gate = self.root / "gate"
+        wait = self.root / "wait.sh"
+        wait.write_text("while [ ! -f {} ]; do sleep 0.05; done\n".format(shlex.quote(str(gate))))
+        self.sb("set", "repo/one", "001", "checks=sh " + str(wait), "--no-sync")
+        self.modes = {"repo/two#3": "hang"}
+        self.sup.check_async = True
+        self.hub.queue_set(["repo/one#1", "repo/two#3"], self.hub.state()["queue"]["version"])
+        self.hub.queue_item_agent("repo/two#3", "spare")
+        go(self.hub)
+        self.until(lambda: self.state_of("repo/one#1") == "checking" and self.state_of("repo/two#3") == "running")
+        leader, child = self.pids()
+        self.assertTrue(self.hub.queue_stop("repo/two#3", "not now", self.hub.state()["queue"]["version"])["ok"])
+        t0 = time.time()
+        self.sup.tick()
+        self.assertLess(time.time() - t0, 10)
+        self.assertEqual(self.state_of("repo/two#3"), "skipped")
+        self.assertEqual(self.state_of("repo/one#1"), "checking")  # its checks still run, on their own thread
+        self.assertTrue(self.sup.checkers["repo/one#1"].is_alive())
+        end = time.time() + 10
+        while (alive(leader) or alive(child)) and time.time() < end:
+            time.sleep(0.05)
+        self.assertFalse(alive(leader) or alive(child))
+        gate.write_text("go\n")
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/two#3"])
+
+
+class BundleTest(RunnerCase):
+    """Ticket 117: a bundle of three (sbmap bundle) runs in one fake worker, one commit per ticket; the hub checks and
+    lands each in order, the first that fails and the rest go back as single runs, and each gets its share of the
+    run's cost on its note."""
+    MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "three/")),)
+    KEYS = ["repo/one#1", "repo/one#2", "repo/one#3"]
+
+    def setUp(self):
+        super().setUp()
+        self.sb("bundle", "repo/one", "1,2,3", "--name", "trio")
+
+    def ticket_commits(self):
+        """{num: sha} of the checkout's commits naming a ticket, oldest first."""
+        out = git(self.repos["repo/one"], "log", "--reverse", "--format=%H %(trailers:key=Ticket,valueonly)")
+        return {int(l.split()[1].rsplit("/", 1)[1]): l.split()[0] for l in out.splitlines() if len(l.split()) == 2}
+
+    def props(self, num):
+        f = next((self.vault / "wayfinder" / "repo/one" / "issues").glob("**/{:03d}*.md".format(num)))
+        head = f.read_text(encoding="utf-8").split("---")[1]
+        return dict(l.split(": ", 1) for l in head.splitlines() if ": " in l)
+
+    def test_ticking_one_queues_the_bundle_as_one_item_in_bundle_order(self):
+        self.hub.queue_set(["repo/one#2"], self.hub.state()["queue"]["version"])
+        items = self.hub.state()["queue"]["items"]
+        self.assertEqual([(i["key"], i.get("bundle")) for i in items],
+                         [("repo/one#1", {"name": "trio", "keys": self.KEYS})])
+        self.assertEqual({t["num"]: t["queued"] for t in self.hub.tickets(fresh=True) if t["map"] == "repo/one"},
+                         {1: True, 2: True, 3: True})  # each of its tickets reads as queued
+        # the hub's own /api/state answer with the bundle queued, for the page's tests (ticket 118)
+        state_fixture(self.hub.state(), self.root, "bundle-queued.json")
+
+    def test_a_bundle_of_three_that_all_pass_runs_one_worker_and_lands_three_commits(self):
+        os.environ.update(FAKE_BUNDLE_TURNS="1,3,2", FAKE_WORKER_COST="0.9")
+        self.only(1)
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])  # one worker
+        brief = self.launched[0]["brief"]
+        self.assertEqual(re.findall(r"^  Ticket: (\S+)$", brief, re.M), ["repo/one/001", "repo/one/002", "repo/one/003"])
+        commits = self.ticket_commits()
+        self.assertEqual(sorted(commits), [1, 2, 3])  # three commits, each landed in the checkout
+        items = self.items()
+        self.assertEqual([items[k]["commit"] for k in self.KEYS], [commits[1], commits[2], commits[3]])
+        self.assertEqual([items[k].get("from_bundle") for k in self.KEYS], ["trio"] * 3)
+        self.assertNotIn("bundle", items["repo/one#1"])
+        self.assertEqual([r["keys"] for r in self.reviewed], [self.KEYS])  # one review judged the three together
+        self.assertEqual(self.open_tickets(), {})
+        # the run's cost split by the worker's turns between its commits: 2, 4 and 3 of 9 turns
+        costs = [float(self.props(n)["cost_usd"]) for n in (1, 2, 3)]
+        self.assertEqual(costs, [0.2, 0.4, 0.3])
+        self.assertAlmostEqual(sum(costs), sbhub.log_spend(self.launched[0]["log"])["cost_usd"], places=4)
+        self.assertEqual([self.props(n)["tries"] for n in (1, 2, 3)], ["1", "1", "1"])
+
+    def test_when_the_second_fails_its_check_the_first_lands_and_the_rest_go_back_as_single_runs(self):
+        self.sb("set", "repo/one", "002", "checks=test -f nope.txt", "--no-sync")
+        self.modes = {"repo/one#2": "hang", "repo/one#3": "hang"}  # their single runs wait, to be looked at
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "landed" and self.state_of("repo/one#2") == "running")
+        items = self.items()
+        self.assertEqual(self.state_of("repo/one#3"), "queued")
+        self.assertNotIn("bundle", items["repo/one#3"])
+        self.assertIn("came before it in its bundle", items["repo/one#3"]["note"])
+        self.assertIn("Its earlier commit", items["repo/one#3"]["note"])
+        commits = self.ticket_commits()
+        self.assertEqual(list(commits), [1])  # only the first is in the checkout
+        self.assertEqual(items["repo/one#1"]["commit"], commits[1])
+        two = items["repo/one#2"]
+        self.assertEqual((two["tries"], two.get("from_bundle")), (1, "trio"))
+        self.assertIn("check failed: test -f nope.txt", two["retry"])
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#2"])
+        again = self.launched[1]["brief"]
+        self.assertEqual(re.findall(r"^\s*Ticket: (\S+)$", again, re.M), ["repo/one/002"])  # a single run's brief
+        self.assertIn("## This is try 2 of", again)
+        self.assertIn("check failed: test -f nope.txt", again)  # its failure, named
+        self.assertIn("in this worktree", again)  # it goes on from its own commit
+
+    def test_stop_during_a_bundle_keeps_what_finished_landed_and_requeues_the_rest(self):
+        os.environ["FAKE_BUNDLE_HANG"] = "1"  # the worker commits the first ticket, then works on
+        self.only(1)
+        self.sup.tick()
+        pid, child = self.pids()
+        # the hub's own answers for the page's tests (ticket 118): the bundle while its worker runs, and once judged
+        # (one landed, two back in the queue) just before its tickets become items of their own
+        state_fixture(self.hub.state(), self.root, "bundle-running.json")
+        fan_out = Supervisor._fan_out
+
+        def judged(sup, *a):
+            state_fixture(sup.hub.state(), self.root, "bundle-judged.json")
+            return fan_out(sup, *a)
+        patch = mock.patch.object(Supervisor, "_fan_out", judged)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.hub.queue_stop("repo/one#1", "Enough for tonight.", self.hub.state()["queue"]["version"])
+        self.hub.queue_pause(True)  # what goes back is looked at before anything starts again (its review may run)
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
+        self.assertFalse(alive(pid))
+        items = self.items()
+        self.assertEqual(list(self.ticket_commits()), [1])
+        self.assertEqual(items["repo/one#1"]["commit"], self.ticket_commits()[1])
+        for k in self.KEYS[1:]:
+            self.assertEqual((items[k]["state"], items[k]["tries"], items[k].get("from_bundle")), ("queued", 0, "trio"))
+            self.assertNotIn("bundle", items[k])
+        self.assertIn("its bundle's worker ended before it (stopped by you: Enough for tonight.)",
+                      items["repo/one#2"]["note"])
+        self.assertIn("came before it in its bundle", items["repo/one#3"]["note"])
+        self.assertEqual((self.open_tickets()[2]["status"], self.open_tickets()[3]["status"]), ("open", "open"))
+        go(self.hub)  # resumed: each runs alone, once
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        self.assertEqual([x["key"] for x in self.launched], self.KEYS)
+
+    def test_a_hub_restart_while_a_bundle_runs_never_starts_any_of_its_tickets_twice(self):
+        os.environ["FAKE_BUNDLE_HANG"] = "2"  # two committed when the hub goes
+        self.only(1)
+        self.sup.tick()
+        pid, child = self.pids()
+        self.sup.stop()  # the hub dies, and its worker with it
+        end = time.time() + 10
+        while alive(pid) and time.time() < end:
+            time.sleep(0.05)
+        os.environ.pop("FAKE_BUNDLE_HANG")
+        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
+        sup = Supervisor(hub, port=4321)
+        sup.close_off = False
+        self.addCleanup(sup.stop)
+        self.hub, self.sup = hub, sup  # until() and items() read the new hub
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        # the bundle's worker once, then only the ticket it never reached, alone; 1 and 2 never ran again
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#3"])
+        commits = self.ticket_commits()
+        self.assertEqual(sorted(commits), [1, 2, 3])
+        for n in (1, 2):  # each landed once
+            self.assertEqual(len(git(self.repos["repo/one"], "log", "--format=%H", "--grep",
+                                     "Ticket: repo/one/00{}".format(n)).split()), 1)
 
 
 if __name__ == "__main__":

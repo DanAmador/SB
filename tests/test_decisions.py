@@ -1,10 +1,12 @@
 """A decision ticket lists its options with the recommended one marked, and the owner's answer is stored as its ruling."""
 import json
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 
-from helpers import VaultCase
+from helpers import SBMAP, VaultCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/sb/scripts"))
 import sbqueue  # noqa: E402
@@ -39,22 +41,77 @@ class Decisions(VaultCase):
                                                  {"text": "Text only", "recommended": True}])
         self.assertIsNone(self.row()["ruling"])
 
-    def test_a_ruling_picks_an_option_adds_words_and_takes_it_off_the_owners_list(self):
+    def one(self):
+        return next((self.vault / "wayfinder" / MAP / "issues").glob("**/001 *.md")).read_text()
+
+    def test_a_ruling_picks_an_option_adds_words_and_resolves_the_ticket_with_it_as_the_answer(self):
         self.grill("--option", "Badges", "--option", "➡️ Text")
         self.assertEqual(sbqueue.classify(self.row(), set())[0], "waits for you")
         self.sb("rule", MAP, "001", "--pick", "9", ok=False)
         self.sb("rule", MAP, "001", "--pick", "2", "--text", "but keep one badge")
-        row = self.row()
-        self.assertEqual(row["ruling"], "Text but keep one badge")
-        self.assertIn("R: Text but keep one badge", Path(row["file"]).read_text())
-        self.assertEqual(sbqueue.classify(row, set())[0], "not ready")
+        text = self.one()
+        self.assertIn("status/resolved", text)
+        self.assertIn("ruling: Text but keep one badge", text)
+        self.assertIn("## Answer\n\nText but keep one badge", text)
+        self.assertIn("R: Text but keep one badge (the owner's ruling)", text)
+        self.assertIn("Which one", (self.vault / "wayfinder" / MAP / "map.md").read_text().split("## Decisions so far", 1)[1])
+        self.assertEqual(json.loads(self.sb("tickets", "--json").stdout), [])  # no ruled decision listed as open
+        self.assertIn('"resolved"', self.sb("tickets", "--json", "--map", MAP).stdout)
+
+    def old_ruled(self):
+        """A ticket ruled before `rule` resolved: still open, with a ruling property."""
+        self.grill("--option", "Badges", "--option", "Text", "--default", "1")
+        f = next((self.vault / "wayfinder" / MAP / "issues").glob("**/001 *.md"))
+        f.write_text(f.read_text().replace("---\n", "---\nruling: Badges\n", 1))
+
+    def test_a_decision_ruled_before_but_still_open_is_not_listed_as_open_and_settle_resolves_it(self):
+        self.old_ruled()
+        self.assertEqual(json.loads(self.sb("tickets", "--json").stdout), [])
+        self.assertIn("1 ruled", self.sb("settle", "--dry").stdout)
+        self.assertIn("status/open", self.one())  # a dry run changes nothing
+        self.sb("settle", MAP)
+        text = self.one()
+        self.assertIn("status/resolved", text)
+        self.assertIn("## Answer\n\nBadges", text)
+        self.assertIn("0 ruled", self.sb("settle").stdout)
+
+    def test_ruling_a_resolved_ticket_again_asks_before_replacing_the_answer(self):
+        self.grill("--option", "Badges", "--option", "Text", "--default", "1")
+        self.sb("rule", MAP, "001", "--pick", "1")
+        refused = self.sb("rule", MAP, "001", "--pick", "2", ok=False)
+        self.assertIn("--replace", refused.stderr)
+        self.assertIn("## Answer\n\nBadges", self.one())  # untouched
+        self.sb("rule", MAP, "001", "--pick", "2", "--replace")
+        text = self.one()
+        self.assertIn("## Answer\n\nText", text)
+        self.assertIn("ruling: Text", text)
+        decisions = (self.vault / "wayfinder" / MAP / "map.md").read_text().split("## Decisions so far", 1)[1]
+        self.assertEqual(decisions.count("Which one"), 1)
+        self.assertIn(": Text", decisions)
+
+    def test_a_worker_at_a_terminal_is_refused_not_asked(self):
+        """agy runs a worker's commands in a real terminal: a second ruling must fail at once, not wait for a key."""
+        import pty
+        self.grill("--option", "Badges", "--option", "Text", "--default", "1")
+        self.sb("rule", MAP, "001", "--pick", "1")
+        master, slave = pty.openpty()
+        try:
+            r = subprocess.run([sys.executable, str(SBMAP), "rule", MAP, "001", "--pick", "2"], stdin=slave,
+                               capture_output=True, text=True, cwd=self.vault, timeout=20,
+                               env={**self.env("/usr/bin:/bin"), "SB_HUB_AGENT": "demo/board#1"})
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--replace", r.stderr)
+        self.assertIn("## Answer\n\nBadges", self.one())
 
     def test_a_ruling_in_the_owners_own_words(self):
         self.grill("--option", "Badges", "--option", "Text", "--default", "1")
         self.sb("rule", MAP, "001", ok=False)  # nothing given
         self.assertIsNone(self.row()["ruling"])
         self.sb("rule", MAP, "001", "--text", "Neither: drop the table")
-        self.assertEqual(self.row()["ruling"], "Neither: drop the table")
+        self.assertIn("## Answer\n\nNeither: drop the table", self.one())
 
     def test_set_rewrites_an_old_question_into_context_and_options(self):
         self.sb("new", MAP, "--why", "Because.", "--title", "Old one", "--type", "task", "--question",

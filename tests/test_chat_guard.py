@@ -7,6 +7,8 @@ Real data: the hub's answers come from saved /api/state answers, served by a sta
   tests/fixtures/hub-state-running.json  the live hub's /api/state on 2026-11-29 while it ran sb-workflow ticket 133
       (`curl localhost:8765/api/state`, kept to the fields the guard reads: now, locks, queue.paused/maps/repos and
       each item's key/state/kind/repo/tree/night/waits);
+  tests/fixtures/hub-state-after-run.json  the live hub's /api/state on 2026-12-01 near a run's end (same fields, the
+      items still to do): tickets waiting `after` unlanded blockers with no repo yet, a close-off job waiting `time`;
   contract fixtures state/landing.json and state/unclean.json, which test_hub_runner records from the real hub's
       state() mid-landing and once the queue has nothing queued or running.
 The saved repo folder is swapped for a throwaway repo of the test's own; nothing else in the answer is touched."""
@@ -25,6 +27,7 @@ REPO = Path(__file__).resolve().parents[1]
 GUARD = REPO / "skills" / "sb" / "hooks" / "guard_git.py"
 INSTALL = REPO / "skills" / "sb" / "hooks" / "install_chat_guard.py"
 LIVE = Path(__file__).resolve().parent / "fixtures" / "hub-state-running.json"
+AFTER_RUN = Path(__file__).resolve().parent / "fixtures" / "hub-state-after-run.json"
 CONTRACT = REPO / "skills" / "sb" / "hub" / "packages" / "contract" / "fixtures" / "state"
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 
@@ -162,6 +165,37 @@ class ChatGuardTest(unittest.TestCase):
             port = self.hub(fixture)
             self.assertIsNone(guard("Bash", {"command": "git commit -m x"}, self.main, port))
             self.assertIsNone(guard("Edit", {"file_path": str(self.main / "Player.cs")}, self.main, port))
+
+    def after_run(self):
+        """The saved after-run answer, its repo swapped for this test's, with the ticket running there and the
+        tickets waiting only for its slot taken out: what the hub holds once a run is over. Left in it: tickets
+        that wait `after` an unlanded blocker (no repo yet), a close-off job that waits `time` (09:00), and the
+        repo's unclean tickets."""
+        state = saved(AFTER_RUN)
+        repo = busy_repo_of(state)
+        state = relocated(state, repo, str(self.main))
+        q = state["queue"]
+        q["repos"][str(self.main)]["running"] = 0
+        q["items"] = [i for i in q["items"] if i["state"] != "running" and not (
+            i["state"] == "queued" and i["repo"] == str(self.main) and (i["waits"] or {}).get("kind") in ("files", None))]
+        return state
+
+    def test_after_a_run_waits_on_blockers_and_a_set_hour_refuse_nothing(self):
+        state = self.after_run()
+        kinds = {(i["waits"] or {}).get("kind") for i in state["queue"]["items"] if i["state"] == "queued"}
+        self.assertEqual(kinds, {"after", "time"})  # the state the review fed the live hub's guard
+        port = self.hub_raw(state)
+        self.assertIsNone(guard("Bash", {"command": "git commit -m x"}, self.main, port))
+        self.assertIsNone(guard("Edit", {"file_path": str(self.main / "Player.cs")}, self.main, port))
+
+    def test_a_ticket_queued_for_this_repo_that_starts_next_is_refused(self):
+        state = self.after_run()
+        ticket = next(i for i in state["queue"]["items"] if (i["waits"] or {}).get("kind") == "after")
+        ticket.update(repo=str(self.main), waits=None)  # its blocker landed: the live run starts it next
+        why = self.refused(guard("Bash", {"command": "git commit -m x"}, self.main, self.hub_raw(state)), "queued")
+        self.assertIn("tickets queued for it", why)
+        ticket["repo"] = str(self.tree.parent / "other-repo")  # queued for another repo: nothing here
+        self.assertIsNone(guard("Bash", {"command": "git commit -m x"}, self.main, self.hub_raw(state)))
 
     def test_another_repo_running_refuses_nothing_here(self):
         port = self.hub_raw(saved(LIVE))  # the live answer as saved: it runs sb-workflow, not this repo

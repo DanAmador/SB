@@ -2,7 +2,11 @@
 
 You are the sb hub's morning close-off job. You run alone and nobody is there to answer questions. Change no code and commit nothing. The only files you write are the morning note and each map's In plain words.
 
-Everything the hub knows is at `http://127.0.0.1:{port}/api/state` (read it with `curl -s`). Under `queue.items`, each ticket has its state, note, commit, `checks` (each with command, exit code, seconds and last lines) and its run folder. Under `installed`, each account has its `usage` (5-hour and weekly share, with reset times) and `login`. Each ticket's worker report is `<run folder>/<number>.md`. Its `## Self-checks` section is the worker's own testing, and its `## Hub checks` section is the hub's verdict.
+## 0. Check the hub first
+
+Run `python3 {hub_script} close-off-check --folder <the run folder named at the end of this prompt> --date {date}`. It reads the hub's port from the hub home (`hub.port`), not from this prompt. When it exits 0, go on. When it exits 3, the hub is not answering and the command has already written `morning-note.md` from the hub's saved state, with a first line saying the hub was down and how to restart it: leave that first line as it is, add what you can read without the hub (`python3 ~/.agents/skills/sb/scripts/sbmap.py check <map>` and each map's In plain words from the run folder's reports), skip the usage section, and end there.
+
+Everything the hub knows is at `http://127.0.0.1:{port}/api/state` (if the hub home's `hub.port` names another port, use that one) (read it with `curl -s`). Under `queue.items`, each ticket has its state, note, commit, `checks` (each with command, exit code, seconds and last lines) and its run folder. Under `installed`, each account has its `usage` (5-hour and weekly share, with reset times) and `login`. Each ticket's worker report is `<run folder>/<number>.md`. Its `## Self-checks` section is the worker's own testing, and its `## Hub checks` section is the hub's verdict.
 
 The maps that had items tonight:
 

@@ -114,7 +114,7 @@ def summary(s):
     need += ["{} {}: {}".format(a.get("name") or a.get("agent"), a["state"], a.get("note", ""))
              for a in agents.values() if a.get("state") in ALERT]
     lines = ["Needs you: " + "; ".join(need) if need else "Nothing needs you."]
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     for i in run[:3]:
         mins = int((now - i["started"]) // 60) if i.get("started") else 0
         lines.append("Running: {} on {}, {} min".format((i.get("name") or i["key"])[:50], i.get("agent") or "default", mins))
@@ -148,7 +148,7 @@ def ends(s):
     """HH:MM the queue should finish ('' when it holds nothing to run)."""
     q, now = s.get("queue") or {}, s.get("now") or time.time()
     items = q.get("items", [])
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     wait = [i for i in items if i["state"] == "queued"]
     if not run and not wait:
         return ""
@@ -160,7 +160,7 @@ def queue_line(s):
     """One line on tonight's queue ('' when it holds nothing to run), the numbers the hub page shows."""
     q, now = s.get("queue") or {}, s.get("now") or time.time()
     items = q.get("items", [])
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     wait = [i for i in items if i["state"] == "queued"]
     if not run and not wait:
         return ""
@@ -172,7 +172,7 @@ def queue_text(q, s=None):
     """The queue as a few text lines: the summary, then each live item."""
     lines = [queue_line({"queue": q, "now": (s or {}).get("now")}) or "queue: empty"]
     for i in q.get("items", []):
-        if i["state"] in ("queued", "running"):
+        if i["state"] in ("queued", "running", "checking", "landing"):
             lines.append("- {} [{}]{}".format(i["key"], i["state"], " " + i["name"] if i.get("name") else ""))
     return "\n".join(lines[:9] + (["..."] if len(lines) > 9 else []))
 
@@ -275,16 +275,21 @@ def build_server():
                            "turn, and the owner's click arrives as their next message (if their next message is about "
                            "something else, sb_board's text lists what was decided). For subagents or unattended "
                            "runs, pass block_seconds > 0 (e.g. 600) so it waits and returns the answer. "
-                           "Unanswered after default_after seconds, the default applies and is recorded as decided by default.")
+                           "Unanswered after default_after seconds, the default applies and is recorded as decided by default. "
+                           "A worker the hub started for a queued ticket never waits: its run pauses, it ends its "
+                           "turn, and the answer resumes its session, with no time limit.")
     def sb_ask(question: str, options: list[str], default: str, agent: str = "chat",
                default_after: float = 600, block_seconds: float = 0) -> CallToolResult:
+        agent, worker = sbhub.asker(agent)  # a queue worker asks as its ticket, and its run pauses (ticket 134)
         code, out = hub("/api/ask", {"agent": agent, "q": question, "options": options,
-                                     "default": default, "wait": default_after})
+                                     "default": default, "wait": default_after, "worker": worker})
         if code != 200:
             if code == 0:
                 return result("The hub is down; take the default: {}".format(default), {"answer": default})
             return result(out.get("error") or "the hub refused the question", error=True)
         qid = out["id"]
+        if out.get("pause"):
+            return result(sbhub.WORKER_PAUSE.format(qid=qid), snapshot(qid))
         deadline = time.time() + max(0.0, min(block_seconds, 3600))
         while time.time() < deadline:
             c, q = sbhub.call(PORT, "/api/question/" + qid)

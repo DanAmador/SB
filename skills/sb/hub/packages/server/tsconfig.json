@@ -1,5 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "erasableSyntaxOnly": true, "types": ["node"] },
+  "compilerOptions": { "erasableSyntaxOnly": true, "types": ["node"],
+    "paths": { "@sb-hub/contract": ["../contract/src/index.ts"] } },
   "include": ["src", "vitest.config.ts"]
 }

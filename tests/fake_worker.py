@@ -18,12 +18,25 @@ and `auth` print Codex's JSON events instead):
   job      a prompt, not a ticket: print a result naming the prompt's first line and the folder it was told, exit 0
   resolve  try `sbmap resolve` on its ticket the way the worker's PreToolUse hook (the launch's --settings) sees it:
            run only if the hook allows it, commit nothing, exit 1
+  hang-setsid  as hang, the child called setsid (it left the worker's process group)
+  work-hang  commit kept-commit.txt, leave kept-loose.txt uncommitted, then as hang
   hang     start a child that sleeps, write both pids to FAKE_WORKER_PIDS, sleep past any limit
+  ask      a new session asks the owner as the worker's sb_ask does (sbhub.asker, POST /api/ask on SB_HUB_PORT),
+           prints the hub's answer and ends its turn, exit 0; a resumed one (`--resume`) does as `commit`
+
+A brief with more than one `Ticket:` line is a bundle's (ticket 117): one commit per ticket in its order, with
+FAKE_BUNDLE_TURNS and FAKE_BUNDLE_HANG (see `bundle`), whatever the mode.
 
 `codex sandbox -- true` exits 0, or fails as bubblewrap does with FAKE_CODEX_SANDBOX=broken.
 A brief that opens `# Mend ` (templates/fix-build.md) makes it the fake build fixer, whatever the mode; FAKE_FIX says
 what it does: `commit` writes base/fix.txt and commits it, `slow` sleeps 3 seconds and commits nothing, anything else
 commits nothing. Each exits 0 with a one-line result.
+
+A brief that opens `# Merge ` (templates/merge-up.md) makes it the fake merge fixer, whatever the mode: it appends its
+cwd to FAKE_MERGE_CALLS when set, then does what FAKE_MERGE says: `merged` settles every conflicting file for the
+lower branch's side (`git rm` where it deleted the file), finishes the merge with `git commit --no-edit` and writes
+its report with `VERDICT: merged`; `break` does the same and also puts broken.txt in the merge commit; anything else
+(default) commits nothing and writes `VERDICT: stuck`. Each exits 0.
 
 A brief that opens the integrator's (templates/integrate.md) makes it the fake integrator, whatever the mode: it
 appends a JSON line to FAKE_INTEGRATE_CALLS (cwd, env, start and end time, the hub's locks from FAKE_COMPILE_STATE),
@@ -68,6 +81,35 @@ CODEX_LIMIT = ("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com
                "https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Nov 15th, 2026 3:04 AM.")
 CODEX_AUTH = ("Your access token could not be refreshed because your refresh token has expired. "
               "Please log out and sign in again.")
+
+
+def merge_fixer(brief):
+    """The fake merge fixer (templates/merge-up.md): see the module's docstring."""
+    if os.environ.get("FAKE_MERGE_CALLS"):
+        with open(os.environ["FAKE_MERGE_CALLS"], "a", encoding="utf-8") as f:
+            f.write(os.getcwd() + "\n")
+    mode = os.environ.get("FAKE_MERGE", "stuck")
+    out = re.search(r"^Write it to `(.+?)`", brief, re.M).group(1)
+    if mode in ("merged", "break"):
+        clash = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], capture_output=True, text=True,
+                               check=True).stdout.split()
+        for f in clash:
+            stages = subprocess.run(["git", "ls-files", "-u", "--", f], capture_output=True, text=True).stdout
+            if not any(line.split()[2] == "3" for line in stages.splitlines()):  # the lower branch deleted it
+                subprocess.run(["git", "rm", "-q", "--", f], check=True)
+            else:
+                subprocess.run(["git", "checkout", "--theirs", "--", f], check=True)
+                subprocess.run(["git", "add", "--", f], check=True)
+        if mode == "break":
+            with open("broken.txt", "w", encoding="utf-8") as f:
+                f.write("the merge broke the build\n")
+            subprocess.run(["git", "add", "broken.txt"], check=True)
+        subprocess.run(["git", "commit", "-q", "--no-edit"], check=True)
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("## In plain words\nFake merge fixer, mode {}.\n\nVERDICT: {}\n".format(
+            mode, "merged" if mode in ("merged", "break") else "stuck"))
+    result({"type": "result", "subtype": "success", "is_error": False, "result": "merge fixer: " + mode})
+    return 0
 
 
 def event(five, status="allowed"):
@@ -175,6 +217,49 @@ def integrator(brief):
     return 0
 
 
+def assistant(text, command=None):
+    """One turn as `claude -p --output-format stream-json` prints it: a text, and a Bash call when `command`."""
+    content = [{"type": "text", "text": text}]
+    if command:
+        content.append({"type": "tool_use", "name": "Bash", "input": {"command": command}})
+    print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": content}}), flush=True)
+
+
+def bundle(brief, mode):
+    """A bundle's brief (templates/session-brief.md, its bundle form): one commit per ticket in its order, each in
+    its own first path with its own `Ticket:` line. FAKE_BUNDLE_TURNS ("1,3,2") is how many turns each takes before
+    its commit turn (default 1 each); FAKE_BUNDLE_HANG=n commits the first n, then hangs as `hang` does (writing
+    FAKE_WORKER_PIDS). The result line costs FAKE_WORKER_COST dollars (default 0.9) in its modelUsage."""
+    sections = re.split(r"^## \d+\. ", brief, flags=re.M)[1:]
+    turns = [int(x) for x in (os.environ.get("FAKE_BUNDLE_TURNS") or "").split(",") if x.strip()]
+    hang = os.environ.get("FAKE_BUNDLE_HANG")
+    for n, sec in enumerate(sections):
+        if hang is not None and n >= int(hang):
+            child = subprocess.Popen(["sleep", "60"])
+            with open(os.environ["FAKE_WORKER_PIDS"], "w", encoding="utf-8") as f:
+                f.write("{} {}\n".format(os.getpid(), child.pid))
+            time.sleep(60)
+            return 0
+        ticket = re.search(r"^\s*Ticket: (\S+)\s*$", sec, re.M).group(1)
+        owned = re.search(r"^Files you own: (.+?)\. Start there\b", sec, re.M)
+        path = (owned.group(1).split(", ") if owned else ["work/"])[0]
+        for _ in range(turns[n] if n < len(turns) else 1):
+            assistant("Working on " + ticket.rsplit("/", 1)[1] + ".")
+        target = path + ("done.txt" if path.endswith("/") else "")
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
+            f.write("work for {}\n".format(ticket))
+        message = "feat: work\n\nTicket: " + ticket
+        assistant("Committing.", "git add {} && git commit -m {}".format(target, json.dumps(message)))
+        subprocess.run(["git", "add", target], check=True)
+        subprocess.run(["git", "commit", "-q", "-m", message], check=True)
+    cost = float(os.environ.get("FAKE_WORKER_COST") or 0.9)
+    result({"type": "result", "subtype": "success", "is_error": False, "result": "done",
+            "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 600, "outputTokens": 300, "cacheReadInputTokens": 0,
+                                                 "costUSD": cost}}})
+    return 0
+
+
 def main():
     argv = sys.argv[1:]
     if argv[:1] == ["sandbox"]:  # `codex sandbox -- true`: FAKE_CODEX_SANDBOX=broken fails as bubblewrap does
@@ -203,6 +288,8 @@ def main():
         return reviewer([r.strip() for r in review], brief)
     if os.environ.get("FAKE_WORKER_USAGE"):
         event(float(os.environ["FAKE_WORKER_USAGE"].split(">")[0]))
+    if brief.startswith("# Merge "):
+        return merge_fixer(brief)
     if brief.startswith("# Mend "):
         fix = os.environ.get("FAKE_FIX", "")
         if fix == "slow":
@@ -217,6 +304,20 @@ def main():
         result({"type": "result", "subtype": "success", "is_error": False, "result": said})
         return 0
     mode = os.environ.get("FAKE_WORKER_MODE", "commit")
+    if mode == "ask" and "--resume" not in argv:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "sb", "scripts"))
+        import sbhub
+        agent, worker = sbhub.asker("chat")
+        code, out = sbhub.call(int(os.environ["SB_HUB_PORT"]), "/api/ask", {
+            "agent": agent, "q": "Which name for the file?", "options": ["done.txt", "work.txt"],
+            "default": "done.txt", "wait": 600, "worker": worker})
+        print("asked: " + json.dumps({"code": code, **out}), flush=True)
+        said = sbhub.WORKER_PAUSE.format(qid=out.get("id")) if out.get("pause") else "no pause"
+        result({"type": "result", "subtype": "success", "is_error": False, "result": said})
+        return 0
+    mode = "commit" if mode == "ask" else mode
+    if len(re.findall(r"^\s*Ticket: (\S+)\s*$", brief, re.M)) > 1:
+        return bundle(brief, mode)
     found = re.search(r"^\s*Ticket: (\S+)\s*$", brief, re.M)
     ticket = found.group(1) if found else None
     owned = re.search(r"^Files you own: (.+?)\. Start there\b", brief, re.M)
@@ -274,8 +375,15 @@ def main():
             {"type": "text", "text": AUTH}]}, "error": "authentication_failed"}))
         print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": AUTH}))
         return 1
-    if mode == "hang":
-        child = subprocess.Popen(["sleep", "60"])
+    if mode in ("hang", "hang-setsid", "work-hang"):
+        if mode == "work-hang":  # a commit and an uncommitted file, then it hangs: what Stop keeps
+            with open("kept-commit.txt", "a", encoding="utf-8") as f:
+                f.write("committed by {}\n".format(ticket))
+            subprocess.run(["git", "add", "kept-commit.txt"], check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "feat: work\n\nTicket: " + ticket], check=True)
+            with open("kept-loose.txt", "a", encoding="utf-8") as f:
+                f.write("not committed\n")
+        child = subprocess.Popen(["sleep", "60"], start_new_session=mode == "hang-setsid")
         with open(os.environ["FAKE_WORKER_PIDS"], "w", encoding="utf-8") as f:
             f.write("{} {}\n".format(os.getpid(), child.pid))
         time.sleep(60)

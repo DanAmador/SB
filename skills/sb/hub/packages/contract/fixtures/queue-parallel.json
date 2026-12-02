@@ -79,14 +79,14 @@
       "runs": {},
       "seeded": true,
       "stop_at": 1794549600.0,
-      "version": 25
+      "version": 27
     }
   },
   "contentType": "application/json",
   "request": {
     "n": 2,
     "repo": "/fixture/repo",
-    "version": 24
+    "version": 26
   },
   "route": "POST /api/queue/parallel",
   "status": 200

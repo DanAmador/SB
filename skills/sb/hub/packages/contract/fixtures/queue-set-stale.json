@@ -44,7 +44,7 @@
       "repos": {},
       "runs": {},
       "seeded": true,
-      "version": 19
+      "version": 20
     },
     "stale": true
   },
@@ -53,7 +53,7 @@
     "keys": [
       "repo/one#2"
     ],
-    "version": 16
+    "version": 17
   },
   "route": "POST /api/queue/set",
   "status": 409

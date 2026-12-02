@@ -149,7 +149,7 @@ class TalkLookalikeTest(TalkBase):
                 "--question", self.MENTION, "--done-when", "It is answered.", "--no-sync")
 
     def test_a_recommendation_paragraph_after_a_blank_line_is_no_default(self):
-        self.assertIn("➡️ Port 8765", next((self.vault / "wayfinder" / "repo" / "talk" / "issues").glob("002 *.md")).read_text())
+        self.assertIn("➡️ Port 8765", next((self.vault / "wayfinder" / "repo" / "talk" / "issues").glob("**/002 *.md")).read_text())
         self.assertEqual(self.h.ticket_detail("repo/talk#2")["asks"], [])
         self.assertEqual(self.h.ticket_action("defaults", "repo/talk#2"), {"ok": True, "answered": []})
 
@@ -185,7 +185,7 @@ class DecisionTicketTest(TalkBase):
         self.key = "repo/talk#2"
 
     def ticket(self):
-        return next((self.vault / "wayfinder" / "repo" / "talk" / "issues").glob("002 *.md")).read_text()
+        return next((self.vault / "wayfinder" / "repo" / "talk" / "issues").glob("**/002 *.md")).read_text()
 
     def test_its_one_question_and_the_marked_option_are_read_from_what_sbmap_wrote(self):
         self.assertIn("- ➡️ Drop it", self.ticket())  # sbmap wrote the ➡️ line
@@ -198,7 +198,8 @@ class DecisionTicketTest(TalkBase):
         self.assertIn("ruling: keep it until the widget has links", text)
         self.assertIn("R: keep it until the widget has links (the owner's ruling)", text)
         self.assertEqual(self.h.ticket_detail(self.key)["asks"][0]["answer"], "keep it until the widget has links")
-        self.assertEqual(self.h.ticket_action("defaults", self.key), {"ok": True, "answered": []})  # answered: left alone
+        with self.assertRaisesRegex(ValueError, "no longer open"):  # ruled is resolved: never asked again
+            self.h.ticket_action("defaults", self.key)
 
     def test_take_all_the_defaults_picks_the_marked_option(self):
         out = self.h.ticket_action("defaults", self.key)

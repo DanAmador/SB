@@ -4,10 +4,26 @@ import { cn } from "@/lib/utils";
 
 const SAFE = /^(https?:|obsidian:|mailto:)/i;
 
-/** Inline `code`, **bold**, *italic*, [text](url) and [[wikilink]] in one line. */
+/** A bare link's short name: an Obsidian link shows its note's file name, a web link its host and path. */
+export function linkName(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.protocol === "obsidian:") {
+      const file = u.searchParams.get("path") ?? u.searchParams.get("file") ?? "";
+      const name = (file.split("/").pop() ?? "").replace(/\.md$/, "");
+      return name === "" ? url : name;
+    }
+    const tail = `${u.host}${u.pathname}`.replace(/\/$/, "");
+    return tail.length > 48 ? `${tail.slice(0, 47)}…` : tail;
+  } catch {
+    return url;
+  }
+}
+
+/** Inline `code`, **bold**, *italic*, [text](url), [[wikilink]] and a bare link in one line. */
 function inline(text: string, at: string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const re = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|\[([^\]]+)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
+  const re = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|\[([^\]]+)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|((?:https?|obsidian):\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
   let last = 0;
   let n = 0;
   for (let m = re.exec(text); m !== null; m = re.exec(text)) {
@@ -18,6 +34,8 @@ function inline(text: string, at: string): React.ReactNode[] {
     else if (m[3] !== undefined) out.push(<em key={k}>{m[3]}</em>);
     else if (m[4] !== undefined && m[5] !== undefined) {
       out.push(SAFE.test(m[5]) ? <a key={k} href={m[5]} className="text-brand underline-offset-2 hover:underline">{m[4]}</a> : <span key={k}>{m[4]}</span>);
+    } else if (m[8] !== undefined) {
+      out.push(<a key={k} href={m[8]} title={m[8]} className="text-brand underline-offset-2 hover:underline">{linkName(m[8])}</a>);
     } else out.push(<span key={k}>{m[7] ?? m[6] ?? ""}</span>);
     last = m.index + m[0].length;
   }

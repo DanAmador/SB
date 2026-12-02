@@ -179,12 +179,16 @@ class FitTest(PacingCase):
         self.sup.tick()
         return self.launched[0]["name"]
 
-    def test_the_week_that_resets_sooner_wins_though_the_other_has_more_room(self):
+    def test_more_five_hour_usage_remaining_wins_even_if_other_resets_sooner(self):
         got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.50, week_resets=R + 2 * 86400))
+        self.assertEqual(got, "main")
+
+    def test_equal_five_hour_remaining_the_sooner_five_hour_reset_wins(self):
+        got = self._first(ev(0.20, resets=R + 3600), ev(0.20, resets=R))
         self.assertEqual(got, "spare")
 
-    def test_equal_weeks_the_sooner_five_hour_reset_wins(self):
-        got = self._first(ev(0.20, resets=R + 3600), ev(0.50, resets=R))
+    def test_equal_five_hour_and_reset_the_sooner_weekly_reset_wins(self):
+        got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.20, week_resets=R + 2 * 86400))
         self.assertEqual(got, "spare")
 
     def test_an_account_past_a_gate_is_never_picked_for_its_early_reset(self):
@@ -259,7 +263,8 @@ class StopsTest(PacingCase):
         brief = self.launched[1]["brief"]
         self.assertIn("An earlier try on main stopped at its usage limit.", brief)
         self.assertIn("read `git log {}..HEAD` and `git diff -- one/` first".format(base), brief)
-        self.assertIn("Its log: {}.".format(self.launched[0]["log"]), brief)
+        self.assertIn("-progress.md", brief)
+        self.assertNotIn(self.launched[0]["log"], brief)
         item = self.items()["repo/one#1"]
         self.assertEqual(git(self.repos["repo/one"], "rev-parse", item["commit"] + "~2"), base)  # wip, then the ticket's
         self.assertEqual(item["base_sha"], base)
