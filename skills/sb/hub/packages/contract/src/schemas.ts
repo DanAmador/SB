@@ -220,7 +220,8 @@ const itemFields = {
   /** Every failed try so far, oldest first: it is queued again from its kept work up to five tries (sbhub
    * TRIES_MAX), and goes to Waits for you with these after the last. `tries` is their count. */
   fails: z.array(Fail).optional(),
-  resume: z.strictObject({ agent: z.string(), log: z.string(), why: z.string() }).optional(),
+  /** Null when the hub queued it again with nothing to go on with (sbhub writes the key either way). */
+  resume: z.strictObject({ agent: z.string(), log: z.string(), why: z.string() }).nullish(),
   stops: z.number().int().optional(),
   digested: z.boolean().optional(),
   /** recheck: how many times its checks (or its review) ran again, and when they next do (null: waiting for the
@@ -304,6 +305,8 @@ export const TicketItem = z.strictObject({
   by: z.string().optional(),
   /** While `handed`: the chat it waits for, and since when. */
   handed: z.strictObject({ to: z.string(), at: Seconds }).optional(),
+  /** The chats it was handed to that let it lie (Hub.orphans took it back): it never goes back to one of them. */
+  orphaned_from: z.array(z.string()).optional(),
   /** That chat asked to land it or send it back; the hub does it at its next tick. */
   integrate_ask: z.strictObject({ action: z.enum(["land", "back"]), by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** While a joined chat builds it itself (`runner` "chat", `agent` that chat, ticket 173): the account choice it had
@@ -311,6 +314,19 @@ export const TicketItem = z.strictObject({
   agent_was: z.string().nullable().optional(),
   /** Back in the queue after the chat that took it left: its worktree holds the chat's work, and a worker goes on there. */
   from_chat: z.boolean().optional(),
+  /** A bundle (ticket 117): 2 to 4 tickets of one map that one worker builds in order, one commit each, queued as this
+   * one item keyed by its first ticket; `keys` are its tickets in bundle order. Once its worker ended the hub judges
+   * them one by one and saves each outcome in `done` (with `cut`, why the worker ended before its work did, and
+   * `total`, the run's whole spend), so a restart goes on from there; then each ticket becomes an item of its own. */
+  bundle: z.strictObject({
+    name: z.string(),
+    keys: z.array(z.string()).min(2),
+    done: z.array(z.record(z.string(), z.unknown())).optional(),
+    cut: z.string().nullable().optional(),
+    total: z.record(z.string(), z.unknown()).optional(),
+  }).optional(),
+  /** The bundle it ran in, or went back to the queue from: it runs alone from then on. */
+  from_bundle: z.string().optional(),
   /** The chat said it is built; the hub runs its checks at its next tick. */
   done_ask: z.strictObject({ by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** Its checks failed after the chat said it was built: why, and since when. It stays the chat's to fix. */
@@ -395,6 +411,19 @@ export const Queue = z.strictObject({
   /** Repo -> the night's first base, for the final review. */
   bases: z.record(z.string(), z.strictObject({ sha: z.string().nullable(), project: z.string().nullable() })).optional(),
   close_off_day: z.string().optional(),
+  /** Set while the queue has started and ended nothing for an hour with work queued (sbhub `_stall`): since when
+   * nothing moved, when it was noticed, the item that holds it and why, and the question asked of the owner. */
+  stall: z
+    .strictObject({
+      since: Seconds,
+      at: Seconds,
+      key: z.string().nullable(),
+      text: z.string().nullable(),
+      queued: z.number().int(),
+      asked: z.string().nullable().optional(),
+      paused: z.boolean().optional(),
+    })
+    .optional(),
   /** Repo -> its load, for each repo with anything queued or running. */
   repos: z.record(z.string(), RepoLoad).optional(),
   /** Repo -> what the hub knows of its build from the after-landing checks. */
@@ -412,8 +441,9 @@ export type Queue = z.infer<typeof Queue>;
 
 export const NightState = z.enum(["live", "stopping", "ended"]);
 export type NightState = z.infer<typeof NightState>;
-/** finished: its last item was judged; stopped: you stopped it after what ran; stop_time: the queue's stop time passed. */
-export const NightHow = z.enum(["finished", "stopped", "stop_time"]);
+/** finished: its last item was judged; stopped: you stopped it after what ran; stop_time: the queue's stop time passed;
+ * fresh: you started a fresh run, which took over what it had not finished. */
+export const NightHow = z.enum(["finished", "stopped", "stop_time", "fresh"]);
 export type NightHow = z.infer<typeof NightHow>;
 
 export const NightCounts = z.strictObject({
@@ -453,6 +483,10 @@ export const NightAnswer = z.strictObject({ ok: z.literal(true), night: Night })
 export const NightStartBody = z.strictObject({ name: z.string().nullable().optional(), by: z.string().nullable().optional(), drain: z.boolean().optional() });
 export const NightRenameBody = z.strictObject({ name: z.string() });
 export const NightStopBody = z.strictObject({ mode: z.literal("after") });
+/** Fresh run: the live run ends now and a new one takes over what it has not finished; no name keeps the old one. */
+export const NightFreshBody = z.strictObject({ name: z.string().nullable().optional(), by: z.string().nullable().optional() });
+/** The new run, the one that ended, and how many items moved over. */
+export const NightFreshAnswer = z.strictObject({ ok: z.literal(true), night: Night, ended: Night, carried: z.number().int() });
 
 /** A chat joins the live run (ticket 170): only joined chats show on the board, and the hub keeps only their hooks. */
 export const RunJoinBody = z.strictObject({ agent: z.string(), role: JoinRole });
@@ -583,6 +617,19 @@ export const State = z.strictObject({
   now: Seconds,
   /** Project path -> its panels. */
   providers: z.record(z.string(), z.array(ProviderPanel)),
+  /** Every branch the hub made whose commits are not on its repo's session branch, with why (sbhub `unlanded`). */
+  unlanded: z
+    .array(
+      z.strictObject({
+        repo: z.string(),
+        branch: z.string(),
+        tree: z.string().nullable(),
+        ticket: z.string().nullable(),
+        commits: z.number().int(),
+        reason: z.string(),
+      }),
+    )
+    .optional(),
   /** Who holds ~/.sb-hub/queue.lock: `mine` is false on a hub that serves read-only beside another that runs the queue. */
   queue_lock: z.strictObject({ mine: z.boolean(), holder: z.string() }).optional(),
 });

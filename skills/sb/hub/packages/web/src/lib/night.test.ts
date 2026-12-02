@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRow, ChatRun, QueueItem, State, TicketRow } from "@sb-hub/contract";
 import { CHAT_RUNNER, ticketIndex } from "./board.ts";
-import { accountLines, chatItems, countsLine, headLine, healthOf, liveItems, liveState, nightBlocks, nightLine, pairNight, poolWith, QUEUE_HEAD, repoLines, runItems, stateWords, stopAsk, stoppingWords, waitWords, withChats } from "./night.ts";
+import { accountLines, chatItems, countsLine, headLine, healthOf, liveItems, liveState, nightBlocks, nightLine, pairNight, poolWith, QUEUE_HEAD, repoLines, runItems, freshAsk, stateWords, stopAsk, stoppingWords, waitWords, withChats } from "./night.ts";
 import { helperCards, sessionCards } from "./sessions.ts";
 
 const NOW = 1_800_000_000;
@@ -174,6 +174,7 @@ describe("the live run", () => {
   it("asks once what a stop does, and names what still runs while it stops", () => {
     const live = liveItems(s("n2").queue);
     expect(stopAsk(live).text).toBe("Let the 1 running ticket finish, then end the run. 3 tickets will not be reached.");
+    expect(freshAsk(live).carried).toBe(live.filter((i) => !["done", "failed", "skipped"].includes(i.state)).length);
     expect(stoppingWords(live, (i) => i.key)).toBe("Stopping: waiting for p/a#2 to finish.");
     expect(stoppingWords([], (i) => i.key)).toBe("Stopping: ending the run.");
     expect(stateWords({ state: "ended", how: "stopped" })).toBe("Stopped by you");

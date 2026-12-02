@@ -25,6 +25,8 @@ and never fail a session when it is down.
                                       start is refused. Queueing never opens a run: with none live, work waits for
                                       Start. A run stays open until stopped; --drain (sb tonight) ends it by itself
                                       once its work is judged
+  sbhub.py night fresh [--name N]     Fresh run: end the live run now and open a new one with what it has not
+                                      finished (queued or at work); the finished stays on the old run in History
   sbhub.py night stop [--mode after]  start nothing new, let what runs finish, end the night as stopped; lists what it never reached
   sbhub.py night [show]               every night, newest first, with its counts
   sbhub.py night join --agent X [--role integrator|implementer]
@@ -100,6 +102,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import uuid
@@ -129,6 +132,18 @@ OWNER = "owner"  # `sbhub integrate KEY land --agent owner`: the owner lands a t
 CHAT_RUNS_KEPT = 7 * 86400
 AGENT_FIELDS = ("name", "title", "asked", "project", "role", "parent", "ticket", "map", "state", "note", "done", "total")
 ALERT_STATES = ("needs you", "blocked")
+# the states a session may report (the contract's AgentState); any other word is stored as `waiting`, the word kept
+# in the note, so one odd report (a chat said "queued") never puts an unknown state on the board
+AGENT_STATES = ("idle", "working", "waiting", "your turn", "needs you", "blocked", "done")
+
+
+def agent_state(d):
+    """A report with its state made one the board knows: an unknown word becomes `waiting` and leads the note."""
+    st = d.get("state")
+    if st in (None, "", "gone") or st in AGENT_STATES:
+        return d
+    note = d.get("note") or ""
+    return {**d, "state": "waiting", "note": "{}: {}".format(st, note) if note else str(st)}
 SILENT_LIMIT = 86400
 ORPHAN_LOCK_LIMIT = 600
 SILENT_LOCK_LIMIT = 1800  # a lock whose holder has not reported this long is let go: a dead session held Unity 5 h
@@ -231,6 +246,12 @@ def talk_asks(text, comments):
     return asks
 
 
+def bundle_single(t):
+    """A ticket that never runs in a bundle (ticket 117): one of a stack layer (its landing moves a layer branch) or
+    of a Unity project (its landing has a Unity stage per ticket, which a bundle does not run)."""
+    return bool(sbqueue.layer_of(t)) or is_unity(t.get("repo") or "")
+
+
 class Hub:
     def __init__(self, home, now=time.time, run=None, launcher=None):
         self.home = Path(home)
@@ -272,6 +293,9 @@ class Hub:
         if isinstance(saved, dict):
             self._data.update(saved)
         self._migrate_nights()
+        for a in self._data["agents"].values():  # a row saved with a state the board does not know
+            if isinstance(a, dict) and a.get("state") not in (None, *AGENT_STATES):
+                a.update(agent_state(a))
         for e in self._data["installed"].values():
             e.setdefault("models", models_of(e))  # an entry from before per-agent models
         self._sync_maps(self._data["queue"])  # a queue saved before maps: its maps in their first tickets' order
@@ -481,6 +505,7 @@ class Hub:
             if isinstance(alias, str) and alias and alias != sid:
                 self._alias(sid, alias)
             agent = self._resolve(sid)
+            d = agent_state(d)
             if d.get("state") == "gone":
                 self._remove(agent)
                 self._save()
@@ -704,15 +729,33 @@ class Hub:
             self.queue_kick.set()
             return {"ok": True, "queue": json.loads(json.dumps(q))}
 
+    def _serves(self, who, item):
+        """(the lock is held) Whether chat `who` may be handed `item`: it queued it, or it works in the ticket's
+        repo (its folder is the repo or inside it). A chat whose folder the hub does not know serves any repo.
+        On 2026-12-01 a sk4te chat held 13 sb-workflow tickets it never looked at, so none of them landed."""
+        if item.get("by") and self._resolve(item["by"]) == who:
+            return True
+        project, repo = (self._data["agents"].get(who) or {}).get("project"), item.get("repo")
+        if not project or not repo:
+            return True
+        return Path(project) == Path(repo) or Path(repo) in Path(project).parents
+
     def _integrator_for(self, item):
         """(the lock is held) The chat a finished ticket goes to (ticket 172): the chat that queued it while it is
-        joined to the live run, else the free-est joined integrator (fewest tickets waiting for it, the earliest to
-        join first), else None: the hub lands and reviews it itself."""
+        joined to the live run, else the free-est joined integrator of its repo (Hub._serves; fewest tickets waiting
+        for it, the earliest to join first), else None: the hub lands and reviews it itself. A chat already quiet for
+        ORPHAN_AFTER is passed over: Hub.orphans would only take the ticket back from it that long after the hand-off."""
         night = self._night_live()
         if night is None:
             return None
         agents, gone = self._data["agents"], set(item.get("orphaned_from") or [])  # never back to a chat that let it lie
-        on = lambda who: who not in gone and ((agents.get(who) or {}).get("joined") or {}).get("night") == night["id"]
+        now = self.now()
+
+        def on(who):
+            a = agents.get(who) or {}
+            joined = a.get("joined") or {}
+            return (who not in gone and joined.get("night") == night["id"]
+                    and now - max(a.get("at") or 0, joined.get("at") or 0) < ORPHAN_AFTER and self._serves(who, item))
         by = self._resolve(item["by"]) if item.get("by") else None
         if by and on(by):
             return by
@@ -757,7 +800,7 @@ class Hub:
         return None
 
     def orphans(self):
-        """Each handed ticket whose chat is gone or quiet (Hub._chat_gone) goes to another joined integrator, or with
+        """Each handed ticket whose chat is gone, quiet (Hub._chat_gone) or of another repo (Hub._serves) goes to another joined integrator, or with
         none to the hub's own landing; its note says so once. The chat it left is never handed it again. The keys."""
         moved = []
         with self._lock:
@@ -765,7 +808,8 @@ class Hub:
                 if i.get("kind") != "ticket" or i.get("state") != "handed" or i.get("integrate_ask"):
                     continue
                 h = i.get("handed") or {}
-                why = self._chat_gone(h.get("to"), h.get("at"))
+                why = self._chat_gone(h.get("to"), h.get("at")) or (
+                    None if self._serves(h.get("to"), i) else "{} works on another project".format(short_chat(h.get("to"))))
                 if why:
                     i["orphaned_from"] = list(dict.fromkeys((i.get("orphaned_from") or []) + [h.get("to")]))
                     self._rehand(i, why)
@@ -975,7 +1019,9 @@ class Hub:
             out = {**out, "now": self.now(), "providers": dict(self.providers)}
             if self.queue_lock is not None:
                 out["queue_lock"] = dict(self.queue_lock)
-            return out
+            items = [i for i in (out.get("queue") or {}).get("items") or [] if isinstance(i, dict)]
+        out["unlanded"] = unlanded({i.get("repo") for i in items}, items, self.home)  # from git, every time
+        return out
 
     # ---- tonight's queue and the installed agents ----
 
@@ -1097,8 +1143,10 @@ class Hub:
         return {**got, "tickets": out}
 
     def _live_keys(self):
-        return {i["key"] for i in self._data["queue"]["items"]
-                if i["kind"] == "ticket" and i["state"] in ("queued", "running", "landed", "review", "unclean", "handed")}
+        """The ticket keys queued or at work: a bundle item's members each count (ticket 117)."""
+        return {k for i in self._data["queue"]["items"]
+                if i["kind"] == "ticket" and i["state"] in ("queued", "running", "landed", "review", "unclean", "handed")
+                for k in sbqueue.item_keys(i)}
 
     @staticmethod
     def _item(key):
@@ -1110,14 +1158,22 @@ class Hub:
         place (the owner's drops are not re-sorted); a new ticket goes last in its map, after its blockers and
         before what waits on it, and a new map after the queued ones (sbqueue.order). A failed or skipped ticket
         that is ticked again is queued afresh (a stop time or a passing error is no reason to keep it out); a
-        running or done one is never queued twice."""
+        running or done one is never queued twice.
+        Bundles (ticket 117): ticking any ticket of a bundle queues its mates that can run too, and the bundle's
+        queued tickets become one item, keyed by its first, with `bundle` {name, keys} in bundle order. A ticket that
+        came back from a bundle (`from_bundle`) runs alone from then on, as does one of a stack layer or a Unity
+        project (bundle_single)."""
+        alone = {i["key"] for i in q["items"] if i["kind"] == "ticket" and i.get("from_bundle")}
+        at_work = {k for i in q["items"] if i["kind"] == "ticket" and i["state"] in sbqueue.HOLDING
+                   for k in sbqueue.item_keys(i)}
+        keys = sbqueue.bundle_mates(rows, keys, at_work, alone)
         want = set(keys)
         have = {i["key"]: i for i in q["items"] if i["kind"] == "ticket"}
         before = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]
         again = lambda i: i["kind"] == "ticket" and (
             i["state"] == "queued" or i["state"] in ("failed", "skipped") and i["key"] in want)
         keep = [i for i in q["items"] if not again(i)]
-        taken = {i["key"] for i in keep if i["kind"] == "ticket"}
+        taken = {k for i in keep if i["kind"] == "ticket" for k in sbqueue.item_keys(i)}
         keys = [k for k in dict.fromkeys(keys) if k not in taken]
         running = taken & self._live_keys()
         maps = sbqueue.map_list(q.get("maps"), [i["key"] for i in keep if i["key"] in running] + before)
@@ -1135,7 +1191,17 @@ class Hub:
         titles = {sbqueue.key(t): t.get("title") for t in rows if t.get("title")}
         fresh = lambda k: {**self._item(k), "note": "frees %d" % freed[k] if freed.get(k) else "",
                            **({"title": titles[k]} if k in titles else {})}  # the row reads its title, not "map ticket 354"
-        q["items"] = keep + [self._afresh(have.get(k)) or fresh(k) for k in seq]
+        groups = sbqueue.bundle_groups(rows, seq, alone, bundle_single)
+        names = {sbqueue.key(t): t["bundle"] for t in rows if t.get("bundle")}
+        items = []
+        for k in sbqueue.collapse(seq, groups):
+            item = self._afresh(have.get(k)) or self._after_stop(k, fresh(k))
+            if k in groups:
+                item["bundle"] = {"name": names[k], "keys": groups[k]}
+            else:
+                item.pop("bundle", None)
+            items.append(item)
+        q["items"] = keep + items
 
     @staticmethod
     def _sync_maps(q):
@@ -1151,14 +1217,37 @@ class Hub:
         for n, i in zip(at, ranked):
             items[n] = i
 
+    @staticmethod
+    def _kept_by_stop(item):
+        """The fields a ticket Stop ended keeps for its next try: its base, its worktree and branch, and a resume. Stop
+        leaves the work where it is (its worktree and branch, or the checkout's files), so the next try goes on from
+        it as a resumed one does, and never starts the worktree over (the morning review's Fix first 2). {} for an
+        item Stop did not end."""
+        if item.get("kind") != "ticket" or not item.get("stop_asked") or not item.get("base_sha"):
+            return {}
+        kept = {f: item[f] for f in ("base_sha", "first_base", "tree", "branch") if item.get(f)}
+        kept["resume"] = {"agent": item.get("runner"), "log": item.get("log"), "why": "when you stopped it"}
+        return kept
+
+    def _after_stop(self, key, fresh):
+        """`fresh`, the new item of ticket `key`, with what Stop kept when its newest run ended stopped by you (that
+        run's night ended, so the item left the line)."""
+        for night in reversed(self._data.get("nights") or []):
+            last = next((i for i in night.get("items") or [] if i["key"] == key), None)
+            if last is not None:
+                return {**fresh, **(self._kept_by_stop(last) if last.get("state") == "skipped" else {})}
+        return fresh
+
     def _afresh(self, item):
         """A failed or skipped item queued again: its last try's outcome is cleared; the owner's agent stays."""
         if item is None or item["state"] == "queued":
             return item
+        _STOP_ASKED.discard(item["key"])
+        kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
                   "log_start", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look"):
             item.pop(f, None)
-        item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None)
+        item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
 
     def _queue_write(self, version, change, needs_tickets=False, by=None):
@@ -1326,6 +1415,44 @@ class Hub:
             self._save()
             return {"ok": True, "night": self._night_view(night)}
 
+    def night_fresh(self, name=None, by=None):
+        """Fresh run: end the live run now as `fresh` and open a new one with what it has not finished. Its done,
+        failed and stopped items stay on its record in History; everything still queued or at work (landed, in
+        review, handed, unclean) moves to the new run, and the chats joined to it stay joined. The new run keeps
+        the old one's name unless `name` says another, and drains or stays open as the old one did."""
+        name = str(name).strip() if name else ""
+        with self._lock:
+            old = self._night_live()
+            if old is None:
+                raise ValueError("no night is live")
+            if old["state"] != "live":
+                raise ValueError("the night is stopping: start a fresh one once it has ended")
+            q = self._data["queue"]
+            mine = [i for i in q["items"] if i.get("night") == old["id"]]
+            ended = [i for i in mine if i.get("state") in self.NIGHT_ENDED]
+            carried = [i for i in mine if i not in ended]
+            # the old run ends the way _night_settle ends one, its graph frozen for History (ticket 169)
+            mine_maps = {sbqueue.map_of(i["key"]) for i in mine if i.get("kind") == "ticket"}
+            order = [m for m in q.get("maps") or [] if m in mine_maps]
+            old.pop("stop_time", None)
+            old.update(state="ended", ended=self.now(), how="fresh", items=ended,
+                       maps=order + sorted(mine_maps - set(order)), repos=json.loads(json.dumps(q.get("repos") or {})))
+            q["items"] = [i for i in q["items"] if i not in ended]
+            q["night"] = None
+            night = self._night_start(name or old["name"], by, old.get("drain", True))
+            for i in carried:
+                i["night"] = night["id"]
+            for a in self._data["agents"].values():  # joined chats follow the run
+                if (a.get("joined") or {}).get("night") == old["id"]:
+                    a["joined"]["night"] = night["id"]
+            q["maps"] = [m for m in q.get("maps") or [] if any(sbqueue.map_of(i["key"]) == m for i in q["items"])]
+            self._night_settle()
+            q["version"] += 1
+            self._save()
+            self.queue_kick.set()
+            return {"ok": True, "night": self._night_view(night), "ended": self._night_view(old),
+                    "carried": len(carried)}
+
     def night_stop(self, mode):
         """Stop after: nothing new starts, what runs finishes and is judged, then the night ends as stopped by
         you. What it never reached leaves the line, stays open and is listed on the night."""
@@ -1478,7 +1605,10 @@ class Hub:
                 raise ValueError("not a running item: {}".format(key))
             item["stop_asked"] = {"reason": words, "at": self.now()}
             item["note"] = "stopping, by you: " + words
-        return self._queue_write(version, change)
+        got = self._queue_write(version, change)
+        if got.get("ok"):
+            stop_checks(key)  # checks running inline hold the tick: they end now, not at the tick after them
+        return got
 
     def run_seen(self, key):
         """Mark one ended run looked at (`<key>@<ended>`). It leaves Waits for you and stays in History;
@@ -1981,19 +2111,8 @@ class Hub:
         (else the first by name) if none is chosen yet, and is never agy or Codex."""
         home = Path(home) if home else Path.home()
         found = {}
-        for d in sorted(home.glob(".claude*")):
-            if d.name != ".claude" and not d.name.startswith(".claude-") or not d.is_dir():
-                continue
-            if not ((d / ".credentials.json").is_file() or _signed_in(d / ".claude.json")):
-                continue
-            found["main" if d.name == ".claude" else d.name[len(".claude-"):]] = {
-                "kind": "claude", "dir": str(d), "model": None, "limited_until": None, "models": dict(MODELS["claude"])}
-        if which("agy"):
-            found["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None, "models": dict(MODELS["agy"])}
-        if which("codex"):
-            for d in sorted(home.glob(".codex*")):
-                if (d.name == ".codex" or d.name.startswith(".codex-")) and (d / "auth.json").is_file():
-                    found[d.name[1:]] = {"kind": "codex", "dir": str(d), "model": None, "limited_until": None, "models": dict(MODELS["codex"])}
+        for drv in DRIVERS.values():
+            found.update(drv.scan(home, which))
         with self._lock:
             inst = self._data["installed"]
             for name, entry in found.items():
@@ -2042,6 +2161,60 @@ def next_clock(hhmm, now):
     return at.timestamp()
 
 
+class StopAsked(BaseException):
+    """The owner pressed Stop while this ticket's checks ran: they were ended and nothing more of the try runs. A
+    BaseException, so no `except Exception` of the checks' callers turns it into a failed check."""
+
+
+_STOP_ASKED = set()  # keys of tickets Stop was pressed for, until their worker's end is dealt with
+_LIVE_CHECKS = {}  # key -> the check processes running now for that ticket
+_CHECK_LOCK = threading.Lock()
+_CHECKING = threading.local()  # .key: the ticket whose try the calling thread is judging
+
+
+def stop_checks(key):
+    """Stop was pressed for `key`: its checks that run now end at once, and one that would start raises StopAsked."""
+    with _CHECK_LOCK:
+        _STOP_ASKED.add(key)
+        procs = list(_LIVE_CHECKS.get(key, ()))
+    for p in procs:
+        kids = _descendants(p.pid)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        _signal_all(kids, signal.SIGKILL)
+
+
+def _stoppable_run(cmd, timeout=None, capture_output=False, input=None, check=False, **kw):
+    """subprocess.run for a ticket's check: in its own process group, so Stop (stop_checks) can end it and what it
+    started; plain subprocess.run for a thread judging no ticket."""
+    key = getattr(_CHECKING, "key", None)
+    if key is None:
+        return subprocess.run(cmd, timeout=timeout, capture_output=capture_output, input=input, check=check, **kw)
+    if capture_output:
+        kw["stdout"] = kw["stderr"] = subprocess.PIPE
+    with _CHECK_LOCK:
+        if key in _STOP_ASKED:
+            raise StopAsked(key)
+        p = subprocess.Popen(cmd, start_new_session=True, **kw)
+        _LIVE_CHECKS.setdefault(key, set()).add(p)
+    try:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(p, grace=1)
+            p.communicate()
+            raise
+    finally:
+        with _CHECK_LOCK:
+            _LIVE_CHECKS.get(key, set()).discard(p)
+            asked = key in _STOP_ASKED
+    if asked:
+        raise StopAsked(key)
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
+
+
 def _recording(checks):
     """A `run` for sbqueue.verdict that also keeps each check (the shell commands) as {cmd, code, secs, tail}:
     code None when it timed out, tail its last CHECK_TAIL output lines."""
@@ -2050,7 +2223,7 @@ def _recording(checks):
             return subprocess.run(cmd, **kw)
         began = time.time()
         try:
-            r = subprocess.run(cmd, **kw)
+            r = _stoppable_run(cmd, **kw)
         except subprocess.TimeoutExpired:
             checks.append({"cmd": cmd, "code": None, "secs": round(time.time() - began, 1),
                            "tail": "timed out after 20 minutes"})
@@ -2067,6 +2240,9 @@ def hub_checks_section(passed, reason, sha, checks, report_text, stamp):
     worker's own `## Self-checks` section (or "none reported")."""
     lines = ["", "## Hub checks", "", "Checked by the sb hub at {}: {}{}.".format(
         stamp, "passed" if passed else firstline(reason) if passed is None else "failed: " + firstline(reason), ", commit " + sha[:9] if sha else "")]
+    more = (reason or "").split("\n", 1)[1].strip() if passed and "\n" in (reason or "") else ""
+    if more:  # a layer ticket's landing: where it was merged up, and what the merge fixer settled (ticket 200)
+        lines += ["", more]
     if not checks:
         lines.append("No check ran ({}).".format("the ticket has no check commands: the Opus review of its Done when "
                                                  "is its only check" if passed and reason.startswith("commit and checks")
@@ -2126,7 +2302,12 @@ TICKETS_FAILED_FOR = 5  # after a failed sbmap, no new try for this long
 # ---- the runner: the hub starts a headless worker per queued ticket and checks it in code ----
 
 WORKER_LIMIT = 90 * 60  # a worker still running after this long has its process group killed
+# a worker whose log has not grown for this long is hung (a command waiting for a key, a dead connection): it is
+# killed like one past WORKER_LIMIT and tried again. No tool call of a worker may run longer than 10 minutes, so
+# 20 minutes of nothing is never honest work. On 2026-12-01 an agy worker sat 90 minutes on a y/N prompt.
+WORKER_SILENT = 20 * 60
 TICK_EVERY = 5
+TICK_FAILS = 3  # the same error this many passes in a row: the queue loop is stuck, not unlucky
 RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
 RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
 REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 minutes plus 5 per ticket, then it is killed
@@ -2151,7 +2332,9 @@ REVIEW_MODEL = "opus"  # the second pass runs on Opus, whichever model did the w
 LOG_TAIL = 65536  # the end of a worker's log that is searched for a limit message
 # what an agent prints when its plan's usage runs out (case-insensitive); any other failure is just `failed`
 LIMIT_PATTERNS = ("usage limit reached", "hit your session limit", "hit your weekly limit", "spend limit",
-                  "hit your usage limit")  # the last is Codex's
+                  "hit your usage limit",  # Codex
+                  "quota exceeded", "rate limit exceeded", "resource_exhausted", "resource exhausted",
+                  "exhausted your capacity", "capacity exhausted")  # Antigravity / Gemini
 RESET = re.compile(r"\b(?:resets|try again)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?", re.I)
 RESET_ON = re.compile(r"\btry again at\s+([a-z]{3} \d{1,2})(?:st|nd|rd|th)?,\s+(\d{4} \d{1,2}:\d{2} [ap]m)", re.I)  # Codex, a later day
 
@@ -2230,10 +2413,36 @@ def model_for(agent, tier):
     return models_of(agent)[tier] if tier in TIERS else tier
 SAME_MAX = 3  # the same failure this many tries in a row with no new commit: it waits for the owner sooner
 AUTH_PATTERNS = ("authentication_failed", "failed to authenticate", "oauth session expired",
-                 "access token could not be refreshed", "401 unauthorized")  # the last two are Codex's
+                 "access token could not be refreshed", "401 unauthorized",  # Codex
+                 "unauthenticated", "not logged in", "login required")  # Antigravity
 RESUME = ("\n## An earlier try stopped\n\nAn earlier try on {agent} stopped {why}. Its changes may already be in "
           "the tree, committed or not: read `git log {base}..HEAD` and {diff} first, continue from there, do not "
-          "redo finished work. Its log: {log}.\n")
+          "redo finished work.{notes}\n")
+# what every later try reads before it touches anything: the earlier try's progress file and report, never its raw log
+EARLIER = (" Read first {progress} (what it finished, what is left, what it learned){report}: do not redo or "
+           "reread what the progress file lists as done. Keep that same progress file up to date as you go.")
+
+
+def earlier_notes(folder, num):
+    """(progress file, earlier report) of a ticket's earlier try, for the next try's brief. The report the earlier try
+    left ({num}.md) is renamed {num}-try<k>.md, the next free k, so this try writes its own and the hub's checks of
+    each stay with their own; with none left to rename, the latest renamed one. The report is None when no try left one."""
+    folder, num = Path(folder), int(num)
+    cur = folder / "{}.md".format(num)
+    try:
+        if cur.is_file() and cur.stat().st_size:
+            k = 1
+            while (folder / "{}-try{}.md".format(num, k)).exists():
+                k += 1
+            cur.rename(folder / "{}-try{}.md".format(num, k))
+    except OSError:
+        pass
+    tries = sorted(folder.glob("{}-try*.md".format(num)), key=lambda f: int(re.search(r"-try(\d+)\.md$", f.name).group(1)))
+    return folder / "{}-progress.md".format(num), (tries[-1] if tries else None)
+
+
+def earlier_text(progress, report):
+    return EARLIER.format(progress=progress, report=(" and its report " + str(report)) if report else "")
 # what a resumed session is told (it keeps its first brief): what happened, then where to go on from
 CONTINUE = ("{what}\nYour work so far is in this tree, committed or not: read `git log {base}..HEAD` and `git status`, "
             "go on from there and do not redo finished work. Finish as your brief said: verify, commit with this "
@@ -2254,7 +2463,7 @@ def redo_brief(redo):
                        findings=findings)
 
 
-def retry_brief(item, tree, branch, base, report=None):
+def retry_brief(item, tree, branch, base, report=None, progress=None):
     """What a ticket's later try (a new session) is told: which try it is, every earlier try's failure and commit,
     the last one's whole reason and report, and where the work so far is, to go on from."""
     fails = item.get("fails") or []
@@ -2264,9 +2473,11 @@ def retry_brief(item, tree, branch, base, report=None):
                       for n, f in enumerate(fails, 1))
     return ("\n## This is try {n} of {most}\n\nEarlier tries failed:\n{lines}\nThe last one's reason in full:\n{why}\n"
             "{report}Their work is kept {where}: read `git log {base}..HEAD` and `git status` first and go on from it; "
-            "do not start over and do not revert it. Fix what failed.\n").format(
+            "do not start over and do not revert it. Fix what failed.{progress}\n").format(
+                progress=earlier_text(progress, None) if progress else "",
                 n=len(fails) + 1, most=TRIES_MAX, lines=lines, why=item["retry"], where=where, base=base[:12],
-                report="The last try's report: {}\n".format(report) if report else "")
+                report="The first try's report: {}\n".format(report) if report and progress else
+                "The last try's report: {}\n".format(report) if report else "")
 
 
 def _num(v):
@@ -2409,9 +2620,9 @@ def _codex_auth_mtime(agent):
 
 
 def _said(text):
-    """What the agent itself printed: each JSON line's `error`, the `result` of one marked `is_error`, the message of
-    a Codex `error` or `turn.failed` event, and every line that is not JSON (stderr, agy's output). Tool output inside
-    the stream is left out: a worker that read a file naming a usage limit has not hit one."""
+    """What the agent itself printed: each driver's JSON error/failure fields, and every line that is not JSON
+    (stderr). Tool output inside the stream is left out: a worker that read a file naming a usage limit has not
+    hit one."""
     out = []
     for line in text.splitlines():
         try:
@@ -2422,21 +2633,8 @@ def _said(text):
         if not isinstance(d, dict):
             out.append(line)
             continue
-        if isinstance(d.get("error"), str):
-            out.append(d["error"])
-        if d.get("is_error") is True and isinstance(d.get("result"), str):  # a summary that went well is not a stop
-            out.append(d["result"])
-        e = d.get("msg") if isinstance(d.get("msg"), dict) else d  # Codex before 0.40 wraps each event in `msg`
-        if e.get("type") in ("error", "stream_error") and isinstance(e.get("message"), str):
-            out.append(e["message"])
-        if e.get("type") == "turn.failed" and isinstance(e.get("error"), dict) and isinstance(e["error"].get("message"), str):
-            out.append(e["error"]["message"])
-        if d.get("event") == "result" and isinstance(d.get("result"), dict):
-            r = d["result"]
-            if r.get("status") not in (None, "SUCCESS"):
-                msg = r.get("error") or r.get("response")
-                if isinstance(msg, str) and msg:
-                    out.append(msg)
+        for drv in DRIVERS.values():
+            out.extend(drv.parse_said(d))
     return "\n".join(out)
 
 
@@ -2460,6 +2658,10 @@ def _agy_conversation_id(text):
 def logged_out(said):
     """The agent's own output (see _said) says its login expired."""
     return any(p in said.lower() for p in AUTH_PATTERNS)
+
+
+def _tier_rank(tier):
+    return TIERS.index(tier) if tier in TIERS else TIERS.index("sonnet")
 
 
 def _tier(model):
@@ -2498,21 +2700,8 @@ def pool(q):
 
 
 def probe_usage(agent, cwd):
-    """One tiny Haiku call under the agent's config dir; its output carries a `rate_limit_event` (or the login
-    failure). '' when it could not run."""
-    env = {**os.environ, "SB_HUB_PORT": "1"}  # ponytail: its own hooks report to a closed port: never a board row
-    for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
-        env.pop(k, None)
-    if agent.get("dir"):
-        env["CLAUDE_CONFIG_DIR"] = agent["dir"]
-    try:
-        Path(cwd).mkdir(parents=True, exist_ok=True)
-        r = subprocess.run([_exe("claude", env), "-p", "reply ok", "--model", "haiku", "--output-format",
-                            "stream-json", "--verbose"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, errors="replace", timeout=PROBE_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return r.stdout + "\n" + r.stderr
+    """Run the agent driver's usage or auth probe; '' when it could not run."""
+    return driver_for(agent).probe(agent, cwd)
 
 
 def _exe(name, env):
@@ -2595,41 +2784,341 @@ def worker_env(repo, env):
     return {**{k: v for k, v in os.environ.items() if k in keep or k.startswith(("LC_", "SB_HUB_"))}, **env}
 
 
-def launch(agent, brief, repo, model, env, log, resume=None):
-    """Start one headless worker and return its Popen: the only place that knows the agents' commands.
-    Own process group, cwd the ticket's repo, stdout and stderr to `log`; `env` adds the hub's ids. A Claude worker
-    runs as a new session (`--session-id`) or, with `resume`, goes on with that one; the Popen's `session` is its id
-    (None for agy and Codex). A Codex worker runs `codex exec` under its account's CODEX_HOME in the `sandbox` its
-    entry names (default workspace-write, with the network, the repo's git folder and the run folder writable)."""
-    full = worker_env(repo, env)
-    model = model_for(agent, model)  # the tier the hub picked, in this agent's own model
-    brief += GIT_RULE_CODEX if agent.get("kind") == "codex" else GIT_RULE
-    brief += NARRATE
-    session = None
-    if agent.get("kind") == "agy":
-        agy_guard(full.get("HOME") or Path.home())  # the agy it starts reads its plugins from this HOME
-        cmd = [_exe("agy", full), "-p", brief, "--model", model, "--output-format", "stream-json",
-               "--dangerously-skip-permissions"]
-        if resume:
-            cmd += ["--resume", resume]
-            session = resume
-    elif agent.get("kind") == "codex":
+class AgentDriver:
+    """Unified interface for every headless agent CLI (`claude`, `agy`, `codex`): discovery, command building,
+    session resume, stream parsing, spend accounting, scheduling fit, and auth/usage probing."""
+    kind = ""
+    models = {}
+    resumable_session = True
+    has_usage_readings = False
+    can_review = True
+    git_rule = GIT_RULE
+
+    def scan(self, home, which):
+        return {}
+
+    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+        raise NotImplementedError
+
+    def session_dir(self, agent, session):
+        return None
+
+    def resumable(self, item, agent, cwd, now=time.time):
+        return None
+
+    def extract_session(self, text):
+        return None
+
+    def has_turn(self, tail_no_ws):
+        return False
+
+    def parse_said(self, d):
+        return []
+
+    def parse_spend(self, d):
+        return None
+
+    def probe(self, agent, cwd):
+        return ""
+
+    def probe_ok(self, text):
+        return False
+
+    def sign_in_hint(self, name, agent):
+        return "Sign in to {}".format(name)
+
+    def fit(self, name, inst, tier, load, now):
+        """(score, need, why) for an unmetered driver (agy, codex): participates in the pool up to MAX_PER_AGENT
+        concurrent workers, ranked by free concurrency slots alongside metered accounts."""
+        n, _ = load.get(name, (0, 0.0))
+        if n >= MAX_PER_AGENT:
+            return None, 0.0, ""
+        remaining = GATE_5H * (1.0 - n / MAX_PER_AGENT)
+        room = remaining - DEFAULT_COST[tier]
+        order = (1, round(remaining, 6), round(room, 6), float("-inf"), float("-inf"))
+        return order, 0.0, ""
+
+
+class ClaudeDriver(AgentDriver):
+    kind = "claude"
+    models = MODELS["claude"]
+    resumable_session = True
+    has_usage_readings = True
+    can_review = True
+    git_rule = GIT_RULE
+
+    def scan(self, home, which):
+        found = {}
+        for d in sorted(home.glob(".claude*")):
+            if d.name != ".claude" and not d.name.startswith(".claude-") or not d.is_dir():
+                continue
+            if not ((d / ".credentials.json").is_file() or _signed_in(d / ".claude.json")):
+                continue
+            found["main" if d.name == ".claude" else d.name[len(".claude-"):]] = {
+                "kind": "claude", "dir": str(d), "model": None, "limited_until": None, "models": dict(self.models)}
+        return found
+
+    def command(self, agent, brief, repo, model, full_env, env, resume=None):
         if agent.get("dir"):
-            full["CODEX_HOME"] = agent["dir"]
-        cmd = [_exe("codex", full), "exec", brief, "--json", "-C", str(repo), "--skip-git-repo-check",
-               "-c", 'approval_policy="never"'] + (
-            ["-m", model]) + _codex_sandbox(agent.get("sandbox") or "workspace-write", repo, env)
-    else:
-        if agent.get("dir"):
-            full["CLAUDE_CONFIG_DIR"] = agent["dir"]
+            full_env["CLAUDE_CONFIG_DIR"] = agent["dir"]
         session = resume or str(uuid.uuid4())
-        cmd = [_exe("claude", full), "-p", brief, "--resume" if resume else "--session-id", session,
+        cmd = [_exe("claude", full_env), "-p", brief, "--resume" if resume else "--session-id", session,
                "--permission-mode", "auto", "--model", model, "--settings", json.dumps(GUARD_SETTINGS),
                "--output-format", "stream-json", "--verbose",  # stream-json carries the account's usage
                "--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", str(PLUGIN),
                "--mcp-config", str(PLUGIN / ".mcp.json")]  # --strict-mcp-config skips the plugin's own server: pass it
         if (Path(repo) / ".mcp.json").is_file():  # the repo's own MCP servers (Unity for a game) stay
             cmd += ["--mcp-config", str(Path(repo) / ".mcp.json")]
+        return cmd, full_env, session
+
+    def session_dir(self, agent, session):
+        return config_dir(agent) if session else None
+
+    def resumable(self, item, agent, cwd, now=time.time):
+        sid, was = item.get("session"), item.get("session_dir")
+        if not sid or not was or was == "agy":
+            return None
+        src = session_file(was, cwd, sid)
+        try:
+            if now() - src.stat().st_mtime > SESSION_DAY:
+                return None
+            dst = session_file(config_dir(agent), cwd, sid)
+            if dst != src:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        except OSError:
+            return None
+        return sid
+
+    def has_turn(self, tail_no_ws):
+        return '"type":"assistant"' in tail_no_ws
+
+    def parse_said(self, d):
+        out = []
+        if isinstance(d.get("error"), str):
+            out.append(d["error"])
+        if d.get("is_error") is True and isinstance(d.get("result"), str):  # a summary that went well is not a stop
+            out.append(d["result"])
+        return out
+
+    def parse_spend(self, d):
+        if d.get("type") != "result":
+            return None
+        use = d.get("model_usage_since_last_result") or d.get("modelUsage")
+        if not isinstance(use, dict):
+            return None
+        tin = tout = cache = 0
+        cost = 0.0
+        for u in use.values():
+            if isinstance(u, dict):
+                tin += int(u.get("inputTokens") or 0)
+                tout += int(u.get("outputTokens") or 0)
+                cache += int(u.get("cacheReadInputTokens") or 0)
+                cost += float(u.get("costUSD") or 0)
+        return tin, tout, cache, cost
+
+    def probe(self, agent, cwd):
+        env = {**os.environ, "SB_HUB_PORT": "1"}  # ponytail: its own hooks report to a closed port: never a board row
+        for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
+            env.pop(k, None)
+        if agent.get("dir"):
+            env["CLAUDE_CONFIG_DIR"] = agent["dir"]
+        try:
+            Path(cwd).mkdir(parents=True, exist_ok=True)
+            r = subprocess.run([_exe("claude", env), "-p", "reply ok", "--model", "haiku", "--output-format",
+                                "stream-json", "--verbose"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, errors="replace", timeout=PROBE_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return r.stdout + "\n" + r.stderr
+
+    def sign_in_hint(self, name, agent):
+        return "Sign in to {}: run `CLAUDE_CONFIG_DIR={} claude`, type /login".format(
+            name, agent.get("dir") or "~/.claude")
+
+    def fit(self, name, inst, tier, load, now):
+        n, owed = load.get(name, (0, 0.0))
+        u = inst.get("usage")
+        if u and (now - (u.get("at") or 0) > READING_OLD or not u.get("five_hour_resets")):
+            u = None  # too old to trust, or a window with no known reset: as good as no reading
+        if not u:
+            return ((0, 0.0), 0.0, "") if n == 0 else (None, 0.0, "")
+        week_resets = u.get("seven_day_resets")
+        week = (u.get("seven_day") or 0.0) if not week_resets or week_resets > now else 0.0
+        gate = GATE_7D_LAST if week_resets and 0 < week_resets - now <= WEEK_LAST else GATE_7D
+        if week >= gate:
+            return None, 0.0, "{} used {} of its week; resets {}".format(name, _pct(week), _hm(week_resets, "%a %H:%M"))
+        cost, learned = _cost(inst, tier)
+        if n >= (MAX_PER_AGENT if learned else 1):
+            return None, 0.0, ""
+        resets = u.get("five_hour_resets") or 0
+        five, left = (u["five_hour"], resets - now) if resets > now else (0.0, WINDOW)  # a reset window is empty
+        need = min(NEED_CAP, cost * min(1.0, left / TICKET_SECONDS))
+        remaining = GATE_5H - five - owed
+        room = remaining - need
+        # among accounts that fit: the most usage remaining in the 5-hour window first, then the five hours
+        # that reset soonest (an empty, already reset window: after), then the week that resets soonest
+        order = (1, round(remaining, 6), round(room, 6),
+                 -(resets if resets > now else float("inf")),
+                 -(week_resets if week_resets and week_resets > now else float("inf")))
+        if n == 0 and five < IDLE_FLOOR:
+            return order, need, ""  # an idle, nearly empty account is never left waiting
+        if room < -1e-9:
+            return None, need, "{} {} used{}, needs about {}; resets {}".format(
+                name, _pct(five), ", {} more held by its running work".format(_pct(owed)) if owed >= 0.005 else "",
+                _pct(need), _hm(resets))
+        return order, need, ""
+
+
+class AgyDriver(AgentDriver):
+    kind = "agy"
+    models = MODELS["agy"]
+    resumable_session = True
+    has_usage_readings = False
+    can_review = True
+    git_rule = GIT_RULE
+
+    def scan(self, home, which):
+        if not which("agy"):
+            return {}
+        return {"agy": {"kind": "agy", "dir": None, "model": None, "limited_until": None,
+                        "models": dict(self.models)}}
+
+    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+        agy_guard(full_env.get("HOME") or Path.home())  # agy reads its plugins from this HOME; no guard, no start
+        cmd = [_exe("agy", full_env), "-p", brief, "--model", model, "--output-format", "stream-json",
+               "--dangerously-skip-permissions"]
+        if env.get("SB_HUB_RUN"):
+            cmd += ["--add-dir", env["SB_HUB_RUN"]]
+        session = None
+        if resume:
+            cmd += ["--resume", resume]
+            session = resume
+        return cmd, full_env, session
+
+    def session_dir(self, agent, session):
+        return "agy" if session else None
+
+    def resumable(self, item, agent, cwd, now=time.time):
+        sid, was = item.get("session"), item.get("session_dir")
+        if not sid or was != "agy":
+            return None
+        ended = item.get("ended")
+        return None if ended and now() - ended > SESSION_DAY else sid
+
+    def extract_session(self, text):
+        return _agy_conversation_id(text)
+
+    def has_turn(self, tail_no_ws):
+        return '"step_type":"agent_response"' in tail_no_ws
+
+    def parse_said(self, d):
+        out = []
+        if d.get("event") == "result" and isinstance(d.get("result"), dict):
+            r = d["result"]
+            if r.get("status") not in (None, "SUCCESS"):
+                msg = r.get("error") or r.get("response")
+                if isinstance(msg, str) and msg:
+                    out.append(msg)
+        elif d.get("event") == "error":
+            msg = d.get("message") or (d.get("error") if isinstance(d.get("error"), str) else None)
+            if isinstance(msg, str) and msg:
+                out.append(msg)
+        return out
+
+    def parse_spend(self, d):
+        if d.get("event") != "result" or not isinstance(d.get("result"), dict):
+            return None
+        u = d["result"].get("usage")
+        if not isinstance(u, dict):
+            return None
+        return (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+                int(u.get("cache_read_tokens") or 0), 0.0)
+
+    def probe(self, agent, cwd):
+        """Check whether `agy` is signed in by listing models (zero LLM tokens)."""
+        env = {**os.environ, "SB_HUB_PORT": "1"}
+        for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
+            env.pop(k, None)
+        try:
+            Path(cwd).mkdir(parents=True, exist_ok=True)
+            r = subprocess.run([_exe("agy", env), "models"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, errors="replace", timeout=PROBE_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        out = (r.stdout + "\n" + r.stderr).strip()
+        return ("AGY_MODELS_OK\n" + out) if r.returncode == 0 and out else out
+
+    def probe_ok(self, text):
+        return isinstance(text, str) and text.startswith("AGY_MODELS_OK\n")
+
+    def sign_in_hint(self, name, agent):
+        return "Sign in to {}: run `agy` and sign in".format(name)
+
+
+class CodexDriver(AgentDriver):
+    kind = "codex"
+    models = MODELS["codex"]
+    resumable_session = False
+    has_usage_readings = False
+    can_review = True
+    git_rule = GIT_RULE_CODEX
+
+    def scan(self, home, which):
+        if not which("codex"):
+            return {}
+        found = {}
+        for d in sorted(home.glob(".codex*")):
+            if (d.name == ".codex" or d.name.startswith(".codex-")) and (d / "auth.json").is_file():
+                found[d.name[1:]] = {"kind": "codex", "dir": str(d), "model": None, "limited_until": None,
+                                     "models": dict(self.models)}
+        return found
+
+    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+        if agent.get("dir"):
+            full_env["CODEX_HOME"] = agent["dir"]
+        cmd = [_exe("codex", full_env), "exec", brief, "--json", "-C", str(repo), "--skip-git-repo-check",
+               "-c", 'approval_policy="never"', "-m", model] + _codex_sandbox(
+                   agent.get("sandbox") or "workspace-write", repo, env)
+        return cmd, full_env, None
+
+    def parse_said(self, d):
+        out = []
+        e = d.get("msg") if isinstance(d.get("msg"), dict) else d  # Codex before 0.40 wraps each event in `msg`
+        if e.get("type") in ("error", "stream_error") and isinstance(e.get("message"), str):
+            out.append(e["message"])
+        if e.get("type") == "turn.failed" and isinstance(e.get("error"), dict) and isinstance(e["error"].get("message"), str):
+            out.append(e["error"]["message"])
+        return out
+
+    def parse_spend(self, d):
+        if d.get("type") != "turn.completed" or not isinstance(d.get("usage"), dict):
+            return None
+        u = d["usage"]
+        return (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+                int(u.get("cached_input_tokens") or 0), 0.0)
+
+    def sign_in_hint(self, name, agent):
+        return "Sign in to {}: run `CODEX_HOME={} codex login`".format(name, agent.get("dir") or "~/.codex")
+
+
+DRIVERS = {d.kind: d for d in (ClaudeDriver(), AgyDriver(), CodexDriver())}
+
+
+def driver_for(agent):
+    """The AgentDriver for an installed agent entry or kind name (defaulting to Claude)."""
+    kind = agent if isinstance(agent, str) else (agent or {}).get("kind")
+    return DRIVERS.get(kind or "claude", DRIVERS["claude"])
+
+
+def launch(agent, brief, repo, model, env, log, resume=None):
+    """Start one headless worker and return its Popen through its AgentDriver.
+    Own process group, cwd the ticket's repo, stdout and stderr to `log`; `env` adds the hub's ids."""
+    drv = driver_for(agent)
+    full = worker_env(repo, env)
+    model = model_for(agent, model)  # the tier the hub picked, in this agent's own model
+    brief = brief + drv.git_rule + NARRATE
+    cmd, full, session = drv.command(agent, brief, repo, model, full, env, resume=resume)
     Path(log).parent.mkdir(parents=True, exist_ok=True)
     with open(log, "ab") as out:
         p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL, stdout=out,
@@ -2671,30 +3160,8 @@ def session_file(config, cwd, sid):
 
 
 def resumable(item, agent, cwd, now=time.time):
-    """The session id a stopped or reviewed ticket goes on with on `agent` in `cwd`, or None for a fresh start: no
-    session kept, a Codex agent, a cross-kind session, its file missing or older than SESSION_DAY, or it could not be
-    copied into this agent's account (a Claude session lives in one account's folder)."""
-    sid, was = item.get("session"), item.get("session_dir")
-    if not sid or not was:
-        return None
-    if agent.get("kind") == "agy":
-        if was != "agy":
-            return None
-        ended = item.get("ended")
-        return None if ended and now() - ended > SESSION_DAY else sid
-    if agent.get("kind") in NO_SESSION or was == "agy":
-        return None
-    src = session_file(was, cwd, sid)
-    try:
-        if now() - src.stat().st_mtime > SESSION_DAY:
-            return None
-        dst = session_file(config_dir(agent), cwd, sid)
-        if dst != src:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-    except OSError:
-        return None
-    return sid
+    """The session id a stopped or reviewed ticket goes on with on `agent` in `cwd`, or None for a fresh start."""
+    return driver_for(agent).resumable(item, agent, cwd, now)
 
 
 def resume_failed(run):
@@ -2703,16 +3170,53 @@ def resume_failed(run):
     if not run.get("resumed") or rc in (None, 0):
         return False
     tail = _tail(run["log"], run.get("start") or 0).replace(" ", "")
-    return '"type":"assistant"' not in tail and '"step_type":"agent_response"' not in tail
+    inst = run.get("inst")
+    if inst:
+        return not driver_for(inst).has_turn(tail)
+    return not any(d.has_turn(tail) for d in DRIVERS.values())
+
+
+def _descendants(pid):
+    """The pids of every process below `pid`, whatever group or session it moved to (a child that called setsid
+    leaves the worker's process group but still has its parent until that ends: read before anything is killed)."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    kids = {}
+    for line in out.splitlines():
+        try:
+            child, parent = map(int, line.split())
+        except ValueError:
+            continue
+        kids.setdefault(parent, []).append(child)
+    found, todo = [], [pid]
+    while todo:
+        for c in kids.get(todo.pop(), ()):
+            if c not in found:
+                found.append(c)
+                todo.append(c)
+    return found
+
+
+def _signal_all(pids, sig):
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
 
 
 def _kill_group(p, grace=3.0):
-    """Kill a worker's whole process group: TERM, `grace` seconds, then KILL for whatever is left."""
+    """Kill a worker's whole process group and every descendant that left it: TERM, `grace` seconds, then KILL for
+    whatever is left."""
+    kids = _descendants(p.pid)
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
         try:
             os.killpg(p.pid, sig)
         except OSError:
             pass
+        _signal_all(kids, sig)
         try:
             p.wait(timeout=wait)
         except subprocess.TimeoutExpired:
@@ -2777,9 +3281,8 @@ def _result_ok(text):
 
 
 def log_spend(path, start=0):
-    """{tokens_in, tokens_out, cache_read, cost_usd} summed over the `result` lines of a worker log from byte
-    `start` (one try's output), read from each line's per-model usage (modelUsage, or
-    model_usage_since_last_result); None when the log has no result line or cannot be read."""
+    """{tokens_in, tokens_out, cache_read, cost_usd} summed over a worker log from byte `start` (one try's output)
+    using each driver's spend parser; None when the log has no usage line or cannot be read."""
     try:
         with open(path, "rb") as f:
             f.seek(start)
@@ -2792,18 +3295,17 @@ def log_spend(path, start=0):
             d = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(d, dict) or d.get("type") != "result":
+        if not isinstance(d, dict):
             continue
-        use = d.get("model_usage_since_last_result") or d.get("modelUsage")
-        if not isinstance(use, dict):
-            continue
-        seen = True
-        for u in use.values():
-            if isinstance(u, dict):
-                out["tokens_in"] += int(u.get("inputTokens") or 0)
-                out["tokens_out"] += int(u.get("outputTokens") or 0)
-                out["cache_read"] += int(u.get("cacheReadInputTokens") or 0)
-                out["cost_usd"] += float(u.get("costUSD") or 0)
+        for drv in DRIVERS.values():
+            got = drv.parse_spend(d)
+            if got is not None:
+                seen = True
+                out["tokens_in"] += got[0]
+                out["tokens_out"] += got[1]
+                out["cache_read"] += got[2]
+                out["cost_usd"] += got[3]
+                break
     out["cost_usd"] = round(out["cost_usd"], 4)
     return out if seen else None
 
@@ -2994,6 +3496,35 @@ def tree_of(home, repo, map_name, num):
     return str(Path(home) / "worktrees" / "{}-{}".format(Path(repo).name, tag) / name), "sb/" + name
 
 
+def bundle_tree(home, t):
+    """(folder, branch) of a bundle's one worktree (ticket 117): its first ticket's, with `-bundle`; each ticket
+    then lands from a worktree of its own (tree_of) cut at its commit."""
+    tree, branch = tree_of(home, t["repo"], t["map"], t["num"])
+    return tree + "-bundle", branch + "-bundle"
+
+
+def bundle_paths(item, t, by):
+    """The paths a queue item holds while it runs: a bundle's, every member's (ticket 117); else its ticket's."""
+    if not item.get("bundle"):
+        return t.get("paths")
+    rows = [by.get(k) or {} for k in sbqueue.item_keys(item)]
+    return list(dict.fromkeys(p for r in rows for p in r.get("paths") or []))
+
+
+def bundle_commits(where, base, rows):
+    """{key: sha} of each bundled ticket's commit: the oldest commit after `base` in `where` whose message has the
+    ticket's `Ticket:` line (sbqueue.verdict reads a trailer alike)."""
+    rc, out, _ = _git_run(where, "log", "--reverse", "{}..HEAD".format(base), "--format=%H%x00%B%x01", strip=False)
+    entries = [e.strip("\n").split("\x00", 1) for e in out.split("\x01") if e.strip()] if rc == 0 else []
+    entries = [e for e in entries if len(e) == 2]
+    got = {}
+    for t in rows:
+        pat = re.compile(r"Ticket: {}/[^/\s]+/0*{}".format(re.escape(t["map"].split("/")[0]), int(t["num"])))
+        got[sbqueue.key(t)] = next((sha.strip() for sha, body in entries
+                                    if any(pat.fullmatch(l.strip()) for l in body.splitlines())), None)
+    return got
+
+
 def make_tree(repo, tree, branch, base):
     """A fresh worktree at `tree` on `branch`, reset to `base` (an old one there goes first): None, or why not."""
     if Path(tree).exists():
@@ -3054,12 +3585,105 @@ def landing_failed(item):
             and bool(item.get("commit")) and Path(item["tree"]).is_dir())
 
 
-def drop_tree(repo, tree, branch):
-    """Remove a ticket's worktree and its branch once its work is on the checkout's branch."""
+def commits_ahead(repo, branch, onto):
+    """How many commits of `branch` are not on `onto` (by id, and by patch: a commit that landed as a different id
+    counts as landed); None when git cannot say. 0 means all of its work is on `onto`."""
+    if _git_run(repo, "merge-base", "--is-ancestor", branch, onto)[0] == 0:
+        return 0
+    rc, out, _ = _git_run(repo, "cherry", onto, branch)
+    if rc != 0:
+        return None
+    return sum(1 for line in out.splitlines() if line.startswith("+"))
+
+
+def drop_tree(repo, tree, branch, onto="HEAD"):
+    """Remove a ticket's worktree and its branch, only once all its commits are on `onto` (the session branch: the
+    checkout's, or a stack layer's), by id or by patch. Otherwise both stay. True when they went (ticket 162)."""
+    head = _git_run(tree, "rev-parse", "HEAD")[1] if Path(tree).is_dir() else ""
+    for ref in (head, branch):
+        if ref and commits_ahead(repo, ref, onto) not in (0, None):
+            return False
+    if not head and branch and commits_ahead(repo, branch, onto) is None and \
+            _git_run(repo, "rev-parse", "--verify", "-q", branch)[0] == 0:
+        return False
     _git_run(repo, "worktree", "remove", "--force", tree)
     shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
-    _git_run(repo, "branch", "-D", branch)
+    if branch:
+        _git_run(repo, "branch", "-D", branch)
+    return True
+
+
+UNLANDED_REASONS = {"failed": "failed", "queued": "waiting", "ready": "waiting", "review": "waiting",
+                    "recheck": "waiting", "handed": "waiting", "retry": "waiting", "redo": "waiting",
+                    "stopped": "stopped", "running": "running", "done": "done, but not on the session branch"}
+
+
+def unlanded(repos, items, home=None):
+    """One row per hub branch or worktree whose commits are not on the session branch (the checkout's HEAD), read
+    from git: {repo, branch, tree, ticket, commits, reason}. `repos`: the repos to look in (the hub's home adds
+    those that have worktrees under it); `items`: the queue's rows, which say why a ticket is not landed."""
+    found = [str(r) for r in repos if r]
+    if home:
+        for g in sorted(Path(home, "worktrees").glob("*/*/.git")):
+            if g.is_file():
+                m = re.match(r"gitdir: (.*)/\.git/worktrees/", g.read_text())
+                if m:
+                    found.append(m.group(1))
+    rows, seen = [], set()
+    for repo in found:
+        real = os.path.realpath(repo)
+        if real in seen or not Path(repo).is_dir() or _git_run(repo, "rev-parse", "--git-dir")[0] != 0:
+            continue
+        seen.add(real)
+        here, cur = {}, None  # branch -> its worktree folder
+        for line in _git_run(repo, "worktree", "list", "--porcelain")[1].splitlines():
+            if line.startswith("worktree "):
+                cur = line[9:]
+            elif line.startswith("branch refs/heads/") and cur:
+                here[line[18:]] = cur
+        main = _git_run(repo, "symbolic-ref", "--short", "-q", "HEAD")[1]
+        for b in _git_run(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/sb/")[1].split():
+            here.setdefault(b, None)
+        for branch, tree in sorted(here.items()):
+            if not branch.startswith("sb/") or branch == main:
+                continue
+            n = commits_ahead(repo, branch, "HEAD")
+            if n == 0:
+                continue
+            item = next((i for i in items if i.get("branch") == branch), None)
+            msg = _git_run(repo, "log", "-1", "--format=%B", branch)[1]
+            trailer = re.search(r"^Ticket: (\S+)", msg, re.M)
+            reason = "no queue item"
+            if item:
+                reason = UNLANDED_REASONS.get(item.get("state"), item.get("state") or "no queue item")
+            rows.append({"repo": repo, "branch": branch, "tree": tree,
+                         "ticket": (item or {}).get("key") or (trailer.group(1) if trailer else None),
+                         "commits": n or 0, "reason": reason})
+    return rows
+
+
+def set_aside(tree):
+    """A worktree's uncommitted changes to tracked files, saved as a patch beside it and taken out of it: the patch's
+    path, or None when it had none or they could not be kept (then nothing is taken out). Git refuses to rebase over
+    them, and what the hub lands is the worker's commits: on 2026-12-02 a test run's rewritten fixture cost one
+    ticket two of its five tries ("cannot rebase: You have unstaged changes")."""
+    try:
+        rc, diff, _ = _git_run(tree, "diff", "HEAD", "--binary", timeout=60, strip=False)
+    except ValueError:  # a change git's text output cannot carry
+        return None
+    if rc != 0 or not diff.strip():
+        return None
+    patch = Path(str(tree).rstrip("/") + "-uncommitted-{}.patch".format(time.strftime("%Y%m%d-%H%M%S")))
+    try:
+        patch.write_text(diff, encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    if _git_run(tree, "reset", "--hard", "--quiet", "HEAD", timeout=60)[0] != 0:
+        return None
+    print("sb hub: set aside the uncommitted changes in {} for a rebase: {}".format(tree, patch), file=sys.stderr,
+          flush=True)
+    return patch
 
 
 def rebase_tree(tree, onto, where="the checkout's branch"):
@@ -3067,11 +3691,17 @@ def rebase_tree(tree, onto, where="the checkout's branch"):
     layer's): None, or why not (the rebase is undone, so the worktree stays as the worker left it)."""
     if _git_run(tree, "merge-base", "--is-ancestor", onto, "HEAD")[0] == 0:
         return None  # already on top of it
-    rc, out, err = _git_run(tree, "rebase", "--autostash", onto, timeout=300)
+    patch = set_aside(tree)
+    rc, out, err = _git_run(tree, "rebase", onto, timeout=300)
     if rc == 0:
         return None
     clash = _git(tree, "diff", "--name-only", "--diff-filter=U").split()
     _git_run(tree, "rebase", "--abort")
+    if patch and _git_run(tree, "apply", "--index", str(patch))[0] == 0:  # as the worker left it, for the next try
+        try:
+            patch.unlink()
+        except OSError:
+            pass
     if clash:
         return "its commits conflict with {} on {} in {}".format(
             onto[:9], where, ", ".join(clash[:5]) + (" and {} more".format(len(clash) - 5) if len(clash) > 5 else ""))
@@ -3092,6 +3722,24 @@ def unsaved(repo, paths=None):
             if entry[0] in "RC" and parts:  # a rename's old name follows it
                 names.append(parts.pop(0))
     return names
+
+def session_branch_wait(repo):
+    """None when the checkout is on the branch the repo names in `.sb/branch` (one line), else why the repo waits
+    (ticket 160): no file, an empty one, or the folder on another branch. Never switches the folder's branch."""
+    try:
+        want = (Path(repo) / ".sb" / "branch").read_text(encoding="utf-8").strip().splitlines()
+    except (OSError, UnicodeDecodeError):
+        want = []
+    if not want or not want[0].strip():
+        return "no .sb/branch"
+    want = want[0].strip()
+    on = _git(repo, "symbolic-ref", "-q", "--short", "HEAD")
+    if not on:
+        return "the checkout is not on a branch, session branch is " + want
+    if on != want:
+        return "folder is on {}, session branch is {}".format(on, want)
+    return None
+
 
 def land(repo, sha):
     """Fast-forward the checkout's branch to `sha`: None when done, MOVED when the checkout gained commits since
@@ -3215,13 +3863,87 @@ def move_layer(repo, layer, old, sha):
     return MOVED if layer_tip(repo, layer) != old else "git update-ref of {} failed: {}".format(layer, firstline(err or out))
 
 
-def merge_up(repo, branches):
+# ---- a merge up that conflicts goes to a merge fixer (ticket 200): Opus, in a hub worktree detached at the upper
+# branch with the merge left open, merge commits only (templates/merge-up.md). Its merge stands only once it is one
+# merge commit of the two tips and the ticket's checks pass on it; then the upper branch is moved to it as a layer is.
+MERGE_FIX = Path(__file__).resolve().parents[1] / "templates" / "merge-up.md"
+MERGE_FIX_MODEL = "opus"
+MERGE_FIX_MINUTES = 30
+
+
+def merge_fixed(repo, low, up, lt, ut, files, tree, checks, fixer, report, run=subprocess.run):
+    """Merge `lt` (the tip of `low`) into `ut` (the tip of `up`) in a hub worktree `tree` detached at `ut`: None once
+    `up` was moved to a merge commit of the two whose `checks` (shell lines) all exited 0 there, else why not, naming
+    the conflict's files and the fixer's `report`. A conflict goes to `fixer(tree, files)` (None when it ran to its
+    end, else why not); a clean merge (a branch above a fixed one) needs no fixer and is checked the same. The
+    worktree goes in every case; the main folder never changes."""
+    def named(fs):
+        return ", ".join(fs[:5]) + (" and {} more".format(len(fs) - 5) if len(fs) > 5 else "")
+    what = "merging {} into {}".format(low, up) + (" conflicts in " + named(files) if files else "")
+    if Path(tree).exists():
+        _git_run(repo, "worktree", "remove", "--force", tree)
+        shutil.rmtree(tree, ignore_errors=True)
+    _git_run(repo, "worktree", "prune")
+    Path(tree).parent.mkdir(parents=True, exist_ok=True)
+    rc, out, err = _git_run(repo, "worktree", "add", "--detach", "--quiet", tree, ut)
+    if rc != 0:
+        return "{}; the hub could not make a worktree for the merge fixer: {}".format(what, firstline(err or out))
+    try:
+        ready_tree(repo, tree)
+        msg = "Merge branch '{}' into {}".format(low, up)
+        rc, out, err = _git_run(tree, "merge", "--no-ff", "--no-edit", "-m", msg, lt, timeout=600)
+        if rc != 0:
+            files = _git(tree, "diff", "--name-only", "--diff-filter=U").split() or files
+            what = "merging {} into {} conflicts in {}".format(low, up, named(files) or "its files")
+            if _git_run(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] != 0:
+                return "{}: git merge failed: {}".format(what, firstline(err or out))
+            ended = fixer(tree, files)
+            told = "; the merge fixer's report: {}".format(report) if Path(report).is_file() else \
+                "; the merge fixer wrote no report (looked for {})".format(report)
+            if ended:
+                return "{}; the merge fixer {}{}".format(what, ended, told)
+            left = _git(tree, "diff", "--name-only", "--diff-filter=U").split()
+            if left or _git_run(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
+                return "{}; the merge fixer left the merge unfinished{}{}".format(
+                    what, " (still conflicting: {})".format(named(left)) if left else "", told)
+            head = _git(tree, "rev-parse", "HEAD")
+            if _git(tree, "rev-list", "--parents", "-n", "1", head).split()[1:] != [ut, lt]:
+                return "{}; the merge fixer's last commit is not one merge commit of {} and {}{}".format(
+                    what, up, low, told)
+            dirty = _git(tree, "status", "--porcelain", "--untracked-files=no")
+            if dirty:
+                return "{}; the merge fixer left unsaved changes{}".format(what, told)
+            what += ", settled by the merge fixer"
+        else:
+            told = ""
+        new = _git(tree, "rev-parse", "HEAD")
+        changed = _git(tree, "diff", "--name-only", ut, new)
+        failed = sbqueue._run_checks(checks, tree, run, changed)
+        if failed:
+            return "{}, but its checks do not pass on {}: {}{}".format(what, up, "\n".join(failed.splitlines()[:6]), told)
+        why = move_layer(repo, up, ut, new)
+        if why == MOVED:
+            return "{}; {} gained commits while it was merged".format(what, up)
+        if isinstance(why, list):
+            return "{}; the worktree {} of {} has unsaved changes to {}".format(what, checked_out(repo, up), up,
+                                                                                named(why))
+        return "{}; {}".format(what, why) if why else None
+    finally:
+        _git_run(repo, "worktree", "remove", "--force", tree)
+        shutil.rmtree(tree, ignore_errors=True)
+        _git_run(repo, "worktree", "prune")
+
+
+def merge_up(repo, branches, fix=None):
     """Merge each branch of `branches` (bottom to top) into the next with a merge commit: ([upper branches it merged
     into], None), or (those, why) at the first that could not be merged, naming it. A branch that already holds the
     one below is left as it is. A branch checked out in a worktree is merged there (its hooks run); one checked out
     nowhere gets its merge commit written without a checkout (`git merge-tree`) and its ref moved after a check;
-    one checked out in the main folder stops it, as a conflict does (a merge in a worktree is aborted)."""
-    merged, root = [], project_root(repo)
+    one checked out in the main folder stops it, as a conflict does (a merge in a worktree is aborted).
+    `fix(low, up, lt, ut, files)` (ticket 200): a conflict goes to it instead of stopping, and so does every merge
+    above one it made (with files []), since that merge carries its resolution; it answers None once `up` holds a
+    merge commit of `lt` whose checks passed, else why not, which stops it as a conflict did."""
+    merged, root, fixed = [], project_root(repo), False
     for low, up in zip(branches, branches[1:]):
         lt, ut = layer_tip(repo, low), layer_tip(repo, up)
         if not lt or not ut:
@@ -3233,17 +3955,37 @@ def merge_up(repo, branches):
         if where and _same_dir(where, root):
             return merged, "could not merge {} into {}: {} is checked out in the main folder {}, which the hub never " \
                            "changes".format(low, up, up, where)
+        if fix and fixed:  # above a fixed merge: merged and checked in the fixer's way, no fixer when it is clean
+            why = fix(low, up, lt, ut, [])
+            if why:
+                return merged, why
+            merged.append(up)
+            continue
         if where:
             rc, out, err = _git_run(where, "merge", "--no-ff", "--no-edit", "-m", msg, low, timeout=600)
             if rc != 0:
                 clash = _git(where, "diff", "--name-only", "--diff-filter=U").split()
                 _git_run(where, "merge", "--abort")
+                if clash and fix:
+                    why = fix(low, up, lt, ut, clash)
+                    if why:
+                        return merged, why
+                    merged.append(up)
+                    fixed = True
+                    continue
                 return merged, ("merging {} into {} conflicts in {}".format(low, up, ", ".join(clash[:5])) if clash else
                                 "could not merge {} into {} in {}: {}".format(low, up, where, firstline(err or out)))
             merged.append(up)
             continue
         rc, out, err = _git_run(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", ut, lt, timeout=600)
         lines = out.splitlines()
+        if rc == 1 and fix:
+            why = fix(low, up, lt, ut, lines[1:] or [])
+            if why:
+                return merged, why
+            merged.append(up)
+            fixed = True
+            continue
         if rc == 1:
             return merged, "merging {} into {} conflicts in {}".format(low, up, ", ".join(lines[1:6]) or "its files")
         if rc != 0 or not lines:
@@ -3878,7 +4620,7 @@ def replay_tree(tree, before, onto):
     top of `onto`, the revert, so the next try and landing carry the work again. None, or why not."""
     if not tree or not Path(tree).is_dir() or _git_run(tree, "merge-base", "--is-ancestor", onto, "HEAD")[0] == 0:
         return None  # no worktree, or already replayed
-    rc, out, err = _git_run(tree, "rebase", "--autostash", "--reapply-cherry-picks", "--onto", onto, before, timeout=300)
+    rc, out, err = _git_run(tree, "rebase", "--reapply-cherry-picks", "--onto", onto, before, timeout=300)
     if rc == 0:
         return None
     _git_run(tree, "rebase", "--abort")
@@ -4184,6 +4926,7 @@ HUB_DIR = "skills/sb/hub"
 HUB_WEB = HUB_DIR + "/packages/web/"
 REBUILD_TAIL = 12  # lines of a failed build shown to the owner
 SERVICE_SH = Path(__file__).resolve().parent / "sbhub_service.sh"
+ON_DISK = ("done", "landed")  # a result whose commit is in the checkout: the hub's own code may have changed
 RESTART_HOLD = 120  # seconds no review starts after the real restart was sent, while the service ends this process
 
 
@@ -4240,6 +4983,7 @@ class Rebuild:
     def __init__(self, hub, root=None, build=None, restart=None, wait=True):
         self.hub, self.wait = hub, wait
         self.root = root or _git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel")
+        self.head = _git(self.root, "rev-parse", "HEAD") if self.root else None  # the commit this hub started on
         self.build = build or self._build
         self.restart = restart or self._restart
         self.cond = threading.Condition()
@@ -4251,6 +4995,19 @@ class Rebuild:
 
     def mine(self, repo):
         return bool(self.root) and os.path.realpath(str(repo)) == os.path.realpath(self.root)
+
+    def stale(self):
+        """The checkout holds hub code this process did not start on: a landing whose restart never came, or a merge
+        by hand. Only commits count; an edit someone has open is not restarted onto."""
+        if not (self.root and self.head):
+            return False
+        rc, out, _ = _git_run(self.root, "diff", "--name-only", self.head, "HEAD")
+        return rc == 0 and rebuild_kind(out.split()) == "restart"
+
+    def loaded(self, repo, sha):
+        """`sha` was in the checkout when this hub started, so its code is the code that runs."""
+        return bool(self.mine(repo) and self.head and sha and _git_run(
+            self.root, "merge-base", "--is-ancestor", sha, self.head)[0] == 0)
 
     def landing_in(self, repo, delta):
         repo = os.path.realpath(str(repo))
@@ -4371,7 +5128,12 @@ class TicketRun:
                 "redo": redo if redo is not None else item.get("redo")}
 
     def rebuild_after(self, repo, base, sha):
-        """A resolved ticket's commit: rebuild (and restart) when it touched the hub's own code."""
+        """A landed or resolved ticket's commit: rebuild (and restart) when it touched the hub's own code. It is asked
+        at the landing, not at the review: the code is on disk from then on, and a hub that keeps the old code in
+        memory cannot fill a changed template, so no worker starts (the night of 2026-12-02). A commit this process
+        started on is skipped: the review that resolves it later asks for no second restart."""
+        if self.rebuild.loaded(repo, sha):
+            return None
         rc, out, _ = _git_run(repo, "diff", "--name-only", "{}..{}".format(base, sha)) if base else (1, "", "")
         return self.rebuild.after(repo, out.split()) if rc == 0 else None
 
@@ -4404,6 +5166,7 @@ class TicketRun:
         """(run, None) once the worker runs, or (None, result) when it could not start: the board, the base
         commit, the worktree, the claim or the launch failed. `item["model"]` is the model it runs on."""
         key, nnn = item["key"], "{:03d}".format(int(t["num"]))
+        _STOP_ASKED.discard(key)
         layer = sbqueue.layer_of(t)
         tree, branch = item.get("tree"), item.get("branch")
         if layer and not tree:  # a layer ticket always gets its own worktree (`run-ticket` too)
@@ -4434,6 +5197,17 @@ class TicketRun:
         rc, out, err = self.sbmap("claim", t["map"], nnn, "--by", "hub " + name)
         if rc != 0:
             return None, self.result(item, "skipped", "could not claim it: " + (err or out), bare)
+        members = t.get("members")  # a bundle (ticket 117): its worker holds every member's claim
+        for n, m in enumerate(members[1:] if members else (), 1):
+            mn = "{:03d}".format(int(m["num"]))
+            if _hub_holds(m):
+                self.sbmap("set", m["map"], mn, "status=open")
+            rc, out, err = self.sbmap("claim", m["map"], mn, "--by", "hub " + name)
+            if rc != 0:
+                for k in [key] + [sbqueue.key(x) for x in members[1:n]]:
+                    self.release(k)
+                return None, self.result(item, "skipped", "could not claim {} of its bundle: {}".format(
+                    sbqueue.key(m), err or out), bare)
         folder = Path(board).parent
         log = str(folder / "{}.log".format(int(t["num"])))
         # a stop, a restart or the review's one more try goes on with the try's own session (an opus retry is a new
@@ -4446,20 +5220,25 @@ class TicketRun:
                 "agent") else "") if r else "Your work landed and the Opus review read it." + redo_brief(item["redo"]))
             brief = CONTINUE.format(what=what, base=base[:12], report=folder / "{}.md".format(int(t["num"])),
                                     ticket="{}/{}".format(t["map"], nnn))
+        elif members:
+            brief = sbqueue.bundle_brief(members, _plain_words(t), str(folder), where, branch or "the current branch")
         else:
             brief = sbqueue.brief(t, _plain_words(t), str(folder), where, branch or
                                   _git(t["repo"], "rev-parse", "--abbrev-ref", "HEAD") or "the current branch")
             if layer:
                 brief += LAYER_BRIEF.format(layer=layer, branch=branch)
+        later = bool(item.get("retry") or item.get("redo") or item.get("resume"))
+        progress, prev = earlier_notes(folder, t["num"]) if later else (None, None)  # renames the earlier report
+        if later and sid:
+            brief += earlier_text(progress, prev)
         if item.get("retry") and not sid:
-            prev = Path(item["run"]) / "{}.md".format(int(t["num"])) if item.get("run") else None
             brief += retry_brief(item, tree, branch, item.get("first_base") or base,
-                                 str(prev) if prev and prev.is_file() else None)
+                                 str(prev) if prev else None, str(progress))
         if item.get("redo") and not sid:
-            brief += redo_brief(item["redo"])
+            brief += redo_brief(item["redo"]) + earlier_text(progress, prev) + "\n"
         if item.get("resume") and not sid:
             r, paths = item["resume"], " ".join(t.get("paths") or [])
-            brief += RESUME.format(agent=r["agent"], why=r["why"], base=base, log=r.get("log") or log,
+            brief += RESUME.format(agent=r["agent"], why=r["why"], base=base, notes=earlier_text(progress, prev),
                                    diff="`git diff -- {}`".format(paths) if paths else "`git diff`")
         env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
                "SB_HUB_RUN": str(folder)}
@@ -4478,10 +5257,11 @@ class TicketRun:
             # the resume goes only to a resumed launch: a test's launcher may take the six plain arguments
             run["p"] = self.hub.launcher(inst, brief, where, item["model"], env, log, **({"resume": sid} if sid else {}))
         except (OSError, ValueError, subprocess.SubprocessError) as e:
-            self.release(key)
+            for k in [sbqueue.key(m) for m in members] if members else [key]:
+                self.release(k)
             return None, self.result(item, "failed", "could not start the worker: {}".format(e), run)
         run["session"] = getattr(run["p"], "session", None)
-        run["session_dir"] = ("agy" if inst.get("kind") == "agy" else config_dir(inst)) if run["session"] else None
+        run["session_dir"] = driver_for(inst).session_dir(inst, run["session"])
         return run, None
 
     # ---- judging ----
@@ -4496,16 +5276,19 @@ class TicketRun:
         to it, rebased but not landed."""
         t = run["t"]
         if not run.get("session") and run.get("log"):
-            cid = _agy_conversation_id(_tail(run["log"], run.get("start") or 0))
+            inst = run.get("inst") or {}
+            drv = driver_for(inst)
+            cid = drv.extract_session(_tail(run["log"], run.get("start") or 0))
             if cid:
-                run["session"], run["session_dir"] = cid, "agy"
+                run["session"], run["session_dir"] = cid, drv.session_dir(inst, cid)
         tree, branch = run.get("tree"), run.get("branch")
         checks = []
-        down = None if over else self.unity_down(t["repo"])
+        # a research ticket has no Unity stage: it is judged while the Editor is down (ticket 193)
+        down = None if over or t.get("type") == "research" else self.unity_down(t["repo"])
         if down:  # nothing is checked or landed while the repo's Unity does not answer: no try, it waits (ticket 189)
             return self.result(item, "recheck", unity_down_note(down), run, item.get("commit"), checks)
         if over:
-            passed, reason, sha = False, ran_past(self.limit), None
+            passed, reason, sha = False, run.get("over_why") or ran_past(self.limit), None
         elif not tree:
             report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
             passed, reason, sha = sbqueue.verdict(t, t["repo"], run["base"], run=_recording(checks), report=report,
@@ -4701,8 +5484,9 @@ class TicketRun:
         """(passed, reason, sha, checks) of a layer ticket (ticket 194), under its layer's lock: its commits rebased
         onto the layer's tip and judged there by its checks, then the layer branch moved to them (move_layer) and
         merged up the stack (merge_up). The main folder never changes; after-landing and Unity check lines, which
-        run in the main folder, are not run. A merge up that fails sets run["stack_failed"]: the ticket's work is on
-        its layer, so it fails for the owner with the branch named, never tried again."""
+        run in the main folder, are not run. A merge up that conflicts goes to the merge fixer (_merge_fixer, ticket
+        200); one that still fails sets run["stack_failed"]: the ticket's work is on its layer, so it fails for the
+        owner with the branch, files and fixer's report named, never tried again."""
         repo, layer = t["repo"], sbqueue.layer_of(t)
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
         first = {**t, "checks": sbqueue.before_landing(t["checks"])}
@@ -4733,18 +5517,78 @@ class TicketRun:
                 if sha:
                     run["landed_on"] = tip
                 above = sbqueue.layers_above(t)
-                merged, why = merge_up(repo, [layer] + above) if sha else ([], None)
+                fixed = []
+                merged, why = merge_up(repo, [layer] + above, fix=self._merge_fixer(t, run, checks, fixed)) \
+                    if sha else ([], None)
                 note = "landed on its layer {}".format(layer) + (
                     "; merged up into " + ", ".join(merged) if merged else "") + (
+                    "; the merge fixer settled the conflict merging into {} and the checks passed there ({})".format(
+                        ", ".join(u for u, _ in fixed), "; ".join(str(r) for _, r in fixed)) if fixed else "") + (
                     "; its after-landing check lines were not run (they run in the main folder, which a layer "
                     "ticket never changes): " + "; ".join(skipped) if skipped else "")
-                drop_tree(repo, tree, run.get("branch") or "")
+                drop_tree(repo, tree, run.get("branch") or "", layer)
                 if why:
                     run["stack_failed"] = True
                     return False, "{}, but the stack stopped: {}. Nothing above it was merged; merge it by hand, " \
                                   "then resolve the ticket.".format(note, why), sha, checks
                 return passed, "{}\n{}".format(reason, note), sha, checks
         return False, "could not land: the layer {} kept gaining commits ({} tries)".format(layer, LAND_TRIES), sha, checks
+
+    def _merge_fixer(self, t, run, checks, fixed):
+        """merge_up's `fix` for a layer ticket (ticket 200): each merge goes through merge_fixed in its own hub
+        worktree, its conflict to the merge fixer (templates/merge-up.md, Opus, MERGE_FIX_MINUTES at most, waited
+        for here, under the layer's lock), its checks the ticket's before-landing lines, recorded in `checks`.
+        `fixed` gets (branch, report) for each merge the fixer settled."""
+        repo, num = t["repo"], int(t["num"])
+        folder = Path(run["log"]).parent if run.get("log") else Path(self.hub.home)
+        lines = sbqueue.before_landing(t["checks"])
+
+        def fix(low, up, lt, ut, files):
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "-", up).strip("-")
+            report = folder / "{}-merge-{}.md".format(num, safe)
+            tree = str(Path(tree_of(self.hub.home, repo, t["map"], num)[0]).parent / "merge-{}-{:03d}".format(safe, num))
+            ran = []
+
+            def fixer(where, clash):
+                ran.append(True)
+                return self._run_merge_fixer(t, run, low, up, lt, ut, clash, where, report, lines)
+            why = merge_fixed(repo, low, up, lt, ut, files, tree, lines, fixer, report, run=_recording(checks))
+            if not why and ran:
+                fixed.append((up, report))
+            return why
+        return fix
+
+    def _run_merge_fixer(self, t, run, low, up, lt, ut, files, tree, report, lines):
+        """Start the merge fixer in `tree` and wait for it: None when it ended by itself, else why not."""
+        inst = dict(run.get("inst") or {})
+        if not inst and run.get("agent"):  # a recheck's run names its agent only
+            with self.hub._lock:
+                inst = dict(self.hub._data["installed"].get(run["agent"]) or {})
+        if not inst or inst.get("kind") in NO_SESSION:
+            return "could not start: the ticket's agent cannot run it"
+        if self.stopping():
+            return "could not start: the hub is stopping"
+        nnn = "{:03d}".format(int(t["num"]))
+        base = _git(t["repo"], "merge-base", lt, ut) or ut
+        brief = MERGE_FIX.read_text(encoding="utf-8").format(
+            low=low, up=up, repo_name=Path(t["repo"]).name, tree=tree, repo=t["repo"], title=t["title"],
+            sbmap="python3 " + shlex.quote(str(SBMAP)), map=t["map"], num3=nnn, layer=sbqueue.layer_of(t),
+            files=", ".join("`{}`".format(f) for f in files) or "(git named none)", low_sha=lt, up_sha=ut,
+            base_sha=base, checks="\n".join("   - `{}`".format(c) for c in lines) or
+            "   - (none: the ticket names no checks; it must still build)", minutes=MERGE_FIX_MINUTES, out=report)
+        env = {"SB_HUB_AGENT": sbqueue.key(t), "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
+               "SB_HUB_RUN": str(Path(report).parent)}
+        log = str(Path(report).with_suffix(".log"))
+        try:
+            p = self.hub.launcher(inst, brief, tree, MERGE_FIX_MODEL, env, log)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            return "could not start: {}".format(e)
+        try:
+            p.wait(timeout=MERGE_FIX_MINUTES * 60)
+        except subprocess.TimeoutExpired:
+            _kill_group(p)
+            return "ran past {} minutes and was stopped".format(MERGE_FIX_MINUTES)
+        return None
 
     def _land(self, t, run, tree):
         """(passed, reason, sha, checks) of a worktree ticket: its commits rebased onto the checkout's newest commit,
@@ -4758,9 +5602,13 @@ class TicketRun:
         checks, sha = [], None
         for _ in range(LAND_TRIES):
             checks = []
-            down = self.unity_down(t["repo"])
+            nothing = t.get("type") == "research" and _git(tree, "rev-parse", "HEAD") == run.get("base")
+            down = None if nothing else self.unity_down(t["repo"])  # research with no commit lands nothing (ticket 193)
             if down:  # no landing while the repo's Unity does not answer (ticket 189)
                 return None, "could not land yet: " + unity_down_note(down), _git(tree, "rev-parse", "HEAD") or None, checks
+            wrong = session_branch_wait(t["repo"])
+            if wrong:  # the repo lands only on its session branch: it waits, no try spent
+                return None, "could not land yet: " + wrong, _git(tree, "rev-parse", "HEAD") or None, checks
             locked = checkout_lock(t["repo"])
             if locked:  # before its checks run: they would only run again once the lock is gone
                 return None, "could not land yet: " + locked, _git(tree, "rev-parse", "HEAD") or None, checks
@@ -5105,9 +5953,10 @@ class TicketRun:
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"]))
         try:
             text = report.read_text(encoding="utf-8") if report.exists() else ""
+            if "\n## Hub checks\n" in text:  # checked again (a recheck): replace this try's section, never add a second
+                text = text[:text.index("\n## Hub checks\n")].rstrip("\n") + "\n"
             stamp = datetime.fromtimestamp(self.hub.now()).strftime("%Y-%m-%d %H:%M")
-            with open(report, "a", encoding="utf-8") as f:
-                f.write(hub_checks_section(passed, reason, sha, checks, text, stamp))
+            report.write_text(text + hub_checks_section(passed, reason, sha, checks, text, stamp), encoding="utf-8")
         except OSError as e:
             print("sb hub queue: report for {}: {}".format(t["map"], e), file=sys.stderr, flush=True)
 
@@ -5178,16 +6027,25 @@ class TicketRun:
         return str(Path(run["folder"]) / "{}-review.md".format(int(t["num"]))) if run.get("folder") else None
 
     def _review_agent(self, run):
-        """(name, entry) of the Claude account the review runs on: the worker's own when it is a Claude one, else
-        the first installed Claude account, else plain `claude`."""
+        """(name, entry) of the agent the review runs on: the worker's own when its driver can review and it is
+        healthy, else the first healthy review-capable agent in the pool, else the first installed one, else plain
+        `claude`."""
         installed = self.hub._data.get("installed") or {}
+        now = self.hub.now()
+        healthy = lambda e: (driver_for(e).can_review and e.get("login") != "expired"
+                             and not e.get("no_sandbox") and (e.get("limited_until") or 0) <= now)
         name = run.get("agent")
         inst = run.get("inst") or installed.get(name) or {}
-        if inst.get("kind") == "claude":
+        if name and inst and healthy(inst):
             return name, dict(inst)
-        for n, e in sorted(installed.items()):
-            if e.get("kind") == "claude":
+        q = self.hub._data.get("queue") or {}
+        in_pool = pool(q)
+        for n in in_pool + [n for n in sorted(installed) if n not in in_pool]:
+            e = installed.get(n)
+            if e and healthy(e):
                 return n, dict(e)
+        if name and inst and driver_for(inst).can_review:
+            return name, dict(inst)
         return "claude", {"kind": "claude", "dir": None, "model": None}
 
     def review_start(self, entries, unity=None):
@@ -5375,6 +6233,7 @@ class Supervisor:
         self.editor_dialogs = lambda repo: editor_dialogs(repo, self.unity_cmd)
         self.unity_asking = set()  # repos whose Unity is asked editor_status again right now (_unity_watch)
         self.stopped = False
+        self.tick_error = [None, 0, None]  # the last pass's error, how many passes in a row it ended, since when
         self.unlanded = False  # the landings an earlier hub left half done are undone at the first tick
         self.note_path = None  # wayfinder/runs/hub-now.md: `serve` sets it; tests leave the vault alone
         self.note_seen = (None, 0, "")  # (the queue's shape at the last write, when, the text written)
@@ -5398,10 +6257,38 @@ class Supervisor:
         while not self.stopped:
             try:
                 self.tick()
+                self.tick_error = [None, 0, None]
             except Exception as e:  # one bad pass never stops the queue
-                print("sb hub queue: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
+                self._tick_failed(e)
             self.hub.queue_kick.wait(every)  # or sooner, when the owner changes the queue (a resume)
             self.hub.queue_kick.clear()
+
+    def _tick_failed(self, e):
+        """A pass of the queue ended in an error. A new error is printed once, with where it came from. The same one
+        TICK_FAILS passes in a row means nothing starts, ends or lands until something changes (the night of
+        2026-12-02: 5,755 passes, 14 hours): when the checkout holds newer hub code than this process runs, the hub
+        restarts onto it, once per error; otherwise, or when that restart did not clear it, the owner is told."""
+        sig = "{}: {}".format(type(e).__name__, e)
+        if sig != self.tick_error[0]:
+            self.tick_error = [sig, 0, self.hub.now()]
+            print("sb hub queue: {}\n{}".format(sig, "".join(traceback.format_exception(e)).rstrip()),
+                  file=sys.stderr, flush=True)
+        self.tick_error[1] += 1
+        n, since = self.tick_error[1], self.tick_error[2]
+        if n % 360 == 0:  # about every half hour: the log says it goes on, without a line per pass
+            print("sb hub queue: {} ({} passes in a row)".format(sig, n), file=sys.stderr, flush=True)
+        if n != TICK_FAILS:
+            return
+        rb = self.runner.rebuild
+        stale = rb.stale()
+        if stale and self._restart_once("queue loop " + str(rb.root), sig):
+            print("sb hub queue: {} passes failed the same way and the hub's code on disk is newer: restarting"
+                  .format(n), file=sys.stderr, flush=True)
+            rb.ask(rb.root, "restart")
+            return
+        rb._tell("The queue loop has failed the same way {} passes in a row since {}: {}. Nothing starts, ends or "
+                 "lands until it is fixed.{}".format(n, time.strftime("%H:%M", time.localtime(since)), sig,
+                 " A restart onto the hub's newer code did not clear it." if stale else ""))
 
     def _dialog_loop(self):
         """Look for Unity dialogs on a thread of its own: the tick is held for as long as a check runs (a Unity compile
@@ -5621,7 +6508,8 @@ class Supervisor:
         for run in list(self.procs.values()):
             self._consume(run)
         with self.hub._lock:
-            usage = {n: e.get("usage") for n, e in self.hub._data["installed"].items() if e.get("kind") == "claude"}
+            usage = {n: e.get("usage") for n, e in self.hub._data["installed"].items()
+                     if driver_for(e).has_usage_readings}
         for key, run in list(self.procs.items()):
             u = usage.get(run["agent"])
             if run.get("braked") or not u or (u.get("five_hour_resets") or 0) <= now or u["five_hour"] < BRAKE_5H:
@@ -5654,11 +6542,15 @@ class Supervisor:
             todo = []
             for n in names:
                 inst = self.hub._data["installed"].get(n)
-                if inst is None or inst.get("kind") != "claude" or n in busy or (inst.get("limited_until") or 0) > now:
+                if inst is None or n in busy or (inst.get("limited_until") or 0) > now:
+                    continue
+                drv = driver_for(inst)
+                expired = inst.get("login") == "expired"
+                if not drv.has_usage_readings and not expired:
                     continue
                 u = inst.get("usage")
                 fresh = u and now - u.get("at", 0) < every and not inst.get("pending")
-                if fresh and inst.get("login") != "expired" or now - (inst.get("probed") or 0) < every:
+                if fresh and not expired or now - (inst.get("probed") or 0) < every:
                     continue
                 inst["probed"] = now
                 todo.append((n, dict(inst)))
@@ -5725,11 +6617,12 @@ class Supervisor:
     def _probe_run(self, todo):
         for n, inst in todo:
             try:
+                drv = driver_for(inst)
                 text = self.probe(inst, str(self.hub.home / "probe"))
-                got = readings(text)
+                got = readings(text) if drv.has_usage_readings else []
                 if logged_out(_said(text)):
                     self._signed_out(n)
-                elif got:
+                elif got or drv.probe_ok(text):
                     self._signed_in(n)
                 self._usage(n, got)
             except Exception as e:  # a probe never takes the hub down
@@ -5746,10 +6639,7 @@ class Supervisor:
             if inst.get("kind") == "codex":  # signed in again once this changes
                 inst["login_seen"] = _codex_auth_mtime(inst)
             self.hub._save()
-        if inst.get("kind") == "codex":
-            text = "Sign in to {}: run `CODEX_HOME={} codex login`".format(name, inst.get("dir") or "~/.codex")
-        else:
-            text = "Sign in to {}: run `CLAUDE_CONFIG_DIR={} claude`, type /login".format(name, inst.get("dir") or "~/.claude")
+        text = driver_for(inst).sign_in_hint(name, inst)
         self.hub.report({"agent": "sign-in:" + name, "name": "Sign in to " + name, "role": "orchestrator",
                          "state": "needs you", "note": text})
         notify("sb hub: needs you", text)
@@ -5786,12 +6676,17 @@ class Supervisor:
     def _add_spend(self, item, run, res=None, over=False):
         """Add this try's cost (worker minutes, check minutes, tokens from its part of the log) to the item's
         `spend`; it goes on the ticket's note when the item ends (_note_spend)."""
-        now = self.hub.now()
-        began = item.get("started")
-        got = log_spend(run.get("log"), run.get("start") or 0) if run.get("log") else None
         with self.hub._lock:
             cur = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), None)
             prev = dict((cur or {}).get("spend") or {})
+        self._update(item["key"], spend=self._spend_of(item, run, res, prev))
+
+    def _spend_of(self, item, run, res=None, prev=None):
+        """This try's cost added to `prev` (an item's `spend` so far): see _add_spend."""
+        now = self.hub.now()
+        began = item.get("started")
+        got = log_spend(run.get("log"), run.get("start") or 0) if run.get("log") else None
+        prev = prev or {}
         spend = {"run_minutes": prev.get("run_minutes", 0) + (max(0, now - began) / 60 if began else 0),
                  "check_minutes": prev.get("check_minutes", 0) + sum(c.get("secs") or 0 for c in (res or {}).get("checks") or []) / 60,
                  "tries": prev.get("tries", 0) + 1, "model": item.get("model") or (run.get("t") or {}).get("tier") or "sonnet",
@@ -5799,7 +6694,7 @@ class Supervisor:
         for k in ("tokens_in", "tokens_out", "cache_read", "cost_usd"):
             if prev.get(k) is not None or got:
                 spend[k] = (prev.get(k) or 0) + (got[k] if got else 0)
-        self._update(item["key"], spend=spend)
+        return spend
 
     def _note_spend(self, key, state):
         """The item's `spend` on its ticket's note (sbmap spend adds to what the note has), then cleared."""
@@ -5838,6 +6733,17 @@ class Supervisor:
 
     # ---- workers that ended, ran too long, or were lost with a restart ----
 
+    @staticmethod
+    def _silent(run):
+        """Whether a running worker's log has not grown for WORKER_SILENT, by the real clock, counted from when this
+        hub first watched the run (so a restart, or an old log from an earlier try, never ends one at once)."""
+        seen = run.setdefault("seen", time.time())
+        try:
+            wrote = os.path.getmtime(run["log"]) if run.get("log") else None
+        except OSError:
+            wrote = None
+        return wrote is not None and time.time() - max(wrote, seen) > WORKER_SILENT
+
     def _reap(self):
         with self.hub._lock:
             running = [dict(i) for i in self.hub._data["queue"]["items"]
@@ -5848,6 +6754,7 @@ class Supervisor:
                     self._release(item["key"])
                     self._end(item["key"], "skipped", note="stopped by you: {}. {}".format(
                         item["stop_asked"]["reason"], self._work_left(item)))
+                    _STOP_ASKED.discard(item["key"])
                 continue
             if item.get("stop_asked"):  # the owner's Stop, before a restart's recovery could queue it again
                 self._stop_asked(item)
@@ -5858,24 +6765,38 @@ class Supervisor:
                 continue
             ended = run["p"].poll() is not None
             over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self.limit
+            if not (ended or over) and self._silent(run):
+                over, run["over_why"] = True, "wrote nothing for {} minutes, so it was hung".format(WORKER_SILENT // 60)
             if not (ended or over):
                 continue
             if not run.get("adopted") or over and run["p"].sure:  # an ended adopted pid may be reused: left alone
                 _kill_group(run["p"], grace=3 if over else 0)  # also whatever it left running
             del self.procs[item["key"]]
             self._consume(run, final=True)
+            _CHECKING.key = item["key"]
             try:
                 (self._finish_job if item["kind"] == "job" else self._finish)(item, run, over)
+            except StopAsked:  # Stop ended its checks: it ends as stopped by you, its work where it is
+                with self.hub._lock:
+                    asked = next((dict(i) for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), None)
+                if asked is not None and asked.get("stop_asked"):
+                    self._stop_asked({**asked, "pid": None})  # its worker ended already: only its checks ran
+                continue
             except Exception as e:  # the item still ends, never resolved
                 why = "the hub could not check it: {}: {}".format(type(e).__name__, e)
-                if item["kind"] == "job" or run.get("t") is None:
+                if item.get("bundle"):  # what was judged stays; the rest go back as single runs
+                    self._finish_bundle(item, run, over, cut=why, broke=True)
+                elif item["kind"] == "job" or run.get("t") is None:
                     self._end(item["key"], "failed", note=why)
                 else:
                     self._apply(item, self.runner.fail(item, run, why, None))
+            finally:
+                _CHECKING.key = None
             with self.hub._lock:
                 now_item = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), {})
-            # only finished work says what an item costs: a worker whose checks passed (it landed, or waits to) counts
-            if now_item.get("state") in ("done", "landed", "unclean"):
+            # only finished work says what an item costs: a worker whose checks passed (it landed, or waits to) counts;
+            # a bundle's worker did several tickets, so its cost teaches nothing about one
+            if now_item.get("state") in ("done", "landed", "unclean") and not item.get("bundle"):
                 self._learn(run, item.get("model") or "sonnet")
 
     def _stop_asked(self, item):
@@ -5902,6 +6823,9 @@ class Supervisor:
                     self._consume(run, final=True)  # its usage readings still pace its account
                 except Exception:
                     pass
+        if item.get("bundle") and item.get("base_sha"):  # what it finished lands, the rest go back as single runs
+            self._finish_bundle(item, self._bundle_run(item, run), False, cut="stopped by you: " + asked["reason"])
+            return
         if run is not None and run.get("log"):
             self._add_spend(item, run)
         if item.get("integrate"):
@@ -5917,6 +6841,7 @@ class Supervisor:
                        "Stopped by you from the hub page: {}. {}".format(asked["reason"].rstrip("."), where))
             self._release(key)
         self._end(key, "skipped", note=note + ". " + where)
+        _STOP_ASKED.discard(key)
 
     def _work_left(self, item):
         """Where a stopped worker's work is, in words: its branch and worktree, else the checkout's changed files."""
@@ -6177,7 +7102,7 @@ class Supervisor:
                "branch": stage["branch"], "integrate": stage}
         repo, nnn = stage["repo"], "{:03d}".format(num)
         try:
-            if inst.get("kind") in NO_SESSION or not inst:
+            if not inst or not driver_for(inst).resumable_session:
                 raise OSError("its agent cannot run the integrator")
             landed = ("Its work landed earlier and is in this folder. The Opus review judged it short: read its findings "
                       "in `{}` and play each one it marks not met or not played. Fix what is really broken, or "
@@ -6275,6 +7200,9 @@ class Supervisor:
                                        "tree": item.get("tree"), "branch": item.get("branch"), "folder": item.get("run")}
             self._update(item["key"], note="running on {}, started before the hub restarted".format(item.get("runner")))
             return
+        if item.get("bundle") and item.get("base_sha"):  # never started again: its commits are judged as they are
+            self._finish_bundle(item, self._bundle_run(item), False, cut="the hub stopped while it ran")
+            return
         if item["kind"] == "ticket":
             self._release(item["key"])
         # its work so far (committed or not, in its worktree or the checkout) is kept: the next try goes on from it
@@ -6283,8 +7211,204 @@ class Supervisor:
         self._update(item["key"], state="queued", pid=None, pid_start=None, started=None, resume=resume,
                      note="queued again: the hub stopped while it ran")
 
+    # ---- bundles (ticket 117): one worker builds 2 to 4 tickets in order, one commit each ----
+
+    def _single(self, bundled, k, state, note, name=None, **fields):
+        """A queue item of its own for ticket `k` of the bundle item `bundled` (its bundle `name`): it runs alone
+        from now on."""
+        it = {**Hub._item(k), "state": state, "note": note,
+              "from_bundle": name or (bundled.get("bundle") or {}).get("name") or bundled.get("from_bundle") or "bundle"}
+        for f in ("night", "by", "agent"):
+            if bundled.get(f) is not None:
+                it[f] = bundled[f]
+        it.update(fields)
+        return it
+
+    def _bundle_ready(self, item, by, mine, live, landed, rows):
+        """(rows, apart) of a bundle about to start: the rows of the members that run in it, in order, and (key, why)
+        for each that goes alone instead: not open, not ready, or waiting on what is neither in the bundle before it
+        nor landed."""
+        ok, apart = [], []
+        for k in item["bundle"]["keys"]:
+            t = by.get(k)
+            if k == item["key"]:
+                ok.append(t)
+                continue
+            if t is None:
+                apart.append((k, "left its bundle: no longer open"))
+                continue
+            state, reason = sbqueue.classify(mine[k], live, rows)
+            inside = {sbqueue.key(m) for m in ok}
+            late = [sbqueue._blocker_key(t, b) for b in t["blocked_by_open"]
+                    if sbqueue._blocker_key(t, b) not in inside and sbqueue._blocker_key(t, b) not in landed]
+            if state != "ready":
+                apart.append((k, "left its bundle: {}: {}".format(state, reason)))
+            elif late:
+                apart.append((k, "left its bundle: it waits on {}, which has not landed".format(late[0])))
+            else:
+                ok.append(t)
+        return ok, apart
+
+    def _unbundle(self, item, why):
+        """A bundle that could not start: every ticket of it back in the queue as a single item, no try spent."""
+        for k in sbqueue.item_keys(item):
+            self._release(k)
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            cur = next((i for i in q["items"] if i["key"] == item["key"]), None)
+            if cur is None or not cur.get("bundle"):
+                return
+            at = q["items"].index(cur)
+            name = cur["bundle"]["name"]
+            for k in reversed(cur["bundle"]["keys"][1:]):
+                q["items"].insert(at + 1, self._single(cur, k, "queued", why))
+            for f in ("bundle", "runner", "pid", "pid_start", "started", "tree", "branch", "paths"):
+                cur.pop(f, None)
+            cur.update(state="queued", note=why, from_bundle=name)
+            q["version"] += 1
+            self.hub._save()
+
+    def _bundle_run(self, item, run=None):
+        """The run of a bundle's worker, from what its item recorded, with what `run` still knows on top."""
+        rec = {"t": None, "agent": item.get("runner"), "inst": {}, "base": item.get("base_sha"),
+               "first_base": item.get("first_base") or item.get("base_sha"), "log": item.get("log"),
+               "start": item.get("log_start") or 0, "tree": item.get("tree"), "branch": item.get("branch"),
+               "folder": item.get("run")}
+        return {**rec, **{k: v for k, v in (run or {}).items() if v is not None}}
+
+    def _member_item(self, item, run, t, tree, branch):
+        """The queue item a bundle's ticket ends up as: what it ran in and on, as a single run would record it."""
+        return self._single(item, sbqueue.key(t), "running", "", repo=t["repo"], map=t["map"], title=t["title"],
+                            model=item.get("model"), runner=item.get("runner"), started=item.get("started"),
+                            tree=tree, branch=branch, paths=list(t.get("paths") or []), layer=None,
+                            base_sha=run.get("base"), first_base=run.get("base"), log=run.get("log"),
+                            log_start=run.get("start") or 0, run=run.get("folder"), **frozen_of(t))
+
+    def _finish_bundle(self, item, run, over, cut=None, broke=False):
+        """A bundle's worker ended (or was stopped, or the hub restarted without it, `cut` saying why): its commits
+        are matched to its tickets by their `Ticket:` lines and each is checked and landed in bundle order from a
+        worktree of its own, as a single run's would be. The first that does not land, and every one after it, go
+        back to the queue as single items (the failed one as its next try, its failure in its brief; the rest
+        afresh); a ticket no commit was made for once the worker was cut short was not reached. Each step is saved
+        on the item (`bundle.done`), so a restart in the middle goes on from there and never starts or lands a
+        ticket twice. Then every ticket becomes a queue item of its own, with its share of the run's cost."""
+        key = item["key"]
+        with self.hub._lock:
+            cur = next((i for i in self.hub._data["queue"]["items"] if i["key"] == key), None)
+            b = json.loads(json.dumps((cur or item).get("bundle") or {}))
+        if not b.get("keys"):
+            return
+        given = {sbqueue.key(m): m for m in (run.get("t") or {}).get("members") or []}
+        rows = self.hub._fresh_tickets()
+        if rows is None and not given:
+            return  # the tickets cannot be read: the item stays as it is and is judged at a later pass
+        by = {sbqueue.key(t): t for t in rows or []}
+        tickets = [by.get(k) or (given.get(k) if rows is None else None) for k in b["keys"]]
+        if "done" not in b:  # how the worker ended, kept: a restart while it is judged judges alike
+            stop = stop_of(run, self.hub.now()) if not (over or cut) and run.get("log") and run.get("agent") else None
+            if stop:
+                self._agent_stopped(stop)
+            b.update(done=[], cut=cut or (ran_past(self.limit) if over else "{} stopped {}".format(
+                run.get("agent"), STOP_WHY[stop["kind"]]) if stop else None), total=self._spend_of(item, run))
+            self._update(key, bundle=b)
+        tree, base = run.get("tree"), run.get("base")
+        commits = bundle_commits(tree, base, [t for t in tickets if t]) if tree and base and Path(tree).is_dir() else {}
+        done = {d["key"] for d in b["done"]}
+        broken = next((d["key"] for d in b["done"] if d.get("gone") is None and (d.get("res") or {}).get(
+            "state") != "landed"), None)
+        for k, t in zip(b["keys"], tickets):
+            if k in done:
+                continue
+            d = {"key": k}
+            if t is None:
+                d["gone"] = closed_note(k)[1] or "resolved or out of scope since it was queued"
+            elif broken or broke:
+                d["note"] = ("back in the queue as a single run: " + firstline(cut) if broke and not broken else
+                             "back in the queue as a single run: {} came before it in its bundle and did not land"
+                             .format(broken))
+            elif commits.get(k) is None and b.get("cut"):
+                d["note"] = "back in the queue as a single run: its bundle's worker ended before it ({})".format(
+                    firstline(b["cut"]))
+                broken = k
+            else:
+                d["res"] = self._bundle_land(item, run, t, commits.get(k))
+                if d["res"]["state"] != "landed":
+                    broken = k
+            if t is not None and d.get("res") is None:
+                self._release(k)
+            b["done"].append(d)
+            self._update(key, bundle=b)  # saved before the next one lands
+        self._fan_out(item, run, b, tickets, commits)
+
+    def _bundle_land(self, item, run, t, sha):
+        """One bundle ticket's result (TicketRun.finish): its own worktree cut at its commit (at the checkout's head
+        when it made none), rebased onto the checkout, checked, and landed or tried again from there."""
+        repo = t["repo"]
+        tree, branch = tree_of(self.hub.home, repo, t["map"], t["num"])
+        it = self._member_item(item, run, t, tree, branch)
+        sub = {**run, "t": t, "tree": tree, "branch": branch, "first_base": run.get("base")}
+        at = sha or _git(repo, "rev-parse", "HEAD")
+        why = make_tree(repo, tree, branch, at) if at else "the checkout has no commit"
+        if why:
+            return self.runner.fail(it, sub, "could not make its worktree: " + firstline(why), sha)
+        return self.runner.finish(it, sub, False, recheck=True)
+
+    def _fan_out(self, item, run, b, tickets, commits):
+        """Every ticket of a judged bundle as a queue item of its own, in bundle order where the bundle stood, each
+        with its share of the run's spend (sbqueue.turn_shares: by the worker's turns between its commits); then
+        each judged one's result is applied as a single run's is."""
+        key, now = item["key"], self.hub.now()
+        rows = [t or {"map": sbqueue.map_of(k), "num": int(k.rsplit("#", 1)[1])} for k, t in zip(b["keys"], tickets)]
+        try:
+            with open(run.get("log") or "", "rb") as f:
+                f.seek(run.get("start") or 0)
+                text = f.read().decode("utf-8", "replace")
+        except (OSError, TypeError):
+            text = ""
+        parts = sbqueue.split_spend(b["total"], sbqueue.turn_shares(text, rows)) if b.get("total") else [None] * len(rows)
+        kept = [d["key"] for d in b["done"] if d.get("note") and commits.get(d["key"])]
+        made, apply_ = [], []
+        for d, t, part in zip(b["done"], tickets, parts):
+            k = d["key"]
+            if t is None:
+                it = self._single(item, k, "skipped", "no longer open: " + d["gone"], ended=now)
+            elif d.get("res") is not None:
+                it = self._member_item(item, run, t, d["res"].get("tree"), d["res"].get("branch"))
+                apply_.append((it, d["res"]))
+            else:
+                sha = commits.get(k)
+                it = self._single(item, k, "queued", d["note"] + (
+                    ". Its earlier commit {} is on branch {} in {}".format(sha[:9], run.get("branch"), run.get("tree"))
+                    if sha else ""), title=t["title"])
+            if part:
+                res = d.get("res") or {}
+                part["check_minutes"] = round(part.get("check_minutes", 0) + sum(
+                    c.get("secs") or 0 for c in res.get("checks") or []) / 60, 4)
+                it["spend"] = part
+            made.append(it)
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            lead = next((i for i in q["items"] if i["key"] == key), None)
+            at = q["items"].index(lead) if lead is not None else len(q["items"])
+            if lead is not None:
+                q["items"].remove(lead)
+            for n, it in enumerate(made):
+                q["items"].insert(at + n, json.loads(json.dumps(it)))
+            q["version"] += 1
+            self.hub._save()
+        for it, res in apply_:
+            self._update(it["key"], checks=res["checks"])
+            self._apply(it, res)
+            if res["state"] in ON_DISK and res.get("commit") and it.get("repo"):
+                self.runner.rebuild_after(it["repo"], run.get("base"), res["commit"])
+        if run.get("tree") and not kept:
+            drop_tree(item.get("repo") or rows[0].get("repo"), run["tree"], run.get("branch") or "")
+
     def _finish(self, item, run, over):
         key = item["key"]
+        if item.get("bundle"):
+            self._finish_bundle(item, run, over)
+            return
         if run.get("t") is None:  # a worker started before the hub restarted: its ticket is read now
             found, row = self._row(key)
             if row is None or not run.get("base"):
@@ -6302,7 +7426,7 @@ class Supervisor:
         if not over:
             self._update(key, checks=res["checks"])
         self._apply(item, res)
-        if res["state"] == "done" and res["commit"] and run.get("t"):
+        if res["state"] in ON_DISK and res["commit"] and run.get("t"):
             self.runner.rebuild_after(run["t"]["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _rechecks(self):
@@ -6365,7 +7489,7 @@ class Supervisor:
         self._update(key, drop=("done_ask", "agent_was"), checks=res["checks"], runner="chat " + str(chat),
                      agent=item.get("agent_was"))
         self._apply(item, res)
-        if res["state"] == "done" and res["commit"]:
+        if res["state"] in ON_DISK and res["commit"]:
             self.runner.rebuild_after(row["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _handoff(self, item):
@@ -6391,7 +7515,7 @@ class Supervisor:
                 self.hub.unlock(lock, ask["by"])
         self._update(key, drop=("integrate_ask", "handed"))
         self._apply(item, res)
-        if res["state"] == "done" and res["commit"]:
+        if res["state"] in ON_DISK and res["commit"]:
             self.runner.rebuild_after(row["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _held_builds(self):
@@ -6817,7 +7941,7 @@ class Supervisor:
         res = self.runner.finish(item, run, False, recheck=True, to=self.hub.integrator_for(item))
         self._update(key, checks=res["checks"])
         self._apply(item, res)
-        if res["state"] == "done" and res["commit"]:
+        if res["state"] in ON_DISK and res["commit"]:
             self.runner.rebuild_after(row["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _reviews(self):
@@ -7099,6 +8223,7 @@ class Supervisor:
             print("sb hub queue: close-off template: {}".format(e), file=sys.stderr, flush=True)
             return
         prompt = (template.replace("{date}", day).replace("{port}", str(self.port))
+                  .replace("{hub_script}", str(Path(__file__).resolve()))
                   .replace("{maps}", "\n".join("- " + m for m in maps) or "- (none: only jobs ran)"))
         folder = self.hub.home / "close-off"  # its working folder: it changes no repo
         folder.mkdir(parents=True, exist_ok=True)
@@ -7153,9 +8278,7 @@ class Supervisor:
     @staticmethod
     def _fit(name, inst, tier, load, now):
         """(score, need, why) for one more item of `tier` on agent `name`: score is None when it does not fit,
-        why then a plain reason (empty when the agent is only busy). With no reading (agy, or a probe not yet
-        answered) an agent runs one worker; measured agents rank first, then by the soonest weekly reset, the soonest
-        five-hour reset and the room left after it."""
+        why then a plain reason (empty when the agent is only busy). Delegates pacing to `driver_for(inst).fit`."""
         if inst is None:
             return None, 0.0, "{} is not an installed agent".format(name)
         if inst.get("login") == "expired":
@@ -7164,38 +8287,11 @@ class Supervisor:
             return None, 0.0, "{} cannot start its Codex sandbox: {}".format(name, inst["no_sandbox"])
         if (inst.get("limited_until") or 0) > now:
             return None, 0.0, "{} is at its usage limit until {}".format(name, _hm(inst["limited_until"]))
-        n, owed = load.get(name, (0, 0.0))
-        u = inst.get("usage") if inst.get("kind") == "claude" else None
-        if u and (now - (u.get("at") or 0) > READING_OLD or not u.get("five_hour_resets")):
-            u = None  # too old to trust, or a window with no known reset: as good as no reading
-        if not u:
-            return ((0, 0.0), 0.0, "") if n == 0 else (None, 0.0, "")
-        week_resets = u.get("seven_day_resets")
-        week = (u.get("seven_day") or 0.0) if not week_resets or week_resets > now else 0.0
-        gate = GATE_7D_LAST if week_resets and 0 < week_resets - now <= WEEK_LAST else GATE_7D
-        if week >= gate:
-            return None, 0.0, "{} used {} of its week; resets {}".format(name, _pct(week), _hm(week_resets, "%a %H:%M"))
-        cost, learned = _cost(inst, tier)
-        if n >= (MAX_PER_AGENT if learned else 1):
-            return None, 0.0, ""
-        resets = u.get("five_hour_resets") or 0
-        five, left = (u["five_hour"], resets - now) if resets > now else (0.0, WINDOW)  # a reset window is empty
-        need = min(NEED_CAP, cost * min(1.0, left / TICKET_SECONDS))
-        room = GATE_5H - five - owed - need
-        # among accounts that fit: the week that resets soonest first (none known: after), then the five hours
-        # that reset soonest (an empty, already reset window: after), then the most room
-        order = (1, -(week_resets if week_resets and week_resets > now else float("inf")),
-                 -(resets if resets > now else float("inf")), room)
-        if n == 0 and five < IDLE_FLOOR:
-            return order, need, ""  # an idle, nearly empty account is never left waiting
-        if room < -1e-9:
-            return None, need, "{} {} used{}, needs about {}; resets {}".format(
-                name, _pct(five), ", {} more held by its running work".format(_pct(owed)) if owed >= 0.005 else "",
-                _pct(need), _hm(resets))
-        return order, need, ""
+        return driver_for(inst).fit(name, inst, tier, load, now)
 
     def _pick(self, q, item, t, load, now):
-        """(agent, its entry, need) for the agent the item fits on whose week resets soonest, then five hours, then most room (ties: pool order),
+        """(agent, its entry, need) for the agent the item fits on with the most 5-hour usage remaining (ties:
+        soonest 5-hour reset, then soonest weekly reset, then pool order),
         or (None, None, why): why is a note naming each agent's use and reset when usage alone stops it,
         empty when an agent is only busy. An item's own agent wins and never falls back to the pool."""
         names = [item["agent"]] if item.get("agent") else pool(q)
@@ -7245,7 +8341,7 @@ class Supervisor:
     def _retry_first(items, by):
         """{repo: key} of the first queued ticket on a later try that a queued ticket of its map waits on: nothing
         else of its repo starts before it goes again."""
-        waited = {sbqueue._blocker_key(by[i["key"]], b) for i in items if i["state"] == "queued" and i["key"] in by
+        waited = {sbqueue._blocker_key(by[i["key"]], b, list(by.values())) for i in items if i["state"] == "queued" and i["key"] in by
                   for b in by[i["key"]]["blocked_by_open"]}
         out = {}
         for i in items:
@@ -7371,6 +8467,7 @@ class Supervisor:
                 l = load.setdefault(name, [0, 0.0])
                 l[0] += 1
                 l[1] += need
+            split = []  # (bundle item, key, why): a bundle's ticket that cannot run with it goes back alone
             for item in q["items"]:
                 if item["state"] != "queued" or (item.get("not_before") or 0) > now or self.hub._waits_start(item):
                     continue
@@ -7401,7 +8498,7 @@ class Supervisor:
                 if t is not None and sbqueue.layer_of(t):
                     if self._layer_hold(t, q["items"], by):
                         continue  # a lower layer first, another layer at work, or its layer's limit
-                elif t is not None and not room(t.get("repo"), t.get("paths")):
+                elif t is not None and not room(t.get("repo"), bundle_paths(item, t, by)):
                     continue  # its repo is busy: it is not about to start, so it is not judged yet
                 name, inst, need = self._pick(q, item, t, load, now)
                 if name is None:
@@ -7424,12 +8521,27 @@ class Supervisor:
                     item.update(state="skipped", note=skip, ended=now, **({"title": t["title"] if t else gone} if t or gone else {}))
                     changed = True
                     continue
-                if any(sbqueue._blocker_key(t, b) not in landed for b in t["blocked_by_open"]):
+                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):
                     continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
-                model = item.get("model") or t.get("tier") or "sonnet"
+                members = None
+                if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
+                    members, apart = self._bundle_ready(item, by, mine, live, landed, rows)
+                    split.extend((item, item["bundle"]["name"], k, why) for k, why in apart)
+                    if len(members) < 2:
+                        item.pop("bundle", None)
+                        members = None
+                    else:
+                        item["bundle"] = {"name": item["bundle"]["name"], "keys": [sbqueue.key(m) for m in members]}
+                model = item.get("model") or (max((m.get("tier") or "sonnet" for m in members), key=_tier_rank)
+                                              if members else t.get("tier")) or "sonnet"
                 layer = sbqueue.layer_of(t)
-                if layer or parallel(t["repo"]) > 1 or is_unity(t["repo"]) or item.get("from_chat"):  # its own worktree; a later
-                    # try keeps it, and so does one a chat left, which goes on from the chat's work
+                if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
+                    tree, branch = bundle_tree(self.hub.home, t)
+                    paths = bundle_paths(item, t, by)
+                elif layer or parallel(t["repo"]) > 1 or is_unity(t["repo"]) or item.get("from_chat") or (
+                        item.get("from_bundle") and item.get("tree") and item.get("branch")):  # its own worktree; a later
+                    # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
+                    # ticket that failed, which goes on from its commit
                     tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
                                     else tree_of(self.hub.home, t["repo"], t["map"], t["num"]))
                     paths = list(t.get("paths") or [])
@@ -7440,7 +8552,10 @@ class Supervisor:
                             paths=paths, layer=layer, **frozen_of(t))
                 take(name, need)
                 busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)
-                picks.append((dict(item), t, name, dict(inst)))
+                picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))
+                changed = True
+            for bundled, name, k, why in split:  # after its bundle, each as a single item, judged at the next pass
+                q["items"].insert(q["items"].index(bundled) + 1, self._single(bundled, k, "queued", why, name=name))
                 changed = True
             if changed:
                 q["version"] += 1
@@ -7479,7 +8594,7 @@ class Supervisor:
             first = self._retry_first(items, by)
 
             def ahead(t):  # a blocker still in the queue that has not landed
-                return next((k for k in (sbqueue._blocker_key(t, b) for b in t["blocked_by_open"])
+                return next((k for k in (sbqueue._blocker_key(t, b, list(by.values())) for b in t["blocked_by_open"])
                              if k in keys and k not in landed), None)
             for i in items:
                 if i["state"] != "queued":
@@ -7582,6 +8697,9 @@ class Supervisor:
             self._pass(item, t, name)
             return
         run, res = self.runner.start(item, t, name, inst, board=self._board(t["map"]))
+        if res is not None and item.get("bundle"):  # each of its tickets goes back alone, no try spent
+            self._unbundle(item, "its bundle could not start: " + firstline(res["note"]))
+            return
         if res is not None:
             self._apply(item, res, judged=False)
             return
@@ -8053,6 +9171,8 @@ def make_handler(hub):
                     out = hub.night_stop(d["mode"])
                 elif path == "/api/night/rename":
                     out = hub.night_rename(d["name"])
+                elif path == "/api/night/fresh":
+                    out = hub.night_fresh(d.get("name"), d.get("by"))
                 elif path == "/api/run/join":
                     out = hub.join(d["agent"], d["role"])
                 elif path == "/api/run/leave":
@@ -8108,36 +9228,58 @@ def _interrupt(*_):
 
 def take_queue_lock(home):
     """Take the exclusive flock on <home>/queue.lock for this process. Returns (fd, None) when it is ours (the
-    file then names this pid), or (None, holder) when another hub holds it; holder is what that hub wrote."""
+    file then names this pid), or (None, holder) when another hub holds it; holder is what that hub wrote.
+    A lock whose named process is dead is taken over: a worker the dead hub started can inherit the locked file
+    and keep it locked, so the pid in it, not the flock alone, says whether a hub is alive."""
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
-    f = open(home / "queue.lock", "a+")
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    path = home / "queue.lock"
+    for attempt in (0, 1):
+        f = open(path, "a+")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.seek(0)
+            who = f.read().strip() or "unknown"
+            f.close()
+            m = re.match(r"pid (\d+)", who)
+            if attempt == 0 and m and not _pid_exists(int(m.group(1))):
+                try:
+                    path.unlink()  # the dead hub's file: a new file is a new lock
+                except OSError:
+                    pass
+                continue
+            return None, who
         f.seek(0)
-        who = f.read().strip() or "unknown"
-        f.close()
-        return None, who
-    f.seek(0)
-    f.truncate()
-    f.write("pid {} since {}\n".format(os.getpid(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-    f.flush()
-    return f, None
+        f.truncate()
+        f.write("pid {} since {}\n".format(os.getpid(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        f.flush()
+        return f, None
+    return None, "unknown"
+
+
+def hub_port_file(home):
+    return Path(home) / "hub.port"
 
 
 def serve(port):
     home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
     lock, holder = take_queue_lock(home)
-    hub = Hub(home)
-    hub.queue_lock = {"mine": lock is not None, "holder": ("pid {}".format(os.getpid()) if lock else holder)}
     if lock is None:
-        print("sb hub: {} holds {} - this hub serves read-only and starts no run".format(
-            holder, home / "queue.lock"), file=sys.stderr, flush=True)
+        try:
+            on = " on port {}".format(hub_port_file(home).read_text().strip())
+        except OSError:
+            on = ""
+        print("sb hub: not started: a hub is already running ({}{}), holding {}. Use that one, or stop it first.".format(
+            holder, on, home / "queue.lock"), file=sys.stderr, flush=True)
+        return 1
+    hub = Hub(home)
+    hub.queue_lock = {"mine": True, "holder": "pid {}".format(os.getpid())}
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
+    hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")
     threading.Thread(target=refresh_loop, args=(hub,), daemon=True).start()
     supervisor = None
-    if lock is not None and os.environ.get("SB_HUB_QUEUE") != "0":
+    if os.environ.get("SB_HUB_QUEUE") != "0":
         supervisor = Supervisor(hub, port=server.server_address[1])
         if (_vault() / "wayfinder").is_dir():
             supervisor.note_path = _vault() / "wayfinder" / "runs" / "hub-now.md"
@@ -8152,6 +9294,61 @@ def serve(port):
         server.server_close()
         if supervisor:
             supervisor.stop()
+        try:
+            hub_port_file(home).unlink()
+        except OSError:
+            pass
+    return 0
+
+
+def close_off_check(home, folder, date, port=None):
+    """The close-off job's first step: is the hub answering? 0 when it is. When it is not, write the phone note
+    (`morning-note.md` in `folder`) from the saved state, its first line saying the hub was down and how to
+    restart it, and return 3."""
+    if port is None:
+        try:
+            port = int(hub_port_file(home).read_text().strip())
+        except (OSError, ValueError):
+            port = default_port()
+    if call(port, "/api/state")[0] == 200:
+        print("hub answering on port {}".format(port))
+        return 0
+    try:
+        saved = json.loads((Path(home) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    items = [i for i in ((saved.get("queue") or {}).get("items") or []) if isinstance(i, dict)]
+    restart = "python3 {} serve".format(Path(__file__).resolve())
+    lines = ["The hub was down at the {} close-off (nothing answered on port {}). Restart it with `{}`.".format(
+        date, port, restart), "",
+        "This note is from the hub's saved state, not from a live read: no usage figures, no map summaries.", ""]
+    groups = (("Landed", ("landed", "done")), ("Failed", ("failed", "unclean", "stopped")))
+    seen = set()
+    for title, states in groups:
+        rows = [i for i in items if i.get("state") in states and i.get("kind") == "ticket"]
+        seen.update(id(i) for i in rows)
+        lines.append("## " + title)
+        for i in rows:
+            sha = (i.get("commit") or "")[:9]
+            checks = [c for c in (i.get("checks") or []) if isinstance(c, dict)]
+            ok = "checks " + ("pass" if checks and all(c.get("code") == 0 for c in checks)
+                             else "fail" if checks else "none")
+            note = (i.get("note") or "").strip().splitlines()
+            lines.append("- {} {} {} {}".format(i.get("key"), sha, ok, note[0] if note else "").rstrip())
+        if not rows:
+            lines.append("- none")
+        lines.append("")
+    rest = [i for i in items if id(i) not in seen and i.get("kind") == "ticket"]
+    lines.append("## Waiting or running")
+    for i in rest:
+        lines.append("- {} ({})".format(i.get("key"), i.get("state")))
+    if not rest:
+        lines.append("- none")
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "morning-note.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("hub not answering: wrote {}".format(out / "morning-note.md"))
+    return 3
 
 
 def call(port, path, data=None, timeout=2):
@@ -8589,6 +9786,13 @@ def cmd_night(a):
                                                     "drain": bool(a.drain)})
     elif a.action == "stop":
         code, out = call(a.port, "/api/night/stop", {"mode": a.mode})
+    elif a.action == "fresh":
+        code, out = call(a.port, "/api/night/fresh", {"name": a.name, "by": a.by or os.environ.get("SB_HUB_AGENT")})
+        if code == 200:
+            e = out["ended"]
+            print("{} ended (fresh): {} done, {} failed, {} skipped kept in History".format(
+                e["id"], e["counts"]["done"], e["counts"]["failed"], e["counts"]["skipped"]))
+            print("carried {} items over".format(out["carried"]))
     elif a.action == "show":
         code, out = call(a.port, "/api/nights")
         if code == 200:
@@ -8599,7 +9803,7 @@ def cmd_night(a):
                     c["skipped"], c["queued"], c["running"], c["not_reached"]))
             return 0
     else:
-        print("usage: night start|stop|show|join|leave", file=sys.stderr)
+        print("usage: night start|stop|fresh|show|join|leave", file=sys.stderr)
         return 1
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
@@ -8804,7 +10008,7 @@ def _ticket_agent(hub, name):
     if name:
         if name in installed:
             return name, dict(installed[name])
-        if name in ("claude", "agy", "codex"):
+        if name in DRIVERS:
             return name, {"kind": name, "dir": None, "model": None}
         raise ValueError("{} is not an installed agent (sbhub.py agents --scan lists them)".format(name))
     for n in pool(hub._data.get("queue") or {}) + sorted(n for n, e in installed.items() if e.get("kind") == "claude"):
@@ -8969,6 +10173,20 @@ def cmd_review_now(a):
     return 0
 
 
+def cmd_status(a):
+    """sbhub status: what the hub holds that has not landed (ticket 162): one line per branch."""
+    code, s = call(a.port, "/api/state")
+    if code != 200 or not isinstance(s, dict):
+        print("sbhub: not running", file=sys.stderr)
+        return 2
+    rows = s.get("unlanded") or []
+    print("unlanded: {}".format(len(rows) or "none"))
+    for r in rows:
+        print("  {} {} ({} commit{}): {}{}".format(r.get("ticket") or "-", r["branch"], r["commits"],
+              "" if r["commits"] == 1 else "s", r["reason"], "; " + r["tree"] if r.get("tree") else ""))
+    return 0
+
+
 def cmd_state(a):
     print(json.dumps(call(a.port, "/api/state")[1]))
     return 0
@@ -8990,6 +10208,7 @@ def main(argv=None):
         return sp
 
     add("serve")
+    add("close-off-check", ("--folder", {"required": True}), ("--date", {"required": True}))
     add("report", ("--agent", {"required": True}),
         *[("--" + f, {}) for f in AGENT_FIELDS])
     add("lock", ("key", {}), ("--by", {"required": True}))
@@ -8998,6 +10217,7 @@ def main(argv=None):
         ("--options", {"required": True}), ("--default", {"required": True}),
         ("--wait", {"type": float, "default": 600}))
     add("state")
+    add("status")
     add("send", ("--to", {"required": True}), ("text", {}))
     add("queue", ("action", {"nargs": "?", "default": "show"}), ("rest", {"nargs": "*"}),
         ("--project", {}), ("--agent", {}), ("--model", {}), ("--name", {}), ("--prompt", {}),
@@ -9018,9 +10238,13 @@ def main(argv=None):
         ("--detach", {"action": "store_true"}), ("--status", {"type": int}),
         ("--limit", {"type": float, "default": WORKER_LIMIT}))
     a = p.parse_args(argv)
+    if a.cmd == "status":
+        return cmd_status(a)
     if a.cmd == "serve":
-        serve(a.port)
-        return 0
+        return serve(a.port)
+    if a.cmd == "close-off-check":
+        explicit = any(x == "--port" or x.startswith("--port=") for x in argv)
+        return close_off_check(_hub_home(), a.folder, a.date, a.port if explicit else None)
     if a.cmd == "hook":
         return cmd_hook(a.port, event=a.event)
     if a.cmd == "report":

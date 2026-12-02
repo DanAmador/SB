@@ -1,0 +1,979 @@
+{
+ "now": 1795991597.2105322,
+ "locks": {},
+ "queue": {
+  "paused": false,
+  "maps": [
+   "sb-workflow/engine"
+  ],
+  "repos": {
+   "/Users/danamador/Documents/Coding/sb-workflow": {
+    "at_once": 4,
+    "running": 1,
+    "side_by_side": 3
+   }
+  },
+  "items": [
+   {
+    "key": "sk4te/front-doors#1539",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1539",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1534",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1534",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1537",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1537",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1535",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1535",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1543",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1543",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1538",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1538",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1536",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1536",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1531",
+    "state": "failed",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1531",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1540",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1540",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1541",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1541",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1542",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1542",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1544",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1544",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1545",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1545",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1546",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1546",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:a029a40cfdac:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1562",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1562",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1584",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1584",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1585",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1585",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1563",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1563",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1551",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1551",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1554",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1554",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1583",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1583",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1557",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1557",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1565",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1565",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:7bca14cdd34c:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1552",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1552",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1553",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1553",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:564e46f3e0ce:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1555",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1555",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1566",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1566",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1559",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1559",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1567",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1567",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1556",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1556",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1572",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1572",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#202",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-202",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/card-rework#1622",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-card-rework-1622",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:fce444f3b05d:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:310a41fe8b37:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1564",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1564",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1569",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1569",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/card-combos#1181",
+    "state": "failed",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-card-combos-1181",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/looks#1528",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-looks-1528",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#120",
+    "state": "landed",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-120",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#100",
+    "state": "landed",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-100",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:3d49d5a97d9b:1",
+    "state": "queued",
+    "kind": "job",
+    "repo": "/Users/danamador/.sb-hub/close-off",
+    "waits": {
+     "kind": "time",
+     "with": null,
+     "text": "starts at 09:00"
+    }
+   },
+   {
+    "key": "sk4te/front-doors#1586",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1586",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1560",
+    "state": "skipped",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1560",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1568",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1568",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1587",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1587",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1561",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1561",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1634",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1634",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1570",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1570",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1571",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1574",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1576",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1577",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1578",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1580",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1581",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1579",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1604",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1605",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1607",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1608",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1606",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1609",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1610",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1614",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1582",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1611",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1615",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1612",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1616",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1635",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1635",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/hub-typed#106",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-hub-typed-106",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/hub-typed#152",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-hub-typed-152",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:59c15c95b501:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:07d72eb0df2c:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:88066583c02b:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1573",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1573",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1588",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1588",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1613",
+    "state": "done",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-front-doors-1613",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1589",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1590",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1591",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1575",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1592",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sk4te/front-doors#1600",
+    "state": "skipped",
+    "kind": "ticket",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#220",
+    "state": "unclean",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-220",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:d967a65b62e8:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sk4te",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "job:5aa58dd4f4f6:1",
+    "state": "done",
+    "kind": "job",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#117",
+    "state": "unclean",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-117",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#200",
+    "state": "unclean",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-200",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#101",
+    "state": "unclean",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-101",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#102",
+    "state": "unclean",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-102",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#133",
+    "state": "running",
+    "kind": "ticket",
+    "repo": "/Users/danamador/Documents/Coding/sb-workflow",
+    "tree": "/Users/danamador/.sb-hub/worktrees/sb-workflow-74ed4c/sb-workflow-engine-133",
+    "night": "night-20261126-173842"
+   },
+   {
+    "key": "sb-workflow/engine#136",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#160",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#161",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#162",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#134",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#135",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#141",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#184",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#187",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#192",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#118",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "after",
+     "with": "sb-workflow/engine#117",
+     "text": "comes after sb-workflow/engine#117, which has not landed"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#201",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "after",
+     "with": "sb-workflow/engine#200",
+     "text": "comes after sb-workflow/engine#200, which has not landed"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#97",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#98",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#103",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "after",
+     "with": "sb-workflow/engine#102",
+     "text": "comes after sb-workflow/engine#102, which has not landed"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#105",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "after",
+     "with": "sb-workflow/engine#101",
+     "text": "comes after sb-workflow/engine#101, which has not landed"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#137",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "after",
+     "with": "sb-workflow/engine#136",
+     "text": "comes after sb-workflow/engine#136, which has not landed"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#142",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#144",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#154",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#164",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "after",
+     "with": "sb-workflow/engine#133",
+     "text": "comes after sb-workflow/engine#133, which has not landed"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#166",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   },
+   {
+    "key": "sb-workflow/engine#193",
+    "state": "queued",
+    "kind": "ticket",
+    "night": "night-20261126-173842",
+    "waits": {
+     "kind": "files",
+     "with": "sb-workflow/engine#133",
+     "text": "shares any path with sb-workflow/engine#133, which is running"
+    }
+   }
+  ]
+ }
+}
