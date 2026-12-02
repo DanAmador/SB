@@ -27,7 +27,7 @@ const DOT: Readonly<Record<RunTone, [string, string]>> = {
   blocked: ["bg-destructive", "blocked"],
 };
 
-const CHECKING: readonly QueueItem["state"][] = ["landed", "review", "recheck"];
+const CHECKING: readonly QueueItem["state"][] = ["checking", "landing", "landed", "review", "recheck"];
 
 /** What the Running heading counts: the workers and the tickets in their checks, in the given pick. */
 export function runningOf(state: State, ix: TicketIndex, scope: Scope): { rows: RunRow[]; between: QueueItem[] } {
@@ -64,7 +64,7 @@ export function RunningNow(props: { all?: boolean }): React.JSX.Element {
               </TicketTitle>
             </span>
             <span className="block truncate text-xs text-muted-foreground">
-              {[i.state === "review" ? "second pass" : i.state === "recheck" ? "checks again" : "in checks", waitedFor(i, state.now)].filter(Boolean).join(" · ")}
+              {[i.state === "review" ? "second pass" : i.state === "recheck" ? "checks again" : i.state === "landing" ? "landing" : "in checks", waitedFor(i, state.now)].filter(Boolean).join(" · ")}
             </span>
             <StuckFlag item={i} />
           </span>

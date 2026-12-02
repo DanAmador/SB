@@ -22,6 +22,10 @@ const steerRows = (): unknown[] => (JSON.parse(py("rows")) as Record<string, unk
 
 const PORT = Number(process.env.FIXTURE_PORT ?? "8799");
 const now = (): number => Date.now() / 1000;
+const localDay = (): string => {
+  const d = new Date();
+  return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 
 type Raw<T> = Omit<T, "links">;
 const ticket = (num: number, title: string, more: Partial<Raw<TicketRow>> = {}): Raw<TicketRow> => ({
@@ -125,6 +129,9 @@ const queue = {
     { ...item("demo/board#3", "queued"), tries: 1, waits: { kind: "files", with: "demo/board#5", text: "shares src/ with demo/board#5, which is running" } },
   ] as Raw<QueueItem>[],
   repos: { "/demo": { at_once: 2, running: 2, side_by_side: 1 } } as Record<string, { at_once: number; running: number; side_by_side: number }>,
+  // the hub's own code waiting to switch on, or a switch that went back (ticket 135): POST /api/__hub sets them
+  hub_update: undefined as { changes: number; waits: string | null; since: number } | undefined,
+  hub_pinned: undefined as { sha: string; to: string | null; why: string; at: number } | undefined,
 };
 const first = JSON.stringify(queue.items);
 /**
@@ -273,6 +280,8 @@ function state(): State {
     installed: {
       main: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.42, five_hour_resets: now() + 7200, seven_day: 0.3, seven_day_resets: now() + 3 * 86400, at: now() } },
       spare: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.9, five_hour_resets: now() + 3600, seven_day: 0.7, seven_day_resets: now() + 2 * 86400, at: now() } },
+      // an Antigravity agent: tokens only (sbhub.py _agy_tokens), today's local day
+      agy: { kind: "agy", dir: null, model: null, limited_until: null, tokens: { day: localDay(), tokens_in: 1_284_300, tokens_out: 41_200, cache_read: 0, runs: 3, last: { tokens_in: 25157, tokens_out: 20, cache_read: 0 }, at: now() - 300, per_ticket: { avg: 441_800, n: 3 } } },
     },
     seen: [...seen],
     now: now(),
@@ -540,6 +549,14 @@ createServer((req, res) => {
     if (req.method === "GET" && path === "/api/__stops") { send(res, 200, stops); return; }
     if (req.method === "GET" && path === "/api/__calls") { send(res, 200, calls); return; }
     if (req.method === "POST" && path === "/api/__between") { queue.items = [...queue.items.filter((i) => !between.some((b) => b.key === i.key)), ...between]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__hub") {
+      const b = (await body(req)) as Pick<typeof queue, "hub_update" | "hub_pinned">;
+      queue.hub_update = b.hub_update;
+      queue.hub_pinned = b.hub_pinned;
+      queue.version += 1;
+      send(res, 200, { ok: true });
+      return;
+    }
     if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__advance") { advance(); send(res, 200, { ok: true }); return; }

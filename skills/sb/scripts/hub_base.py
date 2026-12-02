@@ -206,6 +206,12 @@ TICK_EVERY = 5
 UNLANDED_CACHED_FOR = 30  # seconds api/state answers with the unlanded branches it last read from git
 TICK_FAILS = 3  # the same error this many passes in a row: the queue loop is stuck, not unlucky
 RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
+# a worker's commit is being judged: `checking` while its checks run, `landing` once its work goes into the checkout.
+# Both are saved before they start and run on a thread of their own, so a restart picks them up and runs no worker
+CHECKING = ("checking", "landing")
+BUSY = ("running",) + CHECKING  # at work on its repo: a worker, or the hub checking or landing what it made
+# the queue holds the ticket: `run-ticket` refuses it rather than start a second worker on it (ticket 141)
+QUEUE_HOLDS = BUSY + ("asks", "review", "landed", "recheck", "handed")
 RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
 REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 minutes plus 5 per ticket, then it is killed
 

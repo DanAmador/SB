@@ -394,7 +394,7 @@ class ReadyTreeTest(unittest.TestCase):
         self.assertFalse((tree / "node_modules" / "pkg" / "node_modules").is_symlink())  # none inside another
         self.assertEqual((tree / ".husky" / "_" / "made-in").read_text().strip(), str(tree))
         self.assertEqual(git(tree, "status", "--porcelain"), "")  # the links are never unsaved work
-        self.assertEqual(sbhub.unsaved(str(tree)), [])
+        self.assertEqual(sbhub.tree_unsaved(str(tree)), [])
         sbhub.drop_tree(str(self.repo), str(tree), "sb/t1")
         self.assertFalse(tree.exists())
         self.assertEqual((self.repo / "node_modules" / "pkg" / "index.js").read_text(), "ok\n")

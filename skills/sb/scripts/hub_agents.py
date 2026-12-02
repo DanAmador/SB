@@ -290,6 +290,15 @@ class AgyDriver(AgentDriver):
         return {"agy": {"kind": "agy", "dir": None, "model": None, "limited_until": None,
                         "models": dict(self.models)}}
 
+    def fit(self, name, inst, tier, load, now):
+        """agy has no usage reading, so it takes up to MAX_PER_AGENT workers. Sonnet/haiku rank above every measured
+        Claude account (score 2 beats their 1), so Neon is used first and Claude quota is kept for opus and overflow;
+        opus ranks below them (score 0), so Claude takes opus first."""
+        n, _ = load.get(name, (0, 0.0))
+        if n >= hub_usage.MAX_PER_AGENT:
+            return None, 0.0, ""
+        return ((0 if tier == "opus" else 2), -n, 0.0), 0.0, ""
+
     def command(self, agent, brief, repo, model, full_env, env, resume=None):
         agy_guard(full_env.get("HOME") or Path.home())  # agy reads its plugins from this HOME; no guard, no start
         cmd = [hub_usage._exe("agy", full_env), "-p", brief, "--model", model, "--output-format", "stream-json",

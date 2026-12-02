@@ -71,13 +71,13 @@
       "repos": {},
       "runs": {},
       "seeded": true,
-      "version": 21
+      "version": 22
     }
   },
   "contentType": "application/json",
   "request": {
     "map": "repo/two",
-    "version": 20
+    "version": 21
   },
   "route": "POST /api/queue/map",
   "status": 200

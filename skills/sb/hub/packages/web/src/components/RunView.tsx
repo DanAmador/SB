@@ -7,7 +7,7 @@ import { useState } from "react";
 import type * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ago, sessionOf, brokenBuilds, dur, endsAt, firstLine, hm, itemTitle, mapTitle, plainReason, plural, projOf, tryOf, showOf, ticketInScope } from "@/lib/board.ts";
+import { ago, sessionOf, brokenBuilds, hubLines, type HubFields, dur, endsAt, firstLine, hm, itemTitle, mapTitle, plainReason, plural, projOf, tryOf, showOf, ticketInScope } from "@/lib/board.ts";
 import { healthOf, liveState, MARK_WORDS, nightBlocks, nightLine, pairNight, type MapPair, type Mark, type NightBlock, type NightRow, type Pairing } from "@/lib/night.ts";
 import { helperCards, sessionCards, type SessionCard } from "@/lib/sessions.ts";
 import { RUN_TABS, setLink, useLink } from "@/lib/link.ts";
@@ -51,6 +51,12 @@ export function RunView(): React.JSX.Element {
         <p key={line} role="alert" data-testid="build-broken" className="flex items-center gap-2 rounded-xl bg-destructive-soft px-3 py-2 text-sm text-destructive">
           <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
           {line}
+        </p>
+      ))}
+      {hubLines(state.queue as HubFields).map((l) => (
+        <p key={l.text} role="status" data-testid="hub-update" className={cn("flex items-center gap-2 rounded-xl px-3 py-2 text-sm", l.bad ? "bg-destructive-soft text-destructive" : "bg-muted text-muted-foreground")}>
+          {l.bad ? <IconAlertTriangle className="size-4 shrink-0" aria-hidden /> : <IconHourglass className="size-4 shrink-0" aria-hidden />}
+          {l.text}
         </p>
       ))}
       <TabsList aria-label="Run" className="w-full max-w-full justify-start overflow-x-auto sm:w-auto sm:self-start">

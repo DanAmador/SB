@@ -63,11 +63,15 @@ class AgyFitAndPoolTest(unittest.TestCase):
         self.assertIsNotNone(s_agy0)
         self.assertGreater(s_agy0, s_ass0)
         self.assertGreater(s_ass0, s_per0)
-        # Once agy takes 1 worker, low-usage Claude accounts go next to balance the pool
+        # With a worker on it agy still ranks above Claude for sonnet (ticket 222: agy first, Claude kept for opus
+        # and overflow), but below an idle agy
         s_agy1, _, _ = sbhub.Supervisor._fit("agy", agy, "sonnet", {"agy": [1, 0.0]}, self.now)
         self.assertIsNotNone(s_agy1)
-        self.assertLess(s_agy1, s_ass0)
-        self.assertLess(s_agy1, s_per0)
+        self.assertGreater(s_agy1, s_ass0)
+        self.assertLess(s_agy1, s_agy0)
+        # opus goes to Claude first
+        self.assertLess(sbhub.Supervisor._fit("agy", agy, "opus", {}, self.now)[0],
+                        sbhub.Supervisor._fit("assembio", assembio, "opus", {}, self.now)[0])
         # Agy scales up to MAX_PER_AGENT workers, then reports busy
         for n in range(sbhub.MAX_PER_AGENT):
             self.assertIsNotNone(sbhub.Supervisor._fit("agy", agy, "sonnet", {"agy": [n, 0.0]}, self.now)[0])

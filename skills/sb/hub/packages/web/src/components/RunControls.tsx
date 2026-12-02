@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { say } from "@/lib/notice.ts";
 import { hm, itemTitle, mapTitle, plural, poolOf } from "@/lib/board.ts";
 import { accountLines, poolWith, repoLines, waitWords, type AccountLine } from "@/lib/night.ts";
+import { agyLine, agyPace } from "@/lib/pace.ts";
 import { Store } from "@/lib/store.ts";
 import { cn } from "@/lib/utils";
 import { SectionTitle } from "./bits.tsx";
@@ -226,6 +227,7 @@ export function Limits(): React.JSX.Element | null {
           <AccountRow
             key={a.name}
             a={a}
+            entry={state.installed[a.name]}
             kind={state.installed[a.name]?.kind}
             models={state.installed[a.name]?.models}
             now={state.now}
@@ -274,7 +276,7 @@ function Bar({ label, pct, resets, now }: { label: string; pct: number | null; r
 
 type Entry = State["installed"][string];
 
-function AccountRow({ a, kind, models, now, disabled, onSwitch }: { a: AccountLine; kind: Entry["kind"] | undefined; models: Entry["models"] | undefined; now: number; disabled: boolean; onSwitch: () => void }): React.JSX.Element {
+function AccountRow({ a, entry, kind, models, now, disabled, onSwitch }: { a: AccountLine; entry: Entry | undefined; kind: Entry["kind"] | undefined; models: Entry["models"] | undefined; now: number; disabled: boolean; onSwitch: () => void }): React.JSX.Element {
   const tiers = models ? `${models.haiku ? `Haiku-tier tickets: ${models.haiku}\n` : ""}Sonnet-tier tickets: ${models.sonnet}\nOpus-tier tickets and retries: ${models.opus}` : undefined;
   return (
     <div data-testid="account-line" data-account={a.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-sm">
@@ -285,10 +287,14 @@ function AccountRow({ a, kind, models, now, disabled, onSwitch }: { a: AccountLi
         </span>
         {(kind === "agy" || kind === "codex") && <span className="text-xs text-muted-foreground">{kind === "agy" ? "Antigravity" : "Codex"}</span>}
       </span>
-      <div className="flex min-w-0 flex-[1_1_14rem] flex-wrap gap-x-4 gap-y-1.5">
-        <Bar label="5 hours" pct={a.five} resets={a.fiveResets} now={now} />
-        <Bar label="week" pct={a.week} resets={a.weekResets} now={now} />
-      </div>
+      {kind === "agy" && entry !== undefined ? (
+        <p data-testid="agy-tokens" className="min-w-0 flex-[1_1_14rem] text-xs text-muted-foreground">{agyLine(agyPace(entry, now) ?? { tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null })}</p>
+      ) : (
+        <div className="flex min-w-0 flex-[1_1_14rem] flex-wrap gap-x-4 gap-y-1.5">
+          <Bar label="5 hours" pct={a.five} resets={a.fiveResets} now={now} />
+          <Bar label="week" pct={a.week} resets={a.weekResets} now={now} />
+        </div>
+      )}
       <button
         type="button"
         role="switch"

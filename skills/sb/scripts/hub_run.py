@@ -165,21 +165,18 @@ MAP_WAIT_SHOWN = 4  # a map-order note names at most this many of the blocking m
 
 def map_wait_note(items, repo, mp, repo_of):
     """The note of a queued ticket that waits for an earlier map of its repo: the map and what of it is unfinished,
-    each with its state, e.g. `waits: build-mode first (1390 handed to qt-1308, 1401 queued)`. An `unclean` ticket
-    names the unsaved files it waits for: it holds its map until they are saved (later maps never start around it,
-    since map order is the owner's order of work, not only of paths)."""
-    order = {"handed": 0, "unclean": 1, "running": 2, "asks": 2, "recheck": 3, "landed": 4, "review": 4, "queued": 5}
+    each with its state, e.g. `waits: build-mode first (1390 handed to qt-1308, 1401 queued)`."""
+    order = {"handed": 0, "running": 2, "asks": 2, "checking": 2, "landing": 2, "recheck": 3,
+             "landed": 4, "review": 4, "queued": 5}
     left = sorted((i for i in items if i["kind"] == "ticket" and sbqueue.map_of(i["key"]) == mp
                    and repo_of(i) == repo and i["state"] in order), key=lambda i: order[i["state"]])
 
     def says(i):
         num, st = i["key"].rsplit("#", 1)[-1], i["state"]
         return num + " " + {"handed": "handed to " + short_chat((i.get("handed") or {}).get("to")),
-                            "unclean": "waiting for a clean checkout" + (
-                                " ({})".format(", ".join(Path(f).name for f in i["blocking"][:3]) +
-                                               (", …" if len(i["blocking"]) > 3 else ""))
-                                if i.get("blocking") else ""), "running": "running",
-                            "recheck": "checking again", "asks": "waits for your answer", "landed": "in review", "review": "in review",
+                            "running": "running", "checking": "being checked",
+                            "landing": "landing", "recheck": "checking again", "asks": "waits for your answer",
+                            "landed": "in review", "review": "in review",
                             "queued": "queued"}[st]
     shown = [says(i) for i in left[:MAP_WAIT_SHOWN]]
     if len(left) > MAP_WAIT_SHOWN:
@@ -275,9 +272,18 @@ def frozen_of(t):
     return {"map_title": t.get("map_title") or "", "after": after}
 
 
-def _hub_holds(t):
-    """The hub's own claim (`hub <agent>, <time>`) is on this ticket row."""
-    return bool(t) and t["status"] == "claimed" and str(t.get("claimed_by") or "").startswith("hub ")
+def _hub_holds(t, queue=None):
+    """The hub's own claim (`hub <agent>, <time>`) is on this ticket row. With `queue` (the queue's items), only
+    when that claim is not the queue's: a ticket the queue holds (hub_base.QUEUE_HOLDS) is the queue's own item, so a run
+    outside the queue (`run-ticket`) never takes its claim as one it may reopen."""
+    if not (bool(t) and t["status"] == "claimed" and str(t.get("claimed_by") or "").startswith("hub ")):
+        return False
+    return queue is None or _queue_item(queue, sbqueue.key(t)) is None
+
+
+def _queue_item(items, key):
+    """The queue's item for this ticket while the queue holds it (hub_base.QUEUE_HOLDS), else None."""
+    return next((i for i in items or () if i.get("key") == key and i.get("state") in hub_base.QUEUE_HOLDS), None)
 
 
 def _ticket_now(t):
@@ -313,7 +319,7 @@ def media_in(run_folder, num):
 # through TicketRun, so there is one way to run a ticket. Its answer is one result (the contract's
 # RunTicketResult): what happened, and what the queue does next (retry on another model, or wait for a limit) ----
 
-RESULT_STATES = ("done", "failed", "skipped", "retry", "stopped", "recheck", "redo", "unclean", "handed", "chat")
+RESULT_STATES = ("done", "failed", "skipped", "retry", "stopped", "recheck", "redo", "handed", "chat")
 STOP_WHY = {"auth": "when its login expired", "limit": "at its usage limit"}
 
 
@@ -342,6 +348,9 @@ class TicketRun:
         self.hub, self.port, self.limit, self.stopping = hub, port, limit, stopping
         self.rebuild = hub_rebuild.Rebuild(hub)
         self.backed_out = None  # the Supervisor's: an earlier landing was backed out for a later one's compile
+        # (key, sha): its checks passed and its work goes into the checkout or its layer now. The Supervisor saves
+        # the item as `landing` with the commit, so a restart knows a landing that already happened
+        self.on_landing = lambda key, sha: None
 
     @staticmethod
     def sbmap(*args):
@@ -377,7 +386,7 @@ class TicketRun:
         if self.rebuild.loaded(repo, sha):
             return None
         rc, out, _ = hub_git._git_run(repo, "diff", "--name-only", "{}..{}".format(base, sha)) if base else (1, "", "")
-        return self.rebuild.after(repo, out.split()) if rc == 0 else None
+        return self.rebuild.after(repo, out.split(), str(sha)[:9]) if rc == 0 else None
 
     # ---- the ticket's row and its claim ----
 
@@ -564,10 +573,6 @@ class TicketRun:
             if run.get("integrate"):  # landed in the checkout, the Unity lock held: the Supervisor starts its stage
                 return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
                         "integrate": run["integrate"], "t": t}
-        if run.get("blocking"):
-            return {**self.result(item, "unclean", "landed on its branch {}, waiting for a clean checkout: unsaved "
-                                  "changes to {}".format(branch, ", ".join(run["blocking"])), run, sha, checks),
-                    "blocking": run["blocking"]}
         if passed is None:
             return self.result(item, "recheck", reason.splitlines()[0], run, sha, checks)
         if run.get("stack_failed"):  # its work is on its layer: no try can undo that, the owner merges up by hand
@@ -660,9 +665,9 @@ class TicketRun:
         if run.get("integrate"):  # its Unity stage starts, as for any landing
             return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
                     "integrate": run["integrate"], "t": t}
-        if passed is None or run.get("blocking"):
-            why = hub_base.firstline(reason) if passed is None else "the checkout has unsaved changes to " + ", ".join(run["blocking"])
-            return {**self.result(item, "handed", "not landed yet ({}); ask again".format(why), run, sha, checks),
+        if passed is None:
+            return {**self.result(item, "handed", "not landed yet ({}); ask again".format(hub_base.firstline(reason)),
+                                  run, sha, checks),
                     "checked": reason, "to": ask["by"]}
         if run.get("stack_failed"):
             return self.fail(item, run, reason, sha, checks)
@@ -722,10 +727,6 @@ class TicketRun:
         if run.get("integrate"):
             return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
                     "integrate": run["integrate"], "t": t}
-        if run.get("blocking"):
-            return {**self.result(item, "unclean", "landed on its branch {}, waiting for a clean checkout: unsaved "
-                                  "changes to {}".format(run.get("branch"), ", ".join(run["blocking"])), run, sha, checks),
-                    "blocking": run["blocking"]}
         if run.get("stack_failed"):
             return self.fail(item, run, reason, sha, checks)
         if passed:
@@ -766,12 +767,13 @@ class TicketRun:
                                                         first_base=run.get("first_base"))
                 if not passed:
                     return passed, reason, sha, checks
+                if sha:
+                    self.on_landing(sbqueue.key(t), sha)
                 why = hub_git.move_layer(repo, layer, tip, sha) if sha else None
                 if why == hub_git.MOVED:
                     continue  # the layer gained a commit meanwhile: on top of it, and checked again
-                if isinstance(why, list):  # unsaved edits in the layer's own worktree: it lands once they are gone
-                    return None, "could not land yet: the worktree {} of the layer {} has unsaved changes to {}".format(
-                        hub_git.checked_out(repo, layer), layer, ", ".join(why)), sha, checks
+                if why and why.startswith(hub_git.UNSAVED):  # in the layer's own worktree: not its try
+                    return None, "could not land yet: the layer {} has {}".format(layer, why), sha, checks
                 if why:
                     return False, "could not land: " + why, sha, checks
                 if sha:
@@ -855,7 +857,7 @@ class TicketRun:
         judged there, then fast-forwarded into the checkout; the worktree and branch go once it landed.
         Check lines marked `after-landing: ` (sbqueue.AFTER_LANDING) run in the checkout itself after the
         fast-forward, under the repo's Unity lock (waiting while a chat session holds it); one that fails backs the
-        landing out with one revert commit and the work is replayed on its branch for the next try."""
+        landing out with one revert commit and its commits are put back on its branch for the next try."""
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
         after = sbqueue.after_landing(t["checks"])
         first = {**t, "checks": sbqueue.before_landing(t["checks"])}
@@ -894,6 +896,8 @@ class TicketRun:
                 return None, "{} ({}): {}".format(hub_git.HELD, ", ".join(elsewhere[:3]), reason), sha, checks
             if not passed:
                 return passed, reason, sha, checks
+            if sha:
+                self.on_landing(sbqueue.key(t), sha)
             stage = hub_unity.is_unity(t["repo"])
             landing = (after or stage) and sha and {"key": sbqueue.key(t), "repo": str(t["repo"]), "before": head,
                                                     "sha": sha, "tree": str(tree), "branch": run.get("branch") or ""}
@@ -917,9 +921,8 @@ class TicketRun:
                 self.hub.unlock(hub_unity.unity_lock(t["repo"]), hub_git._landing_by(locked))
             if why == hub_git.MOVED:
                 continue  # someone committed on the checkout meanwhile: on top of that, and checked again
-            if isinstance(why, list):  # unsaved edits to its files in the checkout: it waits on its branch for them
-                run["blocking"] = why
-                return None, "could not land yet: the checkout has unsaved changes to " + ", ".join(why), sha, checks
+            if why and why.startswith(hub_git.UNSAVED):  # rule 2 broken: not its try, the owner clears the files
+                return None, "could not land yet: the main folder has " + why, sha, checks
             if why and why.startswith(hub_git.CHECKOUT_LOCKED):  # not its try: it lands once the lock is gone
                 return None, "could not land yet: " + why, sha, checks
             if why:
@@ -930,7 +933,7 @@ class TicketRun:
 
     def integrated(self, item, run, over):
         """The result of a ticket whose Unity stage ended: the integrator's run in the main folder, the repo's Unity
-        lock held since the landing. Files Unity left changed are saved to a patch and restored, then:
+        lock held since the landing. The stage's own files left changed are saved to a patch and restored, then:
         `works` (or no verdict): the after-landing checks run on the main folder with the integrator's fixes in
         (after_landing, which lets go of the lock), and it is `landed` when they pass;
         `broken`, or a run past its limit: the whole stage is backed out, and the ticket is tried again, told the
@@ -939,7 +942,7 @@ class TicketRun:
         repo, num = stage["repo"], int(t["num"])
         folder = Path(stage.get("folder") or run.get("folder") or Path(run["log"]).parent)
         report = folder / "{}-integrate.md".format(num)
-        hub_undo.tidy_stage(repo, stage.get("dirty") or [], folder / "{}-unity-leftovers.patch".format(num))
+        hub_undo.tidy_stage(repo, stage, folder / "{}-unity-leftovers.patch".format(num))
         head = hub_git._git(repo, "rev-parse", "HEAD") or stage["sha"]
         landing = {**{k: stage.get(k) for k in ("key", "repo", "before", "tree", "branch", "sha")},
                    "own": hub_undo.stage_commits(repo, stage["sha"], stage["key"])}

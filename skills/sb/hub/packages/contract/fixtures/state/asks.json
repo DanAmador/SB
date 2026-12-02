@@ -22,7 +22,7 @@
  "now": 1795132800.0,
  "providers": {},
  "questions": {
-  "00000001": {
+  "00000000": {
    "agent": "repo/one#1",
    "answer": null,
    "asked": 1794528000.0,
@@ -52,13 +52,20 @@
      "answer": null,
      "at": 1794528000.0,
      "q": "Which name for the file?",
-     "qid": "00000001",
+     "qid": "00000000",
      "session": "00000000-0000-0000-0000-000000000000",
      "session_dir": "/tmp/sb/.claude-main",
      "tree": "/tmp/sb/repoA"
     },
     "base_sha": "0000000000000000000000000000000000000000",
     "branch": null,
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "000000000000",
+     "over": false,
+     "recheck": false
+    },
     "commit": null,
     "ended": null,
     "first_base": "0000000000000000000000000000000000000000",
@@ -98,6 +105,13 @@
     "agent": null,
     "base_sha": "0000000000000000000000000000000000000000",
     "branch": null,
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "000000000000",
+     "over": false,
+     "recheck": false
+    },
     "checked": "commit and checks all good",
     "checks": [
      {
@@ -157,7 +171,7 @@
    "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
   },
   "seeded": true,
-  "version": 12
+  "version": 14
  },
  "seen": [],
  "unlanded": []

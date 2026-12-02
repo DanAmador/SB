@@ -13,17 +13,27 @@ from pathlib import Path
 LIMIT_PATTERNS = ("usage limit reached", "hit your session limit", "hit your weekly limit", "spend limit",
                   "hit your usage limit",  # Codex
                   "quota exceeded", "rate limit exceeded", "resource_exhausted", "resource exhausted",
-                  "exhausted your capacity", "capacity exhausted")  # Antigravity / Gemini
+                  "exhausted your capacity", "capacity exhausted",  # Antigravity / Gemini
+                  # agy 1.5's 429 as its CLI prints it: `RESOURCE_EXHAUSTED (code 429): Individual quota reached.
+                  # Please upgrade your subscription to increase your limits. Resets in 95h53m12s.`
+                  "individual quota reached")
 RESET = re.compile(r"\b(?:resets|try again)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?", re.I)
+RESET_IN = re.compile(r"\bresets in\s+(?=\d)(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?", re.I)  # agy, a Go duration
 RESET_ON = re.compile(r"\btry again at\s+([a-z]{3} \d{1,2})(?:st|nd|rd|th)?,\s+(\d{4} \d{1,2}:\d{2} [ap]m)", re.I)  # Codex, a later day
 
 
 def limited_until(text, now):
     """When an agent whose output is `text` may run again: None when it hit no limit; the next time the
     message's reset clock time (`resets 4:40am`, `resets 23:10`, Codex's `try again at 9:31 PM`) comes round; the
-    date and time Codex names for a later day (`try again at Nov 21st, 2026 3:04 AM`); else an hour from now."""
+    date and time Codex names for a later day (`try again at Nov 21st, 2026 3:04 AM`); now plus the time agy names
+    (`Resets in 95h53m12s`); else an hour from now."""
     if not any(p in text.lower() for p in LIMIT_PATTERNS):
         return None
+    m = RESET_IN.search(text)
+    if m:
+        secs = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3) or 0)
+        if secs > 0:
+            return now + secs
     m = RESET_ON.search(text)
     if m:
         try:
@@ -340,6 +350,30 @@ def _agy_conversation_id(text):
         if isinstance(cid, str) and cid:
             return cid
     return None
+
+
+AGY_TOKENS = ("tokens_in", "tokens_out", "cache_read")
+
+
+def agy_usage(text):
+    """What the agy runs in a stream-json log slice used: {tokens_in, tokens_out, cache_read, runs} summed over their
+    `result` events (one per `agy -p` run, read by AgyDriver.parse_spend), or None with none. That is all agy 1.5
+    exposes: it prints no quota share and no reset time (its quota is fetched inside the CLI and never written out,
+    and `agy models` lists names only); its 429 names the reset alone (limited_until)."""
+    out, runs, drv = dict.fromkeys(AGY_TOKENS, 0), 0, hub_agents.DRIVERS["agy"]
+    for line in text.splitlines():
+        if '"result"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        got = drv.parse_spend(d) if isinstance(d, dict) else None
+        if got:
+            runs += 1
+            for k, v in zip(AGY_TOKENS, got):
+                out[k] += v  # pyright: ignore[reportArgumentType]
+    return {**out, "runs": runs} if runs else None
 
 
 def logged_out(said):

@@ -102,7 +102,7 @@ export function queueView(state: Pick<State, "queue" | "now">): QueueView {
     running: items.filter((i) => i.state === "running"),
     next,
     queuedKeys: next.filter((i) => i.kind === "ticket").map((i) => i.key),
-    live: new Set(items.filter((i) => i.state === "queued" || i.state === "running").map((i) => i.key)),
+    live: new Set(items.filter((i) => i.state === "queued" || i.state === "running" || i.state === "checking" || i.state === "landing").map((i) => i.key)),
     rechecking: items.filter((i) => i.state === "recheck"),
     done: ended(items, ["done"], false),
     doneCleared: ended(cleared, ["done"], false),
@@ -133,7 +133,7 @@ export function ticketIndex(tickets: readonly TicketRow[], state: Pick<State, "q
   const items = state.queue.items;
   return {
     byKey: new Map(tickets.map((t) => [tkey(t), t])),
-    live: new Set(items.filter((i) => i.state === "queued" || i.state === "running").map((i) => i.key)),
+    live: new Set(items.filter((i) => i.state === "queued" || i.state === "running" || i.state === "checking" || i.state === "landing").map((i) => i.key)),
     doneKeys: new Set(items.filter((i) => i.kind === "ticket" && i.state === "done").map((i) => i.key)),
     order: new Map(
       [...items.filter((i) => i.state === "running"), ...items.filter((i) => i.state === "queued")].map((i, n) => [i.key, n]),
@@ -378,6 +378,28 @@ export function brokenBuilds(builds: Readonly<Record<string, Build>> | undefined
       const held = b.held !== undefined && b.broken !== true ? "; nothing new starts until it builds again" : "";
       return `${repo.split("/").pop() ?? repo}: the build is broken in ${files.length > 0 ? files.join(", ") : "files the hub could not name"}${since}${held}`;
     });
+}
+
+/** The Run tab's lines about the hub's own code (ticket 135): landed changes waiting to switch on, and a switch
+ * that failed and left the hub on the previous build. Its fields are the contract's Queue.hub_update and
+ * Queue.hub_pinned, typed here too so the board builds against a contract package linked from an older checkout. */
+export interface HubFields {
+  hub_update?: { changes: number; waits: string | null; since: number } | undefined;
+  hub_pinned?: { sha: string; to: string | null; why: string; at: number } | undefined;
+}
+export function hubLines(queue: HubFields): { text: string; bad: boolean }[] {
+  const out: { text: string; bad: boolean }[] = [];
+  const u = queue.hub_update;
+  if (u !== undefined && u.changes > 0) {
+    const n = u.changes === 1 ? "1 change" : `${String(u.changes)} changes`;
+    out.push({ text: `hub update waiting: ${n}, ${u.waits === null ? "switches on now" : `switches on when ${u.waits} ends`}`, bad: false });
+  }
+  if (queue.hub_pinned !== undefined) {
+    const { sha, to, why } = queue.hub_pinned;
+    const tried = to === null ? "" : ` (${to})`;
+    out.push({ text: `hub update did not switch on${tried}: ${why}. The hub runs the previous build ${sha}; the next hub change tries again`, bad: true });
+  }
+  return out;
 }
 
 export function itemTitle(i: QueueItem, t: TicketRow | null | undefined): string {

@@ -7,7 +7,7 @@
   "request": {
     "n": 9,
     "repo": "/fixture/repo",
-    "version": 26
+    "version": 27
   },
   "route": "POST /api/queue/parallel",
   "status": 400

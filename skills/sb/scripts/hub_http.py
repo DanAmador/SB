@@ -343,6 +343,11 @@ def hub_port_file(home):
 
 def serve(port):
     home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
+    other = hub_rebuild.pin_redirect(hub_git._git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel"), home)
+    if other:  # a failed switch put the hub back on the previous build (ticket 135): run that one
+        print("sb hub: running the previous build in {} (hub-pinned.json)".format(other.parents[3]), file=sys.stderr,
+              flush=True)
+        os.execv(sys.executable, [sys.executable, str(other), "serve", "--port", str(port)])
     lock, holder = take_queue_lock(home)
     if lock is None:
         try:
@@ -354,12 +359,14 @@ def serve(port):
         return 1
     hub = hub_state.Hub(home)
     hub.queue_lock = {"mine": True, "holder": "pid {}".format(os.getpid())}  # pyright: ignore[reportAttributeAccessIssue]
+    hub.sole_writer = True  # this hub holds the queue lock: no other copy writes state.json
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
     hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")
     threading.Thread(target=hub_providers.refresh_loop, args=(hub,), daemon=True).start()
     supervisor = None
     if os.environ.get("SB_HUB_QUEUE") != "0":
         supervisor = hub_supervisor.Supervisor(hub, port=server.server_address[1])
+        supervisor.check_async = True  # checks and landing on a thread of their own: the loop is never held up
         if (hub_run._vault() / "wayfinder").is_dir():
             supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"  # pyright: ignore[reportAttributeAccessIssue]
         threading.Thread(target=supervisor.run, daemon=True).start()
@@ -435,7 +442,9 @@ def close_off_check(home, folder, date, port=None):
 import hub_agents  # noqa: E402
 import hub_base  # noqa: E402
 import hub_cli  # noqa: E402
+import hub_git  # noqa: E402
 import hub_providers  # noqa: E402
+import hub_rebuild  # noqa: E402
 import hub_run  # noqa: E402
 import hub_state  # noqa: E402
 import hub_supervisor  # noqa: E402

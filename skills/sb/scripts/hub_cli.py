@@ -708,7 +708,9 @@ def run_ticket(key, agent=None, model=None, item=None, home=None, port=None, lim
     start its worker, wait (killed past `limit`), check it in code, resolve or comment, release. The hub's state
     is only read (its installed agents), never written: the queue applies the result. `item` carries an earlier
     try's fields (RUN_ITEM_FIELDS); `on_start(run)` is told once the worker runs."""
-    hub = hub or hub_state.Hub(home or _hub_home())
+    if hub is None:  # a copy of the hub's state, not the queue's owner: it never overwrites the hub's newer file
+        hub = hub_state.Hub(home or _hub_home())
+        hub.sole_writer = False
     item = {"key": key, "kind": "ticket", **{k: v for k, v in (item or {}).items() if k in RUN_ITEM_FIELDS}}
     runner = hub_run.TicketRun(hub, port or hub_http.default_port(), limit)
     try:
@@ -721,7 +723,15 @@ def run_ticket(key, agent=None, model=None, item=None, home=None, port=None, lim
     t = next((r for r in rows if sbqueue.key(r) == key), None)
     if t is None:
         return runner.result({**item, "model": model}, "skipped", "no longer open: resolved, dropped or not a ticket")
-    mine = {**t, "status": "open", "claimed_by": None} if hub_run._hub_holds(t) else t
+    with hub._lock:
+        items = [dict(i) for i in (hub._data.get("queue") or {}).get("items") or []]
+    held = hub_run._queue_item(items, key)
+    if held is not None:  # one ticket, one worker: the queue's own item is never run a second time beside it
+        return runner.result({**item, "model": model}, "skipped", "the queue runs it ({}{}): stop it on the hub's "
+                             "page, or wait until it ends".format(held["state"], ", on " + str(held["runner"])
+                                                                  if held.get("runner") else ""),
+                             {"t": t, "agent": name, "inst": inst})
+    mine = {**t, "status": "open", "claimed_by": None} if hub_run._hub_holds(t, items) else t
     state, reason = sbqueue.classify(mine, set(), rows)  # nothing is queued ahead of it: an open blocker blocks
     skip = "{}: {}".format(state, reason) if state != "ready" else None
     if not skip and not hub_providers.usable_project(t.get("repo")):

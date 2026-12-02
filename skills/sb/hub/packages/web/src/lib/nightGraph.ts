@@ -68,6 +68,8 @@ function countOf(i: QueueItem): keyof Counts {
     case "running": return "running";
     case "queued":
     case "asks": return "next";
+    case "checking":
+    case "landing": return "checking";
     case "failed": return landedShort(i) ? "landed" : "fell short";
     case "skipped": return "stopped";
     case "landed":
@@ -88,6 +90,8 @@ const STATE_WORDS: Readonly<Record<QueueItem["state"], string>> = {
   queued: "Queued",
   running: "Running",
   asks: "Waits for your answer",
+  checking: "Its checks run",
+  landing: "Landing",
   landed: "Waits for its second pass",
   review: "In its second pass",
   recheck: "Checks waiting to run",

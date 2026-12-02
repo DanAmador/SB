@@ -40,8 +40,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   Unity; the hub waits up to 10 minutes while one holds it, then rechecks later), fast-forwards, runs
   the after-landing lines, and lets go. If one fails, the landing is backed out by **one revert commit**
   that undoes only the ticket's commits and its integrator's (each named on an `Undoes:` line); anything
-  else committed meanwhile is kept, and history is never rewritten, the work is replayed on the
-  ticket's branch, and the ticket goes back to its worker with the failure in its brief (the one Opus
+  else committed meanwhile is kept, and history is never rewritten, the ticket's commits are put back on
+  its branch by id, and the ticket goes back to its worker with the failure in its brief (the one Opus
   retry), so the next ticket lands on a building main. One that exits 75 (Unity did not answer) is
   backed out too and lands again at its recheck. A hub that stops mid-landing keeps the landing in
   the lock; the next hub backs it out, lets go of the lock and lands the ticket again without its
@@ -73,7 +73,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
      Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
      `VERDICT: works|broken|no unity`.
   3. **The hub judges when it ends.**
-     - **Files Unity changed on its own during Play** are saved to `<num>-unity-leftovers.patch` and restored.
+     - **The stage's own files** (the landing's and the integrator's commits') that Unity left changed during Play
+       are saved to `<num>-unity-leftovers.patch` and restored. Any other file is left as it is.
      - **`works`:** the after-landing lines run with the integrator's fixes in, and the ticket is landed when
        they pass.
      - **`broken`, or past its limit:** the whole stage is backed out by one revert, and the worker tries again,
@@ -121,7 +122,21 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
   /etc/apparmor.d/bwrap && apparmor_parser -r /etc/apparmor.d/bwrap`. A signed-out Codex account is back once
-  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. An
+  `CODEX_HOME=<its folder> codex login` rewrote its `auth.json`. Antigravity (`agy`) shows no quota
+  share and no reset time anywhere outside a refused call: `agy -p --output-format stream-json` ends each
+  run with a `result` event whose `usage` has `input_tokens`, `output_tokens`, `thinking_tokens`,
+  `cache_read_tokens` and `total_tokens`; `agy models` lists models only; its quota is fetched inside the CLI
+  (`retrieveUserQuotaSummary`) and never written to `~/.gemini`. So agy is shown, not paced: as its workers
+  run, the hub adds each run's tokens to the agent's `tokens` (today's totals, second passes run on agy
+  included; the last run's; and the average per finished ticket, its worker alone), the Usage panel shows
+  them, and each ticket's tokens go on its note with the rest of its spend (agy names no dollar cost).
+  `SB_HUB_AGY_USAGE=0` turns the token totals off. With no reading to pace by, an agy agent takes up to
+  `MAX_PER_AGENT` workers at once and is ranked as `AgyDriver.fit` says. Its quota stop, `RESOURCE_EXHAUSTED (code
+  429): Individual quota reached ... Resets in 95h53m12s`, parks it until now plus that time (an hour when
+  none is named) and the ticket goes back to the front for another pool account; `You are not logged into
+  Antigravity` signs it out, Waits for you asks the owner to run `agy` and sign in, and the usage probe runs
+  `agy models` (no model call; at most every 10 minutes while work waits for it, every 30 when idle) until
+  it lists models again. An
   item starts on the pool agent where it fits whose week resets soonest (then whose five hours reset
   soonest, then the most room), so what is about to expire is spent first: the account's use, plus what its
   running items still need, plus this item's cost (learned per account and tier from finished
@@ -212,11 +227,23 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   - **Order**: tickets of one layer run side by side, each in its own worktree (up to `git config sb.parallel`
     when the repo sets it, else 4; two whose named paths meet wait for each other, a ticket naming no path
     meets none), and land one at a time. A ticket of a higher layer starts only once no ticket of a lower layer
-    of its stack, in its repo, is queued or at work (running, recheck, unclean, handed); its card says
+    of its stack, in its repo, is queued or at work (running, recheck, handed); its card says
     `comes after <key> on the lower layer <branch>`. While layer tickets run, no other ticket of the repo
     starts, and the other way round.
   - **Review**: the Opus review gets the ticket's diff as for any ticket, and its section says the ticket is on
     its layer: it reads files with `git show <layer>:<path>`, never the main folder's, which is on another branch.
+  - **Review comments become layer tickets** (ticket 201): `sbmap reviews <map>` reads the review threads
+    (CodeRabbit, other bots, people) of the open PR of each stack branch through `gh`'s GraphQL, drops resolved and
+    outdated threads and those a ticket of the map already links, and files one ticket per owning layer with
+    `layer` set, the flagged files as `paths`, and each comment's link, file and line, author, severity and title
+    in its Question; they queue like any layer ticket. The owning layer is the lowest stack branch whose own diff
+    (`<branch below>...<branch>`; the bottom's: its PR's base, else `origin/HEAD`) adds the flagged line:
+    `git blame` on the PR's pushed head names the commit that wrote the exact line, and the lowest layer holding
+    that commit that its base does not owns it (so a repeated `}` is placed by its own commit); when blame cannot
+    say, the line's text is matched in each layer's diff; a file-level comment or a line no layer adds stays on
+    its PR's layer, and the ticket says so. `--dry-run` files nothing, `--json` prints the comments and their
+    layers. It posts, replies, resolves and pushes nothing; a map with no stack does nothing. CodeRabbit's
+    review-body items (nitpicks, outside-diff) are not threads and are not read.
 - **Hub worktrees are ready to build** (any worktree ticket, layer or not): the main folder's `node_modules` (up to
   two levels down) are linked in, so checks and git hooks run with no install (a monorepo's install may need a
   package token). When the main folder's branch needs other packages than the worktrees' (a stack built beside
@@ -243,6 +270,37 @@ Commands (`scripts/sbhub.py`):
 
 In chat: `sb_queue(add=["<map>#<num>"], remove=[…])` returns the queue as a few lines;
 `sb_board`'s text carries `queue: N queued, M running, ends about HH:MM`.
+
+## Landing
+
+Finished work has one door into a repo's session branch. Seven rules, each held by the one test named under it
+(in `tests/`). Anything the hub does on landing that these do not ask for is a bug.
+
+1. **One session branch per repo, written down.** `.sb/branch` names it; the hub lands only there, and with the
+   folder on any other branch the repo waits, saying so, and the hub never switches it.
+   Test: `test_hub_worktrees.py` `test_a_finished_ticket_waits_when_the_folder_is_not_on_the_session_branch`.
+2. **One writer: the queue is the only door.** While the queue runs a repo, only the hub commits to its session
+   branch and changes its main folder; a chat session works in its own worktree and queues its work. The hub
+   never waits on, saves or restores anyone's unsaved edits there: a landing git refuses over them rechecks,
+   naming the files, until the owner clears them (RECHECKS_MAX, then it fails for the owner).
+   Tests: `test_chat_guard.py` `test_a_commit_in_the_main_folder_of_a_running_repo_is_refused`, and
+   `test_hub_runner.py` `test_a_landing_refused_over_unsaved_files_rechecks_naming_them_and_touches_nothing`.
+3. **Landing is one move.** Rebase onto the session branch in the ticket's own worktree, run its checks there,
+   then fast-forward the session branch. No stash, no merge commit, no reset, no restoring files.
+   Test: `test_hub_runner.py` `test_once_the_file_is_cleared_its_recheck_lands_it_rebased_onto_the_moved_branch`.
+4. **Undo names its commits.** A back-out is one revert of exactly the ticket's commits and its integrator's, each
+   on an `Undoes:` line, never "everything since"; the ticket's own commits are then put back on its branch by
+   id, so its next try carries them. A stage a restarted hub adopts lands or backs out the same way.
+   Tests: `test_hub_unity_stage.py` `test_a_back_out_undoes_only_the_ticket_and_its_integrator_never_a_commit_made_meanwhile`,
+   and `test_a_running_stage_adopted_after_a_restart_backs_out_by_name_and_the_retry_carries_its_work`.
+5. **Work lives in one place until it lands: its own branch.** No `save/` branches, no stashes. A branch or
+   worktree goes only once all its commits are on the session branch; anything else is listed "not landed: why".
+   Test: `test_unlanded.py` `test_landed_goes_failed_stays_and_is_listed_with_its_reason`.
+6. **Checks leave the tree as they found it.** A check that changes a tracked file fails, naming the file.
+   Test: `test_check_dirties_tracked.py` `test_editing_a_tracked_file_fails_naming_it_and_restores`.
+7. **The hub never switches on its own code mid-landing.** A landed hub change waits until no landing of that
+   repo runs, then switches on with one build and one restart.
+   Test: `test_hub_rebuild.py` `test_it_waits_while_a_ticket_of_the_repo_is_landing`.
 
 ## The board and the phone page
 
@@ -322,6 +380,24 @@ notifications use `notify-send`.
 - `status` prints each service's state; `uninstall` stops the hub normally, which ends its running
   workers, and removes both.
 - Logs: `$SB_HUB_HOME/com.sb.hub.log` and `com.sb.hub-lan.log`.
+- **The hub's own code switches on between runs** (ticket 135). A landed ticket that changes the page only
+  rebuilds it at once. One that changes the hub (its server, the scripts `sbhub.py` imports, the templates it
+  fills) waits until nothing a restart would cut runs: a ticket landing or rechecking, or its checks or hand-off
+  running, in any repo; a worker of the hub's own repo; a Unity stage or a review anywhere. Every hub change that
+  lands meanwhile joins the same wait and they switch on in one build and one restart. The Run tab says
+  `hub update waiting: N changes, switches on when X ends`. No review of the hub's repo starts while one waits,
+  and no landing or review starts in the seconds the restart takes.
+  One restart does not wait for workers: a queue loop that fails the same way again and again while the
+  checkout holds newer hub code restarts onto it once a landing under way ends, since the loop that would end
+  the workers is the one stuck; the next hub adopts them. The code is `Rebuild` and `SwitchWatch` in
+  `scripts/hub_rebuild.py`, and `Supervisor.restart_hold` in `scripts/hub_supervisor.py`.
+- **The check after the restart**: the ending hub starts, detached and from the code it loaded, a check that runs
+  `sbhub_service.sh restart`, waits 60 s for the page to answer 200, asks `/api/state` through the server and
+  reads the log for 90 s for a `contract mismatch`. Its record is `$SB_HUB_HOME/hub-switch.json`. When the check
+  fails the hub goes back to the previous build: a worktree of that commit in `$SB_HUB_HOME/hub-previous` (the main
+  checkout's packages linked in, its page built), named in `$SB_HUB_HOME/hub-pinned.json`, which the service's
+  server and `sbhub.py serve` follow; the Run tab and Waits for you say so. The next hub change that lands drops
+  the pin and tries the new code; to try it at once, delete `hub-pinned.json` and run `sbhub_service.sh restart`.
 - To keep one account out of a night, set the pool without it (`sbhub queue agents assembio`); an
   item already running there finishes.
 

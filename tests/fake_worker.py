@@ -66,6 +66,10 @@ Printed as `claude -p --output-format stream-json` does: the result is the last 
 adds a rate_limit_event with 5-hour use 0.30 at the start and 0.45 just before the result (resetsAt from
 FAKE_WORKER_RESET, weekly use from FAKE_WORKER_WEEK, default 0.1). The hub's usage probe (`-p "reply ok"`)
 answers at once, whatever the mode.
+
+Run as `agy -p` (its argv has --dangerously-skip-permissions) it prints agy's own stream-json instead, the shapes of
+fixtures/agy (captured from the real CLI): a `result` event whose `usage` counts AGY_USAGE tokens. FAKE_AGY_MODE, when
+set, is an agy worker's mode in place of FAKE_WORKER_MODE; its `limit` and `auth` print agy's real 429 and logout lines.
 """
 import json
 import os
@@ -79,6 +83,11 @@ LIMIT = "You've hit your session limit · resets 4:40am (Europe/Madrid)"
 AUTH = "Failed to authenticate: OAuth session expired and could not be refreshed"
 CODEX_LIMIT = ("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit "
                "https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Nov 15th, 2026 3:04 AM.")
+AGY_LIMIT = ("RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase "
+             "your limits. Resets in 95h53m12s.")
+AGY_AUTH = "error getting token source: You are not logged into Antigravity."
+AGY_USAGE = {"input_tokens": 25157, "output_tokens": 20, "thinking_tokens": 15, "cache_read_tokens": 0,
+             "total_tokens": 25177}
 CODEX_AUTH = ("Your access token could not be refreshed because your refresh token has expired. "
               "Please log out and sign in again.")
 
@@ -121,8 +130,18 @@ def event(five, status="allowed"):
             "seven_day": {"utilization": week, "resetsAt": reset + 4 * 86400, "status": "allowed"}}}}), flush=True)
 
 
+AGY = False  # run as `agy -p` (main sets it)
+
+
 def result(obj):
-    """The stream's last line, after the closing usage reading when FAKE_WORKER_USAGE asks for one."""
+    """The stream's last line, after the closing usage reading when FAKE_WORKER_USAGE asks for one; as agy, agy's
+    own `result` event with its token usage."""
+    if AGY:
+        bad = obj.get("is_error")
+        print(json.dumps({"event": "result", "result": {"conversation_id": "agy-c1", "status": "ERROR" if bad else "SUCCESS",
+                                                        "response": obj.get("result"), "num_turns": 1,
+                                                        "usage": AGY_USAGE}}), flush=True)
+        return
     usage = os.environ.get("FAKE_WORKER_USAGE")
     if usage:
         event(float(usage.split(">")[1]))
@@ -261,7 +280,9 @@ def bundle(brief, mode):
 
 
 def main():
+    global AGY
     argv = sys.argv[1:]
+    AGY = "--dangerously-skip-permissions" in argv
     if argv[:1] == ["sandbox"]:  # `codex sandbox -- true`: FAKE_CODEX_SANDBOX=broken fails as bubblewrap does
         if os.environ.get("FAKE_CODEX_SANDBOX") == "broken":
             print("bwrap: setting up uid map: Permission denied", file=sys.stderr)
@@ -303,7 +324,7 @@ def main():
         said = "Mended: the shared file builds again." if fix == "commit" else "Could not mend it: it needs a ruling."
         result({"type": "result", "subtype": "success", "is_error": False, "result": said})
         return 0
-    mode = os.environ.get("FAKE_WORKER_MODE", "commit")
+    mode = (AGY and os.environ.get("FAKE_AGY_MODE")) or os.environ.get("FAKE_WORKER_MODE", "commit")
     if mode == "ask" and "--resume" not in argv:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "sb", "scripts"))
         import sbhub
@@ -364,6 +385,11 @@ def main():
         print(json.dumps({"type": "thread.started", "thread_id": "t1"}))
         print(json.dumps({"type": "error", "message": CODEX_LIMIT if mode == "limit" else CODEX_AUTH}))
         print(json.dumps({"type": "turn.failed", "error": {"message": CODEX_LIMIT if mode == "limit" else CODEX_AUTH}}))
+        return 1
+    if AGY and mode in ("limit", "auth"):  # its CLI's error on stderr, then a result with no response
+        said = AGY_LIMIT if mode == "limit" else AGY_AUTH
+        print("E1112 23:25:12.101612     874 errorreport.go:224] agent executor error: " + said, file=sys.stderr)
+        print(json.dumps({"event": "result", "result": {"conversation_id": "agy-c1", "status": "ERROR", "error": said}}))
         return 1
     if mode == "limit":
         if os.environ.get("FAKE_WORKER_RESET"):

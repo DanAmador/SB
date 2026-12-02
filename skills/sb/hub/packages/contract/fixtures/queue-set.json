@@ -42,7 +42,7 @@
       "repos": {},
       "runs": {},
       "seeded": true,
-      "version": 17
+      "version": 18
     }
   },
   "contentType": "application/json",
@@ -51,7 +51,7 @@
       "repo/one#2",
       "repo/one#3"
     ],
-    "version": 16
+    "version": 17
   },
   "route": "POST /api/queue/set",
   "status": 200

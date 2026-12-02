@@ -161,6 +161,10 @@ class Hub:
     def __init__(self, home, now=time.time, run=None, launcher=None):
         self.home = Path(home)
         self.queue_lock = None  # {mine, holder}: set by serve; None outside it
+        # the one process that owns the queue writes state.json over anything; another copy (`run-ticket`, a hub
+        # serving read-only) never overwrites a file that changed since it read it (_save)
+        self.sole_writer = True
+        self._disk = None  # state.json as this copy last read or wrote it: (inode, mtime, size)
         self.supervisor = None  # the Supervisor running the queue, once one is made (POST /api/review/now)
         self._run = run  # () -> the open tickets (list or JSON); sbmap when None
         self.launcher = launcher or hub_agents.launch  # starts one worker; tests hand in their own
@@ -200,6 +204,7 @@ class Hub:
             saved = None
         if isinstance(saved, dict):
             self._data.update(saved)
+        self._disk = self._stamp()
         self._migrate_nights()
         for a in self._data["agents"].values():  # a row saved with a state the board does not know
             if isinstance(a, dict) and a.get("state") not in (None, *AGENT_STATES):
@@ -212,11 +217,26 @@ class Hub:
             if self._night_settle():  # a night left stopping with nothing at work ends now
                 self._save()
 
+    def _stamp(self):
+        try:
+            st = os.stat(self.home / "state.json")
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
     def _save(self):
+        """Write state.json whole. A copy that is not the queue's own (`sole_writer` False) carries the version it
+        read: when the file changed since, the write fails (False) instead of overwriting the hub's newer state."""
+        if not self.sole_writer and self._stamp() != self._disk:
+            print("sb hub: not saved: {} changed since this process read it (the running hub owns it)".format(
+                self.home / "state.json"), file=sys.stderr, flush=True)
+            return False
         self.home.mkdir(parents=True, exist_ok=True)
-        tmp = self.home / "state.json.tmp"
+        tmp = self.home / "state.json.tmp{}".format(os.getpid())
         tmp.write_text(json.dumps(self._data), encoding="utf-8")
         os.replace(tmp, self.home / "state.json")
+        self._disk = self._stamp()
+        return True
 
     def _resolve(self, agent):
         return self._data["aliases"].get(agent, agent)
@@ -1052,7 +1072,7 @@ class Hub:
         new = {(t["map"].split("/")[0], int(t["num"])): t for t in rows}  # a map is <project>/<effort>
         moved = False
         for i in q["items"]:
-            if i.get("kind") != "ticket" or i["key"] in have or i["state"] in ("running", "review") or "#" not in i["key"]:
+            if i.get("kind") != "ticket" or i["key"] in have or i["state"] in ("review",) + hub_base.BUSY or "#" not in i["key"]:
                 continue
             t = new.get((i["key"].split("/")[0], int(i["key"].rsplit("#", 1)[1])))
             if t and sbqueue.key(t) not in {x["key"] for x in q["items"]}:
@@ -1122,10 +1142,8 @@ class Hub:
         return {**got, "tickets": out}
 
     def _live_keys(self):
-        """The ticket keys queued or at work: a bundle item's members each count (ticket 117)."""
-        return {k for i in self._data["queue"]["items"]
-                if i["kind"] == "ticket" and i["state"] in ("queued", "running", "asks", "landed", "review", "unclean", "handed")
-                for k in sbqueue.item_keys(i)}
+        """The ticket keys the queue counts as live (sbqueue.live_keys): a recheck's dependants wait for it."""
+        return sbqueue.live_keys(self._data["queue"]["items"])
 
     @staticmethod
     def _item(key):
@@ -1397,7 +1415,7 @@ class Hub:
     def night_fresh(self, name=None, by=None):
         """Fresh run: end the live run now as `fresh` and open a new one with what it has not finished. Its done,
         failed and stopped items stay on its record in History; everything still queued or at work (landed, in
-        review, handed, unclean) moves to the new run, and the chats joined to it stay joined. The new run keeps
+        review, handed) moves to the new run, and the chats joined to it stay joined. The new run keeps
         the old one's name unless `name` says another, and drains or stays open as the old one did."""
         name = str(name).strip() if name else ""
         with self._lock:
@@ -1580,7 +1598,7 @@ class Hub:
 
         def change(q, rows):
             item = next((i for i in q["items"] if i["key"] == key), None)
-            if item is None or item["state"] != "running":
+            if item is None or item["state"] not in hub_base.BUSY:  # its checks or landing too: Stop ends them (stop_checks)
                 raise ValueError("not a running item: {}".format(key))
             item["stop_asked"] = {"reason": words, "at": self.now()}
             item["note"] = "stopping, by you: " + words
@@ -1798,9 +1816,10 @@ class Hub:
             return self.recheck_now(key)
         with self._lock:
             busy = next((i["state"] for i in self._data["queue"]["items"]
-                         if i["key"] == key and i["state"] in ("running", "review")), None)
+                         if i["key"] == key and i["state"] in ("review",) + hub_base.BUSY), None)
         if busy and not (busy == "running" and action in hub_base.WHILE_RUNNING):
             raise ValueError("a worker is running it; wait until it ends" if busy == "running" else
+                             "the hub is {} it; wait until it ends".format(busy) if busy in hub_base.CHECKING else
                              "its Opus review is running; wait until it ends")
         try:
             name, num, row, path = self._ticket_file(key)
@@ -1931,6 +1950,12 @@ class Hub:
         out = self._queue_write(None, change)
         return {"ok": out["ok"], "queued": keys}
 
+    @staticmethod
+    def _recheck_spent(item):
+        """A ticket that failed because its rechecks ran out (Supervisor._apply): Recheck takes it up again."""
+        return (item.get("kind") == "ticket" and item.get("state") == "failed"
+                and (item.get("rechecks") or 0) >= hub_base.RECHECKS_MAX)
+
     def recheck_now(self, key):
         """The Recheck button: the ticket's checks run again at the next tick, and the count starts over. Also Land
         again: a failed run whose commit waits in its kept worktree goes back to its checks on the kept commit, so
@@ -1938,7 +1963,7 @@ class Hub:
         key = self._moved(key)
         with self._lock:
             item = next((dict(i) for i in self._data["queue"]["items"]
-                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i))), None)
+                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i))), None)
         if item is None:
             raise ValueError("its checks are not waiting to be run again")
         if item["state"] != "recheck":  # a failed run let go of its ticket: the hub holds it again, so the review can close it
@@ -1949,10 +1974,12 @@ class Hub:
             self.tickets(fresh=True)
         with self._lock:
             item = next((i for i in self._data["queue"]["items"]
-                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i))), None)
+                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i))), None)
             if item is None:
                 raise ValueError("its checks are not waiting to be run again")
-            if item["state"] != "recheck":
+            if self._recheck_spent(item):  # its rechecks ran out: the same recheck goes on, its count afresh
+                item.update(state="recheck", ended=None, note="rechecked again: you pressed Recheck")
+            elif item["state"] != "recheck":
                 item.update(state="recheck", checked=None, ended=None, review=None, verdict=None,
                             note="lands again: its checks run on the commit it kept")
             item.update(recheck_at=0, rechecks=0)

@@ -223,12 +223,12 @@ class UnityDownTest(RunnerCase):
         self.assertIsNotNone(self.down())
 
     def test_a_landing_unity_could_not_reach_gives_the_lock_back_once_main_is_backed_out(self):
-        # 2026-11-22, sk4te/build-mode#1390: the revert landed, replaying the work in its worktree failed, and the
+        # 2026-11-22, sk4te/build-mode#1390: the revert landed, putting the work back on its branch failed, and the
         # Unity lock stayed held until a person freed it
         os.environ["FAKE_INTEGRATE"] = "no unity"
         before = git(self.repo, "rev-parse", "HEAD")
-        with mock.patch.object(sbhub, "replay_tree", lambda *a: "git rebase of its worktree onto the revert failed: "
-                                                                 "Rebasing (1/1)"):
+        with mock.patch.object(sbhub, "put_back", lambda *a: "git cherry-pick of its commits onto the revert failed: "
+                                                              "CONFLICT"):
             self.only(1)
             self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=120)
         self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # the main folder is backed out
@@ -311,7 +311,10 @@ class ScenesClosedTest(unittest.TestCase):
         self.assertEqual((at_close, at_restore), (self.sha, new))
         self.ulog.unlink()
         (self.repo / "Assets" / "Main.unity").write_text("Unity wrote this in Play\n")
-        self.assertEqual(sbhub.tidy_stage(self.repo, [], self.root / "left.patch"), ["Assets/Main.unity"])
+        (self.repo / "ProjectSettings" / "ProjectVersion.txt").write_text("not the stage's file\n")
+        stage = {"key": "repo/one#1", "before": self.before, "sha": self.sha, "dirty": []}
+        self.assertEqual(sbhub.tidy_stage(self.repo, stage, self.root / "left.patch"), ["Assets/Main.unity"])
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "M ProjectSettings/ProjectVersion.txt")  # kept
         self.assertEqual([("close scenes" in c, "restore scenes" in c) for c, _ in self.evals()],
                          [(True, False), (False, True)])
 

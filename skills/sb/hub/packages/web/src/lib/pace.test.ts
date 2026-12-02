@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { State, type Installed, type QueueItem } from "@sb-hub/contract";
-import { GATE_7D, WEEK_SECONDS, accountPace, costOf, poolPace, weekPace } from "./pace.ts";
+import { GATE_7D, WEEK_SECONDS, accountPace, agyLine, agyPace, costOf, poolPace, weekPace } from "./pace.ts";
 
 const NOW = 1_800_000_000;
 const NO_LINKS = { ticket: null, map: null, board: null, report: null, log: null };
@@ -85,6 +85,18 @@ describe("an account's five hours", () => {
     expect(accountPace("a", account(), s).five).toBeNull();
     expect(accountPace("g", account({ kind: "agy", usage: usage(0.3) }), s).five).toBeNull();
     expect(accountPace("g", account({ kind: "agy" }), s).inPool).toBe(false);
+  });
+  it("shows an agy agent's tokens of today and per ticket, and none of another day", () => {
+    const d = new Date(NOW * 1000);
+    const day = `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const tokens = { day, tokens_in: 25157, tokens_out: 20, cache_read: 0, runs: 1, at: NOW - 60, per_ticket: { avg: 25177, n: 1 } };
+    const g = account({ kind: "agy", tokens });
+    expect(accountPace("g", g, state({ g })).tokens).toEqual({ tokensIn: 25157, tokensOut: 20, runs: 1, perTicket: 25177, at: NOW - 60 });
+    expect(agyPace(account({ kind: "agy", tokens: { ...tokens, day: "2000-01-01" } }), NOW)).toMatchObject({ runs: 0, tokensIn: 0, perTicket: 25177 });
+    expect(agyPace(account({ kind: "agy" }), NOW)).toEqual({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null });
+    expect(accountPace("a", account(), state({ a: account() })).tokens).toBeNull();
+    expect(agyLine({ tokensIn: 1_250_000, tokensOut: 41_000, runs: 3, perTicket: null, at: null })).toBe("Today 1.3M tokens over 3 runs · no quota share, not paced");
+    expect(agyLine({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null })).toBe("No run today · no quota share, not paced");
   });
   it("shows a Codex account's reading, with no ticket estimate until a Codex cost is learned", () => {
     const e = account({ kind: "codex", usage: usage(0.04, 0.21) });

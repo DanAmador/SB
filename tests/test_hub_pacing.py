@@ -442,6 +442,29 @@ class FixRoundOneTest(PacingCase):
         bare = {**base, "usage": {**fresh, "five_hour_resets": None, "at": START}}
         self.assertEqual(sbhub.Supervisor._fit("main", bare, "sonnet", {}, START), ((0, 0.0), 0.0, ""))
 
+    def test_agy_wins_sonnet_and_haiku_over_a_measured_claude_but_not_opus(self):
+        claude = {"kind": "claude", "costs": {t: {"avg": 0.05, "n": 1} for t in ("sonnet", "haiku", "opus")},
+                  "usage": {"five_hour": 0.1, "five_hour_resets": R, "seven_day": 0.1,
+                            "seven_day_resets": R + 86400, "at": START}}
+        agy = {"kind": "agy"}
+        fit = sbhub.Supervisor._fit
+        for tier in ("sonnet", "haiku"):
+            ca, ag = fit("main", claude, tier, {}, START)[0], fit("agy", agy, tier, {}, START)[0]
+            self.assertEqual(ag, (2, 0, 0.0))
+            self.assertGreater(ag, ca)
+        self.assertEqual(fit("agy", agy, "sonnet", {"agy": [2, 0.0]}, START)[0], (2, -2, 0.0))
+        self.assertEqual(fit("agy", agy, "opus", {}, START)[0], (0, 0, 0.0))
+        self.assertGreater(fit("main", claude, "opus", {}, START)[0], fit("agy", agy, "opus", {}, START)[0])
+
+    def test_agy_falls_back_to_claude_when_limited_or_full(self):
+        agy = {"kind": "agy"}
+        fit = sbhub.Supervisor._fit
+        self.assertIsNotNone(fit("agy", agy, "sonnet", {"agy": [sbhub.MAX_PER_AGENT - 1, 0.0]}, START)[0])
+        self.assertIsNone(fit("agy", agy, "sonnet", {"agy": [sbhub.MAX_PER_AGENT, 0.0]}, START)[0])
+        limited = {"kind": "agy", "limited_until": START + 600}
+        self.assertIsNone(fit("agy", limited, "sonnet", {}, START)[0])
+        self.assertIsNotNone(fit("agy", {"kind": "agy", "limited_until": START - 1}, "sonnet", {}, START)[0])
+
     def test_the_brake_for_a_job_names_no_trailer(self):
         self.hub.queue_agents(["main"], None)
         self.probe_out = {"main": ev(0.10)}
