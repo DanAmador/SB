@@ -258,7 +258,7 @@ const itemFields = {
   waits: Waits.optional(),
   /** The owner's Stop, with the reason and when: set while its worker is being ended, kept on the item it ended
    * (skipped, "stopped by you"). Dropped when the owner queues it again. */
-  stop_asked: z.strictObject({ reason: z.string(), at: Seconds }).optional(),
+  stop_asked: z.strictObject({ reason: z.string(), at: Seconds, wrap_up: z.union([Seconds, z.literal(false)]).optional() }).optional(),
   /** How many actions the worker's hook refused so far, and the last few; absent until the first refusal. */
   refused: z.number().int().optional(),
   refused_lines: z.array(z.string()).optional(),

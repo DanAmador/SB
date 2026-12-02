@@ -22,7 +22,7 @@
  "now": 1795132800.0,
  "providers": {},
  "questions": {
-  "fcffa1f7": {
+  "f996209d": {
    "agent": "repo/one#1",
    "answer": null,
    "asked": 1794528000.0,
@@ -52,7 +52,7 @@
      "answer": null,
      "at": 1794528000.0,
      "q": "Which name for the file?",
-     "qid": "fcffa1f7",
+     "qid": "f996209d",
      "session": "00000000-0000-0000-0000-000000000000",
      "session_dir": "/tmp/sb/.claude-main",
      "tree": "/tmp/sb/repoA"

@@ -125,7 +125,8 @@
     "state": "running",
     "stop_asked": {
      "at": 1794528000.0,
-     "reason": "Enough for tonight."
+     "reason": "Enough for tonight.",
+     "wrap_up": false
     },
     "title": "A",
     "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001-bundle",
@@ -148,7 +149,7 @@
    "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
   },
   "seeded": true,
-  "version": 10
+  "version": 11
  },
  "seen": [],
  "unlanded": []
