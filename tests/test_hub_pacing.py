@@ -263,7 +263,8 @@ class StopsTest(PacingCase):
         brief = self.launched[1]["brief"]
         self.assertIn("An earlier try on main stopped at its usage limit.", brief)
         self.assertIn("read `git log {}..HEAD` and `git diff -- one/` first".format(base), brief)
-        self.assertIn("Its log: {}.".format(self.launched[0]["log"]), brief)
+        self.assertIn("-progress.md", brief)
+        self.assertNotIn(self.launched[0]["log"], brief)
         item = self.items()["repo/one#1"]
         self.assertEqual(git(self.repos["repo/one"], "rev-parse", item["commit"] + "~2"), base)  # wip, then the ticket's
         self.assertEqual(item["base_sha"], base)

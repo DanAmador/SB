@@ -13,7 +13,9 @@ import { helperCards, sessionCards, type SessionCard } from "@/lib/sessions.ts";
 import { RUN_TABS, setLink, useLink } from "@/lib/link.ts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { Empty, FileLinks, Fold, SectionTitle, TicketTitle, ToneIcon } from "./bits.tsx";
+import { Empty, FileLinks, Fold, SectionTitle, ToneIcon } from "./bits.tsx";
+import { RowTitle } from "./BundleTitle.tsx";
+import { bundleOf } from "@/lib/bundle.ts";
 import { ReviewNow, RowMenu, TickBar, TickBox, WaitReason } from "./RunControls.tsx";
 import { MapView } from "./MapView.tsx";
 import { NightGraph } from "./NightGraph.tsx";
@@ -313,10 +315,8 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
     <li data-key={i.key} data-mark={r.mark} {...(worker ? { "data-worker": healthOf(worker) } : {})} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
       {r.mark === "next" && <TickBox itemKey={i.key} title={title} />}
       <ToneIcon icon={Ic} tone={tone} label={MARK_WORDS[r.mark]} spin={r.mark === "running"} />
-      <div className="min-w-0 flex-1 basis-48">
-        <TicketTitle itemKey={i.key} links={i.links} className="line-clamp-2">
-          {title}
-        </TicketTitle>
+      <div className={cn("min-w-0 flex-1", bundleOf(i) === null ? "basis-48" : "basis-[calc(100%-4rem)] sm:basis-64")}>
+        <RowTitle item={i} title={title} className="line-clamp-2" />
         {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p className={cn("truncate text-xs", r.mark === "short" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
         {r.mark === "next" && <WaitReason item={i} />}
         {r.mark === "running" && worker === undefined && (

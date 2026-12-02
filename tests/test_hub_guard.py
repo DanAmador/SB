@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from helpers import HubCase
 
@@ -320,6 +321,199 @@ class UnityTestRunRefusalTest(RefusedTest):
                   "unity command sb_check", "tools/compile", "unity command sb_tests --filter SbChecksTests",
                   "grep -rn TestRunnerApi Assets/Tests"):
             self.assertIsNone(bash(c, env=INTEGRATOR), c)
+
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import sbhub  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+# a real Antigravity PreToolUse event, recorded from `agy -p` (2026-11-29) by a hook that tee'd its stdin
+AGY_EVENT = json.loads((FIXTURES / "agy-pretooluse-run-command.json").read_text(encoding="utf-8"))
+
+
+def installed():
+    """The guard's command line exactly as the hub installs it for a Claude worker (`--settings`)."""
+    return sbhub.GUARD_SETTINGS["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+
+def run_installed(hook_command, event, env=None):
+    """Run a hook command line through the shell, as Claude Code and agy do, with one event on stdin."""
+    r = subprocess.run(hook_command, shell=True, capture_output=True, text=True, input=json.dumps(event),
+                       env=hook_env(env))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout) if r.stdout else None
+
+
+def claude_bash(command, cwd, env=None):
+    """A Claude Code PreToolUse event for Bash, through the guard as the hub installs it."""
+    out = run_installed(installed(), {"session_id": "s", "transcript_path": "/tmp/t.jsonl", "cwd": cwd,
+                                          "permission_mode": "auto", "hook_event_name": "PreToolUse",
+                                          "tool_name": "Bash", "tool_input": {"command": command, "description": "d"}},
+                        env)
+    return out["hookSpecificOutput"] if out else None
+
+
+def claude_write(tool, path, cwd):
+    out = run_installed(installed(), {"session_id": "s", "cwd": cwd, "hook_event_name": "PreToolUse",
+                                          "tool_name": tool, "tool_input": {"file_path": path, "content": "x"}})
+    return out["hookSpecificOutput"] if out else None
+
+
+class GapsTest(RefusedTest):
+    """The everyday ways around the guard (the 2026-11-15 review, Fix first 1), each through the hook as the hub
+    installs it, in a real main checkout and a linked worktree of it: the worker works in the worktree."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._d = tempfile.TemporaryDirectory()
+        d = Path(cls._d.name).resolve()
+        cls.main, cls.tree = str(d / "main"), str(d / "tree")
+        for c in (["init", "-q", cls.main], ["-C", cls.main, "commit", "-q", "--allow-empty", "-m", "i"],
+                  ["-C", cls.main, "worktree", "add", "-q", "--detach", cls.tree]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t"] + c, check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._d.cleanup()
+
+    def refused(self, commands, way, cwd=None):
+        for c in commands:
+            out = claude_bash(c, cwd or self.tree)
+            self.assertIsNotNone(out, c)
+            self.deny(out, way)
+
+    def allowed(self, commands, cwd=None):
+        for c in commands:
+            self.assertIsNone(claude_bash(c, cwd or self.tree), c)
+
+    def test_a_git_command_behind_a_keyword_a_block_or_a_wrapper(self):
+        self.refused(("if true; then git push; fi", "{ git push; }", "timeout 9 git push", "timeout -s KILL 9s git push",
+                      "echo HEAD | xargs git push origin", "xargs -I {} git push origin {}", "sudo -u me git push",
+                      "sudo -u me -H git push", "! git push", "while true; do git push; done", "sh -c 'git push'",
+                      "bash -lc \"cd /x && git push\"", "eval git push", "echo \"$(git push)\"", "echo `git tag v1`",
+                      "nice -n 5 git push", "env -i PATH=/bin git push", "command git push", "exec git push"),
+                     "hub pushes")
+        self.refused(("if true; then git commit --amend --no-edit; fi", "{ git commit --allow-empty -m x; }"),
+                     "No change needed")
+        self.refused(("timeout 60 git stash", "sudo -u me git stash pop"), "throwaway worktree")
+
+    def test_a_semicolon_inside_a_quoted_message(self):
+        self.refused(('git commit -m "a; b" --amend', "git commit -m 'x | y && z' --amend"), "No change needed")
+        self.allowed(("git commit -m 'never git push; ever'", 'git commit -m "fix: a; b && c | d"',
+                      "git commit -m 'never git push; ever' -- a.py"))
+
+    def test_gits_abbreviations_of_amend_and_allow_empty(self):
+        self.refused(("git commit --amen", "git commit --am -m x", "git commit --amend=x", "git commit --allow-e -m x",
+                      "git commit --allow-empt"), "No change needed")
+        self.allowed(("git commit --all -m x", "git commit -a -m x", "git commit --author='a <a@a>' -m x"))
+
+    def test_the_main_checkout_through_cd_git_dir_and_C(self):
+        m = self.main
+        self.refused(("cd {} && git reset --hard".format(m), "cd {}; git checkout -- a.py".format(m),
+                      "GIT_DIR={}/.git git reset --hard".format(m), "export GIT_DIR={}/.git; git reset".format(m),
+                      "git --git-dir={}/.git reset --hard".format(m), "git --git-dir {}/.git switch x".format(m),
+                      "git --work-tree={} restore a.py".format(m), "GIT_WORK_TREE={} git checkout a.py".format(m),
+                      "git -C{} reset --hard".format(m), "git -C {} rebase main".format(m),
+                      "pushd {} && git switch x".format(m), "(cd {} && git reset)".format(m),
+                      "env -C {} git reset --hard".format(m), "cd $MAIN && git reset --hard",
+                      "cd .. && cd main && git reset --hard"), "throwaway worktree")
+        self.allowed(("git reset HEAD", "cd {} && git reset HEAD".format(self.tree),
+                      "GIT_DIR={}/.git/worktrees/tree git reset HEAD".format(m),
+                      "cd {} && git status && git log -1".format(m), "git -C {} restore --staged a.py".format(m),
+                      "git -C {} diff".format(m)))
+
+    def test_writes_into_dot_git(self):
+        for tool in ("Write", "Edit"):
+            for path in (self.main + "/.git/config", self.main + "/.git/hooks/pre-commit", ".git/index.lock"):
+                self.deny(claude_write(tool, path, self.main), "git's own files")
+        self.assertIsNone(claude_write("Write", self.main + "/a.py", self.main))
+        self.assertIsNone(claude_write("Edit", self.main + "/.gitignore", self.main))
+        self.refused(("cp hook.sh .git/hooks/pre-commit", "echo x | tee .git/config", "touch .git/index.lock",
+                      "sed -i '' s/a/b/ .git/config", "cd .git && rm index.lock", "cd .git; echo x > config",
+                      "dd if=x of=.git/x", "ln -sf /tmp/h .git/hooks/pre-push", "chmod +x .git/hooks/pre-commit"),
+                     "git's own files", cwd=self.main)
+        self.allowed(("cat .git/HEAD", "cp .git/config /tmp/c", "sed -n 1p .git/config", "grep x .gitignore",
+                      "ls .git/hooks"), cwd=self.main)
+
+    def test_the_sbmap_writes_that_were_missing(self):
+        for c in ("spend sb/m 1 --tokens 5", "migrate sb/m --write", "diagram sb/m --write", "board sb/m", "wiki sb",
+                  "rule sb/m 1 --pick 1", "move sb/m 1 --to sb/n", "bundle sb/m 1 2 --name x"):
+            self.deny(claude_bash("{} {}".format(SBMAP, c), self.tree), "write a comment instead")
+        self.allowed(["{} {}".format(SBMAP, c) for c in ("migrate sb/m", "diagram sb/m", "bundle sb/m --suggest",
+                                                         "next sb/m", "show sb/m 1", "comment sb/m 1 --text 'R: x'")])
+
+    def test_sbmap_behind_interpreter_flags(self):
+        self.refused(("python3 -u -X utf8 ~/.agents/skills/sb/scripts/sbmap.py resolve r/m 1",
+                      "python3 -W ignore -B skills/sb/scripts/sbmap.py close r/m 1", "uv run sbmap.py set r/m 1 x",
+                      "/usr/bin/env python3 -u sbmap.py new r/m t", "python3 -m sbmap claim r/m 1",
+                      "timeout 30 python3 -I sbmap.py block r/m 1 2"), "write a comment instead")
+        self.allowed(("git add skills/sb/scripts/sbmap.py", "python3 -m unittest tests/test_sbmap_spend.py",
+                      "grep -n resolve skills/sb/scripts/sbmap.py"))
+
+    def test_text_fed_to_a_command_is_not_a_command(self):
+        self.allowed(("cat > /tmp/x.md <<'EOF'\ngit push\ngit reset --hard\nEOF", "git log --grep='git push'",
+                      "echo 'git push; git tag v1'"))
+
+
+class AgyWorkerGuardTest(unittest.TestCase):
+    """An Antigravity worker starts with the same guard: agy's `--settings` takes no hooks, so the hub makes sure a
+    plugin under the worker's HOME runs it before the worker starts."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+        self.home = Path(self._d.name).resolve() / "home"
+        self.home.mkdir()
+
+    def launch(self):
+        seen = {}
+
+        def popen(cmd, **kw):  # what is on disk the moment the worker starts
+            seen["argv"], seen["env"] = cmd, kw["env"]
+            seen["plugins"] = sorted(p.parent.name for p in (self.home / ".gemini/config/plugins").glob("*/hooks.json"))
+            return mock.Mock()
+        with mock.patch.object(sbhub.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(sbhub, "_exe", return_value="agy"):
+            sbhub.launch({"kind": "agy"}, "b", self._d.name, "m", {"HOME": str(self.home), "SB_HUB_AGENT": "r/m#1"},
+                         str(Path(self._d.name) / "l"))
+        return seen
+
+    def test_a_worker_on_agy_starts_with_the_guards_hook_and_it_refuses_through_agy_real_event(self):
+        seen = self.launch()
+        self.assertEqual(seen["plugins"], ["sb-worker-guard"])
+        self.assertEqual(seen["env"]["HOME"], str(self.home))
+        hooks = json.loads((self.home / ".gemini/config/plugins/sb-worker-guard/hooks.json").read_text())
+        entry = hooks["sb-worker-guard"]["PreToolUse"][0]
+        self.assertEqual(entry["hooks"][0]["command"], installed())  # the very guard a Claude worker gets
+        self.assertEqual(set(entry["matcher"].split("|")), set(sbhub.AGY_GUARD_TOOLS))
+        # agy's own event (recorded), through the hook as written, as a worker: refused with the way out
+        worker = {"SB_HUB_AGENT": "r/m#1"}
+        out = run_installed(entry["hooks"][0]["command"], AGY_EVENT, worker)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("The hub pushes and tags", out["reason"])
+        for line, way in (("if true; then git push; fi", "hub pushes"), ("git commit --amen", "No change needed"),
+                          ("python3 -u sbmap.py resolve r/m 1", "write a comment instead")):
+            ev = {**AGY_EVENT, "toolCall": {**AGY_EVENT["toolCall"], "args": {**AGY_EVENT["toolCall"]["args"],
+                                                                                "CommandLine": line}}}
+            self.assertIn(way, run_installed(entry["hooks"][0]["command"], ev, worker)["reason"], line)
+        allowed = {**AGY_EVENT, "toolCall": {**AGY_EVENT["toolCall"], "args": {"CommandLine": "git commit -m 'never git push; ever'"}}}
+        self.assertEqual(run_installed(entry["hooks"][0]["command"], allowed, worker), {"decision": "ask"})
+        self.assertEqual(run_installed(entry["hooks"][0]["command"], AGY_EVENT), {"decision": "ask"})  # owner's own session
+
+    def test_hub_reports_installed_guard_counts_and_nothing_more_is_written(self):
+        plugin = self.home / ".gemini/config/plugins/hub-report"
+        plugin.mkdir(parents=True)
+        # the file install.sh really installs for agy
+        (plugin / "hooks.json").write_text((ROOT.parents[1] / "mods" / "hub-report-agy" / "hooks.json").read_text())
+        self.assertEqual(sbhub.agy_guard(self.home), plugin / "hooks.json")
+        self.assertEqual(self.launch()["plugins"], ["hub-report"])
+
+    def test_no_guard_no_worker(self):
+        (self.home / ".gemini").write_text("not a folder")  # nothing can be written under it
+        with mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", return_value="agy"):
+            with self.assertRaises(OSError):
+                sbhub.launch({"kind": "agy"}, "b", self._d.name, "m", {"HOME": str(self.home)}, str(Path(self._d.name) / "l"))
+        popen.assert_not_called()
 
 
 if __name__ == "__main__":
