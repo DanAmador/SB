@@ -3619,16 +3619,45 @@ def unlanded(repos, items, home=None):
     return rows
 
 
+def set_aside(tree):
+    """A worktree's uncommitted changes to tracked files, saved as a patch beside it and taken out of it: the patch's
+    path, or None when it had none or they could not be kept (then nothing is taken out). Git refuses to rebase over
+    them, and what the hub lands is the worker's commits: on 2026-12-02 a test run's rewritten fixture cost one
+    ticket two of its five tries ("cannot rebase: You have unstaged changes")."""
+    try:
+        rc, diff, _ = _git_run(tree, "diff", "HEAD", "--binary", timeout=60, strip=False)
+    except ValueError:  # a change git's text output cannot carry
+        return None
+    if rc != 0 or not diff.strip():
+        return None
+    patch = Path(str(tree).rstrip("/") + "-uncommitted-{}.patch".format(time.strftime("%Y%m%d-%H%M%S")))
+    try:
+        patch.write_text(diff, encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    if _git_run(tree, "reset", "--hard", "--quiet", "HEAD", timeout=60)[0] != 0:
+        return None
+    print("sb hub: set aside the uncommitted changes in {} for a rebase: {}".format(tree, patch), file=sys.stderr,
+          flush=True)
+    return patch
+
+
 def rebase_tree(tree, onto, where="the checkout's branch"):
     """Replay the worktree's commits onto `onto`, the newest commit of `where` (the checkout's branch, or a stack
     layer's): None, or why not (the rebase is undone, so the worktree stays as the worker left it)."""
     if _git_run(tree, "merge-base", "--is-ancestor", onto, "HEAD")[0] == 0:
         return None  # already on top of it
+    patch = set_aside(tree)
     rc, out, err = _git_run(tree, "rebase", onto, timeout=300)
     if rc == 0:
         return None
     clash = _git(tree, "diff", "--name-only", "--diff-filter=U").split()
     _git_run(tree, "rebase", "--abort")
+    if patch and _git_run(tree, "apply", "--index", str(patch))[0] == 0:  # as the worker left it, for the next try
+        try:
+            patch.unlink()
+        except OSError:
+            pass
     if clash:
         return "its commits conflict with {} on {} in {}".format(
             onto[:9], where, ", ".join(clash[:5]) + (" and {} more".format(len(clash) - 5) if len(clash) > 5 else ""))

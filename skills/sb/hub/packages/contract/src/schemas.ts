@@ -220,7 +220,8 @@ const itemFields = {
   /** Every failed try so far, oldest first: it is queued again from its kept work up to five tries (sbhub
    * TRIES_MAX), and goes to Waits for you with these after the last. `tries` is their count. */
   fails: z.array(Fail).optional(),
-  resume: z.strictObject({ agent: z.string(), log: z.string(), why: z.string() }).optional(),
+  /** Null when the hub queued it again with nothing to go on with (sbhub writes the key either way). */
+  resume: z.strictObject({ agent: z.string(), log: z.string(), why: z.string() }).nullish(),
   stops: z.number().int().optional(),
   digested: z.boolean().optional(),
   /** recheck: how many times its checks (or its review) ran again, and when they next do (null: waiting for the
@@ -410,6 +411,19 @@ export const Queue = z.strictObject({
   /** Repo -> the night's first base, for the final review. */
   bases: z.record(z.string(), z.strictObject({ sha: z.string().nullable(), project: z.string().nullable() })).optional(),
   close_off_day: z.string().optional(),
+  /** Set while the queue has started and ended nothing for an hour with work queued (sbhub `_stall`): since when
+   * nothing moved, when it was noticed, the item that holds it and why, and the question asked of the owner. */
+  stall: z
+    .strictObject({
+      since: Seconds,
+      at: Seconds,
+      key: z.string().nullable(),
+      text: z.string().nullable(),
+      queued: z.number().int(),
+      asked: z.string().nullable().optional(),
+      paused: z.boolean().optional(),
+    })
+    .optional(),
   /** Repo -> its load, for each repo with anything queued or running. */
   repos: z.record(z.string(), RepoLoad).optional(),
   /** Repo -> what the hub knows of its build from the after-landing checks. */
@@ -603,6 +617,19 @@ export const State = z.strictObject({
   now: Seconds,
   /** Project path -> its panels. */
   providers: z.record(z.string(), z.array(ProviderPanel)),
+  /** Every branch the hub made whose commits are not on its repo's session branch, with why (sbhub `unlanded`). */
+  unlanded: z
+    .array(
+      z.strictObject({
+        repo: z.string(),
+        branch: z.string(),
+        tree: z.string().nullable(),
+        ticket: z.string().nullable(),
+        commits: z.number().int(),
+        reason: z.string(),
+      }),
+    )
+    .optional(),
   /** Who holds ~/.sb-hub/queue.lock: `mine` is false on a hub that serves read-only beside another that runs the queue. */
   queue_lock: z.strictObject({ mine: z.boolean(), holder: z.string() }).optional(),
 });
