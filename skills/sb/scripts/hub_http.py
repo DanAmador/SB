@@ -1,0 +1,441 @@
+"""The hub's HTTP server: the request handler, the queue lock and `serve`."""
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import sbruns
+
+
+DEFAULT_PORT = 8765
+
+
+def notify(title, text):
+    """One desktop notification (osascript on macOS, notify-send on Linux); skipped elsewhere or with
+    SB_HUB_NOTIFY=0."""
+    if os.environ.get("SB_HUB_NOTIFY") == "0":
+        return
+    if sys.platform == "darwin":
+        script = "display notification {} with title {}".format(json.dumps(text), json.dumps(title))
+        cmd = ["osascript", "-e", script]
+    elif sys.platform.startswith("linux") and shutil.which("notify-send"):
+        cmd = ["notify-send", "--app-name=sb hub", "--", title, text]
+    else:
+        return
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def default_port():
+    try:
+        port = int(os.environ.get("SB_HUB_PORT") or DEFAULT_PORT)
+    except ValueError:
+        return DEFAULT_PORT
+    return port if 0 < port < 65536 else DEFAULT_PORT
+
+
+def make_handler(hub):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, code, body, ctype="application/json", headers=()):
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            for k, v in headers:
+                self.send_header(k, v)
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_file(self, path, ctype):
+            """A whole file, or the one byte range asked for (a phone plays a video only from ranges)."""
+            data = path.read_bytes()  # ponytail: read whole, fine while media stay under MEDIA_BYTES
+            n, m = len(data), re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+            if not m or not (m[1] or m[2]):
+                return self.send(200, data, ctype, [("Accept-Ranges", "bytes")])
+            a, b = (int(m[1]), min(int(m[2] or n - 1), n - 1)) if m[1] else (max(0, n - int(m[2])), n - 1)
+            if a > b:
+                return self.send(416, b"", ctype, [("Content-Range", "bytes */{}".format(n))])
+            self.send(206, data[a:b + 1], ctype, [("Accept-Ranges", "bytes"), ("Content-Range", "bytes {}-{}/{}".format(a, b, n))])
+
+        def for_this_hub(self):
+            """The Host must name the hub itself: a page that rebinds its own name to 127.0.0.1 gets nothing."""
+            port = self.server.server_address[1]
+            if self.headers.get("Host") in ("127.0.0.1:{}".format(port), "localhost:{}".format(port)):
+                return True
+            self.send(403, {"ok": False, "error": "forbidden"})
+            return False
+
+        def do_GET(self):
+            if not self.for_this_hub():
+                return
+            path = self.path.split("?", 1)[0]
+            if path == "/api/state":
+                self.send(200, hub.state())
+            elif path == "/api/trail":
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    self.send(200, hub.trail((parse_qs(urlsplit(self.path).query).get("agent") or [""])[0]))
+                except KeyError:
+                    self.send(404, {"ok": False, "error": "no trail for that agent"})
+            elif path == "/api/tickets":
+                self.send(200, hub.tickets())
+            elif path == "/api/map":
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    self.send(200, hub.map_tickets((parse_qs(urlsplit(self.path).query).get("map") or [""])[0]))
+                except KeyError:
+                    self.send(404, {"ok": False, "error": "no such map"})
+            elif path == "/api/ticket":
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    self.send(200, hub.ticket_detail((parse_qs(urlsplit(self.path).query).get("key") or [""])[0]))
+                except (KeyError, OSError):
+                    self.send(404, {"ok": False, "error": "no such ticket"})
+            elif path in ("/api/item/report", "/api/item/log"):
+                from urllib.parse import parse_qs, urlsplit
+                key = (parse_qs(urlsplit(self.path).query).get("key") or [""])[0]
+                try:
+                    self.send(200, hub.item_file(key, path.rsplit("/", 1)[-1])[1].encode("utf-8"),
+                              "text/plain; charset=utf-8")
+                except KeyError:
+                    self.send(404, {"ok": False, "error": "no such file for that item"})
+            elif path == "/api/item/feed":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                after = (qs.get("after") or [""])[0]
+                try:
+                    self.send(200, hub.feed((qs.get("key") or [""])[0], int(after) if after.isdigit() else None,
+                                            (qs.get("log") or [None])[0]))
+                except (KeyError, OSError):
+                    self.send(404, {"ok": False, "error": "no such item"})
+            elif path == "/api/media":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                key, name = (qs.get("key") or [""])[0], (qs.get("name") or [""])[0]
+                try:
+                    try:
+                        found = hub.media_file(key, name)
+                    except KeyError:  # a run the queue never had: its folder in the vault; a queue item's media stay as it recorded them
+                        items = hub._run_items()
+                        if any(i["key"] == key for i in items):
+                            raise
+                        f = sbruns.media_file(hub_run._vault(), items, key, name)
+                        found = (f, hub_base.MEDIA_TYPES[f.suffix.lower()])
+                    self.send_file(*found)
+                except (KeyError, OSError):
+                    self.send(404, b"", "text/plain")
+            elif path == "/api/nights":
+                self.send(200, hub.nights())
+            elif path == "/api/night":
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    self.send(200, hub.night((parse_qs(urlsplit(self.path).query).get("id") or [""])[0]))
+                except KeyError:
+                    self.send(404, {"ok": False, "error": "no such night"})
+            elif path == "/api/runs":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                try:
+                    n = {k: int(float((qs.get(k) or [d])[0])) for k, d in (("since", 0), ("offset", 0), ("limit", 100))}
+                except ValueError:
+                    return self.send(400, {"ok": False, "error": "since, offset and limit are numbers"})
+                self.send(200, hub.runs(n["since"], n["offset"], n["limit"]))
+            elif path == "/api/run":
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    self.send(200, hub.run((parse_qs(urlsplit(self.path).query).get("key") or [""])[0]))
+                except (KeyError, OSError):
+                    self.send(404, {"ok": False, "error": "no such run"})
+            elif path.startswith("/api/question/"):
+                try:
+                    self.send(200, hub.question(path[len("/api/question/"):]))
+                except KeyError:
+                    self.send(404, {"ok": False, "error": "no such question"})
+            else:
+                self.send(404, {"ok": False, "error": "not found"})
+
+        def from_the_page_or_a_program(self):
+            """A POST must be JSON and not from another origin: a web page cannot post to the hub."""
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return False
+            port = self.server.server_address[1]
+            origin = self.headers.get("Origin")
+            return origin is None or origin in ("http://127.0.0.1:{}".format(port), "http://localhost:{}".format(port))
+
+        def do_POST(self):
+            if not self.for_this_hub():
+                return
+            path = self.path.split("?", 1)[0]
+            if not self.from_the_page_or_a_program():
+                self.send(403, {"ok": False, "error": "forbidden"})
+                return
+            if path.startswith("/api/queue/") and hub.queue_lock and not hub.queue_lock["mine"]:
+                self.send(409, {"ok": False, "error": "this hub is read-only: {} holds the queue lock".format(
+                    hub.queue_lock["holder"])})
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                d = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(d, dict):
+                    raise ValueError("the body must be a JSON object")
+                code, out, alert = 200, None, None
+                if path == "/api/report":
+                    out = hub.report(d)
+                    if out["needs_you"]:
+                        alert = ("sb hub: needs you", "{}: {}".format(out["agent"], d.get("note") or d.get("state")))
+                elif path == "/api/lock":
+                    out = hub.lock(d["key"], d["by"])
+                    code = 200 if out["ok"] else 409
+                elif path == "/api/unlock":
+                    out = hub.unlock(d["key"], d["by"])
+                elif path == "/api/ask":
+                    out = hub.ask(d["agent"], d["q"], d["options"], d["default"], d["wait"], d.get("worker") is True)
+                    alert = ("sb hub: question", "{}: {}".format(d["agent"], d["q"]))
+                elif path == "/api/answer":
+                    out = hub.answer(d["qid"], d["answer"], d.get("by", "you"), d.get("typed") is True)
+                elif path == "/api/answer/defaults":
+                    out = hub.answer_defaults(d.get("by", "you"))
+                elif path == "/api/send":
+                    out = hub.send(d["to"], d["text"])
+                elif path == "/api/unsend":
+                    out = hub.unsend(d["id"])
+                elif path == "/api/take":
+                    out = hub.take(d["agent"], d.get("how"))
+                elif path == "/api/queue/set":
+                    out = hub.queue_set(d["keys"], d["version"], d.get("agent"))
+                elif path == "/api/queue/move":
+                    out = hub.queue_move(d["key"], d["to"], d["version"])
+                elif path == "/api/queue/map":
+                    out = hub.queue_map(d["map"], d["version"], d.get("agent"))
+                elif path == "/api/queue/move_map":
+                    out = hub.queue_move_map(d["map"], d["to"], d["version"])
+                elif path == "/api/queue/pause":
+                    out = hub.queue_pause(d["paused"])
+                elif path == "/api/queue/parallel":
+                    out = hub.queue_parallel(d["repo"], d["n"], d["version"])
+                elif path == "/api/queue/agent":
+                    out = hub.queue_agent(d["name"])
+                elif path == "/api/queue/agents":
+                    out = hub.queue_agents(d["names"], d["version"])
+                elif path == "/api/queue/options":
+                    out = hub.queue_options(d.get("stop_at"), d.get("final_review", False), d["version"])
+                elif path == "/api/queue/job":
+                    out = hub.queue_job(d["project"], d["prompt"], d.get("agent"), d.get("model"), d.get("name"),
+                                        d.get("at") or None)
+                elif path == "/api/queue/integrate":
+                    out = hub.queue_integrate(d["keys"])
+                elif path == "/api/queue/remove_job":
+                    out = hub.queue_remove_job(d["key"], d["version"])
+                elif path == "/api/queue/stop":
+                    out = hub.queue_stop(d["key"], d["reason"], d["version"])
+                elif path == "/api/night/start":
+                    out = hub.night_start(d.get("name"), d.get("by"), bool(d.get("drain")))
+                elif path == "/api/night/stop":
+                    out = hub.night_stop(d["mode"])
+                elif path == "/api/night/rename":
+                    out = hub.night_rename(d["name"])
+                elif path == "/api/night/fresh":
+                    out = hub.night_fresh(d.get("name"), d.get("by"))
+                elif path == "/api/run/join":
+                    out = hub.join(d["agent"], d["role"])
+                elif path == "/api/run/leave":
+                    out = hub.leave(d["agent"])
+                elif path == "/api/run/integrate":
+                    out = hub.integrate(d["key"], d["agent"], d["action"], d.get("note") or "")
+                elif path == "/api/run/take":
+                    out = hub.take_ticket(d["agent"], d["key"])
+                elif path == "/api/run/done":
+                    out = hub.ticket_done(d["agent"], d["key"], d.get("note") or "")
+                elif path == "/api/run/seen":
+                    out = hub.run_seen(d["key"])
+                elif path == "/api/agents/dismiss":
+                    out = hub.agents_dismiss(d["agent"])
+                elif path == "/api/agents/clear-quiet":
+                    out = hub.agents_clear_quiet()
+                elif path == "/api/review/now":
+                    out = hub.review_now()
+                elif path.startswith("/api/ticket/") and path[len("/api/ticket/"):] in hub_base.TICKET_ACTIONS:
+                    out = hub.ticket_action(path[len("/api/ticket/"):], d["key"], d.get("text"), d.get("commit"), d.get("question"))
+                elif path == "/api/queue/item_agent":
+                    out = hub.queue_item_agent(d["key"], d["name"] if "name" in d else hub_state._KEEP, d["model"] if "model" in d else hub_state._KEEP)
+                elif path == "/api/agents/scan":
+                    out = {"ok": True, "installed": hub.agents_scan()}
+                elif path == "/api/agents/model":
+                    out = hub.agents_model(d["name"], d["tier"], d.get("model"))
+                else:
+                    code, out = 404, {"ok": False, "error": "not found"}
+                if out.get("stale"):
+                    code = 409
+                self.send(code, out)
+                if alert:  # after the answer: a slow osascript must not time the caller out
+                    threading.Thread(target=notify, args=alert, daemon=True).start()
+            except KeyError as e:
+                missing = e.args[0] if e.args else ""
+                if path == "/api/answer" and missing == d.get("qid"):
+                    self.send(404, {"ok": False, "error": "no such question"})
+                elif path == "/api/unsend" and missing == d.get("id"):
+                    self.send(404, {"ok": False, "error": "no such message"})
+                else:
+                    self.send(400, {"ok": False, "error": "missing field {}".format(missing)})
+            except (ValueError, TypeError) as e:
+                self.send(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self.send(500, {"ok": False, "error": "{}: {}".format(type(e).__name__, e)})
+
+    return Handler
+
+
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
+def take_queue_lock(home):
+    """Take the exclusive flock on <home>/queue.lock for this process. Returns (fd, None) when it is ours (the
+    file then names this pid), or (None, holder) when another hub holds it; holder is what that hub wrote.
+    A lock whose named process is dead is taken over: a worker the dead hub started can inherit the locked file
+    and keep it locked, so the pid in it, not the flock alone, says whether a hub is alive."""
+    home = Path(home)
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / "queue.lock"
+    for attempt in (0, 1):
+        f = open(path, "a+")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.seek(0)
+            who = f.read().strip() or "unknown"
+            f.close()
+            m = re.match(r"pid (\d+)", who)
+            if attempt == 0 and m and not hub_agents._pid_exists(int(m.group(1))):
+                try:
+                    path.unlink()  # the dead hub's file: a new file is a new lock
+                except OSError:
+                    pass
+                continue
+            return None, who
+        f.seek(0)
+        f.truncate()
+        f.write("pid {} since {}\n".format(os.getpid(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        f.flush()
+        return f, None
+    return None, "unknown"
+
+
+def hub_port_file(home):
+    return Path(home) / "hub.port"
+
+
+def serve(port):
+    home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
+    lock, holder = take_queue_lock(home)
+    if lock is None:
+        try:
+            on = " on port {}".format(hub_port_file(home).read_text().strip())
+        except OSError:
+            on = ""
+        print("sb hub: not started: a hub is already running ({}{}), holding {}. Use that one, or stop it first.".format(
+            holder, on, home / "queue.lock"), file=sys.stderr, flush=True)
+        return 1
+    hub = hub_state.Hub(home)
+    hub.queue_lock = {"mine": True, "holder": "pid {}".format(os.getpid())}
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
+    hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")
+    threading.Thread(target=hub_providers.refresh_loop, args=(hub,), daemon=True).start()
+    supervisor = None
+    if os.environ.get("SB_HUB_QUEUE") != "0":
+        supervisor = hub_supervisor.Supervisor(hub, port=server.server_address[1])
+        if (hub_run._vault() / "wayfinder").is_dir():
+            supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"
+        threading.Thread(target=supervisor.run, daemon=True).start()
+    signal.signal(signal.SIGTERM, _interrupt)  # a stopped hub kills its workers, as Ctrl-C does
+    print("sb hub on http://127.0.0.1:{}".format(server.server_address[1]), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        if supervisor:
+            supervisor.stop()
+        try:
+            hub_port_file(home).unlink()
+        except OSError:
+            pass
+    return 0
+
+
+def close_off_check(home, folder, date, port=None):
+    """The close-off job's first step: is the hub answering? 0 when it is. When it is not, write the phone note
+    (`morning-note.md` in `folder`) from the saved state, its first line saying the hub was down and how to
+    restart it, and return 3."""
+    if port is None:
+        try:
+            port = int(hub_port_file(home).read_text().strip())
+        except (OSError, ValueError):
+            port = default_port()
+    if hub_cli.call(port, "/api/state")[0] == 200:
+        print("hub answering on port {}".format(port))
+        return 0
+    try:
+        saved = json.loads((Path(home) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    items = [i for i in ((saved.get("queue") or {}).get("items") or []) if isinstance(i, dict)]
+    restart = "python3 {} serve".format(hub_base.SBHUB)
+    lines = ["The hub was down at the {} close-off (nothing answered on port {}). Restart it with `{}`.".format(
+        date, port, restart), "",
+        "This note is from the hub's saved state, not from a live read: no usage figures, no map summaries.", ""]
+    groups = (("Landed", ("landed", "done")), ("Failed", ("failed", "unclean", "stopped")))
+    seen = set()
+    for title, states in groups:
+        rows = [i for i in items if i.get("state") in states and i.get("kind") == "ticket"]
+        seen.update(id(i) for i in rows)
+        lines.append("## " + title)
+        for i in rows:
+            sha = (i.get("commit") or "")[:9]
+            checks = [c for c in (i.get("checks") or []) if isinstance(c, dict)]
+            ok = "checks " + ("pass" if checks and all(c.get("code") == 0 for c in checks)
+                             else "fail" if checks else "none")
+            note = (i.get("note") or "").strip().splitlines()
+            lines.append("- {} {} {} {}".format(i.get("key"), sha, ok, note[0] if note else "").rstrip())
+        if not rows:
+            lines.append("- none")
+        lines.append("")
+    rest = [i for i in items if id(i) not in seen and i.get("kind") == "ticket"]
+    lines.append("## Waiting or running")
+    for i in rest:
+        lines.append("- {} ({})".format(i.get("key"), i.get("state")))
+    if not rest:
+        lines.append("- none")
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "morning-note.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("hub not answering: wrote {}".format(out / "morning-note.md"))
+    return 3
+
+
+# The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
+# turn. Loading them here, after everything above is defined, lets any hub module be imported first.
+import hub_agents  # noqa: E402
+import hub_base  # noqa: E402
+import hub_cli  # noqa: E402
+import hub_providers  # noqa: E402
+import hub_run  # noqa: E402
+import hub_state  # noqa: E402
+import hub_supervisor  # noqa: E402
