@@ -50,6 +50,7 @@ LAND_TRIES = 3  # rebase, check and fast-forward again this often when the check
 LAND_LOCK_WAIT = 600  # a landing with after-landing checks waits this long for the repo's Unity lock, then rechecks later
 LAND_LOCK_POLL = 2
 MOVED = "moved"
+UNSAVED = "unsaved changes to "  # git refused to land over these files' unsaved changes (rule 2: nobody else edits there)
 
 
 # git commands of the hub's own that only read: any other may move a branch or a worktree, so it counts in GIT_WRITES,
@@ -509,20 +510,10 @@ def rebase_tree(tree, onto, where="the checkout's branch"):
     return "git rebase onto {} failed: {}".format(onto[:9], hub_base.firstline(err or out))
 
 
-def unsaved(repo, paths=None):
-    """The checkout's files with unsaved changes (modified, staged, deleted or untracked), of `paths` when given."""
-    rc, out, _ = _git_run(repo, "status", "--porcelain", "-z", "--untracked-files=all", "--", *(paths or []),
-                           strip=False)
-    if rc != 0:
-        return None
-    names, parts = [], out.split("\0")
-    while parts:
-        entry = parts.pop(0)
-        if len(entry) > 3:
-            names.append(entry[3:])
-            if entry[0] in "RC" and parts:  # a rename's old name follows it
-                names.append(parts.pop(0))
-    return names
+def refused(err):
+    """The files git named when it refused to overwrite unsaved changes (git lists each on a tab-indented line)."""
+    return re.findall(r"^\t(.+)$", err or "", re.M)
+
 
 def session_branch_wait(repo):
     """None when the checkout is on the branch the repo names in `.sb/branch` (one line), else why the repo waits
@@ -544,9 +535,8 @@ def session_branch_wait(repo):
 
 def land(repo, sha):
     """Fast-forward the checkout's branch to `sha`: None when done, MOVED when the checkout gained commits since
-    the rebase (rebase again), a list of files when the merge refused because the checkout holds unsaved changes to
-    files the branch changes (the work waits for them, see Supervisor._unclean), else why not (the checkout is left
-    as it was)."""
+    the rebase (rebase again), UNSAVED and the files when git refused over unsaved changes in the main folder (only
+    landings change it, so it lands again at its recheck), else why not. The checkout is left as it was."""
     if not _git(repo, "symbolic-ref", "-q", "HEAD"):
         return "the checkout is not on a branch"
     head = _git(repo, "rev-parse", "HEAD")
@@ -561,9 +551,9 @@ def land(repo, sha):
         return None
     if "index.lock" in err:  # taken since: the ticket waits for it, as for a lock that was there before
         return checkout_lock(repo) or CHECKOUT_LOCKED
-    changed = _git(repo, "diff", "--name-only", "-z", head, sha).split("\0")
-    blocking = sorted(set(unsaved(repo) or ()) & {n for n in changed if n})
-    return blocking or "git merge --ff-only into the checkout failed: " + (err or out or "no reason given")
+    files = refused(err or out)
+    return (UNSAVED + ", ".join(files) if files else
+            "git merge --ff-only into the checkout failed: " + (err or out or "no reason given"))
 
 
 # ---- stack layers (ticket 194): a ticket with a `layer` (one branch of its map's `stack`, bottom to top) is built in
@@ -640,8 +630,8 @@ class layer_lock:
 
 def move_layer(repo, layer, old, sha):
     """Move the branch `layer` from `old` to `sha` (a descendant of it): None when done, MOVED when the layer gained
-    commits since the rebase (rebase again), a list of files when the worktree that has the layer checked out holds
-    unsaved changes the move would touch, else why not. The main folder is never changed."""
+    commits since the rebase (rebase again), UNSAVED and the files when the worktree that has the layer checked out
+    holds unsaved changes the move would touch, else why not. The main folder is never changed."""
     tip = layer_tip(repo, layer)
     if tip != old:
         return MOVED if tip else "its layer branch {} is gone".format(layer)
@@ -655,9 +645,8 @@ def move_layer(repo, layer, old, sha):
         rc, out, err = _git_run(where, "merge", "--ff-only", "--quiet", sha, timeout=300)
         if rc == 0:
             return None
-        changed = _git(where, "diff", "--name-only", "-z", old, sha).split("\0")
-        blocking = sorted(set(unsaved(where) or ()) & {n for n in changed if n})
-        return blocking or "git merge --ff-only of {} in {} failed: {}".format(layer, where, hub_base.firstline(err or out))
+        files = refused(err or out)
+        return UNSAVED + ", ".join(files) + " in " + where if files else "git merge --ff-only of {} in {} failed: {}".format(layer, where, hub_base.firstline(err or out))
     rc, out, err = _git_run(repo, "update-ref", "-m", "sb hub: landed on its layer", "refs/heads/" + layer, sha, old)
     if rc == 0:
         return None

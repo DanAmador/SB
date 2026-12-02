@@ -40,8 +40,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   Unity; the hub waits up to 10 minutes while one holds it, then rechecks later), fast-forwards, runs
   the after-landing lines, and lets go. If one fails, the landing is backed out by **one revert commit**
   that undoes only the ticket's commits and its integrator's (each named on an `Undoes:` line); anything
-  else committed meanwhile is kept, and history is never rewritten, the work is replayed on the
-  ticket's branch, and the ticket goes back to its worker with the failure in its brief (the one Opus
+  else committed meanwhile is kept, and history is never rewritten, the ticket's commits are put back on
+  its branch by id, and the ticket goes back to its worker with the failure in its brief (the one Opus
   retry), so the next ticket lands on a building main. One that exits 75 (Unity did not answer) is
   backed out too and lands again at its recheck. A hub that stops mid-landing keeps the landing in
   the lock; the next hub backs it out, lets go of the lock and lands the ticket again without its
@@ -73,7 +73,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
      Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
      `VERDICT: works|broken|no unity`.
   3. **The hub judges when it ends.**
-     - **Files Unity changed on its own during Play** are saved to `<num>-unity-leftovers.patch` and restored.
+     - **The stage's own files** (the landing's and the integrator's commits') that Unity left changed during Play
+       are saved to `<num>-unity-leftovers.patch` and restored. Any other file is left as it is.
      - **`works`:** the after-landing lines run with the integrator's fixes in, and the ticket is landed when
        they pass.
      - **`broken`, or past its limit:** the whole stage is backed out by one revert, and the worker tries again,
@@ -226,7 +227,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   - **Order**: tickets of one layer run side by side, each in its own worktree (up to `git config sb.parallel`
     when the repo sets it, else 4; two whose named paths meet wait for each other, a ticket naming no path
     meets none), and land one at a time. A ticket of a higher layer starts only once no ticket of a lower layer
-    of its stack, in its repo, is queued or at work (running, recheck, unclean, handed); its card says
+    of its stack, in its repo, is queued or at work (running, recheck, handed); its card says
     `comes after <key> on the lower layer <branch>`. While layer tickets run, no other ticket of the repo
     starts, and the other way round.
   - **Review**: the Opus review gets the ticket's diff as for any ticket, and its section says the ticket is on
@@ -269,6 +270,37 @@ Commands (`scripts/sbhub.py`):
 
 In chat: `sb_queue(add=["<map>#<num>"], remove=[…])` returns the queue as a few lines;
 `sb_board`'s text carries `queue: N queued, M running, ends about HH:MM`.
+
+## Landing
+
+Finished work has one door into a repo's session branch. Seven rules, each held by the one test named under it
+(in `tests/`). Anything the hub does on landing that these do not ask for is a bug.
+
+1. **One session branch per repo, written down.** `.sb/branch` names it; the hub lands only there, and with the
+   folder on any other branch the repo waits, saying so, and the hub never switches it.
+   Test: `test_hub_worktrees.py` `test_a_finished_ticket_waits_when_the_folder_is_not_on_the_session_branch`.
+2. **One writer: the queue is the only door.** While the queue runs a repo, only the hub commits to its session
+   branch and changes its main folder; a chat session works in its own worktree and queues its work. The hub
+   never waits on, saves or restores anyone's unsaved edits there: a landing git refuses over them rechecks,
+   naming the files, until the owner clears them (RECHECKS_MAX, then it fails for the owner).
+   Tests: `test_chat_guard.py` `test_a_commit_in_the_main_folder_of_a_running_repo_is_refused`, and
+   `test_hub_runner.py` `test_a_landing_refused_over_unsaved_files_rechecks_naming_them_and_touches_nothing`.
+3. **Landing is one move.** Rebase onto the session branch in the ticket's own worktree, run its checks there,
+   then fast-forward the session branch. No stash, no merge commit, no reset, no restoring files.
+   Test: `test_hub_runner.py` `test_once_the_file_is_cleared_its_recheck_lands_it_rebased_onto_the_moved_branch`.
+4. **Undo names its commits.** A back-out is one revert of exactly the ticket's commits and its integrator's, each
+   on an `Undoes:` line, never "everything since"; the ticket's own commits are then put back on its branch by
+   id, so its next try carries them. A stage a restarted hub adopts lands or backs out the same way.
+   Tests: `test_hub_unity_stage.py` `test_a_back_out_undoes_only_the_ticket_and_its_integrator_never_a_commit_made_meanwhile`,
+   and `test_a_running_stage_adopted_after_a_restart_backs_out_by_name_and_the_retry_carries_its_work`.
+5. **Work lives in one place until it lands: its own branch.** No `save/` branches, no stashes. A branch or
+   worktree goes only once all its commits are on the session branch; anything else is listed "not landed: why".
+   Test: `test_unlanded.py` `test_landed_goes_failed_stays_and_is_listed_with_its_reason`.
+6. **Checks leave the tree as they found it.** A check that changes a tracked file fails, naming the file.
+   Test: `test_check_dirties_tracked.py` `test_editing_a_tracked_file_fails_naming_it_and_restores`.
+7. **The hub never switches on its own code mid-landing.** A landed hub change waits until no landing of that
+   repo runs, then switches on with one build and one restart.
+   Test: `test_hub_rebuild.py` `test_it_waits_while_a_ticket_of_the_repo_is_landing`.
 
 ## The board and the phone page
 

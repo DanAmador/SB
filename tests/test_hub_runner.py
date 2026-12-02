@@ -249,9 +249,10 @@ class RunnerCase(unittest.TestCase):
         return "\n".join(b.read_text(encoding="utf-8") for b in boards)
 
 
-class UncleanCheckoutTest(RunnerCase):
-    """A worktree ticket whose work cannot land because the owner's checkout holds unsaved changes to its files:
-    it waits on its branch (not failed, its map going on), and lands on its own once they are saved or cleared."""
+class DirtyMainFolderTest(RunnerCase):
+    """Rule 2 (hub.md, Landing): only landings change the main folder. A landing git refuses over unsaved changes
+    there is a plain recheck naming the files: no try spent, the file left as it was, its branch kept, and no wait
+    of its own; it lands at a recheck once they are cleared, or fails for the owner after RECHECKS_MAX."""
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/")),)
 
     def setUp(self):
@@ -259,8 +260,8 @@ class UncleanCheckoutTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")
 
-    def wait_unclean(self):
-        """Ticket A runs while the checkout holds an unsaved one/done.txt, the file its commit adds."""
+    def refused(self):
+        """Ticket A runs while the main folder holds an unsaved one/done.txt, the file its commit adds."""
         (self.repo / "one").mkdir(exist_ok=True)
         (self.repo / "one" / "done.txt").write_text("the owner's unsaved line\n")
         self.only(1)
@@ -268,109 +269,52 @@ class UncleanCheckoutTest(RunnerCase):
         self.until(lambda: self.state_of("repo/one#1") not in (None, "queued", "running"))
         return self.items()["repo/one#1"]
 
-    def test_work_that_overlaps_unsaved_files_waits_for_a_clean_checkout_with_the_files_named(self):
-        item = self.wait_unclean()
-        self.assertEqual(item["state"], "unclean")
-        self.assertEqual(item["blocking"], ["one/done.txt"])
-        self.assertIn("waiting for a clean checkout", item["note"])
-        self.assertIn("one/done.txt", item["note"])
-        self.assertIn(item["branch"], item["note"])
+    def tick_later(self, secs):
+        self.clock.t += secs
+        self.sup.tick()
+
+    def test_a_landing_refused_over_unsaved_files_rechecks_naming_them_and_touches_nothing(self):
+        item = self.refused()
+        self.assertEqual(item["state"], "recheck", item.get("note"))
+        self.assertIn("could not land yet: the main folder has unsaved changes to one/done.txt", item["note"])
+        self.assertNotIn("blocking", item)
         self.assertIn(item["branch"], git(self.repo, "branch", "--list", "sb/*"))  # its branch and worktree stay
         self.assertTrue(Path(item["tree"]).is_dir())
         self.assertEqual((self.repo / "one" / "done.txt").read_text(), "the owner's unsaved line\n")
         self.assertEqual(self.open_tickets()[1]["status"], "claimed")  # not failed: the hub still holds it
         self.assertEqual(self.sup.streak, (None, 0))
-        for _ in range(3):  # still unsaved: each pass looks and it keeps waiting
-            self.sup.tick()
-        self.assertEqual(self.state_of("repo/one#1"), "unclean")
-        self.assertEqual(self.items()["repo/one#1"]["commit"], item["commit"])
-        # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
-        state_fixture(self.hub.state(), self.root, "unclean.json")
+        self.assertLessEqual(item.get("tries") or 0, 1)
 
-    def test_an_unstaged_edit_to_a_tracked_file_the_branch_changes_waits_with_its_whole_name(self):
-        # git status says " M one/done.txt" for it: the leading space is part of the entry, not padding to strip
-        (self.repo / "one").mkdir(exist_ok=True)
-        (self.repo / "one" / "done.txt").write_text("base\n")
-        git(self.repo, "add", "one/done.txt")
-        git(self.repo, "commit", "-q", "-m", "base")
-        (self.repo / "one" / "done.txt").write_text("base\nthe owner's unsaved line\n")
-        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "status", "--porcelain"], capture_output=True,
-                                        text=True).stdout, " M one/done.txt\n")
-        self.only(1)
-        go(self.hub)
-        self.until(lambda: self.state_of("repo/one#1") not in (None, "queued", "running"))
-        item = self.items()["repo/one#1"]
-        self.assertEqual(item["state"], "unclean", item.get("note"))
-        self.assertEqual(item["blocking"], ["one/done.txt"])
-        self.assertIn("one/done.txt", item["note"])
-        self.assertEqual(self.sup.streak, (None, 0))
-        (self.repo / "one" / "done.txt").write_text("base\n")  # the edit undone: the file matches HEAD again
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), item["commit"])
-        self.assertIn("work for repo/one/001", (self.repo / "one" / "done.txt").read_text())
-
-    def test_once_the_files_are_cleared_the_next_pass_lands_it_rebased_onto_the_moved_checkout(self):
-        item = self.wait_unclean()
-        self.assertEqual(item["state"], "unclean")
-        (self.repo / "one" / "done.txt").unlink()  # cleared, and the owner committed something else meanwhile
+    def test_once_the_file_is_cleared_its_recheck_lands_it_rebased_onto_the_moved_branch(self):
+        item = self.refused()
+        (self.repo / "one" / "done.txt").unlink()  # cleared, and a landing came meanwhile
         (self.repo / "owner.txt").write_text("owner\n")
         git(self.repo, "add", "owner.txt")
         git(self.repo, "commit", "-q", "-m", "owner")
         owner = git(self.repo, "rev-parse", "HEAD")
+        self.tick_later(sbhub.RECHECK_EVERY + 1)
         self.until(lambda: self.state_of("repo/one#1") == "done")
         sha = self.items()["repo/one#1"]["commit"]
-        self.assertNotEqual(sha, item["commit"])  # rebased onto the owner's commit
+        self.assertNotEqual(sha, item["commit"])
         self.assertEqual(git(self.repo, "rev-parse", sha + "^"), owner)
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), sha)
         self.assertIn("work for repo/one/001", (self.repo / "one" / "done.txt").read_text())
-        self.assertEqual(git(self.repo, "branch", "--list", "sb/*"), "")
-        self.assertNotIn(1, self.open_tickets())
 
-    def test_a_saved_edit_lands_it_without_a_rebase_when_the_checkout_did_not_move(self):
-        item = self.wait_unclean()
+    def test_an_item_an_older_hub_left_unclean_lands_again_as_a_recheck_at_restart(self):
+        # the shape the old hub saved (tests/fixtures/hub-state-after-run.json has one): state unclean, blocking files
+        item = self.refused()
         (self.repo / "one" / "done.txt").unlink()
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertEqual(self.items()["repo/one#1"]["commit"], item["commit"])
-        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), item["commit"])
-
-    def test_a_later_ticket_of_its_map_that_touches_other_files_still_runs_and_lands(self):
-        item = self.wait_unclean()
-        self.assertEqual(item["state"], "unclean")
-        self.hub.queue_set(["repo/one#1", "repo/one#2"], self.hub.state()["queue"]["version"])
-        self.until(lambda: self.state_of("repo/one#2") == "done")
-        self.assertIn("work for repo/one/002", (self.repo / "two" / "done.txt").read_text())
-        self.assertEqual(self.state_of("repo/one#1"), "unclean")  # it still waits for its file
-        self.assertFalse(self.hub.state()["queue"]["paused"])
-
-    def test_unsaved_names_each_kind_of_change_whole_from_git_status(self):
-        for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
-            (self.repo / name).write_text(name + "\n")
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-q", "-m", "files")
-        (self.repo / "a.txt").write_text("changed\n")  # " M", first in the list: its leading space must stay
-        (self.repo / "b.txt").write_text("staged\n")
-        git(self.repo, "add", "b.txt")  # "M "
-        git(self.repo, "mv", "c.txt", "e.txt")  # "R ", with its old name after it
-        (self.repo / "d.txt").unlink()  # " D"
-        (self.repo / "f.txt").write_text("new\n")  # "??"
-        self.assertEqual(sorted(sbhub.unsaved(self.repo)), ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"])
-        self.assertEqual(sbhub.unsaved(self.repo, ["a.txt"]), ["a.txt"])
-        (self.repo / "a.txt").write_text("a.txt\n")
-        self.assertEqual(sbhub.unsaved(self.repo, ["a.txt"]), [])
-
-    def test_a_branch_that_no_longer_rebases_fails_for_the_owner_with_its_branch_kept(self):
-        item = self.wait_unclean()
-        git(self.repo, "add", "one/done.txt")  # the owner commits their own one/done.txt: the two clash
-        git(self.repo, "commit", "-q", "-m", "owner")
-        self.until(lambda: self.state_of("repo/one#1") == "failed")
+        self.sup._update("repo/one#1", state="unclean", blocking=["one/done.txt"], recheck_at=None)
+        self.sup.stop()
+        self.sup = Supervisor(self.hub, port=4321)  # the restarted hub: a new process, the same home
+        self.sup.close_off = False
+        self.addCleanup(self.sup.stop)
+        self.sup.tick()
         got = self.items()["repo/one#1"]
-        self.assertIn("could not land: its commits conflict", got["note"])
-        self.assertIn("one/done.txt", got["note"])
-        self.assertIn(item["branch"], got["note"])
-        self.assertIn(item["branch"], git(self.repo, "branch", "--list", "sb/*"))
-        self.assertEqual(git(Path(item["tree"]), "status", "--porcelain"), "")  # no rebase left half done
-        self.assertEqual((self.repo / "one" / "done.txt").read_text(), "the owner's unsaved line\n")
-        self.assertEqual(self.open_tickets()[1]["status"], "open")
+        self.assertNotEqual(got["state"], "unclean")
+        self.assertNotIn("blocking", got)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.items()["repo/one#1"]["commit"])
 
 
 class LimitTextTest(unittest.TestCase):

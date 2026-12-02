@@ -1,4 +1,4 @@
-"""Taking a landing back out: the Unity stage's verdict, reverts, replays and the undo hold."""
+"""Taking a landing back out: the Unity stage's verdict, reverts by name, putting the work back and the undo hold."""
 import re
 import sys
 import threading
@@ -13,10 +13,14 @@ def dirty_files(repo):
     return sorted({l[3:].split(" -> ")[-1].strip('"') for l in out.splitlines() if len(l) > 3}) if rc == 0 else []
 
 
-def tidy_stage(repo, before, patch):
-    """Tracked files the Unity stage left changed that were clean when it began (Unity writes some during Play): their
-    changes saved to `patch`, then the files restored, so the next landing meets a clean checkout. The files."""
-    left = [f for f in dirty_files(repo) if f not in set(before)]
+def tidy_stage(repo, stage, patch):
+    """The files the stage itself changed (its landing's and its integrator's commits') that the Unity stage left with
+    unsaved changes and that were clean when it began: their changes saved to `patch`, then the files restored, so a
+    back-out or the next landing meets them clean. Any other file is left as it is. The files restored."""
+    mine = set(hub_git._git(repo, "diff", "--name-only", stage["before"], stage["sha"]).splitlines()) | {
+        f for c in stage_commits(repo, stage["sha"], stage["key"])
+        for f in hub_git._git(repo, "show", "--name-only", "--format=", c).splitlines()}
+    left = [f for f in dirty_files(repo) if f in mine and f not in set(stage.get("dirty") or ())]
     if left:
         rc, out, _ = hub_git._git_run(repo, "diff", "--", *left, timeout=60)
         try:
@@ -59,7 +63,7 @@ def revert_landing(repo, before, sha, why, own=()):
     if not head or (before == sha and not own) or hub_git._git_run(repo, "merge-base", "--is-ancestor", sha, head)[0] != 0:
         return None, None
     mark = "Undoes-landing: {}..{}".format(before, sha)
-    if hub_git._git(repo, "log", "--format=%H", "--fixed-strings", "--grep=" + mark, "{}..{}".format(sha, head)):
+    if _revert_of(repo, before, sha):
         return None, None
     top = head
     steps = [(c + "^", c) for c in own] + ([(before, sha)] if before != sha else [])
@@ -98,6 +102,12 @@ def revert_landing(repo, before, sha, why, own=()):
     if rc != 0:
         return "git merge --ff-only of the revert failed: " + hub_base.firstline(err or out), None
     return None, new.strip()
+
+
+def _revert_of(repo, before, sha):
+    """The newest revert on the checkout's branch that backs out the landing before..sha, or ''."""
+    return (hub_git._git(repo, "log", "-1", "--format=%H", "--fixed-strings",
+                         "--grep=Undoes-landing: {}..{}".format(before, sha), "{}..HEAD".format(sha)) or "").strip()
 
 
 def _undo_patch(repo, sha):
@@ -139,31 +149,47 @@ def dropped_of(repo, revert):
             "{}.".format(", ".join(files), kept[-1] if kept else "no patch"))
 
 
-def replay_tree(tree, before, onto):
-    """After a revert: the worktree's commits since `before` (the ones the revert undid, and any after them) replayed on
-    top of `onto`, the revert, so the next try and landing carry the work again. None, or why not."""
-    if not tree or not Path(tree).is_dir() or hub_git._git_run(tree, "merge-base", "--is-ancestor", onto, "HEAD")[0] == 0:
-        return None  # no worktree, or already replayed
-    rc, out, err = hub_git._git_run(tree, "rebase", "--reapply-cherry-picks", "--onto", onto, before, timeout=300)
+def undone(repo, revert, own=()):
+    """The commits the revert `revert` names on its `Undoes:` lines, oldest first, without `own` (the Unity stage's)."""
+    body = hub_git._git(repo, "log", "-1", "--format=%B", revert) if revert else ""
+    return [c for c in reversed(re.findall(r"^Undoes: ([0-9a-f]{40})$", body, re.M)) if c not in set(own)]
+
+
+def put_back(repo, tree, branch, revert, commits):
+    """After a back-out (rule 4: by name, never a range): the ticket's branch cut afresh at `revert` in `tree`, then
+    `commits` (its landed ones, oldest first) picked onto it by id, so the next try and landing carry the work again.
+    None, or why not. A branch that already holds the revert is left as it is."""
+    if not tree or not branch or not commits:
+        return None
+    tip = hub_git.layer_tip(repo, branch)
+    if tip and hub_git._git_run(repo, "merge-base", "--is-ancestor", revert, tip)[0] == 0:
+        return None  # put back already
+    if tip and hub_git._git_run(repo, "merge-base", "--is-ancestor", tip, revert)[0] != 0:
+        return "its branch {} has commits the session branch lacks; it is kept as it is".format(branch)
+    why = hub_git.make_tree(repo, tree, branch, revert)
+    if why:
+        return "could not cut its branch at the revert: " + hub_base.firstline(why)
+    rc, out, err = hub_git._git_run(tree, "cherry-pick", *commits, timeout=300)
     if rc == 0:
         return None
-    hub_git._git_run(tree, "rebase", "--abort")
-    return "git rebase of its worktree onto the revert failed: " + hub_base.firstline(err or out)
+    hub_git._git_run(tree, "cherry-pick", "--abort")
+    return "git cherry-pick of its commits onto the revert failed: " + hub_base.firstline(err or out)
 
 
 def undo_landing(landing, why):
-    """A landing's revert in the checkout, then its work replayed in its worktree: None, or why not."""
-    err, new = revert_landing(landing["repo"], landing["before"], landing["sha"], why, landing.get("own") or ())
+    """A landing's revert in the checkout, then its commits put back on its branch: None, or why not."""
+    repo, own = landing["repo"], landing.get("own") or ()
+    err, new = revert_landing(repo, landing["before"], landing["sha"], why, own)
     if err:
         return err
-    head = new or hub_git._git(landing["repo"], "rev-parse", "HEAD")
-    return replay_tree(landing.get("tree"), landing["before"], head) if head else None
+    new = new or _revert_of(repo, landing["before"], landing["sha"])
+    return put_back(repo, landing.get("tree"), landing.get("branch"), new, undone(repo, new, own)) if new else None
 
 
 def main_backed_out(landing):
     """True when the main folder no longer holds the landing: its revert (revert_landing's `Undoes-landing:` line) is on
-    the checkout's branch after it, or it never reached the branch. undo_landing can fail after that, replaying the work
-    in its worktree (2026-11-22, sk4te/build-mode#1390): the main folder is clean of it then, so a lock kept for a broken
+    the checkout's branch after it, or it never reached the branch. undo_landing can fail after that, putting the work
+    back on its branch (2026-11-22, sk4te/build-mode#1390): the main folder is clean of it then, so a lock kept for a broken
     main folder has nothing left to guard."""
     repo, before, sha = landing["repo"], landing["before"], landing["sha"]
     head = hub_git._git(repo, "rev-parse", "HEAD")
@@ -173,8 +199,7 @@ def main_backed_out(landing):
         return True
     if before == sha and not landing.get("own"):
         return True
-    return bool(hub_git._git(repo, "log", "--format=%H", "--fixed-strings", "--grep=Undoes-landing: {}..{}".format(before, sha),
-                     "{}..{}".format(sha, head)))
+    return bool(_revert_of(repo, before, sha))
 
 
 # A landing whose undo still failed (ticket 192) no longer keeps the repo's Unity lock: on 2026-11-22 that held every
@@ -245,7 +270,7 @@ def undo_hold(q, repo, key, paths):
     return None
 
 
-REPLAY_FAILED = ("the main folder is backed out, but its work could not be replayed in its worktree ({}): {}\nThe {} "
+REPLAY_FAILED = ("the main folder is backed out, but its work could not be put back on its branch ({}): {}\nThe {} "
                  "lock was given back, as the main folder no longer holds the work.")
 
 

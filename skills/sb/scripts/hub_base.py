@@ -197,7 +197,7 @@ RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its che
 CHECKING = ("checking", "landing")
 BUSY = ("running",) + CHECKING  # at work on its repo: a worker, or the hub checking or landing what it made
 # the queue holds the ticket: `run-ticket` refuses it rather than start a second worker on it (ticket 141)
-QUEUE_HOLDS = BUSY + ("asks", "review", "landed", "recheck", "unclean", "handed")
+QUEUE_HOLDS = BUSY + ("asks", "review", "landed", "recheck", "handed")
 RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
 REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 minutes plus 5 per ticket, then it is killed
 

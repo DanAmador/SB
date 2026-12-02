@@ -1415,7 +1415,7 @@ class Hub:
     def night_fresh(self, name=None, by=None):
         """Fresh run: end the live run now as `fresh` and open a new one with what it has not finished. Its done,
         failed and stopped items stay on its record in History; everything still queued or at work (landed, in
-        review, handed, unclean) moves to the new run, and the chats joined to it stay joined. The new run keeps
+        review, handed) moves to the new run, and the chats joined to it stay joined. The new run keeps
         the old one's name unless `name` says another, and drains or stays open as the old one did."""
         name = str(name).strip() if name else ""
         with self._lock:

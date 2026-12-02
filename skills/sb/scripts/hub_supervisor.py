@@ -217,7 +217,6 @@ class Supervisor:
             self.hub.orphans()  # a hand-off whose chat is gone goes on before anything waits on it
             self._handoffs()
             self._chat_dones()
-            self._unclean()
             self._reviews()  # and one a recheck asked for starts at once
             self._probe()
             self._codex_usage()
@@ -787,7 +786,7 @@ class Supervisor:
             # only finished work says what an item costs: a worker whose checks passed (it landed, or waits to) counts;
             # a bundle's worker did several tickets, so its cost teaches nothing about one
             if (not recheck and run.get("agent") and not item.get("bundle")
-                    and now_item.get("state") in ("done", "landed", "unclean")):
+                    and now_item.get("state") in ("done", "landed")):
                 self._learn(run, item.get("model") or "sonnet")
         except Exception as e:  # never kills the hub: the item stays `checking` and the next hub goes on with it
             print("sb hub queue: check of {}: {}: {}".format(key, type(e).__name__, e), file=sys.stderr, flush=True)
@@ -1032,14 +1031,6 @@ class Supervisor:
                          checked=res["checked"], pid=None,
                          pid_start=None, rechecks=None, recheck_at=None, verdict=None, review=None, note=res["note"])
             return
-        if state == "unclean":  # its work waits on its branch until the checkout's copies of its files are saved
-            first = item.get("state") != "unclean"
-            self._update(key, state="unclean", ended=None, commit=res["commit"], blocking=res["blocking"], pid=None,
-                         pid_start=None, started=None, rechecks=None, recheck_at=None, checked=None, note=res["note"])
-            if first:  # one alert, not one per loop pass
-                threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: waiting for a clean "
-                                 "checkout: save or clear {}".format(key, ", ".join(res["blocking"])))).start()
-            return
         if state == "recheck" and hub_git.HELD in (res.get("note") or ""):  # not its try: it waits for a green build
             self._update(key, state="recheck", ended=None, commit=res["commit"], pid=None, pid_start=None, started=None,
                          rechecks=None, recheck_at=None, checked=None, held=item.get("repo"),
@@ -1113,8 +1104,8 @@ class Supervisor:
 
     def _backed_out(self, c):
         """A landed ticket whose files broke the build once a later ticket landed on top: its landing was reverted
-        (TicketRun._blame_earlier). It goes back to the front of the queue as its next try, its work replayed on its
-        branch on top of the revert and its worker told why; one that was no longer waiting for its review is left
+        (TicketRun._blame_earlier). It goes back to the front of the queue as its next try, its commits put back on
+        its branch on top of the revert and its worker told why; one that was no longer waiting for its review is left
         as it is and the owner is told."""
         key, repo = c["key"], c["repo"]
         with self.hub._lock:
@@ -1137,22 +1128,29 @@ class Supervisor:
         if not tree or not branch:
             m = re.fullmatch(r"(.+)#(\d+)", key)
             tree, branch = hub_git.tree_of(self.hub.home, repo, m.group(1), m.group(2))
-        err = hub_git.make_tree(repo, tree, branch, c["sha"]) or hub_undo.replay_tree(tree, c["before"], c["revert"])
+        err = hub_undo.put_back(repo, tree, branch, c["revert"], hub_undo.undone(repo, c["revert"], c.get("own") or ()))
         self._update(key, front=True, state="queued", tries=len(fails), fails=fails, retry=why, commit=c["sha"],
                      tree=None if err else tree, branch=None if err else branch, first_base=c["revert"],
                      landed_at=None, verdict=None, review=None, checked=None, pid=None, pid_start=None,
-                     started=None, ended=None, note=note + ("" if not err else "; its work could not be replayed on "
-                                                             "a branch: " + hub_base.firstline(err)))
+                     started=None, ended=None, note=note + ("" if not err else "; its work could not be put back on "
+                                                             "its branch: " + hub_base.firstline(err)))
 
     def _unland(self):
         """A hub that stopped while a landing held a repo's Unity lock (its work fast-forwarded into the checkout,
         its after-landing checks not yet passed) left it half landed: the landing is backed out by a revert, its
-        work replayed on its branch, the lock let go, and the ticket lands again at once as a recheck (its worker
+        commits put back on its branch, the lock let go, and the ticket lands again at once as a recheck (its worker
         does not run again). Landings run on check threads the tick starts, so at the first tick none of this hub's
         is under way; the item, saved `checking` or `landing`, lands again as a recheck.
-        A landing whose checks ran with no lock (`unity:` lines only, TicketRun.checking) is backed out the same."""
+        A landing whose checks ran with no lock (`unity:` lines only, TicketRun.checking) is backed out the same.
+        An item an older hub left `unclean` (waiting on unsaved edits, a wait this hub no longer has) lands again
+        as a recheck."""
         self.unlanded = True
         with self.hub._lock:
+            for i in self.hub._data["queue"]["items"]:
+                if i.get("state") == "unclean":
+                    i.update(state="recheck", recheck_at=self.hub.now(), note="lands again: it waited on unsaved edits")
+                    i.pop("blocking", None)
+                    self.hub._data["queue"]["version"] += 1
             held = [(k, dict(v)) for k, v in self.hub._data["locks"].items() if v.get("landing")]
             checking = dict(self.hub._data["queue"].get("checking") or {})
             self.hub._data["queue"].pop("checking", None)
@@ -1260,8 +1258,8 @@ class Supervisor:
         lock; with `requeue`, it lands again as a recheck (its worker does not run again)."""
         stage = item["integrate"]
         repo = stage["repo"]
-        hub_undo.tidy_stage(repo, stage.get("dirty") or [], Path(stage.get("folder") or self.hub.home) /
-                   "{}-unity-leftovers.patch".format(item["key"].rsplit("#", 1)[-1]))
+        hub_undo.tidy_stage(repo, stage, Path(stage.get("folder") or self.hub.home) /
+                            "{}-unity-leftovers.patch".format(item["key"].rsplit("#", 1)[-1]))
         landing = {**stage, "tree": tree or stage.get("tree"), "own": hub_undo.stage_commits(repo, stage["sha"], stage["key"])}
         err = hub_undo.undo_landing(landing, why)
         if err:  # its map and its files wait for the owner; the rest of the repo goes on (ticket 192)
@@ -2014,7 +2012,7 @@ class Supervisor:
         why = note if note.startswith("waits: ") else w.get("text") or note or "nothing says why"
         held, key = w.get("with"), first["key"]
         if w.get("kind") == "after" and held and "#" not in held:  # a map: its first unfinished ticket
-            order = ("handed", "unclean", "running", "asks", "checking", "landing", "recheck", "landed", "review",
+            order = ("handed", "running", "asks", "checking", "landing", "recheck", "landed", "review",
                      "queued")
             left = [i for i in items if i["kind"] == "ticket" and sbqueue.map_of(i["key"]) == held and i["state"] in order]
             if left:
@@ -2069,21 +2067,6 @@ class Supervisor:
                 self.hub._save()
         threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: the queue has stalled",
                          "nothing started for {} min: {}".format(int((now - last) // 60), s["key"]))).start()
-
-    def _unclean(self):
-        """Each item waiting for a clean checkout whose blocking files are now saved or cleared (one git status on
-        them): its kept commit is rebased onto the checkout's newest commit, checked and landed, as a recheck is.
-        A rebase that conflicts fails it with its branch kept; files still unsaved keep it waiting."""
-        with self.hub._lock:
-            waiting = [dict(i) for i in self.hub._data["queue"]["items"]
-                       if i["kind"] == "ticket" and i["state"] == "unclean"]
-        for item in waiting:
-            if not item.get("repo") or hub_git.unsaved(item["repo"], item.get("blocking") or []) != []:
-                continue
-            try:
-                self._recheck(item)
-            except Exception as e:  # tried again at the next pass, never failed for it
-                self._update(item["key"], note="the landing did not run: {}: {}".format(type(e).__name__, e))
 
     def _recheck(self, item):
         key = item["key"]
