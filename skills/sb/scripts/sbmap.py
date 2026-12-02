@@ -1480,7 +1480,8 @@ def cmd_rule(args):
     before = str(t.props.get("ruling") or "").strip()
     if t.status == "resolved" and "--replace" not in args:
         # a ruled ticket is closed: a second answer would silently undo the first, so it has to be asked for
-        if sys.stdin.isatty():
+        # a hub worker has nobody at its keyboard, even when its tool runs commands in a real terminal (agy does)
+        if sys.stdin.isatty() and not (os.environ.get("SB_HUB_AGENT") or os.environ.get("SB_HUB_RUN")):
             if input(f"{t.id} is already ruled: {before or 'resolved'}. Replace it with: {ruling}? [y/N] ").strip().lower() != "y":
                 sys.exit("sbmap: kept the first ruling")
         else:

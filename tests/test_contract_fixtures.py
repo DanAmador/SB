@@ -96,6 +96,7 @@ class ContractFixturesTest(unittest.TestCase):
         self.sb("new", "repo/two", "--title", "G", "--why", "Because.", "--type", "grilling", "--option", "Yes",
                 "--option", "No", "--default", "1", "--no-sync",
                 "--question", "- Which port? ➡️ 5173\n- Keep the old route? ➡️ no")  # a talk ticket: real ➡️ lines
+        self.sb("bundle", "repo/two", "5,6", "--name", "pair")  # E and F run in one worker (ticket 117)
         (self.vault / "wayfinder" / "repo" / "one" / "handoff.md").write_text(
             "---\ntitle: Handoff\n---\n# Handoff\n\nPick up at B.\n", encoding="utf-8")
         self.clock = Clock(START)
@@ -301,6 +302,15 @@ class ContractFixturesTest(unittest.TestCase):
         v = self.hub.state()["queue"]["version"]
         mapped = r("queue_map", {"map": "repo/two", "version": v})
         self.assertEqual([x["key"] for x in mapped["left_out"]], ["repo/two#7"])  # G needs the owner
+        self.assertEqual([i.get("bundle") for i in mapped["queue"]["items"] if i["key"].startswith("repo/two#")],
+                         [{"name": "pair", "keys": ["repo/two#5", "repo/two#6"]}])  # the bundle is one item
+        # the page does not draw a bundle yet (the next ticket): cleared, the two are single items again for the rest
+        self.sb("bundle", "repo/two", "--clear", "pair")
+        self.hub._fresh_tickets()
+        queued = [i["key"] for i in self.hub.state()["queue"]["items"] if i["state"] == "queued" and i["kind"] == "ticket"]
+        self.hub.queue_set(queued + ["repo/two#6"], self.hub.state()["queue"]["version"])
+        self.assertEqual([i.get("bundle") for i in self.hub.state()["queue"]["items"] if i["key"].startswith("repo/two#")],
+                         [None, None])
         v = self.hub.state()["queue"]["version"]
         moved = r("queue_move_map", {"map": "repo/two", "to": 0, "version": v})
         self.assertEqual(moved["queue"]["maps"], ["repo/two", "repo/one"])
