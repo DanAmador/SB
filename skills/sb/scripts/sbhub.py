@@ -2206,6 +2206,7 @@ class Hub:
 
 
 SBMAP = Path(__file__).resolve().parent / "sbmap.py"
+SBHUB = Path(__file__).resolve().parent / "sbhub.py"  # the command itself: the hub's code is in the modules beside it
 JOB_DUPLICATE_WINDOW = 86400  # the same project and prompt is refused again for this long
 SEEN_KEPT = 2000  # runs marked seen that the hub remembers; older marks drop off
 CLEARED_KEPT = 300  # finished items cleared off the queue list that the page's log still shows
@@ -5246,7 +5247,7 @@ def hub_modules():
     not listed by hand), as repo paths. A change to any of them is not in the running hub until it restarts."""
     here = Path(__file__).resolve().parent
     if here not in _LOADED:
-        seen, todo = set(), [Path(__file__).stem]
+        seen, todo = set(), [SBHUB.stem]
         while todo:
             name = todo.pop()
             f = here / (name + ".py")
@@ -8639,7 +8640,7 @@ class Supervisor:
             print("sb hub queue: close-off template: {}".format(e), file=sys.stderr, flush=True)
             return
         prompt = (template.replace("{date}", day).replace("{port}", str(self.port))
-                  .replace("{hub_script}", str(Path(__file__).resolve()))
+                  .replace("{hub_script}", str(SBHUB))
                   .replace("{maps}", "\n".join("- " + m for m in maps) or "- (none: only jobs ran)"))
         folder = self.hub.home / "close-off"  # its working folder: it changes no repo
         folder.mkdir(parents=True, exist_ok=True)
@@ -9741,7 +9742,7 @@ def close_off_check(home, folder, date, port=None):
     except (OSError, ValueError):
         saved = {}
     items = [i for i in ((saved.get("queue") or {}).get("items") or []) if isinstance(i, dict)]
-    restart = "python3 {} serve".format(Path(__file__).resolve())
+    restart = "python3 {} serve".format(SBHUB)
     lines = ["The hub was down at the {} close-off (nothing answered on port {}). Restart it with `{}`.".format(
         date, port, restart), "",
         "This note is from the hub's saved state, not from a live read: no usage figures, no map summaries.", ""]
@@ -10555,7 +10556,7 @@ def _run_detached(home, a):
     folder.mkdir(parents=True, exist_ok=True)
     stem = "{}-{}".format(re.sub(r"[^A-Za-z0-9._-]+", "-", a.key).strip("-"), datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     result, log = folder / (stem + ".json"), folder / (stem + ".log")
-    cmd = [sys.executable, str(Path(__file__).resolve()), "run-ticket", a.key, "--port", str(a.port),
+    cmd = [sys.executable, str(SBHUB), "run-ticket", a.key, "--port", str(a.port),
            "--limit", str(a.limit)]
     for flag, v in (("--agent", a.agent), ("--model", a.model), ("--item", a.item)):
         if v:

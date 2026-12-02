@@ -134,7 +134,8 @@ class Unlanded(unittest.TestCase):
             sbhub.unlanded_scan = real
 
     def test_no_stash_or_save_branch_in_the_hub(self):
-        src = (Path(sbhub.__file__)).read_text()
+        src = "".join(f.read_text() for f in sorted(Path(sbhub.__file__).parent.glob("hub_*.py")))
+        self.assertIn("def drop_tree", src)
         self.assertNotIn("--autostash", src)
         self.assertNotIn('"stash"', src)
         self.assertNotIn("save/", src)
