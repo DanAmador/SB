@@ -56,7 +56,9 @@ def make_repo(repo):
     git(repo, "config", "user.name", "T")
     git(repo, "remote", "add", "origin", "https://example.invalid/t/{}.git".format(repo.name))
     (repo / "README.md").write_text("x\n")
-    git(repo, "add", "README.md")
+    (repo / ".sb").mkdir()
+    (repo / ".sb" / "branch").write_text("main\n")  # the session branch the hub lands on (ticket 160)
+    git(repo, "add", "README.md", ".sb/branch")
     git(repo, "commit", "-q", "-m", "init")
 
 
@@ -945,6 +947,90 @@ class ReviewTest(RunnerCase):
         self.assertFalse(again._restart_once(repo, err))
         self.assertTrue(again._restart_once(repo, err.replace("diff_max", "lines")))  # a new field: one more
 
+    def test_a_landed_change_to_the_hubs_own_code_restarts_it_at_the_landing_before_any_review(self):
+        # the night of 2026-12-02: the restart waited for the review, the review for the run's end, the run for a
+        # worker, and no worker started on a template the old code could not fill
+        rb, repo = self.own_rebuild()
+        self.sup._reviews = lambda: None  # no second pass: the ticket stays landed
+        with mock.patch.object(sbhub, "rebuild_kind", lambda paths: "restart"):
+            self.only(1)
+            self.until(lambda: self.calls == ["build", "restart"])
+        self.assertEqual((self.state_of("repo/one#1"), self.reviewed), ("landed", []))
+
+    def test_a_commit_the_hub_started_on_asks_for_no_second_restart_when_its_review_resolves_it(self):
+        self.sup._reviews = lambda: None
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "landed")
+        sha = self.items()["repo/one#1"]["commit"]
+        rb, repo = self.own_rebuild()  # the restarted hub: it starts on the landed commit
+        self.assertTrue(rb.loaded(repo, sha))
+        with mock.patch.object(sbhub, "rebuild_kind", lambda paths: "restart"):
+            self.assertIsNone(self.sup.runner.rebuild_after(repo, sha + "~1", sha))
+        self.assertEqual(self.calls, [])
+
+    def loop_fails(self, times, text="session-brief.md names tickets, which the hub cannot fill"):
+        for _ in range(times):
+            with mock.patch("sys.stderr"):
+                self.sup._tick_failed(KeyError(text))
+
+    def told(self):
+        return [q["q"] for q in self.hub.state()["questions"].values() if q["q"].startswith("The queue loop")]
+
+    def test_a_queue_loop_that_fails_the_same_way_three_times_on_old_code_restarts_the_hub_once(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True  # the checkout holds hub code this process did not start on
+        self.loop_fails(2)
+        self.assertEqual(self.calls, [])
+        self.loop_fails(1)
+        self.until(lambda: self.calls == ["build", "restart"])
+        self.loop_fails(20)
+        time.sleep(0.2)
+        self.assertEqual((self.calls, self.told()), (["build", "restart"], []))
+
+    def test_the_same_failure_after_that_restart_tells_the_owner_and_restarts_no_more(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True
+        self.loop_fails(3)
+        self.until(lambda: self.calls == ["build", "restart"])
+        again = Supervisor(self.hub, port=4321)  # the restarted hub: a new process, the same home
+        again.runner.rebuild = rb
+        self.sup = again
+        self.loop_fails(3)
+        time.sleep(0.2)
+        self.assertEqual(self.calls, ["build", "restart"])
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn("3 passes in a row", self.told()[0])
+        self.assertIn("did not clear it", self.told()[0])
+
+    def test_a_queue_loop_that_keeps_failing_on_current_code_tells_the_owner_once(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: False
+        self.loop_fails(50)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn("session-brief.md names tickets", self.told()[0])
+        self.assertNotIn("did not clear it", self.told()[0])
+
+    def test_two_different_failures_in_turn_are_not_a_stuck_loop(self):
+        rb, repo = self.own_rebuild()
+        rb.stale = lambda: True
+        for _ in range(5):
+            self.loop_fails(2)
+            self.loop_fails(2, "another")
+        self.assertEqual((self.calls, self.told()), ([], []))
+
+    def test_stale_is_a_committed_change_to_the_hubs_own_code_since_it_started(self):
+        repo = self.repos["repo/one"]
+        rb = sbhub.Rebuild(self.hub, root=str(repo), build=lambda: (True, ""), restart=lambda: (True, ""))
+        self.assertFalse(rb.stale())
+        for path, stale in (("notes.txt", False), ("skills/sb/templates/session-brief.md", True)):
+            f = repo / path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x\n")
+            subprocess.run(["git", "-C", str(repo), "add", path], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-qm", "c"], check=True)
+            self.assertEqual(rb.stale(), stale, path)
+
     def test_a_ticket_that_waits_on_a_landed_one_starts_and_both_are_judged_at_the_map_end(self):
         # the owner's default: what comes after a landed-but-unjudged ticket may start, the review judging it later
         self.sb("block", "repo/one", "002", "1", "--no-sync")
@@ -1545,7 +1631,8 @@ class StopsTest(RunnerCase):
         fresh = self.launched[2]["brief"]
         self.assertIn("Files you own", fresh)
         self.assertIn("An earlier try on main stopped at its usage limit", fresh)
-        self.assertIn(self.launched[0]["log"], fresh)
+        self.assertIn("1-progress.md", fresh)  # the progress file, not the raw log
+        self.assertNotIn(self.launched[0]["log"], fresh)
         self.assertEqual((item["stops"], item["tries"]), (1, 0))  # the failed resume is no stop and no failed try
 
     def test_a_session_too_old_missing_or_on_agy_is_not_resumed(self):
@@ -1558,6 +1645,19 @@ class StopsTest(RunnerCase):
         self.assertIsNone(sbhub.resumable(item, claude, self.root, now=lambda: time.time() + sbhub.SESSION_DAY + 60))
         self.assertIsNone(sbhub.resumable({**item, "session": "s2"}, claude, self.root))
         self.assertIsNone(sbhub.resumable(item, {"kind": "agy", "dir": None}, self.root))
+
+    def test_a_worker_whose_log_stays_silent_is_killed_and_tried_again_long_before_the_time_limit(self):
+        self.modes = {"repo/one#1": "hang", "repo/one#2": "nothing"}
+        self.resume()
+        with mock.patch.object(sbhub, "WORKER_SILENT", 0.3):
+            self.sup.tick()  # started
+            self.sup.tick()  # the hub watches it from now
+            self.assertEqual(self.items()["repo/one#1"]["state"], "running")
+            time.sleep(0.6)
+            self.sup.tick()  # nothing written since: killed, then tried again at once
+        runs = [x for x in self.launched if x["key"] == "repo/one#1"]
+        self.assertEqual(len(runs), 2)
+        self.assertIn("wrote nothing", runs[1]["brief"])
 
     def test_a_worker_past_its_time_limit_has_its_whole_group_killed_and_is_tried_again_then_waits_for_you(self):
         self.sup.limit = 1
@@ -1710,6 +1810,43 @@ class RetryTest(RunnerCase):
         self.assertIn("Files you own", runs[2]["brief"])  # the whole brief: a new session
         self.assertIn("The last try's report: /r/1.md", sbhub.retry_brief({"retry": "x"}, None, None, "abc", "/r/1.md"))
         self.assertNotIn(1, self.open_tickets())
+
+    def test_a_retry_is_told_the_progress_file_and_the_renamed_first_report_and_each_try_keeps_its_own_hub_checks(self):
+        self.sb("set", "repo/one", "001", "checks=" + self.failing_check(2), "--no-sync")
+        self.sessions = True
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        runs = self.runs("repo/one#1")
+        folder = Path(runs[0]["log"]).parent
+        self.assertIn("{}/1-progress.md".format(folder), runs[0]["brief"])  # the first brief asks for it
+        for r, first in ((runs[1], "1-try1.md"), (runs[2], "1-try2.md")):  # a retry names the file and the renamed report
+            self.assertIn("{}/1-progress.md".format(folder), r["brief"])
+            self.assertIn("{}/{}".format(folder, first), r["brief"])
+            self.assertNotIn(runs[0]["log"], r["brief"].split("## This is try")[1])  # not the raw log
+        names = sorted(f.name for f in folder.glob("1*.md") if "review" not in f.name)
+        self.assertEqual(names, ["1-try1.md", "1-try2.md", "1.md"])  # three tries, three reports
+        for n in names:
+            text = (folder / n).read_text(encoding="utf-8")
+            self.assertEqual(text.count("## Hub checks"), 1, n)
+        self.assertIn("failed", (folder / "1-try1.md").read_text(encoding="utf-8").split("## Hub checks")[1])
+        self.assertIn("passed", (folder / "1.md").read_text(encoding="utf-8").split("## Hub checks")[1])
+        self.assertIn("1-progress.md", sbhub.retry_brief({"retry": "x"}, None, None, "abc", "/r/1-try1.md", "/r/1-progress.md"))
+
+    def test_checking_a_report_twice_leaves_one_hub_checks_section(self):
+        class Fake:  # the part of the hub that report_checks reads
+            def now(self):
+                return 0
+        runner = type("R", (), {"hub": Fake()})()
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "5.md").write_text("# 5\n\n## Self-checks\n\n- ran it: 3 passed\n", encoding="utf-8")
+        run, t = {"log": str(folder / "5.log")}, {"num": 5, "map": "m"}
+        for passed in (False, True):
+            sbhub.TicketRun.report_checks(runner, t, run, passed, "check failed", "abc1234567", [])
+        text = (folder / "5.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("## Hub checks"), 1)
+        self.assertIn("passed", text)
+        self.assertIn("ran it: 3 passed", text)
 
     def test_a_ticket_its_map_waits_on_is_tried_again_before_an_unrelated_ticket_of_its_repo(self):
         self.sb("block", "repo/one", "002", "1", "--no-sync")
@@ -2204,7 +2341,7 @@ class JobsTest(RunnerCase):
 class LaunchAndHookTest(RunnerCase):
     def test_launch_gives_a_claude_worker_only_the_hubs_tools_and_the_named_environment(self):
         repo = self.root / "envrepo"
-        (repo / ".sb").mkdir(parents=True)
+        (repo / ".sb").mkdir(parents=True, exist_ok=True)
         (repo / ".sb" / "env").write_text("UNITY_PATH\n# c\n\n", encoding="utf-8")
         (repo / ".mcp.json").write_text("{}", encoding="utf-8")
         with mock.patch.dict(os.environ, {"UNITY_PATH": "u", "OPENAI_API_KEY": "k", "LC_ALL": "C", "SB_HUB_PORT": "1"}), \
@@ -2290,7 +2427,7 @@ class LaunchAndHookTest(RunnerCase):
         cfg.mkdir()
         (cfg / ".credentials.json").write_text("{}")
         port = free_port()
-        (self.repos["repo/one"] / ".sb").mkdir()  # a repo names the variables its tools need
+        (self.repos["repo/one"] / ".sb").mkdir(exist_ok=True)  # a repo names the variables its tools need
         (self.repos["repo/one"] / ".sb" / "env").write_text("FAKE_WORKER_MODE\nFAKE_WORKER_PIDS\n", encoding="utf-8")
         env = {**os.environ, "SB_HUB_HOME": str(self.root / "served"), "FAKE_WORKER_MODE": "hang"}
         env.pop("SB_HUB_QUEUE", None)
@@ -2335,6 +2472,127 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual(list(agents), ["repo/one#1"])
         row = agents["repo/one#1"]
         self.assertEqual((row["role"], row["parent"], row["ticket"], row["state"]), ("worker", "queue", "A", "working"))
+
+
+class BundleTest(RunnerCase):
+    """Ticket 117: a bundle of three (sbmap bundle) runs in one fake worker, one commit per ticket; the hub checks and
+    lands each in order, the first that fails and the rest go back as single runs, and each gets its share of the
+    run's cost on its note."""
+    MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "three/")),)
+    KEYS = ["repo/one#1", "repo/one#2", "repo/one#3"]
+
+    def setUp(self):
+        super().setUp()
+        self.sb("bundle", "repo/one", "1,2,3", "--name", "trio")
+
+    def ticket_commits(self):
+        """{num: sha} of the checkout's commits naming a ticket, oldest first."""
+        out = git(self.repos["repo/one"], "log", "--reverse", "--format=%H %(trailers:key=Ticket,valueonly)")
+        return {int(l.split()[1].rsplit("/", 1)[1]): l.split()[0] for l in out.splitlines() if len(l.split()) == 2}
+
+    def props(self, num):
+        f = next((self.vault / "wayfinder" / "repo/one" / "issues").glob("**/{:03d}*.md".format(num)))
+        head = f.read_text(encoding="utf-8").split("---")[1]
+        return dict(l.split(": ", 1) for l in head.splitlines() if ": " in l)
+
+    def test_ticking_one_queues_the_bundle_as_one_item_in_bundle_order(self):
+        self.hub.queue_set(["repo/one#2"], self.hub.state()["queue"]["version"])
+        items = self.hub.state()["queue"]["items"]
+        self.assertEqual([(i["key"], i.get("bundle")) for i in items],
+                         [("repo/one#1", {"name": "trio", "keys": self.KEYS})])
+        self.assertEqual({t["num"]: t["queued"] for t in self.hub.tickets(fresh=True) if t["map"] == "repo/one"},
+                         {1: True, 2: True, 3: True})  # each of its tickets reads as queued
+
+    def test_a_bundle_of_three_that_all_pass_runs_one_worker_and_lands_three_commits(self):
+        os.environ.update(FAKE_BUNDLE_TURNS="1,3,2", FAKE_WORKER_COST="0.9")
+        self.only(1)
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])  # one worker
+        brief = self.launched[0]["brief"]
+        self.assertEqual(re.findall(r"^  Ticket: (\S+)$", brief, re.M), ["repo/one/001", "repo/one/002", "repo/one/003"])
+        commits = self.ticket_commits()
+        self.assertEqual(sorted(commits), [1, 2, 3])  # three commits, each landed in the checkout
+        items = self.items()
+        self.assertEqual([items[k]["commit"] for k in self.KEYS], [commits[1], commits[2], commits[3]])
+        self.assertEqual([items[k].get("from_bundle") for k in self.KEYS], ["trio"] * 3)
+        self.assertNotIn("bundle", items["repo/one#1"])
+        self.assertEqual([r["keys"] for r in self.reviewed], [self.KEYS])  # one review judged the three together
+        self.assertEqual(self.open_tickets(), {})
+        # the run's cost split by the worker's turns between its commits: 2, 4 and 3 of 9 turns
+        costs = [float(self.props(n)["cost_usd"]) for n in (1, 2, 3)]
+        self.assertEqual(costs, [0.2, 0.4, 0.3])
+        self.assertAlmostEqual(sum(costs), sbhub.log_spend(self.launched[0]["log"])["cost_usd"], places=4)
+        self.assertEqual([self.props(n)["tries"] for n in (1, 2, 3)], ["1", "1", "1"])
+
+    def test_when_the_second_fails_its_check_the_first_lands_and_the_rest_go_back_as_single_runs(self):
+        self.sb("set", "repo/one", "002", "checks=test -f nope.txt", "--no-sync")
+        self.modes = {"repo/one#2": "hang", "repo/one#3": "hang"}  # their single runs wait, to be looked at
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "landed" and self.state_of("repo/one#2") == "running")
+        items = self.items()
+        self.assertEqual(self.state_of("repo/one#3"), "queued")
+        self.assertNotIn("bundle", items["repo/one#3"])
+        self.assertIn("came before it in its bundle", items["repo/one#3"]["note"])
+        self.assertIn("Its earlier commit", items["repo/one#3"]["note"])
+        commits = self.ticket_commits()
+        self.assertEqual(list(commits), [1])  # only the first is in the checkout
+        self.assertEqual(items["repo/one#1"]["commit"], commits[1])
+        two = items["repo/one#2"]
+        self.assertEqual((two["tries"], two.get("from_bundle")), (1, "trio"))
+        self.assertIn("check failed: test -f nope.txt", two["retry"])
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#2"])
+        again = self.launched[1]["brief"]
+        self.assertEqual(re.findall(r"^\s*Ticket: (\S+)$", again, re.M), ["repo/one/002"])  # a single run's brief
+        self.assertIn("## This is try 2 of", again)
+        self.assertIn("check failed: test -f nope.txt", again)  # its failure, named
+        self.assertIn("in this worktree", again)  # it goes on from its own commit
+
+    def test_stop_during_a_bundle_keeps_what_finished_landed_and_requeues_the_rest(self):
+        os.environ["FAKE_BUNDLE_HANG"] = "1"  # the worker commits the first ticket, then works on
+        self.only(1)
+        self.sup.tick()
+        pid, child = self.pids()
+        self.hub.queue_stop("repo/one#1", "Enough for tonight.", self.hub.state()["queue"]["version"])
+        self.hub.queue_pause(True)  # what goes back is looked at before anything starts again (its review may run)
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
+        self.assertFalse(alive(pid))
+        items = self.items()
+        self.assertEqual(list(self.ticket_commits()), [1])
+        self.assertEqual(items["repo/one#1"]["commit"], self.ticket_commits()[1])
+        for k in self.KEYS[1:]:
+            self.assertEqual((items[k]["state"], items[k]["tries"], items[k].get("from_bundle")), ("queued", 0, "trio"))
+            self.assertNotIn("bundle", items[k])
+        self.assertIn("its bundle's worker ended before it (stopped by you: Enough for tonight.)",
+                      items["repo/one#2"]["note"])
+        self.assertIn("came before it in its bundle", items["repo/one#3"]["note"])
+        self.assertEqual((self.open_tickets()[2]["status"], self.open_tickets()[3]["status"]), ("open", "open"))
+        go(self.hub)  # resumed: each runs alone, once
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        self.assertEqual([x["key"] for x in self.launched], self.KEYS)
+
+    def test_a_hub_restart_while_a_bundle_runs_never_starts_any_of_its_tickets_twice(self):
+        os.environ["FAKE_BUNDLE_HANG"] = "2"  # two committed when the hub goes
+        self.only(1)
+        self.sup.tick()
+        pid, child = self.pids()
+        self.sup.stop()  # the hub dies, and its worker with it
+        end = time.time() + 10
+        while alive(pid) and time.time() < end:
+            time.sleep(0.05)
+        os.environ.pop("FAKE_BUNDLE_HANG")
+        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
+        sup = Supervisor(hub, port=4321)
+        sup.close_off = False
+        self.addCleanup(sup.stop)
+        self.hub, self.sup = hub, sup  # until() and items() read the new hub
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS))
+        # the bundle's worker once, then only the ticket it never reached, alone; 1 and 2 never ran again
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#3"])
+        commits = self.ticket_commits()
+        self.assertEqual(sorted(commits), [1, 2, 3])
+        for n in (1, 2):  # each landed once
+            self.assertEqual(len(git(self.repos["repo/one"], "log", "--format=%H", "--grep",
+                                     "Ticket: repo/one/00{}".format(n)).split()), 1)
 
 
 if __name__ == "__main__":

@@ -218,7 +218,6 @@ function Loaded({ state, tickets, down, lastOk }: { state: State; tickets: Board
             </TabsList>
             <div className="ml-auto">
               <Toolbar
-                view={link.view}
                 onCommand={() => {
                   setDialog({ kind: "command" });
                 }}

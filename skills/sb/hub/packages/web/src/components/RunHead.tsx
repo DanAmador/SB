@@ -1,6 +1,6 @@
 /**
  * The head of the live run, above its graph: its name (click to rename), when it started and who started it, one
- * line of counts, the at-once-and-accounts settings, Fresh run (ends this run now and opens a new one with what it has
+ * line of counts, Fresh run (ends this run now and opens a new one with what it has
  * not finished, so a long run's graph starts small again) and Stop run; each asks once. While the run stops it says so and names what still runs. With no
  * run live it says so, counts what waits for Start, offers Start (queueing never starts a run), and shows the last
  * run as one line with a link to it.
@@ -18,7 +18,6 @@ import { setLink } from "@/lib/link.ts";
 import { nightWords } from "@/lib/history.ts";
 import { nowNext } from "@/lib/now.ts";
 import { freshAsk, headLine, liveItems, liveRecord, stateWords, stopAsk, stoppingWords } from "@/lib/night.ts";
-import { LimitsButton } from "./RunControls.tsx";
 import { useBoard } from "./context.tsx";
 
 const when = (sec: number): string => {
@@ -134,7 +133,6 @@ function Live({ rec }: { rec: Night | null }): React.JSX.Element {
             <Button type="button" size="icon-sm" variant="ghost" aria-label="Cancel renaming" onClick={() => { setNaming(null); }}><IconX aria-hidden /></Button>
           </form>
         )}
-        <LimitsButton />
         {stopping ? (
           <Badge tone="warn">stopping</Badge>
         ) : (
