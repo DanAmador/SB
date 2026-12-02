@@ -4737,6 +4737,7 @@ HUB_DIR = "skills/sb/hub"
 HUB_WEB = HUB_DIR + "/packages/web/"
 REBUILD_TAIL = 12  # lines of a failed build shown to the owner
 SERVICE_SH = Path(__file__).resolve().parent / "sbhub_service.sh"
+ON_DISK = ("done", "landed")  # a result whose commit is in the checkout: the hub's own code may have changed
 RESTART_HOLD = 120  # seconds no review starts after the real restart was sent, while the service ends this process
 
 
@@ -4793,6 +4794,7 @@ class Rebuild:
     def __init__(self, hub, root=None, build=None, restart=None, wait=True):
         self.hub, self.wait = hub, wait
         self.root = root or _git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel")
+        self.head = _git(self.root, "rev-parse", "HEAD") if self.root else None  # the commit this hub started on
         self.build = build or self._build
         self.restart = restart or self._restart
         self.cond = threading.Condition()
@@ -4804,6 +4806,11 @@ class Rebuild:
 
     def mine(self, repo):
         return bool(self.root) and os.path.realpath(str(repo)) == os.path.realpath(self.root)
+
+    def loaded(self, repo, sha):
+        """`sha` was in the checkout when this hub started, so its code is the code that runs."""
+        return bool(self.mine(repo) and self.head and sha and _git_run(
+            self.root, "merge-base", "--is-ancestor", sha, self.head)[0] == 0)
 
     def landing_in(self, repo, delta):
         repo = os.path.realpath(str(repo))
@@ -4924,7 +4931,12 @@ class TicketRun:
                 "redo": redo if redo is not None else item.get("redo")}
 
     def rebuild_after(self, repo, base, sha):
-        """A resolved ticket's commit: rebuild (and restart) when it touched the hub's own code."""
+        """A landed or resolved ticket's commit: rebuild (and restart) when it touched the hub's own code. It is asked
+        at the landing, not at the review: the code is on disk from then on, and a hub that keeps the old code in
+        memory cannot fill a changed template, so no worker starts (the night of 2026-12-02). A commit this process
+        started on is skipped: the review that resolves it later asks for no second restart."""
+        if self.rebuild.loaded(repo, sha):
+            return None
         rc, out, _ = _git_run(repo, "diff", "--name-only", "{}..{}".format(base, sha)) if base else (1, "", "")
         return self.rebuild.after(repo, out.split()) if rc == 0 else None
 
@@ -7149,6 +7161,8 @@ class Supervisor:
         for it, res in apply_:
             self._update(it["key"], checks=res["checks"])
             self._apply(it, res)
+            if res["state"] in ON_DISK and res.get("commit") and it.get("repo"):
+                self.runner.rebuild_after(it["repo"], run.get("base"), res["commit"])
         if run.get("tree") and not kept:
             drop_tree(item.get("repo") or rows[0].get("repo"), run["tree"], run.get("branch") or "")
 
@@ -7174,7 +7188,7 @@ class Supervisor:
         if not over:
             self._update(key, checks=res["checks"])
         self._apply(item, res)
-        if res["state"] == "done" and res["commit"] and run.get("t"):
+        if res["state"] in ON_DISK and res["commit"] and run.get("t"):
             self.runner.rebuild_after(run["t"]["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _rechecks(self):
@@ -7237,7 +7251,7 @@ class Supervisor:
         self._update(key, drop=("done_ask", "agent_was"), checks=res["checks"], runner="chat " + str(chat),
                      agent=item.get("agent_was"))
         self._apply(item, res)
-        if res["state"] == "done" and res["commit"]:
+        if res["state"] in ON_DISK and res["commit"]:
             self.runner.rebuild_after(row["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _handoff(self, item):
@@ -7263,7 +7277,7 @@ class Supervisor:
                 self.hub.unlock(lock, ask["by"])
         self._update(key, drop=("integrate_ask", "handed"))
         self._apply(item, res)
-        if res["state"] == "done" and res["commit"]:
+        if res["state"] in ON_DISK and res["commit"]:
             self.runner.rebuild_after(row["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _held_builds(self):
@@ -7689,7 +7703,7 @@ class Supervisor:
         res = self.runner.finish(item, run, False, recheck=True, to=self.hub.integrator_for(item))
         self._update(key, checks=res["checks"])
         self._apply(item, res)
-        if res["state"] == "done" and res["commit"]:
+        if res["state"] in ON_DISK and res["commit"]:
             self.runner.rebuild_after(row["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _reviews(self):

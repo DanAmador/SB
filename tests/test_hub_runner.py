@@ -947,6 +947,27 @@ class ReviewTest(RunnerCase):
         self.assertFalse(again._restart_once(repo, err))
         self.assertTrue(again._restart_once(repo, err.replace("diff_max", "lines")))  # a new field: one more
 
+    def test_a_landed_change_to_the_hubs_own_code_restarts_it_at_the_landing_before_any_review(self):
+        # the night of 2026-12-02: the restart waited for the review, the review for the run's end, the run for a
+        # worker, and no worker started on a template the old code could not fill
+        rb, repo = self.own_rebuild()
+        self.sup._reviews = lambda: None  # no second pass: the ticket stays landed
+        with mock.patch.object(sbhub, "rebuild_kind", lambda paths: "restart"):
+            self.only(1)
+            self.until(lambda: self.calls == ["build", "restart"])
+        self.assertEqual((self.state_of("repo/one#1"), self.reviewed), ("landed", []))
+
+    def test_a_commit_the_hub_started_on_asks_for_no_second_restart_when_its_review_resolves_it(self):
+        self.sup._reviews = lambda: None
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "landed")
+        sha = self.items()["repo/one#1"]["commit"]
+        rb, repo = self.own_rebuild()  # the restarted hub: it starts on the landed commit
+        self.assertTrue(rb.loaded(repo, sha))
+        with mock.patch.object(sbhub, "rebuild_kind", lambda paths: "restart"):
+            self.assertIsNone(self.sup.runner.rebuild_after(repo, sha + "~1", sha))
+        self.assertEqual(self.calls, [])
+
     def test_a_ticket_that_waits_on_a_landed_one_starts_and_both_are_judged_at_the_map_end(self):
         # the owner's default: what comes after a landed-but-unjudged ticket may start, the review judging it later
         self.sb("block", "repo/one", "002", "1", "--no-sync")
