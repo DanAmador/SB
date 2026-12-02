@@ -172,7 +172,7 @@ class Rebuild:
     def loaded(self, repo: Path | str, sha: str | None) -> bool:
         """`sha` was in the checkout when this hub started, so its code is the code that runs."""
         return bool(self.mine(repo) and self.head and sha and hub_git._git_run(
-            self.root, "merge-base", "--is-ancestor", sha, self.head)[0] == 0)
+            self.root, "merge-base", "--is-ancestor", sha, self.head)[0] == 0)  # pyright: ignore[reportArgumentType]  # guarded by self.mine(repo)
 
     def landing_in(self, repo: Path | str, delta: int) -> None:
         repo = os.path.realpath(str(repo))
@@ -374,7 +374,7 @@ class Rebuild:
         home = Path(self.hub.home)
         log = home / "com.sb.hub.log"
         service = Path(self.root) / SCRIPTS / "sbhub_service.sh"  # pyright: ignore[reportArgumentType]  # switch_plan runs only after mine()/stale() checked self.root
-        return {"from": self.runs, "to": hub_git._git(self.root, "rev-parse", "HEAD"), "main": str(self.root),
+        return {"from": self.runs, "to": hub_git._git(self.root, "rev-parse", "HEAD"), "main": str(self.root),  # pyright: ignore[reportArgumentType]  # switch_plan runs only after mine()/stale() checked self.root
                 "home": str(home), "service": str(service if service.is_file() else SERVICE_SH),
                 "port": hub_http.default_port(), "log": str(log), "log_at": log.stat().st_size if log.is_file() else 0,
                 "changes": list(self.sent), "at": time.time()}
