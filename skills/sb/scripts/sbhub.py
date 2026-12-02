@@ -267,6 +267,9 @@ class Hub:
         self._tfailed = None  # when sbmap last failed
         self.now = now
         self._lock = threading.Lock()
+        self._scan_lock = threading.Lock()
+        self._scan = (0.0, None, None)  # (when, the queue rows it was read for, unlanded_scan's rows)
+        self._scanning = False  # a thread is reading it again
         self.providers = {}
         self.queued = set()
         self._roots = {}  # a folder an agent reported from -> the checkout it belongs to (see project_root)
@@ -1058,8 +1061,43 @@ class Hub:
             if self.queue_lock is not None:
                 out["queue_lock"] = dict(self.queue_lock)
             items = [i for i in (out.get("queue") or {}).get("items") or [] if isinstance(i, dict)]
-        out["unlanded"] = unlanded({i.get("repo") for i in items}, items, self.home)  # from git, every time
+        out["unlanded"] = unlanded_rows(self._unlanded_scan(items), items)
         return out
+
+    def _unlanded_scan(self, items):
+        """unlanded_scan for the queue's repos, kept between polls: the scan is some ninety git commands (2.5 s on
+        2026-12-02, on a page that asks every 2 s, so the answers piled up and every caller with a 2 s limit read "no
+        hub"). Read anew, while the caller waits, when the queue's rows changed or the hub ran a git command that
+        writes (GIT_WRITES: a start, a landing, a deleted branch), so the first poll after either is exact. Otherwise
+        the kept one answers, and one older than UNLANDED_CACHED_FOR is read again on a thread of its own, so a
+        commit made by hand shows within that time."""
+        repos = {i.get("repo") for i in items}
+        sig = (GIT_WRITES[0], tuple(sorted(str(r) for r in repos if r)),
+               tuple(sorted((str(i.get("key")), str(i.get("state")), str(i.get("branch")), str(i.get("commit")))
+                            for i in items)))
+
+        def read():
+            return unlanded_scan(repos, self.home)
+
+        with self._scan_lock:  # one scan at a time: the callers that wait here leave with the one just read
+            at, was, scan = self._scan
+            if scan is None or was != sig:
+                scan = read()
+                self._scan = (self.now(), sig, scan)
+                return scan
+            if self.now() - at >= UNLANDED_CACHED_FOR and not self._scanning:
+                self._scanning = True
+
+                def again():
+                    try:
+                        got = read()
+                        with self._scan_lock:
+                            if self._scan[1] == sig:  # the rows changed meanwhile: that poll read its own
+                                self._scan = (self.now(), sig, got)
+                    finally:
+                        self._scanning = False
+                threading.Thread(target=again, daemon=True).start()
+            return scan
 
     # ---- tonight's queue and the installed agents ----
 
@@ -2345,6 +2383,7 @@ WORKER_LIMIT = 90 * 60  # a worker still running after this long has its process
 # 20 minutes of nothing is never honest work. On 2026-12-01 an agy worker sat 90 minutes on a y/N prompt.
 WORKER_SILENT = 20 * 60
 TICK_EVERY = 5
+UNLANDED_CACHED_FOR = 30  # seconds api/state answers with the unlanded branches it last read from git
 TICK_FAILS = 3  # the same error this many passes in a row: the queue loop is stuck, not unlucky
 RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
 RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
@@ -3396,10 +3435,21 @@ LAND_LOCK_POLL = 2
 MOVED = "moved"
 
 
+# git commands of the hub's own that only read: any other may move a branch or a worktree, so it counts in GIT_WRITES,
+# and Hub._unlanded_scan reads git anew when the count moved (a branch the hub deletes after a landing leaves the
+# board's unlanded list on the next poll, not UNLANDED_CACHED_FOR later).
+GIT_READS = frozenset(("rev-parse", "symbolic-ref", "for-each-ref", "log", "cherry", "rev-list", "merge-base", "diff",
+                       "status", "show", "cat-file", "ls-files", "ls-tree", "config", "check-ignore", "diff-tree",
+                       "name-rev", "show-ref", "describe", "blame", "grep", "var", "version"))
+GIT_WRITES = [0]
+
+
 def _git_run(repo, *args, timeout=120, strip=True, lock_wait=None):
     """(returncode, stdout, stderr) of one git command in `repo`; (1, '', why) when git could not run. strip=False
     keeps stdout as git wrote it, for output whose leading spaces mean something (`status --porcelain`).
     `lock_wait`: seconds to wait out someone else's index.lock (INDEX_LOCK_WAIT when None)."""
+    if not (args and (args[0] in GIT_READS or args[:2] == ("worktree", "list"))):
+        GIT_WRITES[0] += 1
     end = time.time() + (INDEX_LOCK_WAIT if lock_wait is None else lock_wait)
     while True:
         try:
@@ -3738,10 +3788,11 @@ UNLANDED_REASONS = {"failed": "failed", "queued": "waiting", "ready": "waiting",
                     "stopped": "stopped", "running": "running", "done": "done, but not on the session branch"}
 
 
-def unlanded(repos, items, home=None):
-    """One row per hub branch or worktree whose commits are not on the session branch (the checkout's HEAD), read
-    from git: {repo, branch, tree, ticket, commits, reason}. `repos`: the repos to look in (the hub's home adds
-    those that have worktrees under it); `items`: the queue's rows, which say why a ticket is not landed."""
+def unlanded_scan(repos, home=None):
+    """What git says of each hub branch or worktree whose commits are not on the session branch (the checkout's
+    HEAD): {repo, branch, tree, commits, trailer (the ticket its newest commit names, or None)}. `repos`: the repos to
+    look in (the hub's home adds those that have worktrees under it). Slow (several git commands a branch):
+    Hub._unlanded_scan keeps it between polls."""
     found = [str(r) for r in repos if r]
     if home:
         for g in sorted(Path(home, "worktrees").glob("*/*/.git")):
@@ -3770,16 +3821,30 @@ def unlanded(repos, items, home=None):
             n = commits_ahead(repo, branch, "HEAD")
             if n == 0:
                 continue
-            item = next((i for i in items if i.get("branch") == branch), None)
             msg = _git_run(repo, "log", "-1", "--format=%B", branch)[1]
             trailer = re.search(r"^Ticket: (\S+)", msg, re.M)
-            reason = "no queue item"
-            if item:
-                reason = UNLANDED_REASONS.get(item.get("state"), item.get("state") or "no queue item")
-            rows.append({"repo": repo, "branch": branch, "tree": tree,
-                         "ticket": (item or {}).get("key") or (trailer.group(1) if trailer else None),
-                         "commits": n or 0, "reason": reason})
+            rows.append({"repo": repo, "branch": branch, "tree": tree, "commits": n or 0,
+                         "trailer": trailer.group(1) if trailer else None})
     return rows
+
+
+def unlanded_rows(scan, items):
+    """api/state's `unlanded` from unlanded_scan's rows: {repo, branch, tree, ticket, commits, reason}. `items`: the
+    queue's rows as they are now, which say why a ticket is not landed."""
+    rows = []
+    for r in scan:
+        item = next((i for i in items if i.get("branch") == r["branch"]), None)
+        reason = "no queue item"
+        if item:
+            reason = UNLANDED_REASONS.get(item.get("state"), item.get("state") or "no queue item")
+        rows.append({"repo": r["repo"], "branch": r["branch"], "tree": r["tree"],
+                     "ticket": (item or {}).get("key") or r["trailer"], "commits": r["commits"], "reason": reason})
+    return rows
+
+
+def unlanded(repos, items, home=None):
+    """One row per hub branch or worktree whose commits are not on the session branch, read from git now."""
+    return unlanded_rows(unlanded_scan(repos, home), items)
 
 
 def set_aside(tree):
