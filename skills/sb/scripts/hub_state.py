@@ -1142,10 +1142,8 @@ class Hub:
         return {**got, "tickets": out}
 
     def _live_keys(self):
-        """The ticket keys queued or at work: a bundle item's members each count (ticket 117)."""
-        return {k for i in self._data["queue"]["items"]
-                if i["kind"] == "ticket" and i["state"] in ("queued", "asks", "landed", "review", "unclean", "handed") + hub_base.BUSY
-                for k in sbqueue.item_keys(i)}
+        """The ticket keys the queue counts as live (sbqueue.live_keys): a recheck's dependants wait for it."""
+        return sbqueue.live_keys(self._data["queue"]["items"])
 
     @staticmethod
     def _item(key):
@@ -1952,6 +1950,12 @@ class Hub:
         out = self._queue_write(None, change)
         return {"ok": out["ok"], "queued": keys}
 
+    @staticmethod
+    def _recheck_spent(item):
+        """A ticket that failed because its rechecks ran out (Supervisor._apply): Recheck takes it up again."""
+        return (item.get("kind") == "ticket" and item.get("state") == "failed"
+                and (item.get("rechecks") or 0) >= hub_base.RECHECKS_MAX)
+
     def recheck_now(self, key):
         """The Recheck button: the ticket's checks run again at the next tick, and the count starts over. Also Land
         again: a failed run whose commit waits in its kept worktree goes back to its checks on the kept commit, so
@@ -1959,7 +1963,7 @@ class Hub:
         key = self._moved(key)
         with self._lock:
             item = next((dict(i) for i in self._data["queue"]["items"]
-                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i))), None)
+                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i))), None)
         if item is None:
             raise ValueError("its checks are not waiting to be run again")
         if item["state"] != "recheck":  # a failed run let go of its ticket: the hub holds it again, so the review can close it
@@ -1970,10 +1974,12 @@ class Hub:
             self.tickets(fresh=True)
         with self._lock:
             item = next((i for i in self._data["queue"]["items"]
-                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i))), None)
+                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i))), None)
             if item is None:
                 raise ValueError("its checks are not waiting to be run again")
-            if item["state"] != "recheck":
+            if self._recheck_spent(item):  # its rechecks ran out: the same recheck goes on, its count afresh
+                item.update(state="recheck", ended=None, note="rechecked again: you pressed Recheck")
+            elif item["state"] != "recheck":
                 item.update(state="recheck", checked=None, ended=None, review=None, verdict=None,
                             note="lands again: its checks run on the commit it kept")
             item.update(recheck_at=0, rechecks=0)

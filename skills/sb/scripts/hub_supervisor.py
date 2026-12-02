@@ -1050,12 +1050,19 @@ class Supervisor:
             n = (item.get("rechecks") or 0) + 1 if again else 0
             more = n < hub_base.RECHECKS_MAX
             what = "the review runs" if res.get("checked") is not None else "the checks run"
+            if not more:  # its rechecks are used: it fails and waits for the owner, so its map and repo go on (ticket 103)
+                self._release(key)
+                self._end(key, "failed", commit=res["commit"], rechecks=n, recheck_at=None, checked=res.get("checked"),
+                          review=res.get("review"), verdict=None,
+                          note=res["note"] + "; rechecked {} times, it waits for you: press Recheck to try again".format(
+                              hub_base.RECHECKS_MAX))
+                threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: rechecked {} times "
+                                 "and still could not be judged; it waits for you".format(key, hub_base.RECHECKS_MAX))).start()
+                return
             self._update(key, state="recheck", ended=None, commit=res["commit"], pid=None, pid_start=None, started=None,
-                         rechecks=n, recheck_at=self.hub.now() + hub_base.RECHECK_EVERY if more else None,
+                         rechecks=n, recheck_at=self.hub.now() + hub_base.RECHECK_EVERY,
                          checked=res.get("checked"), review=res.get("review"), verdict=None,
-                         note=res["note"] + ("; {} again at {}".format(what, hub_usage._hm(self.hub.now() + hub_base.RECHECK_EVERY))
-                                             if more else
-                                             "; rechecked {} times, press Recheck to try again".format(hub_base.RECHECKS_MAX)))
+                         note=res["note"] + "; {} again at {}".format(what, hub_usage._hm(self.hub.now() + hub_base.RECHECK_EVERY)))
             return
         if state == "redo":  # the review's one more try: first in the queue, on the model it had, from the newest
             # commit (its first try's included), told the findings; a stop's resume and an opus retry's reason go

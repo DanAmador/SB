@@ -1112,6 +1112,54 @@ class WholeMapsTest(unittest.TestCase):
         self.sup._start()
         self.assertEqual(self.items()["r/a#2"]["state"], "skipped")
 
+    def recheck(self, key):
+        """The hub's own recheck result on `key` (a check that could not run, exit 75), put on the queue as
+        Supervisor._apply puts a TicketRun's."""
+        item = dict(self.items()[key])
+        with mock.patch.object(sbhub, "notify", lambda title, text: None):
+            self.sup._apply(item, {"state": "recheck", "note": "check could not run: the tool did not answer",
+                                   "commit": "c0ffee", "t": {"repo": str(self.r1)}})
+
+    def test_a_ticket_after_one_in_recheck_stays_queued_and_runs_once_the_recheck_passes(self):
+        """Ticket 103: the tickets after a recheck were skipped as stuck, since the live set left `recheck` out."""
+        self.h.queue_map("r/a", self.v())
+        self.h.queue_map("r/b", self.v())
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1"])
+        self.recheck("r/a#1")
+        self.assertEqual(self.items()["r/a#1"]["state"], "recheck")
+        self.assertIn("r/a#1", self.h._live_keys())  # the queue's own live set holds it
+        for _ in range(3):
+            self.sup._start()
+        items = self.items()
+        self.assertEqual({k: items[k]["state"] for k in ("r/a#2", "r/a#3", "r/b#1", "r/b#2")},
+                         dict.fromkeys(("r/a#2", "r/a#3", "r/b#1", "r/b#2"), "queued"))
+        self.assertNotIn("stuck", items["r/a#2"].get("note") or "")
+        self.assertEqual({t["num"]: t["state"] for t in self.h.tickets() if t["map"] == "r/a"}[2], "ready")
+        self.assertEqual(self.started, ["r/a#1"])  # r/b waits its turn behind the recheck's map
+        self.land("r/a#1")  # the recheck passed: it landed and resolved
+        self.assertEqual(self.run_all(), ["r/a#1", "r/a#2", "r/a#3", "r/b#1", "r/b#2"])
+
+    def test_a_recheck_with_no_tries_left_ends_failed_and_the_next_map_in_the_repo_starts(self):
+        self.h.queue_map("r/a", self.v())
+        self.h.queue_map("r/b", self.v())
+        self.sup._start()
+        for _ in range(sbhub.RECHECKS_MAX):
+            self.recheck("r/a#1")
+            self.assertEqual(self.items()["r/a#1"]["state"], "recheck")
+            self.sup._start()
+            self.assertEqual(self.started, ["r/a#1"])
+        self.recheck("r/a#1")  # its last recheck could not run either: it waits for the owner
+        a1 = self.items()["r/a#1"]
+        self.assertEqual((a1["state"], a1["rechecks"], a1["recheck_at"]), ("failed", sbhub.RECHECKS_MAX, None))
+        self.assertIn("it waits for you", a1["note"])
+        self.assertNotIn("r/a#1", self.h._live_keys())
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1", "r/b#1"])  # its map is freed: the repo's next map starts
+        items = self.items()
+        self.assertEqual({k: items[k]["state"] for k in ("r/a#2", "r/a#3")}, {"r/a#2": "skipped", "r/a#3": "skipped"})
+        self.assertEqual(self.h.state()["queue"]["maps"], ["r/b"])
+
     def test_two_repos_run_side_by_side(self):
         self.h.queue_map("r/a", self.v())
         self.h.queue_map("r/b", self.v())

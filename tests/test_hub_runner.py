@@ -827,20 +827,25 @@ class TicketLoopTest(RunnerCase):
         self.assertEqual([x["key"] for x in self.launched].count("repo/one#1"), 1)  # the worker ran once
 
     def test_the_recheck_button_runs_the_checks_at_once_and_a_ticket_gives_up_after_six(self):
+        """After six rechecks it fails and waits for the owner (ticket 103): its map is free again, so the map's
+        landed ticket is judged, and Recheck still takes it up."""
         self.sb("set", "repo/one", "001", "tier=opus", "checks=" + self.flaky(99), "--no-sync")
         self.resume()
         self.until(lambda: self.state_of("repo/one#1") == "recheck")
+        self.until(lambda: self.state_of("repo/one#2") == "landed")
         for _ in range(sbhub.RECHECKS_MAX):
             self.tick_later(sbhub.RECHECK_EVERY + 1)
         item = self.items()["repo/one#1"]
-        self.assertEqual((item["state"], item["rechecks"], item["recheck_at"]), ("recheck", sbhub.RECHECKS_MAX, None))
+        self.assertEqual((item["state"], item["rechecks"], item["recheck_at"]), ("failed", sbhub.RECHECKS_MAX, None))
         self.assertIn("press Recheck", item["note"])
+        self.assertEqual(self.open_tickets()[1]["status"], "open")  # let go: it waits for the owner
         self.assertEqual(self.calls(), 1 + sbhub.RECHECKS_MAX)
-        self.tick_later(10 * sbhub.RECHECK_EVERY)
-        self.assertEqual(self.calls(), 1 + sbhub.RECHECKS_MAX)
-        self.hub.ticket_action("recheck", "repo/one#1")
+        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#2"]])  # the map-end review judges the landed one
+        self.hub.ticket_action("recheck", "repo/one#1")  # pressed before the run ends (an ended run's items leave the line)
         self.sup.tick()
         self.assertEqual((self.calls(), self.items()["repo/one#1"]["rechecks"]), (2 + sbhub.RECHECKS_MAX, 1))
+        self.assertEqual(self.open_tickets()[1]["status"], "claimed")  # the hub holds it again
+        self.until(lambda: self.state_of("repo/one#2") == "done")
         with self.assertRaises(ValueError):
             self.hub.ticket_action("recheck", "repo/one#2")
 
