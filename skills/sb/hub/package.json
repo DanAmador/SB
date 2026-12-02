@@ -5,7 +5,7 @@
   "packageManager": "pnpm@10.20.0",
   "scripts": {
     "start": "node packages/server/src/index.ts",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "(test -d node_modules || pnpm install --offline --frozen-lockfile) && pnpm -r typecheck",
     "lint": "eslint .",
     "test": "pnpm -r test",
     "build": "pnpm -r build"

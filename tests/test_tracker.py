@@ -400,3 +400,46 @@ blocked_by:
             {"map": "repo/other", "num": None, "title": "Other map", "status": "resolved"},
             {"map": "repo/night", "num": 2, "title": "Dropped work", "status": "out-of-scope"}])
         self.sb("tickets", "--json", "--map", "repo/nowhere", ok=False)
+
+
+class MapsKnowTheirRepoFolder(VaultCase):
+    def init_in(self, cwd, name, *extra):
+        return subprocess.run([sys.executable, str(SBMAP), "init", name, "--why", "Because.", "--title", "T",
+                               "--destination", "There.", *extra], capture_output=True, text=True,
+                              env=self.env(), cwd=cwd)
+
+    def test_init_inside_a_repo_without_repo_writes_its_absolute_root(self):
+        clone = (Path(self._tmp.name) / "clone").resolve()
+        subprocess.run(["git", "init", "-q", str(clone)], check=True)
+        (clone / "sub").mkdir()
+        r = self.init_in(clone / "sub", "proj/m")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"repo: {clone}\n", self.read("wayfinder/proj/m/map.md"))
+        self.sb("check", ok=True)  # the map init wrote passes the vault check
+
+    def test_init_refuses_a_relative_repo(self):
+        r = self.init_in(self.vault, "proj/m", "--repo", ".")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("absolute", r.stderr)
+        self.assertFalse(self.exists("wayfinder/proj/m/map.md"))
+
+    def test_check_flags_a_map_whose_repo_is_a_dot(self):
+        self.sb("init", "proj/ok", "--why", "Because.", "--title", "T", "--destination", "There.", "--repo", "/code/ok")
+        self.sb("init", "proj/dot", "--why", "Because.", "--title", "T", "--destination", "There.", "--repo", "/code/dot")
+        path = self.vault / "wayfinder/proj/dot/map.md"
+        path.write_text(path.read_text().replace("repo: /code/dot", "repo: ."))
+        r = self.sb("check", ok=False)
+        self.assertIn("proj/dot", r.stdout)
+        self.assertNotIn("proj/ok", r.stdout)
+        r = self.sb("check", "proj/dot", ok=False)
+        self.assertIn("not an absolute folder", r.stdout)
+        self.sb("check", "proj/ok", ok=True)
+
+    def test_fixrepos_sets_a_dot_map_to_its_siblings_folder(self):
+        self.sb("init", "proj/ok", "--why", "Because.", "--title", "T", "--destination", "There.", "--repo", "/code/ok")
+        self.sb("init", "proj/dot", "--why", "Because.", "--title", "T", "--destination", "There.", "--repo", "/code/dot")
+        path = self.vault / "wayfinder/proj/dot/map.md"
+        path.write_text(path.read_text().replace("repo: /code/dot", "repo: ."))
+        self.sb("fixrepos")
+        self.assertIn("repo: /code/ok\n", path.read_text())
+        self.sb("check", ok=True)

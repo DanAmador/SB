@@ -115,6 +115,40 @@ describe("nightGraph, horizontal layout", () => {
     expect(x.boxes.map((b) => b.lane)).toEqual([0, 0, 0, 0, 0]);
   });
 
+  it("puts a ticket still in the hub's hands with no time kept right of the now line, not at the run's start; at-once one under the other", () => {
+    const x = run({ now: T + 30 * H, atOnce: new Map([["alpha", 2]]), items: [
+      it_("alpha/one#1", "done", { started: T, ended: T + H / 2 }),
+      it_("alpha/one#2", "running", { started: T + 29 * H }),
+      it_("alpha/one#3", "unclean"),
+      it_("alpha/one#9", "unclean"),
+      it_("beta/two#2", "unclean"),
+      it_("beta/two#1", "queued"),
+    ] });
+    const nowX = x.nowX ?? 0;
+    const at = (k: string) => box(k, x)?.x ?? 0;
+    expect(at("alpha/one#3")).toBeGreaterThan(nowX);
+    expect(at("alpha/one#3")).toBe(at("alpha/one#9"));
+    expect([box("alpha/one#3", x)?.lane, box("alpha/one#9", x)?.lane]).toEqual([0, 1]);
+    expect(at("beta/two#2")).toBe(at("alpha/one#3"));
+    // what is queued comes after what waits; the waiting step has its own label
+    expect(at("beta/two#1")).toBe(at("alpha/one#3") + SLOT_W);
+    expect(x.ticks.map((r) => r.clock)).toContain("waiting");
+  });
+
+  it("names the day on the first label of each day once the run lasts more than one day", () => {
+    const x = run({ now: T + 26 * H, items: [
+      it_("alpha/one#1", "done", { started: T, ended: T + H / 2 }),
+      it_("alpha/one#2", "running", { started: T + 25 * H }),
+    ] });
+    const clocks = x.ticks.map((r) => r.clock);
+    const day = (sec: number) => new Date(sec * 1000).toLocaleDateString("en-GB", { weekday: "short" });
+    expect(clocks[0]).toBe(`${day(T)} 21:00`);
+    expect(clocks).toContain(`${day(T + 25 * H)} 22:00`);
+    expect(clocks.filter((c) => /^[A-Z][a-z]{2} /.test(c))).toHaveLength(2);
+    // one day: no day names
+    expect(run({ now: T + 2 * H, items: [it_("alpha/one#1", "running", { started: T })] }).ticks.map((r) => r.clock)).not.toContain(`${day(T)} 21:00`);
+  });
+
   it("puts two projects that run at once one above the other at about the same x", () => {
     const x = run({ now: 600, items: [it_("alpha/one#2", "running", { started: 10 }), it_("beta/two#1", "running", { started: 500 })] });
     expect(Math.abs((box("alpha/one#2", x)?.x ?? 0) - (box("beta/two#1", x)?.x ?? 0))).toBeLessThan(SLOT_W / 2);

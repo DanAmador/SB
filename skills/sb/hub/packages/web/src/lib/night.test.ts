@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRow, ChatRun, QueueItem, State, TicketRow } from "@sb-hub/contract";
 import { CHAT_RUNNER, ticketIndex } from "./board.ts";
-import { accountLines, chatItems, countsLine, headLine, healthOf, liveItems, liveState, nightBlocks, nightLine, pairNight, poolWith, QUEUE_HEAD, repoLines, runItems, stateWords, stopAsk, stoppingWords, waitWords, withChats } from "./night.ts";
+import { accountLines, chatItems, countsLine, headLine, healthOf, liveItems, liveState, nightBlocks, nightLine, pairNight, poolWith, QUEUE_HEAD, repoLines, runItems, freshAsk, stateWords, stopAsk, stoppingWords, waitWords, withChats } from "./night.ts";
 import { helperCards, sessionCards } from "./sessions.ts";
 
 const NOW = 1_800_000_000;
@@ -31,7 +31,7 @@ describe("nightBlocks", () => {
   it("counts each block and says it in one line", () => {
     expect(night.blocks.map((b) => b.line)).toEqual(["2 next · 1 fell short", "1 done · 1 running · 1 next"]);
     expect(nightLine(night)).toBe("1 running · 3 next · 1 done · 1 fell short");
-    expect(countsLine({ done: 3, landed: 0, running: 1, checking: 0, recheck: 0, unclean: 0, handed: 0, next: 4, short: 1, stopped: 0 })).toBe("3 done · 1 running · 4 next · 1 fell short");
+    expect(countsLine({ done: 3, landed: 0, running: 1, asks: 0, checking: 0, recheck: 0, unclean: 0, handed: 0, next: 4, short: 1, stopped: 0 })).toBe("3 done · 1 running · 4 next · 1 fell short");
   });
   it("lists a block's rows in run order with the right marks, and the place in the whole line", () => {
     const a = night.blocks[1];
@@ -174,6 +174,7 @@ describe("the live run", () => {
   it("asks once what a stop does, and names what still runs while it stops", () => {
     const live = liveItems(s("n2").queue);
     expect(stopAsk(live).text).toBe("Let the 1 running ticket finish, then end the run. 3 tickets will not be reached.");
+    expect(freshAsk(live).carried).toBe(live.filter((i) => !["done", "failed", "skipped"].includes(i.state)).length);
     expect(stoppingWords(live, (i) => i.key)).toBe("Stopping: waiting for p/a#2 to finish.");
     expect(stoppingWords([], (i) => i.key)).toBe("Stopping: ending the run.");
     expect(stateWords({ state: "ended", how: "stopped" })).toBe("Stopped by you");

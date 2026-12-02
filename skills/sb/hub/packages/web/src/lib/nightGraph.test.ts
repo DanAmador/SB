@@ -123,6 +123,40 @@ describe("nightGraph", () => {
     expect(x.boxes.map((b) => b.lane)).toEqual([0, 0, 0, 0, 0]);
   });
 
+  it("puts a ticket still in the hub's hands with no time kept below the now line, not at the run's start; at-once side by side", () => {
+    const x = run({ now: T + 30 * H, atOnce: new Map([["alpha", 2]]), items: [
+      it_("alpha/one#1", "done", { started: T, ended: T + H / 2 }),
+      it_("alpha/one#2", "running", { started: T + 29 * H }),
+      it_("alpha/one#3", "unclean"),
+      it_("alpha/one#9", "unclean"),
+      it_("beta/two#2", "unclean"),
+      it_("beta/two#1", "queued"),
+    ] });
+    const nowY = x.nowY ?? 0;
+    const y = (k: string) => box(k, x)?.y ?? 0;
+    expect(y("alpha/one#3")).toBeGreaterThan(nowY);
+    expect(y("alpha/one#3")).toBe(y("alpha/one#9"));
+    expect([box("alpha/one#3", x)?.lane, box("alpha/one#9", x)?.lane]).toEqual([0, 1]);
+    expect(y("beta/two#2")).toBe(y("alpha/one#3"));
+    // what is queued comes after what waits; the waiting row has its own label
+    expect(y("beta/two#1")).toBe(y("alpha/one#3") + ROW_H);
+    expect(x.rows.map((r) => r.clock)).toContain("waiting");
+  });
+
+  it("names the day on the first label of each day once the run lasts more than one day", () => {
+    const x = run({ now: T + 26 * H, items: [
+      it_("alpha/one#1", "done", { started: T, ended: T + H / 2 }),
+      it_("alpha/one#2", "running", { started: T + 25 * H }),
+    ] });
+    const clocks = x.rows.map((r) => r.clock);
+    const day = (sec: number) => new Date(sec * 1000).toLocaleDateString("en-GB", { weekday: "short" });
+    expect(clocks[0]).toBe(`${day(T)} 21:00`);
+    expect(clocks).toContain(`${day(T + 25 * H)} 22:00`);
+    expect(clocks.filter((c) => /^[A-Z][a-z]{2} /.test(c))).toHaveLength(2);
+    // one day: no day names
+    expect(run({ now: T + 2 * H, items: [it_("alpha/one#1", "running", { started: T })] }).rows.map((r) => r.clock)).not.toContain(`${day(T)} 21:00`);
+  });
+
   it("puts two projects that run at once side by side at about the same height", () => {
     const x = run({ now: 600, items: [it_("alpha/one#2", "running", { started: 10 }), it_("beta/two#1", "running", { started: 500 })] });
     expect(Math.abs((box("alpha/one#2", x)?.y ?? 0) - (box("beta/two#1", x)?.y ?? 0))).toBeLessThan(ROW_H / 2);

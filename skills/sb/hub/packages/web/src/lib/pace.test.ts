@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { State, type Installed, type QueueItem } from "@sb-hub/contract";
-import { GATE_7D, WEEK_SECONDS, accountPace, agyPace, costOf, poolPace, weekPace } from "./pace.ts";
+import { GATE_7D, WEEK_SECONDS, accountPace, agyLine, agyPace, costOf, poolPace, weekPace } from "./pace.ts";
 
 const NOW = 1_800_000_000;
 const NO_LINKS = { ticket: null, map: null, board: null, report: null, log: null };
@@ -95,6 +95,8 @@ describe("an account's five hours", () => {
     expect(agyPace(account({ kind: "agy", tokens: { ...tokens, day: "2000-01-01" } }), NOW)).toMatchObject({ runs: 0, tokensIn: 0, perTicket: 25177 });
     expect(agyPace(account({ kind: "agy" }), NOW)).toEqual({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null });
     expect(accountPace("a", account(), state({ a: account() })).tokens).toBeNull();
+    expect(agyLine({ tokensIn: 1_250_000, tokensOut: 41_000, runs: 3, perTicket: null, at: null })).toBe("Today 1.3M tokens over 3 runs · no quota share, not paced");
+    expect(agyLine({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null })).toBe("No run today · no quota share, not paced");
   });
   it("shows a Codex account's reading, with no ticket estimate until a Codex cost is learned", () => {
     const e = account({ kind: "codex", usage: usage(0.04, 0.21) });

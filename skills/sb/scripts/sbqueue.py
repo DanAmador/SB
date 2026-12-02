@@ -2,7 +2,9 @@
 
 Tickets are the dicts `sbmap tickets --json` prints. Nothing here reads the vault or the hub's state.
 """
+import hashlib
 import heapq
+import json
 import os
 import re
 import subprocess
@@ -45,8 +47,17 @@ def key(t):
     return f"{t['map']}#{int(t['num'])}"
 
 
-def _blocker_key(t, b):
-    return f"{t['map']}#{int(b)}" if isinstance(b, int) else None
+def _blocker_key(t, b, tickets=()):
+    """The queue key of ticket `t`'s blocker number `b`. Numbers are unique per repo, so a blocker is the ticket with
+    that number in `t`'s repo, whichever map it is in; with no match it is a ticket of `t`'s own map."""
+    if not isinstance(b, int):
+        return None
+    for o in tickets:
+        if isinstance(o, dict) and "num" in o and int(o["num"]) == int(b) and o.get("repo") == t.get("repo") \
+                and o.get("map") not in (None, t["map"]):
+            if not any(x.get("map") == t["map"] and int(x["num"]) == int(b) for x in tickets):
+                return f"{o['map']}#{int(b)}"
+    return f"{t['map']}#{int(b)}"
 
 
 def _rank(t):
@@ -68,15 +79,16 @@ def classify(t, queued, tickets=()):
         return "not ready", "no done-when"
     # no check commands on any layer: it still runs, and the Opus review of its Done when is its only check
     for b in t["blocked_by_open"]:
-        if _blocker_key(t, b) not in queued:
+        if _blocker_key(t, b, tickets) not in queued:
             return "blocked", f"after {_title(t, b, tickets)}"
     return "ready", "ready"
 
 
 def _title(t, b, tickets):
     """A blocker's title if `tickets` has it, else its reference."""
+    k = _blocker_key(t, b, tickets)
     for o in tickets:
-        if o["map"] == t["map"] and isinstance(b, int) and int(o["num"]) == b:
+        if k is not None and key(o) == k:
             return o["title"]
     return f"ticket {b}" if isinstance(b, int) else str(b)
 
@@ -105,10 +117,10 @@ def _live_deps(tickets, queued):
     while changed:
         changed = False
         for k, t in list(live.items()):
-            if any(_blocker_key(t, b) not in live for b in t["blocked_by_open"]):
+            if any(_blocker_key(t, b, tickets) not in live for b in t["blocked_by_open"]):
                 del live[k]
                 changed = True
-    return live, {k: {_blocker_key(t, b) for b in t["blocked_by_open"]} for k, t in live.items()}
+    return live, {k: {_blocker_key(t, b, tickets) for b in t["blocked_by_open"]} for k, t in live.items()}
 
 
 def chains(tickets, queued):
@@ -157,13 +169,13 @@ def order(tickets, queued, maps=()):
     return out
 
 
-HOLDING = ("running", "landed", "review", "recheck", "unclean", "handed")  # at work or not judged yet: its map stays current
+HOLDING = ("running", "checking", "landing", "landed", "review", "recheck", "unclean", "handed")  # at work or not judged yet: its map stays current
 
 # ---- stack layers (ticket 194): a map's `stack` names its git branches bottom to top, each merged into the next; a
 # ticket's `layer` is the one it is built on. The hub cuts its worktree from the layer's tip, lands it on the layer,
 # then merges the layer up into every branch above it. A layer ticket that is queued or in one of OFF_LAYER has not
 # reached its layer yet: tickets of higher layers of its stack wait for it.
-OFF_LAYER = ("queued", "running", "recheck", "unclean", "handed")
+OFF_LAYER = ("queued", "running", "checking", "landing", "recheck", "unclean", "handed")
 
 
 def stack_of(t):
@@ -230,7 +242,7 @@ def map_queueable(tickets, name, live):
 def stuck_on(k, by, live, items=None):
     """(key, words) of the ticket queued key `k` is stuck behind: its first open blocker that is neither resolved
     nor queued nor at work, followed through the queued ones; `k` itself when nothing blocks it."""
-    seen = set()
+    seen, rows = set(), list(by.values())
     while k not in seen:
         seen.add(k)
         t = by.get(k)
@@ -238,7 +250,7 @@ def stuck_on(k, by, live, items=None):
             return k, "no longer open"
         nxt = None
         for b in t["blocked_by_open"]:
-            bk = _blocker_key(t, b)
+            bk = _blocker_key(t, b, rows)
             if bk is None:
                 return k, "after {}".format(b)
             if bk not in live:
@@ -246,7 +258,7 @@ def stuck_on(k, by, live, items=None):
                 return bk, {"failed": "failed", "skipped": "skipped", "done": "not resolved"}.get(state, "not queued")
             nxt = nxt or bk
         if nxt is None:
-            return k, classify(t, live)[1]
+            return k, classify(t, live, rows)[1]
         k = nxt
     return k, "a dependency cycle"
 
@@ -258,7 +270,7 @@ def current_maps(items, by, maps, live, repo_of=None):
     on what is neither queued nor at work is stuck. The maps before a repo's current one, and every map of a repo
     with no current one, give their queued tickets as stuck. Repos are independent. `by`: key -> fresh row."""
     repo_of = repo_of or (lambda i: (by.get(i["key"]) or {}).get("repo") or i.get("repo"))
-    tickets = [i for i in items if i["kind"] == "ticket" and "#" in i["key"]]
+    tickets, rows = [i for i in items if i["kind"] == "ticket" and "#" in i["key"]], list(by.values())
     order_ = map_list(maps, [i["key"] for i in tickets])
     acting, queued = {}, {}  # (repo, map) -> True when it has work or something to act on; its queued keys
     for i in tickets:
@@ -268,8 +280,8 @@ def current_maps(items, by, maps, live, repo_of=None):
         elif i["state"] == "queued":
             queued.setdefault(rm, []).append(i["key"])
             t = by.get(i["key"])
-            waits = t is not None and any(_blocker_key(t, b) not in live for b in t["blocked_by_open"])  # stuck
-            if t is None or not waits and (not t["blocked_by_open"] or classify(t, live)[0] != "ready"):
+            waits = t is not None and any(_blocker_key(t, b, rows) not in live for b in t["blocked_by_open"])  # stuck
+            if t is None or not waits and (not t["blocked_by_open"] or classify(t, live, rows)[0] != "ready"):
                 acting[rm] = True
     current, stuck = {}, {}
     for repo in dict.fromkeys(r for r, _ in list(acting) + list(queued)):
@@ -287,10 +299,10 @@ def move(order_keys, k, to_index, tickets):
     by = {key(t): t for t in tickets}
     rest = [x for x in order_keys if x != k]
     t = by.get(k)
-    blockers = {_blocker_key(t, b) for b in t["blocked_by_open"]} if t else set()
+    blockers = {_blocker_key(t, b, tickets) for b in t["blocked_by_open"]} if t else set()
     lo = max((i + 1 for i, x in enumerate(rest) if x in blockers), default=0)
     hi = min((i for i, x in enumerate(rest)
-              if x in by and k in {_blocker_key(by[x], b) for b in by[x]["blocked_by_open"]}),
+              if x in by and k in {_blocker_key(by[x], b, tickets) for b in by[x]["blocked_by_open"]}),
              default=len(rest))
     rest.insert(max(lo, min(to_index, hi)), k)
     return rest
@@ -348,21 +360,165 @@ NO_CHECKS_BRIEF = ("- none: this ticket has no check commands. After you finish,
                    "item yourself before you commit (run it, look at the result) and say how under ## Self-checks.")
 
 
-def brief(t, map_plain_words, run_folder, repo, branch):
-    """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
-    A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
+def _ticket_values(t, run_folder):
+    """The {name}s of one ticket in a worker's brief, filled from its row alone."""
     num = int(t["num"])
-    sbmap = f"python3 {SBMAP}"
-    values = {
-        "background": map_plain_words, "repo": repo, "branch": branch, "sbmap": sbmap, "map": t["map"],
-        "num": str(num), "num3": f"{num:03d}", "title": t["title"], "why": t["why"], "question": t["question"],
-        "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
+    return {
+        "map": t["map"], "num": str(num), "num3": f"{num:03d}", "title": t["title"], "why": t["why"],
+        "question": t["question"], "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
         "done_when": t["done_when"], "checks": "\n".join(f"- {c}" for c in t["checks"]) or NO_CHECKS_BRIEF,
         "run_folder": str(run_folder),
         "play": "\n".join([PLAY_BRIEF] + ["- " + p for p in play_lines(t["done_when"])])
         if play_lines(t["done_when"]) else "",
     }
+
+
+def brief(t, map_plain_words, run_folder, repo, branch):
+    """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
+    A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
+    values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
+              **_ticket_values(t, run_folder)}
     return _fill(BRIEF_TEMPLATE, values)
+
+
+def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
+    """The one worker's prompt for a bundle (templates/session-brief.md, its `bundle` form): every ticket's title,
+    why, work, files, done-when, checks, commit line and report, in bundle order, and the rule: one commit per
+    ticket naming its number, its checks after each, stop at the first that fails. `tickets`: the rows in order."""
+    tickets = list(tickets)
+    parts = []
+    for n, t in enumerate(tickets, 1):
+        parts.append(_fill(BRIEF_TEMPLATE, {**_ticket_values(t, run_folder), "position": str(n)},
+                           form="bundle ticket").rstrip("\n"))
+    values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
+              "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
+              "tickets": "\n\n".join(parts)}
+    return _fill(BRIEF_TEMPLATE, values, form="bundle")
+
+
+# ---- bundles (ticket 117): 2 to 4 tickets of one map (sbmap's `bundle` and `position`) one worker runs in order ----
+
+def bundle_of(t):
+    """(map, bundle name) of a bundled ticket row, else None."""
+    return (t["map"], t["bundle"]) if t and t.get("bundle") else None
+
+
+def bundle_order(rows, keys):
+    """`keys` that are rows of one bundle, in bundle order (position, then number)."""
+    by = {key(t): t for t in rows}
+    return sorted(keys, key=lambda k: (int((by.get(k) or {}).get("position") or 99), int(k.rsplit("#", 1)[1])))
+
+
+def bundle_mates(rows, keys, live=(), alone=()):
+    """`keys` with, for each bundled ticket among them, its bundle's other open tickets that could run with it: not
+    live already and ready once the bundle is queued (what waits on a mate counts it as queued). `alone`: keys
+    that run as single items whatever their bundle (a bundle's ticket that went back to the queue)."""
+    out = list(dict.fromkeys(keys))
+    names = {bundle_of(t) for t in rows if key(t) in out and key(t) not in alone and bundle_of(t)}
+    for name in names:
+        mates = [t for t in rows if bundle_of(t) == name]
+        take = {key(t) for t in mates if key(t) not in live and key(t) not in alone}
+        changed = True
+        while changed:
+            changed = False
+            for t in mates:
+                if key(t) in take and classify(t, set(live) | set(out) | take, rows)[0] != "ready":
+                    take.discard(key(t))
+                    changed = True
+        out += [k for k in bundle_order(rows, take) if k not in out]
+    return out
+
+
+def bundle_groups(rows, keys, alone=(), single=lambda t: False):
+    """{lead key: [member keys in bundle order]} for each bundle with two or more of `keys`; the lead is its first.
+    `alone`: keys that run as single items; `single(row)`: a ticket that never bundles (a stack layer's, a Unity
+    project's: its landing has stages a bundle does not run)."""
+    want = set(keys) - set(alone)
+    groups = {}
+    for t in rows:
+        if key(t) in want and bundle_of(t) and not single(t):
+            groups.setdefault(bundle_of(t), []).append(key(t))
+    out = {}
+    for ks in groups.values():
+        if len(ks) >= 2:
+            ks = bundle_order(rows, ks)
+            out[ks[0]] = ks
+    return out
+
+
+def collapse(seq, groups):
+    """`seq` with each bundle's members replaced by its lead, at the place of the first of them."""
+    member = {k: lead for lead, ks in groups.items() for k in ks}
+    out = []
+    for k in seq:
+        k = member.get(k, k)
+        if k not in out:
+            out.append(k)
+    return out
+
+
+def item_keys(item):
+    """The ticket keys a queue item runs: a bundle's members, else its own key."""
+    b = item.get("bundle") if isinstance(item, dict) else None
+    return list(b["keys"]) if b and b.get("keys") else [item["key"]]
+
+
+def _ticket_line(t):
+    """A regex for the `Ticket:` line naming ticket `t` (any map of its project, as verdict reads a trailer)."""
+    return re.compile(r"Ticket: {}/[^/\s\"\\]+/0*{}(?!\d)".format(re.escape(t["map"].split("/")[0]), int(t["num"])))
+
+
+def turn_shares(log_text, tickets):
+    """Each ticket's share of a bundle's one run, in bundle order, adding up to 1: the worker's turns (its
+    `assistant` lines in the stream-json log) from after the previous ticket's commit to its own (the first turn
+    naming its `Ticket:` line). Turns after the last commit go to the ticket after it (the one in progress), else
+    to the last one committed. No turns or no commit seen: an even share each."""
+    pats = [_ticket_line(t) for t in tickets]
+    turns, marks = 0, {}
+    for line in (log_text or "").splitlines():
+        if '"assistant"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or ev.get("type") != "assistant":
+            continue
+        turns += 1
+        for i, pat in enumerate(pats):
+            if i not in marks and pat.search(line):
+                marks[i] = turns
+    n = len(tickets)
+    if not n:
+        return []
+    seg, prev, last = [0] * n, 0, None
+    for i in range(n):
+        if i in marks and marks[i] > prev:
+            seg[i], prev, last = marks[i] - prev, marks[i], i
+    if last is None or not turns:
+        return [1 / n] * n
+    rest = turns - prev
+    if rest:
+        seg[last + 1 if last + 1 < n else last] += rest
+    return [s / turns for s in seg]
+
+
+def split_spend(total, shares):
+    """A bundle's one `spend` cut into each ticket's, by `shares` (turn_shares): every number by its share, rounded
+    to 4 places with the rounding put on the last so the parts add up to the whole; one try each, the same model
+    and account."""
+    out = [dict(total, tries=1) for _ in shares]
+    for k in ("run_minutes", "check_minutes", "tokens_in", "tokens_out", "cache_read", "cost_usd"):
+        if total.get(k) is None:
+            continue
+        whole = total[k]
+        cut = [round(whole * s, 4) if isinstance(whole, float) or k.endswith(("minutes", "usd")) else int(whole * s)
+               for s in shares]
+        if cut:
+            cut[-1] = round(whole - sum(cut[:-1]), 4) if isinstance(cut[-1], float) else whole - sum(cut[:-1])
+        for part, v in zip(out, cut):
+            part[k] = v
+    return out
 
 
 REVIEW_TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "review-brief.md"
@@ -372,9 +528,25 @@ DIFF_MAX = 60000  # characters of the commit's diff handed to the review inline;
 NO_CHANGE = re.compile(r"^#{1,6}\s*No change needed\s*$", re.M | re.I)
 
 
-def _fill(template, values):
-    """A brief template with each {name} filled; a line whose value is empty is dropped, an unknown name raises."""
+FORM = re.compile(r"^<!-- form: ([\w ]+?)\.\s.*?-->\n+", re.M | re.S)
+
+
+def _form(template, form=None):
+    """A template's text without its opening comment: the part before its first `<!-- form: <name>. ... -->`
+    comment, or with `form`, the part after that form's comment up to the next one."""
     text = re.sub(r"\A<!--.*?-->\n+", "", Path(template).read_text(encoding="utf-8"), flags=re.S)
+    cuts = list(FORM.finditer(text))
+    if form is None:
+        return text[:cuts[0].start()] if cuts else text
+    for n, m in enumerate(cuts):
+        if m.group(1) == form:
+            return text[m.end():cuts[n + 1].start() if n + 1 < len(cuts) else len(text)]
+    raise KeyError(f"{Path(template).name} has no form {form}")
+
+
+def _fill(template, values, form=None):
+    """A brief template with each {name} filled; a line whose value is empty is dropped, an unknown name raises."""
+    text = _form(template, form)
     out = []
     for line in text.split("\n"):
         names = re.findall(r"\{(\w+)\}", line)
@@ -593,7 +765,19 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
                 f" and {len(stray) - 10} more" if len(stray) > 10 else "")
     changed = run(["git", "-C", str(repo), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha],
                   capture_output=True, text=True).stdout.strip()
+    before = _dirty_state(repo, run)
     failed = _run_checks(t["checks"], repo, run, changed, unity)
+    after = _dirty_state(repo, run)
+    # a file the checks touched: dirty now and not as it was before (new, or already dirty and rewritten)
+    touched = sorted(f for f, st in after.items() if before.get(f) != st)
+    if touched:
+        _restore(repo, touched, run)
+        shown = ", ".join(touched[:10]) + (f" and {len(touched) - 10} more" if len(touched) > 10 else "")
+        note = f"check changed tracked files: {shown}\nA check must not edit tracked files; the hub restored them."
+        if not failed:
+            return False, note, sha
+        if not (failed.startswith(NOT_RUN) or SETUP_WRONG in failed):  # a check that never ran did not touch them
+            return False, failed + "\n" + note, sha
     if not failed:
         return True, "commit and checks all good" + outside, sha
     if SETUP_WRONG in failed:  # never reaches Unity from here: no retry, no clean copy
@@ -661,6 +845,43 @@ def _run_checks(checks, cwd, run, changed="", unity=None):
     return None
 
 
+def _tracked_dirty(repo, run):
+    """The tracked files with uncommitted changes in `repo` (untracked build output is left out)."""
+    r = run(["git", "-C", str(repo), "status", "--porcelain", "-z", "--untracked-files=no"],
+            capture_output=True, text=True)
+    if r.returncode != 0:
+        return []
+    parts, out = (r.stdout or "").split("\0"), []
+    i = 0
+    while i < len(parts):
+        e = parts[i]
+        i += 1
+        if len(e) > 3:
+            out.append(e[3:])
+            if e[0] in "RC":
+                i += 1  # a rename's old path follows
+    return sorted(set(out))
+
+
+def _dirty_state(repo, run):
+    """{tracked dirty file: (size, mtime_ns, content hash)}: a file already dirty before the checks and rewritten by
+    them differs between two snapshots even when it was dirty both times."""
+    out = {}
+    for f in _tracked_dirty(repo, run):
+        p = Path(repo) / f
+        try:
+            st = p.stat()
+            out[f] = (st.st_size, st.st_mtime_ns, hashlib.sha1(p.read_bytes()).hexdigest())
+        except OSError:
+            out[f] = None  # deleted
+    return out
+
+
+def _restore(repo, files, run):
+    """Put `files` back as the commit has them, so the next try starts clean."""
+    run(["git", "-C", str(repo), "checkout", "HEAD", "--", *files], capture_output=True, text=True)
+
+
 def _clean_copy(repo, sha, run):
     """A detached worktree of sha beside nothing in the shared folder, with the folder's installed packages
     (node_modules up to two levels down) linked in so the checks need no install. None when git refuses."""
@@ -674,12 +895,28 @@ def _clean_copy(repo, sha, run):
     return d
 
 
+def _package_dirs(tree):
+    """The folders of `tree` (relative) holding a package.json git tracks, at any depth: where a node_modules
+    belongs. Empty when `tree` is not a git checkout."""
+    try:
+        r = subprocess.run(["git", "-C", str(tree), "ls-files", "-z", "--", "package.json", "*/package.json"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if r.returncode != 0:
+        return []
+    return [Path(f).parent for f in r.stdout.split("\0") if f and Path(f).name == "package.json"]
+
+
 def link_modules(src, dst):
-    """Link `src`'s installed packages (node_modules up to two levels down, none inside another node_modules) into
-    the tree `dst` where its folder exists and nothing is there yet: checks and hooks run with no install. The links
-    made, as paths relative to `dst`."""
+    """Link `src`'s installed packages (node_modules up to two levels down, and beside every package.json `dst`
+    tracks at any depth, as a hub at skills/sb/hub/packages/*; none inside another node_modules) into the tree
+    `dst` where its folder exists and nothing is there yet: checks and hooks run with no install. The links made,
+    as paths relative to `dst`."""
     src, dst, made = Path(src), Path(dst), []
-    for nm in [src / "node_modules", *src.glob("*/node_modules"), *src.glob("*/*/node_modules")]:
+    found = [src / "node_modules", *src.glob("*/node_modules"), *src.glob("*/*/node_modules")]
+    found += [src / d / "node_modules" for d in _package_dirs(dst)]
+    for nm in dict.fromkeys(found):
         rel = nm.relative_to(src)
         if "node_modules" in rel.parts[:-1]:
             continue

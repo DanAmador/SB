@@ -156,8 +156,13 @@ export type Installed = z.infer<typeof Installed>;
  * (`blocking`): it waits on its branch and lands once they are saved or cleared, rebased when the checkout moved.
  * handed: its checks passed and it waits, rebased on its branch, for the joined chat it was handed to (`handed.to`),
  * which reviews it and lands it or sends it back (ticket 172).
+ * checking: its worker ended and the hub runs its checks; landing: they passed and its work goes into the checkout
+ * (or its layer) now. Both are saved before they start, so a restarted hub goes on from them and never runs the
+ * worker again (ticket 141).
+ * asks: its worker asked the owner (sb_ask) and ended its turn; it holds no worker slot and waits, with no time limit,
+ * for the answer, which queues it again to resume the same session in the same worktree (ticket 134).
  */
-export const ItemState = z.enum(["queued", "running", "landed", "review", "recheck", "unclean", "handed", "done", "failed", "skipped"]);
+export const ItemState = z.enum(["queued", "running", "asks", "checking", "landing", "landed", "review", "recheck", "unclean", "handed", "done", "failed", "skipped"]);
 export type ItemState = z.infer<typeof ItemState>;
 
 /** The Opus second pass's judgement of a ticket against its Done when: only finished resolves it. */
@@ -235,7 +240,8 @@ const itemFields = {
   /** Every failed try so far, oldest first: it is queued again from its kept work up to five tries (sbhub
    * TRIES_MAX), and goes to Waits for you with these after the last. `tries` is their count. */
   fails: z.array(Fail).optional(),
-  resume: z.strictObject({ agent: z.string(), log: z.string(), why: z.string() }).optional(),
+  /** Null when the hub queued it again with nothing to go on with (sbhub writes the key either way). */
+  resume: z.strictObject({ agent: z.string(), log: z.string(), why: z.string() }).nullish(),
   stops: z.number().int().optional(),
   digested: z.boolean().optional(),
   /** recheck: how many times its checks (or its review) ran again, and when they next do (null: waiting for the
@@ -270,7 +276,7 @@ const itemFields = {
   waits: Waits.optional(),
   /** The owner's Stop, with the reason and when: set while its worker is being ended, kept on the item it ended
    * (skipped, "stopped by you"). Dropped when the owner queues it again. */
-  stop_asked: z.strictObject({ reason: z.string(), at: Seconds }).optional(),
+  stop_asked: z.strictObject({ reason: z.string(), at: Seconds, wrap_up: z.union([Seconds, z.literal(false)]).optional() }).optional(),
   /** How many actions the worker's hook refused so far, and the last few; absent until the first refusal. */
   refused: z.number().int().optional(),
   refused_lines: z.array(z.string()).optional(),
@@ -315,10 +321,51 @@ export const TicketItem = z.strictObject({
   integrate: z.record(z.string(), z.unknown()).optional(),
   /** Queued for a Unity pass: its work is already in the main folder, so no worker runs; the integrator plays it. */
   integrate_only: z.boolean().optional(),
+  /** Its worker's open question (ticket 134): the question card's id and words, the session and worktree that asked,
+   * when, and the owner's answer once given (null before); dropped once the resumed run starts. */
+  asks: z.strictObject({
+    qid: z.string(),
+    q: z.string(),
+    session: z.string().nullable(),
+    session_dir: z.string().nullable(),
+    tree: z.string().nullable(),
+    at: Seconds,
+    answer: z.string().nullable(),
+  }).optional(),
   /** The chat that queued it: its finished work goes to that chat while it is joined to the run (ticket 172). */
   by: z.string().optional(),
+  /** Its last check (ticket 141): the id its check's writes carry, when it began, the state it came from, whether
+   * the worker ran past its limit or only the checks run again, and the commit once it began landing. */
+  check: z
+    .strictObject({
+      id: z.string(),
+      at: Seconds.optional(),
+      from: z.string().nullable().optional(),
+      over: z.boolean().optional(),
+      recheck: z.boolean().optional(),
+      sha: z.string().optional(),
+    })
+    .optional(),
+  /** Its Opus review's process while it is in review (ticket 141): a restarted hub adopts it by pid and start time. */
+  review_run: z
+    .strictObject({
+      pid: z.number().int().nullable(),
+      pid_start: z.string().nullable(),
+      agent: z.string().nullable(),
+      log: z.string().nullable(),
+      start: z.number(),
+      limit: z.number(),
+      fit: z.string().nullable(),
+      at: Seconds,
+      /** Its throwaway worktree and the repo it was cut from: removed once the adopted review ends. */
+      tree: z.string().nullable().optional(),
+      repo: z.string().nullable().optional(),
+    })
+    .optional(),
   /** While `handed`: the chat it waits for, and since when. */
   handed: z.strictObject({ to: z.string(), at: Seconds }).optional(),
+  /** The chats it was handed to that let it lie (Hub.orphans took it back): it never goes back to one of them. */
+  orphaned_from: z.array(z.string()).optional(),
   /** That chat asked to land it or send it back; the hub does it at its next tick. */
   integrate_ask: z.strictObject({ action: z.enum(["land", "back"]), by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** While a joined chat builds it itself (`runner` "chat", `agent` that chat, ticket 173): the account choice it had
@@ -326,6 +373,19 @@ export const TicketItem = z.strictObject({
   agent_was: z.string().nullable().optional(),
   /** Back in the queue after the chat that took it left: its worktree holds the chat's work, and a worker goes on there. */
   from_chat: z.boolean().optional(),
+  /** A bundle (ticket 117): 2 to 4 tickets of one map that one worker builds in order, one commit each, queued as this
+   * one item keyed by its first ticket; `keys` are its tickets in bundle order. Once its worker ended the hub judges
+   * them one by one and saves each outcome in `done` (with `cut`, why the worker ended before its work did, and
+   * `total`, the run's whole spend), so a restart goes on from there; then each ticket becomes an item of its own. */
+  bundle: z.strictObject({
+    name: z.string(),
+    keys: z.array(z.string()).min(2),
+    done: z.array(z.record(z.string(), z.unknown())).optional(),
+    cut: z.string().nullable().optional(),
+    total: z.record(z.string(), z.unknown()).optional(),
+  }).optional(),
+  /** The bundle it ran in, or went back to the queue from: it runs alone from then on. */
+  from_bundle: z.string().optional(),
   /** The chat said it is built; the hub runs its checks at its next tick. */
   done_ask: z.strictObject({ by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** Its checks failed after the chat said it was built: why, and since when. It stays the chat's to fix. */
@@ -410,6 +470,19 @@ export const Queue = z.strictObject({
   /** Repo -> the night's first base, for the final review. */
   bases: z.record(z.string(), z.strictObject({ sha: z.string().nullable(), project: z.string().nullable() })).optional(),
   close_off_day: z.string().optional(),
+  /** Set while the queue has started and ended nothing for an hour with work queued (sbhub `_stall`): since when
+   * nothing moved, when it was noticed, the item that holds it and why, and the question asked of the owner. */
+  stall: z
+    .strictObject({
+      since: Seconds,
+      at: Seconds,
+      key: z.string().nullable(),
+      text: z.string().nullable(),
+      queued: z.number().int(),
+      asked: z.string().nullable().optional(),
+      paused: z.boolean().optional(),
+    })
+    .optional(),
   /** Repo -> its load, for each repo with anything queued or running. */
   repos: z.record(z.string(), RepoLoad).optional(),
   /** Repo -> what the hub knows of its build from the after-landing checks. */
@@ -420,6 +493,30 @@ export const Queue = z.strictObject({
   /** Repo -> since when its Unity Editor does not answer editor_status, when it was last asked and why it failed
    * (ticket 189): nothing lands and no integrator starts there until it answers. */
   unity_down: z.record(z.string(), z.strictObject({ since: Seconds, at: Seconds, why: z.string() })).optional(),
+  /** Landed hub changes waiting to switch on in one restart (ticket 135): how many, what they wait for (null: it
+   * switches on now) and since when. */
+  hub_update: z.strictObject({ changes: z.number().int(), waits: z.string().nullable(), since: Seconds }).optional(),
+  /** A switch whose check failed put the hub back on the previous build `sha` (ticket 135): the new build `to`,
+   * why it failed and when. */
+  hub_pinned: z.strictObject({ sha: z.string(), to: z.string().nullable(), why: z.string(), at: Seconds }).optional(),
+  /** Queue key -> a landing whose undo failed (sbhub hold_undo, ticket 192): its map and the tickets whose paths touch
+   * its files wait for the owner, who is asked once (`asked`: the question's id); the repo's other maps go on. */
+  undo_failed: z
+    .record(
+      z.string(),
+      z.strictObject({
+        repo: z.string(),
+        map: z.string(),
+        files: z.array(z.string()),
+        before: z.string(),
+        sha: z.string(),
+        own: z.array(z.string()),
+        err: z.string(),
+        at: Seconds,
+        asked: z.string().nullable(),
+      }),
+    )
+    .optional(),
 });
 export type Queue = z.infer<typeof Queue>;
 
@@ -427,8 +524,9 @@ export type Queue = z.infer<typeof Queue>;
 
 export const NightState = z.enum(["live", "stopping", "ended"]);
 export type NightState = z.infer<typeof NightState>;
-/** finished: its last item was judged; stopped: you stopped it after what ran; stop_time: the queue's stop time passed. */
-export const NightHow = z.enum(["finished", "stopped", "stop_time"]);
+/** finished: its last item was judged; stopped: you stopped it after what ran; stop_time: the queue's stop time passed;
+ * fresh: you started a fresh run, which took over what it had not finished. */
+export const NightHow = z.enum(["finished", "stopped", "stop_time", "fresh"]);
 export type NightHow = z.infer<typeof NightHow>;
 
 export const NightCounts = z.strictObject({
@@ -468,6 +566,10 @@ export const NightAnswer = z.strictObject({ ok: z.literal(true), night: Night })
 export const NightStartBody = z.strictObject({ name: z.string().nullable().optional(), by: z.string().nullable().optional(), drain: z.boolean().optional() });
 export const NightRenameBody = z.strictObject({ name: z.string() });
 export const NightStopBody = z.strictObject({ mode: z.literal("after") });
+/** Fresh run: the live run ends now and a new one takes over what it has not finished; no name keeps the old one. */
+export const NightFreshBody = z.strictObject({ name: z.string().nullable().optional(), by: z.string().nullable().optional() });
+/** The new run, the one that ended, and how many items moved over. */
+export const NightFreshAnswer = z.strictObject({ ok: z.literal(true), night: Night, ended: Night, carried: z.number().int() });
 
 /** A chat joins the live run (ticket 170): only joined chats show on the board, and the hub keeps only their hooks. */
 export const RunJoinBody = z.strictObject({ agent: z.string(), role: JoinRole });
@@ -598,6 +700,19 @@ export const State = z.strictObject({
   now: Seconds,
   /** Project path -> its panels. */
   providers: z.record(z.string(), z.array(ProviderPanel)),
+  /** Every branch the hub made whose commits are not on its repo's session branch, with why (sbhub `unlanded`). */
+  unlanded: z
+    .array(
+      z.strictObject({
+        repo: z.string(),
+        branch: z.string(),
+        tree: z.string().nullable(),
+        ticket: z.string().nullable(),
+        commits: z.number().int(),
+        reason: z.string(),
+      }),
+    )
+    .optional(),
   /** Who holds ~/.sb-hub/queue.lock: `mine` is false on a hub that serves read-only beside another that runs the queue. */
   queue_lock: z.strictObject({ mine: z.boolean(), holder: z.string() }).optional(),
 });

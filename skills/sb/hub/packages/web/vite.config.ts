@@ -21,7 +21,14 @@ export default defineConfig(({ command }) => ({
     }),
     tailwindcss(),
   ],
-  resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
+  // the contract from this tree, never through node_modules: a work folder's shared node_modules may link another
+  // folder's copy, and a page built on an older contract refuses every state the hub has added since
+  resolve: {
+    alias: {
+      "@": path.resolve(import.meta.dirname, "src"),
+      "@sb-hub/contract": path.resolve(import.meta.dirname, "../contract/src/index.ts"),
+    },
+  },
   // one chunk: the in-chat widget inlines the build into a single html file
   build: { chunkSizeWarningLimit: 800, rolldownOptions: { output: { codeSplitting: false } } },
   server: { proxy: { "/api": { target: hub, changeOrigin: true } } },

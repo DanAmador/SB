@@ -1,0 +1,8 @@
+{
+  "name": "sb-workflow",
+  "private": true,
+  "packageManager": "pnpm@10.20.0",
+  "scripts": {
+    "typecheck": "pnpm --dir skills/sb/hub typecheck"
+  }
+}

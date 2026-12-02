@@ -1,6 +1,6 @@
 /**
- * The Now panel, beside every view: what runs, what is queued and why it waits, and today as one day's clock with a
- * block per run. It reads the whole queue, so a job or ticket outside the live run (a close-off job, anything queued
+ * The Now panel, beside every view: what runs (each worker opens its session), what is queued and why it waits, the
+ * joined chats, and today as one day's clock with a block per run. It reads the whole queue, so a job or ticket outside the live run (a close-off job, anything queued
  * while no run is live) shows too. Wide screens get a column on the right that folds to a strip; narrow ones a fold
  * above the view. The fold is remembered per browser.
  */
@@ -13,11 +13,11 @@ import { dayStart, hm, itemTitle, mapTitle, plural } from "@/lib/board.ts";
 import { useRuns } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { dayBlocks, nowNext, type DayBlock } from "@/lib/now.ts";
-import { StuckFlag } from "./StuckFlag.tsx";
+import { JoinedChats, RunningNow, runningOf } from "./NowRunning.tsx";
 import { waitWords } from "@/lib/night.ts";
 import { Store } from "@/lib/store.ts";
 import { cn } from "@/lib/utils";
-import { TicketTitle } from "./bits.tsx";
+import { RowTitle } from "./BundleTitle.tsx";
 import { useBoard } from "./context.tsx";
 
 const KEY = "sbhub.nowPanel";
@@ -107,8 +107,9 @@ export function NowPanel({ at }: { at: "side" | "top" }): React.JSX.Element | nu
 }
 
 function Body(): React.JSX.Element {
-  const { state, ix, tickets } = useBoard();
+  const { state, ix, tickets, scope } = useBoard();
   const n = nowNext(state.queue.items);
+  const busy = runningOf(state, ix, scope);
   const titleOf = (i: QueueItem): string => itemTitle(i, ix.byKey.get(i.key));
   const name = (k: string): string => {
     const t = ix.byKey.get(k);
@@ -123,27 +124,8 @@ function Body(): React.JSX.Element {
   return (
     <div className="flex flex-col gap-4">
       <section aria-label="Running" className="flex flex-col gap-1">
-        <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Running (${String(n.running.length)})`}</h3>
-        {n.running.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No worker is running.</p>
-        ) : (
-          <ul className="flex flex-col gap-1.5">
-            {n.running.map((i) => (
-              <li key={i.key} className="flex items-start gap-2 text-sm">
-                <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", i.state === "running" ? "bg-ok motion-safe:animate-pulse" : "bg-brand")} aria-hidden />
-                <span className="min-w-0 flex-1">
-                  <TicketTitle itemKey={i.key} links={i.links} className="line-clamp-2">
-                    {titleOf(i)}
-                  </TicketTitle>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {[i.kind === "job" ? "job" : "", i.state === "running" ? (i.runner ?? i.agent ?? "") : i.state === "review" ? "second pass" : "in checks", i.started != null ? `${String(Math.floor((state.now - i.started) / 60))} min` : ""].filter(Boolean).join(" · ")}
-                  </span>
-                  <StuckFlag item={i} />
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
+        <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Running (${String(busy.rows.length + busy.between.length)})`}</h3>
+        <RunningNow />
       </section>
       <section aria-label="Queued" className="flex flex-col gap-1">
         <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Queued (${String(n.queued.length)})`}</h3>
@@ -155,9 +137,9 @@ function Body(): React.JSX.Element {
               <li key={i.key} className="flex items-start gap-2 text-sm">
                 <span className="w-5 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{at + 1}</span>
                 <span className="min-w-0 flex-1">
-                  <TicketTitle itemKey={i.key} links={i.links} className="line-clamp-2">
-                    {titleOf(i)}
-                  </TicketTitle>
+                  <span className="flex items-start gap-1">
+                    <RowTitle item={i} title={titleOf(i)} className="line-clamp-2 flex-1" />
+                  </span>
                   <span className="block truncate text-xs text-muted-foreground" title={why(i)}>
                     {`${i.kind === "job" ? "job · " : ""}${why(i)}`}
                   </span>
@@ -172,6 +154,7 @@ function Body(): React.JSX.Element {
           </p>
         )}
       </section>
+      <JoinedChats />
       <Today running={n.running} titleOf={titleOf} />
     </div>
   );

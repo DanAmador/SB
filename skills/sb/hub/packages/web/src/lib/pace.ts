@@ -103,6 +103,16 @@ const localDay = (ts: number): string => {
   return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+/** A count as people say it: 25k, 1.2M. */
+export const count = (n: number): string =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${String(Math.round(n / 1e3))}k` : String(n);
+
+/** An agy agent's row in the account list, in place of the two bars it has no reading for. */
+export function agyLine(t: AgyPace): string {
+  const today = t.runs === 0 ? "No run today" : `Today ${count(t.tokensIn + t.tokensOut)} tokens over ${String(t.runs)} run${t.runs === 1 ? "" : "s"}`;
+  return `${today} · no quota share, not paced`;
+}
+
 /** An agy agent's tokens for the board: today's totals and what a ticket takes (sbhub.py _agy_tokens). */
 export function agyPace(e: Installed, now: number): AgyPace | null {
   if (e.kind !== "agy") return null;

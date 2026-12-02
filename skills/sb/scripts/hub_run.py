@@ -1,0 +1,1502 @@
+"""One ticket from its claim to its end (class TicketRun) and what its notes and results say."""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import sbqueue
+import hub_base
+
+
+# ---- the review plays the In Play lines: a map's second pass whose tickets have Done-when items starting `In Play`
+# holds the repo's Unity lock while it runs and plays them on main; a lock busy past REVIEW_LOCK_WAIT starts it
+# without, and it marks them not played yet. A ticket whose only open items are those lands as "waits for your look"
+REVIEW_BY = "sb-hub review "  # + the map: the holder of the Unity lock the review plays under
+REVIEW_LOCK_WAIT = 600  # how long a review with In Play lines waits for the repo's Unity lock before it starts without
+LOOK = "landed, waits for your look"
+
+
+def checklist_path(run_folder, now):
+    """The night's one note of checks to play for the run folder's repo: wayfinder/<repo>/runs/<date>-validate.md,
+    the date the run folder's (the night it began), else today's."""
+    folder = Path(run_folder)
+    m = re.match(r"\d{4}-\d{2}-\d{2}", folder.name)
+    day = m.group(0) if m else datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    return folder.parent / "{}-validate.md".format(day)
+
+
+def add_to_checklist(path, t, lines):
+    """Add one ticket to the night's checklist note (made on first use): a checkbox with its title, what to do in Play
+    in one line and a wikilink to the ticket. A ticket already on it is not added again. The note's path."""
+    path = Path(path)
+    vault = _vault()
+    f = Path(str(t.get("file") or ""))
+    if not f.is_file() and (f.parent / "done" / f.name).is_file():  # resolved: sbmap moved it under done/
+        f = f.parent / "done" / f.name
+    try:
+        rel = str(f.resolve().relative_to(vault.resolve()))
+    except (KeyError, ValueError, OSError):
+        rel = str(t.get("file") or "")
+    link = "[[{}|#{}]]".format(rel[:-3] if rel.endswith(".md") else rel, int(t["num"]))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    if link in text:
+        return str(path)
+    if not text:
+        repo, day = path.parent.parent.name, path.name[:10]
+        text = ("---\ntitle: {r} checks to play, {d}\ndate: {d}\ntags:\n  - wayfinder/run\n  - wayfinder/validate\n---"
+                "\n\n# {r} checks to play, {d}\n\n> [!summary] In plain words\n> One sitting in Play. Each line is "
+                "code already on `main` that nobody has looked at in Play yet. Tick it when it works; write a line "
+                "under it when it doesn't, and that ticket reopens. These tickets are out of the queue, so they no "
+                "longer block the night.\n\n## Landed: does it work in Play?\n\n").format(r=repo, d=day)
+    what = "; ".join(sbqueue.PLAY.sub("", re.sub(r"^-\s*", "", l)).strip() for l in lines) or "play it"
+    if not text.endswith("\n"):
+        text += "\n"
+    text += "- [ ] **{}**: {}. {}\n".format(t.get("title") or "", what.rstrip("."), link)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+# a compiler's error line names its file: "Assets/Tests/X.cs(49,92): error CS0117: ..." (C#, tsc --pretty false)
+ERROR_LINE = re.compile(r"^\s*([^\s(:][^(:]*?\.\w+)\(\d+,\d+\): error\b.*$", re.M)
+
+
+def compile_errors(text):
+    """(files, lines) a check's output names in its compile errors, each once, in order."""
+    found = list(ERROR_LINE.finditer(text or ""))
+    return (list(dict.fromkeys(m.group(1).strip() for m in found)),
+            list(dict.fromkeys(m.group(0).strip() for m in found)))
+
+
+def broken_elsewhere(failed, changed):
+    """The files a failed check's compile errors name when none of them is one the ticket changed (`changed`): the
+    build is broken by something else. [] when they name a file of its own, or no file at all."""
+    files, _ = compile_errors(failed)
+    return files if files and not set(files) & set(changed) else []
+
+
+def _failed_cmd(failed):
+    """The command of a check failure in words ("check failed: <cmd>")."""
+    first = (failed or "").splitlines()[0] if failed else ""
+    return first.split(": ", 1)[1] if ": " in first else first
+
+
+def landing_of(repo, files, upto, since=None):
+    """The ticket landing that last touched `files` on the checkout's branch, after `since` (tonight's first base;
+    None: no lower bound) up to `upto`: {key, ticket, before, sha}, its commits being
+    the run of first-parent commits that carry its `Ticket:` trailer. None when no landing in that range touched
+    them, when the newest commit touching them carries no trailer (someone's own fix, not a ticket), or when that
+    landing is already backed out."""
+    span = "{}..{}".format(since, upto) if since and hub_git._git_run(repo, "merge-base", "--is-ancestor", since,
+                                                             upto)[0] == 0 else upto
+    last = hub_git._git(repo, "log", "--first-parent", "-n1", "--format=%H", span, "--", *files)
+    if not last:
+        return None
+    # the Ticket line, wherever it sits in the message (a worker may put Co-Authored-By after it)
+    rows = [r.split("\x1f") for r in hub_git._git(repo, "log", "--first-parent", "-n", "400", span, "--format=%H\x1f%B\x1e")
+            .split("\x1e")]
+    rows = [(r[0].strip(), (re.findall(r"^Ticket: *(\S+) *$", r[1], re.M) or [""])[-1])
+            for r in rows if len(r) == 2 and r[0].strip()]
+    at = next((n for n, (sha, _) in enumerate(rows) if sha == last), None)
+    if at is None or not rows[at][1]:
+        return None
+    ticket, newest, oldest = rows[at][1], at, at
+    while newest > 0 and rows[newest - 1][1] == ticket:
+        newest -= 1
+    while oldest + 1 < len(rows) and rows[oldest + 1][1] == ticket:
+        oldest += 1
+    before = hub_git._git(repo, "rev-parse", rows[oldest][0] + "^")
+    sha = rows[newest][0]
+    if not before:
+        return None
+    mark = "Undoes-landing: {}..{}".format(before, sha)
+    if hub_git._git(repo, "log", "--format=%H", "--fixed-strings", "--grep=" + mark, "{}..HEAD".format(sha)):
+        return None
+    m = re.fullmatch(r"(.+)/0*(\d+)", ticket)
+    return {"key": "{}#{}".format(m.group(1), int(m.group(2))) if m else ticket, "ticket": ticket,
+            "before": before, "sha": sha}
+
+
+def _head(path, start=0, size=hub_base.LOG_TAIL):
+    """The first `size` bytes of a log from byte `start` on: the opening lines of one try."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(start)
+            return f.read(size).decode("utf-8", "replace")
+    except (OSError, TypeError):
+        return ""
+
+
+def _tail(path, start=0, size=hub_base.LOG_TAIL):
+    """The end of a log from byte `start` on (whole lines only): one try's output, as tries of an item share its log."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            at = max(start, f.tell() - size)
+            f.seek(at)
+            data = f.read()
+    except (OSError, TypeError):
+        return ""
+    if at > start:  # cut inside a line: that partial line could be any quoted text, so it is dropped
+        data = data[data.find(b"\n") + 1:] if b"\n" in data else b""
+    return data.decode("utf-8", "replace")
+
+
+def _vault():
+    return Path(os.environ.get("SB_VAULT") or Path.home() / "Documents" / "Second Brain")
+
+
+def short_chat(chat):
+    """A chat's id as a note names it: a session's uuid cut to its first eight characters."""
+    chat = str(chat or "?")
+    return chat[:8] + "…" if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{20,}", chat) else chat
+
+
+MAP_WAIT_SHOWN = 4  # a map-order note names at most this many of the blocking map's items
+
+
+def map_wait_note(items, repo, mp, repo_of):
+    """The note of a queued ticket that waits for an earlier map of its repo: the map and what of it is unfinished,
+    each with its state, e.g. `waits: build-mode first (1390 handed to qt-1308, 1401 queued)`. An `unclean` ticket
+    names the unsaved files it waits for: it holds its map until they are saved (later maps never start around it,
+    since map order is the owner's order of work, not only of paths)."""
+    order = {"handed": 0, "unclean": 1, "running": 2, "asks": 2, "checking": 2, "landing": 2, "recheck": 3,
+             "landed": 4, "review": 4, "queued": 5}
+    left = sorted((i for i in items if i["kind"] == "ticket" and sbqueue.map_of(i["key"]) == mp
+                   and repo_of(i) == repo and i["state"] in order), key=lambda i: order[i["state"]])
+
+    def says(i):
+        num, st = i["key"].rsplit("#", 1)[-1], i["state"]
+        return num + " " + {"handed": "handed to " + short_chat((i.get("handed") or {}).get("to")),
+                            "unclean": "waiting for a clean checkout" + (
+                                " ({})".format(", ".join(Path(f).name for f in i["blocking"][:3]) +
+                                               (", …" if len(i["blocking"]) > 3 else ""))
+                                if i.get("blocking") else ""), "running": "running", "checking": "being checked",
+                            "landing": "landing", "recheck": "checking again", "asks": "waits for your answer",
+                            "landed": "in review", "review": "in review",
+                            "queued": "queued"}[st]
+    shown = [says(i) for i in left[:MAP_WAIT_SHOWN]]
+    if len(left) > MAP_WAIT_SHOWN:
+        shown.append("{} more".format(len(left) - MAP_WAIT_SHOWN))
+    return "waits: {} first{}".format(mp.rsplit("/", 1)[-1], " ({})".format(", ".join(shown)) if shown else "")
+
+
+def closed_note(key):
+    """(title, words) of a ticket that left the open list: how it closed and its last comment, so a run skipped for
+    it says why (dropped and merged into another, resolved elsewhere) and not only that it closed. (None, "") when
+    its note cannot be found."""
+    m = re.fullmatch(r"([\w.-]+(?:/[\w.-]+)*)#(\d+)", str(key))
+    if not m or any(p in ("", ".", "..") for p in m.group(1).split("/")):
+        return None, ""
+    issues = _vault() / "wayfinder" / m.group(1) / "issues"
+    found = sorted(p for d in (issues / "done", issues) for p in d.glob("{:03d}[ -]*.md".format(int(m.group(2)))))
+    try:
+        text = found[0].read_text(encoding="utf-8", errors="replace") if found else ""
+    except OSError:
+        return None, ""
+    head = text.split("\n---", 1)[0] if text.startswith("---\n") else ""
+    title = re.search(r"^title:\s*[\"']?(.+?)[\"']?\s*$", head, re.M)
+    status = re.search(r"^status:\s*Project\.(\w+)", head, re.M)
+    said = re.findall(r"^- \*\*[\d-]+\*\*: (.+)$", text, re.M)
+    how = {"Dropped": "dropped", "Finished": "resolved"}.get(status.group(1) if status else "", "closed")
+    last = re.sub(r"^(?:R|Ruling):\s*", "", said[-1]).strip() if said else ""
+    return (title.group(1) if title else None), (how + ": " + last if last else how) if text else ""
+
+
+def project_repo(project):
+    """The repo folder a wayfinder project's maps name (`repo:` in a map.md), or None."""
+    if not re.fullmatch(r"[\w.-]+", str(project)):
+        return None
+    for md in sorted((_vault() / "wayfinder" / project).glob("*/map.md")):
+        try:
+            m = re.search(r"^repo:\s*[\"'`]?(.+?)[\"'`]?\s*$", md.read_text(encoding="utf-8"), re.M)
+        except OSError:
+            continue
+        if m and hub_providers.usable_project(m.group(1)):
+            return m.group(1)
+    return None
+
+
+REVIEW_PROMPT = ("Review the commits of tonight's tickets on this branch (`git log --grep '^Ticket: '` since {}) "
+                 "against each ticket's Done when; write findings to the run folder; change no code.")
+
+
+def _project_of(map_name):
+    """A map's wayfinder project folder, as sbmap names it: the folder prefix, else the name before a dash."""
+    parts = map_name.split("/")
+    return parts[0] if len(parts) > 1 else map_name.split("-", 1)[0]
+
+
+def _job_result(text):
+    """A headless run's final text: the `result` of the last JSON line that has one (Codex: its last agent
+    message), else the log's end."""
+    for line in reversed(text.splitlines()):
+        try:
+            got = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(got, dict):
+            continue
+        if isinstance(got.get("result"), str):
+            return got["result"]
+        item = got.get("item") if isinstance(got.get("item"), dict) else got.get("msg")  # Codex, new and old
+        if isinstance(item, dict) and item.get("type") == "agent_message":
+            said = item.get("text") or item.get("message")
+            if isinstance(said, str):
+                return said
+    return text[-4000:]
+
+
+def _plain_words(t):
+    """The map's `## In plain words`, read from the map.md beside the ticket's issues/ folder."""
+    try:
+        body = (Path(t["file"]).parents[1] / "map.md").read_text(encoding="utf-8")
+    except (OSError, KeyError, IndexError, TypeError):
+        body = ""
+    m = re.search(r"^## In plain words\s*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    return (m.group(1).strip() if m else "") or t.get("map_title") or t["map"]
+
+
+def frozen_of(t):
+    """What a started ticket keeps of its row so History can draw it as it ran (ticket 169): its map's title and
+    the tickets it comes after, as map#num (a number is of its own map; another map's is 'project/map#num')."""
+    after = []
+    for b in t.get("blocked_by") or []:
+        if isinstance(b, int):
+            after.append("{}#{}".format(t["map"], b))
+        elif isinstance(b, str) and re.fullmatch(r"[^#\s]+/[^#\s]+#\d+", b):
+            after.append(b)
+    return {"map_title": t.get("map_title") or "", "after": after}
+
+
+def _hub_holds(t, queue=None):
+    """The hub's own claim (`hub <agent>, <time>`) is on this ticket row. With `queue` (the queue's items), only
+    when that claim is not the queue's: a ticket the queue holds (hub_base.QUEUE_HOLDS) is the queue's own item, so a run
+    outside the queue (`run-ticket`) never takes its claim as one it may reopen."""
+    if not (bool(t) and t["status"] == "claimed" and str(t.get("claimed_by") or "").startswith("hub ")):
+        return False
+    return queue is None or _queue_item(queue, sbqueue.key(t)) is None
+
+
+def _queue_item(items, key):
+    """The queue's item for this ticket while the queue holds it (hub_base.QUEUE_HOLDS), else None."""
+    return next((i for i in items or () if i.get("key") == key and i.get("state") in hub_base.QUEUE_HOLDS), None)
+
+
+def _ticket_now(t):
+    """Where a ticket stands now, in words: `claimed by <who>` only when someone does hold it."""
+    who = str(t.get("claimed_by") or "").strip()
+    if t.get("status") == "claimed":
+        return "claimed by " + who if who else "claimed by someone else"
+    return "now {}".format(t.get("status") or "changed")
+
+
+def _fail_class(reason):
+    """`no commit`, or the failing check command: three in a row of one class pause the queue."""
+    first = reason.splitlines()[0] if reason else ""
+    if first.startswith("no commit"):
+        return "no commit"
+    for lead in ("check failed: ", "check timed out after 20 minutes: "):
+        if first.startswith(lead):
+            return "the check " + first[len(lead):]
+    return None
+
+
+def media_in(run_folder, num):
+    """The sorted names of the pictures and clips a worker left in <run folder>/<num>-media: known kinds, at most
+    MEDIA_MAX, none over MEDIA_BYTES (the phone page forwards a file whole)."""
+    d = Path(run_folder) / "{}-media".format(int(num)) if run_folder else None
+    if not d or not d.is_dir():
+        return []
+    return sorted(p.name for p in d.iterdir()
+                  if p.suffix.lower() in hub_base.MEDIA_TYPES and p.is_file() and p.stat().st_size <= hub_base.MEDIA_BYTES)[:hub_base.MEDIA_MAX]
+
+
+# ---- one ticket from its claim to its end: `sbhub.py run-ticket` and the queue's Supervisor both run a ticket
+# through TicketRun, so there is one way to run a ticket. Its answer is one result (the contract's
+# RunTicketResult): what happened, and what the queue does next (retry on another model, or wait for a limit) ----
+
+RESULT_STATES = ("done", "failed", "skipped", "retry", "stopped", "recheck", "redo", "unclean", "handed", "chat")
+STOP_WHY = {"auth": "when its login expired", "limit": "at its usage limit"}
+
+
+def stop_of(run, now):
+    """{kind, agent, until} when this try's own output shows a logout (kind `auth`, until None) or a usage limit
+    (kind `limit`: a rejected window's exact reset, else the reset its message names); None otherwise."""
+    text = _tail(run["log"], run.get("start", 0))
+    said = hub_usage._said(text)
+    if run.get("auth") or hub_usage.logged_out(said):
+        return {"kind": "auth", "agent": run["agent"], "until": None}
+    rejected = next((r for u, r in reversed(hub_usage.readings(text)) if r and r > now), None)
+    until = rejected or hub_usage.limited_until(said, now)
+    return None if until is None else {"kind": "limit", "agent": run["agent"], "until": until}
+
+
+class TicketRun:
+    """Start a ticket's worker (`start`) and judge it once it ended (`finish`). It claims, briefs, launches, checks,
+    resolves or comments, and releases through sbmap; it never touches the hub's queue state: the caller applies the
+    result (the Supervisor to its queue item; `run-ticket` prints it).
+
+    `hub` gives the clock (`now`), the home, the launcher and the fresh ticket rows; `item` is the queue item's
+    fields from earlier tries (tries, stops, retry, resume, base_sha, tree, branch); `run` is the dict a started
+    worker lives in: p, t, agent, inst, base, log, start, folder, tree, branch."""
+
+    def __init__(self, hub, port, limit=hub_base.WORKER_LIMIT, stopping=lambda: False):
+        self.hub, self.port, self.limit, self.stopping = hub, port, limit, stopping
+        self.rebuild = hub_rebuild.Rebuild(hub)
+        self.backed_out = None  # the Supervisor's: an earlier landing was backed out for a later one's compile
+        # (key, sha): its checks passed and its work goes into the checkout or its layer now. The Supervisor saves
+        # the item as `landing` with the commit, so a restart knows a landing that already happened
+        self.on_landing = lambda key, sha: None
+
+    @staticmethod
+    def sbmap(*args):
+        return hub_base.sbmap_call(*args)
+
+    @staticmethod
+    def result(item, state, note, run=None, commit=None, checks=None, retry=None, stop=None, model=None, verdict=None,
+               review=None, redo=None):
+        """The one answer of a ticket's run (see RESULT_STATES). `verdict` is the second pass's (finished, partly or
+        not met; None when none ran or it printed none) and `review` its file in the run folder. `redo`: the
+        review-driven try, {commit, verdict, findings, review, base} of the first try; on a `redo` result it is the
+        one just asked for, else the item's (None when it had none)."""
+        run = run or {}
+        t = run.get("t") or {}
+        folder = run.get("folder") or (str(Path(run["log"]).parent) if run.get("log") else None)
+        num = int(t["num"]) if t.get("num") is not None else int(item["key"].rsplit("#", 1)[-1])
+        report = str(Path(folder) / "{}.md".format(num)) if folder else None
+        return {"key": item["key"], "state": state, "note": note, "commit": commit, "checks": list(checks or []),
+                "media": media_in(folder, num) if state in ("done", "failed") else [],
+                "retry": retry, "stop": stop, "agent": run.get("agent"), "model": model or item.get("model"),
+                "tries": int(item.get("tries") or 0) + 1, "stops": int(item.get("stops") or 0),
+                "base": run.get("base"), "log": run.get("log"),
+                "report": report if report and os.path.isfile(report) else None, "run": folder,
+                "tree": run.get("tree"), "branch": run.get("branch"), "verdict": verdict,
+                "review": review if review and os.path.isfile(review) else None,
+                "redo": redo if redo is not None else item.get("redo")}
+
+    def rebuild_after(self, repo, base, sha):
+        """A landed or resolved ticket's commit: rebuild (and restart) when it touched the hub's own code. It is asked
+        at the landing, not at the review: the code is on disk from then on, and a hub that keeps the old code in
+        memory cannot fill a changed template, so no worker starts (the night of 2026-12-02). A commit this process
+        started on is skipped: the review that resolves it later asks for no second restart."""
+        if self.rebuild.loaded(repo, sha):
+            return None
+        rc, out, _ = hub_git._git_run(repo, "diff", "--name-only", "{}..{}".format(base, sha)) if base else (1, "", "")
+        return self.rebuild.after(repo, out.split(), str(sha)[:9]) if rc == 0 else None
+
+    # ---- the ticket's row and its claim ----
+
+    def row(self, key):
+        """(found, row): the ticket read now; found is False when sbmap could not be read."""
+        rows = self.hub._fresh_tickets()
+        if rows is None:
+            return False, None
+        return True, next((t for t in rows if sbqueue.key(t) == key), None)
+
+    def release(self, key):
+        """Reopen the ticket when the hub holds its claim (`hub <agent>`); a session's claim, or a ticket
+        resolved meanwhile, is left alone."""
+        found, t = self.row(key)
+        if _hub_holds(t):
+            self.sbmap("set", t["map"], "{:03d}".format(int(t["num"])), "status=open")
+
+    def board(self, map_name):
+        """The map's run board for today (`sbmap run <map>`), or None when sbmap failed."""
+        rc, out, err = self.sbmap("run", map_name)
+        if rc != 0 or not out:
+            return None
+        return str(_vault() / out.splitlines()[-1])  # sbmap prints it vault-relative (absolute outside the vault)
+
+    # ---- starting ----
+
+    def start(self, item, t, name, inst, board=None):
+        """(run, None) once the worker runs, or (None, result) when it could not start: the board, the base
+        commit, the worktree, the claim or the launch failed. `item["model"]` is the model it runs on."""
+        key, nnn = item["key"], "{:03d}".format(int(t["num"]))
+        hub_base._STOP_ASKED.discard(key)
+        layer = sbqueue.layer_of(t)
+        tree, branch = item.get("tree"), item.get("branch")
+        if layer and not tree:  # a layer ticket always gets its own worktree (`run-ticket` too)
+            tree, branch = hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"])
+        bare = {"t": t, "agent": name, "inst": inst, "tree": tree, "branch": branch}
+        if layer and (sbqueue.layer_problem(t) or not hub_git.layer_tip(t["repo"], layer)):
+            return None, self.result(item, "failed", "could not start: " + (
+                sbqueue.layer_problem(t) or "its layer branch {} does not exist".format(layer)), bare)
+        board = board if board is not None else self.board(t["map"])
+        # a later try (cut off by a limit, or after a failed one) goes on in the worktree it had
+        asked = (item.get("asks") or {}) if (item.get("asks") or {}).get("answer") is not None else None
+        reuse = bool(tree) and bool(item.get("resume") or item.get("tries") or item.get("from_chat") or asked) and \
+            Path(tree).is_dir()
+        where = tree if tree else t["repo"]
+        # a try after one cut off by a limit or a logout keeps its base: the verdict sees all of the ticket's commits;
+        # a layer ticket's first try starts from its layer's tip, never the checkout's
+        base = (item.get("resume") or asked) and item.get("base_sha") or (
+            hub_git._git(tree, "rev-parse", "HEAD") if reuse else hub_git.layer_tip(t["repo"], layer) if layer else
+            hub_git._git(t["repo"], "rev-parse", "HEAD"))
+        if board is None or not base:
+            return None, self.result(item, "failed", "could not start: " + (
+                "sbmap run failed" if board is None else "the repo has no commit to start from"), bare)
+        note = None
+        if tree and not reuse:
+            tree, branch, base, note, why = hub_git.place_tree(t["repo"], tree, branch, base)
+            bare.update(tree=tree, branch=branch)
+            where = tree
+            if why:
+                return None, self.result(item, "failed", "could not start: could not make its worktree: " + hub_base.firstline(why),
+                                         bare)
+        if _hub_holds(t):  # a claim of the hub's own left from an earlier try: reopened, then claimed afresh
+            self.sbmap("set", t["map"], nnn, "status=open")
+        rc, out, err = self.sbmap("claim", t["map"], nnn, "--by", "hub " + name)
+        if rc != 0:
+            return None, self.result(item, "skipped", "could not claim it: " + (err or out), bare)
+        members = t.get("members")  # a bundle (ticket 117): its worker holds every member's claim
+        for n, m in enumerate(members[1:] if members else (), 1):
+            mn = "{:03d}".format(int(m["num"]))
+            if _hub_holds(m):
+                self.sbmap("set", m["map"], mn, "status=open")
+            rc, out, err = self.sbmap("claim", m["map"], mn, "--by", "hub " + name)
+            if rc != 0:
+                for k in [key] + [sbqueue.key(x) for x in members[1:n]]:
+                    self.release(k)
+                return None, self.result(item, "skipped", "could not claim {} of its bundle: {}".format(
+                    sbqueue.key(m), err or out), bare)
+        if note:
+            self.sbmap("comment", t["map"], nnn, "--text", note)
+        folder = Path(board).parent
+        log = str(folder / "{}.log".format(int(t["num"])))
+        # a stop, a restart or the review's one more try goes on with the try's own session (an opus retry is a new
+        # one); with none to go on with, it starts afresh as below
+        going_on = item.get("resume") or asked or item.get("redo") and not item.get("retry")
+        if asked and asked.get("session"):  # the session that asked (ticket 134), in the worktree it asked in
+            sid = hub_agents.resumable({**item, "session": asked["session"], "session_dir": asked.get("session_dir")}, inst, where)
+        else:
+            sid = hub_agents.resumable(item, inst, where) if going_on else None
+        if sid and asked:
+            brief = hub_usage.ANSWERED.format(q=asked.get("q") or "", answer=asked["answer"], report=folder / "{}.md".format(
+                int(t["num"])), ticket="{}/{}".format(t["map"], nnn))
+        elif sid:
+            r = item.get("resume")
+            what = ("This session stopped {}{}; the hub resumed it.".format(r["why"], " on " + r["agent"] if r.get(
+                "agent") else "") if r else "Your work landed and the Opus review read it." + hub_usage.redo_brief(item["redo"]))
+            brief = hub_usage.CONTINUE.format(what=what, base=base[:12], report=folder / "{}.md".format(int(t["num"])),
+                                    ticket="{}/{}".format(t["map"], nnn))
+        elif members:
+            brief = sbqueue.bundle_brief(members, _plain_words(t), str(folder), where, branch or "the current branch")
+        else:
+            brief = sbqueue.brief(t, _plain_words(t), str(folder), where, branch or
+                                  hub_git._git(t["repo"], "rev-parse", "--abbrev-ref", "HEAD") or "the current branch")
+            if layer:
+                brief += hub_unity.LAYER_BRIEF.format(layer=layer, branch=branch)
+        later = bool(item.get("retry") or item.get("redo") or item.get("resume"))
+        progress, prev = hub_usage.earlier_notes(folder, t["num"]) if later else (None, None)  # renames the earlier report
+        if later and sid:
+            brief += hub_usage.earlier_text(progress, prev)
+        if item.get("retry") and not sid:
+            brief += hub_usage.retry_brief(item, tree, branch, item.get("first_base") or base,
+                                 str(prev) if prev else None, str(progress))
+        if item.get("redo") and not sid:
+            brief += hub_usage.redo_brief(item["redo"]) + hub_usage.earlier_text(progress, prev) + "\n"
+        if asked and not sid:
+            brief += hub_usage.ANSWERED_FRESH.format(q=asked.get("q") or "", answer=asked["answer"], base=base)
+        if item.get("resume") and not sid:
+            r, paths = item["resume"], " ".join(t.get("paths") or [])
+            brief += hub_usage.RESUME.format(agent=r["agent"], why=r["why"], base=base, notes=hub_usage.earlier_text(progress, prev),
+                                   diff="`git diff -- {}`".format(paths) if paths else "`git diff`")
+        env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
+               "SB_HUB_RUN": str(folder)}
+        try:
+            start = os.path.getsize(log)  # launch appends: this try's output begins here
+        except OSError:
+            start = 0
+        if hub_unity.is_unity(t["repo"]):  # the guard refuses the Editor to the worker; the integrator has it after landing
+            env["SB_HUB_UNITY"] = "off"
+            brief += hub_unity.UNITY_WORKER
+        run = {**bare, "base": base, "first_base": item.get("first_base") or base, "log": log, "start": start,
+               "folder": str(folder), "resumed": bool(sid)}
+        try:
+            if self.stopping():
+                raise OSError("the hub is stopping")
+            # the resume goes only to a resumed launch: a test's launcher may take the six plain arguments
+            run["p"] = self.hub.launcher(inst, brief, where, item["model"], env, log, **({"resume": sid} if sid else {}))
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            for k in [sbqueue.key(m) for m in members] if members else [key]:
+                self.release(k)
+            return None, self.result(item, "failed", "could not start the worker: {}".format(e), run)
+        run["session"] = getattr(run["p"], "session", None)
+        run["session_dir"] = hub_agents.driver_for(inst).session_dir(inst, run["session"])
+        return run, None
+
+    # ---- judging ----
+
+    def finish(self, item, run, over, recheck=False, to=None):
+        """The result of a worker that ended (`over`: it ran past the limit and was killed): checked in code,
+        then `landed` (its commit and checks passed and its work landed: its map's second pass judges it when the
+        map's run ends, see review_start and review_end; `checked` is the hub's reason), retried, stopped for a limit or a logout, or failed with a
+        comment on the ticket. A check that exited 75 could not run: the result is `recheck`, the commit and the
+        claim stay, the worker is not run again. `recheck`: only the checks run again (no stop or opus retry is
+        looked for). `to`: the joined chat it goes to (ticket 172): a worktree ticket whose checks pass is `handed`
+        to it, rebased but not landed."""
+        t = run["t"]
+        if not run.get("session") and run.get("log"):
+            inst = run.get("inst") or {}
+            drv = hub_agents.driver_for(inst)
+            cid = drv.extract_session(_tail(run["log"], run.get("start") or 0))
+            if cid:
+                run["session"], run["session_dir"] = cid, drv.session_dir(inst, cid)
+        tree, branch = run.get("tree"), run.get("branch")
+        checks = []
+        # a research ticket has no Unity stage: it is judged while the Editor is down (ticket 193)
+        down = None if over or t.get("type") == "research" else self.unity_down(t["repo"])
+        if down:  # nothing is checked or landed while the repo's Unity does not answer: no try, it waits (ticket 189)
+            return self.result(item, "recheck", hub_unity.unity_down_note(down), run, item.get("commit"), checks)
+        if over:
+            passed, reason, sha = False, run.get("over_why") or hub_usage.ran_past(self.limit), None
+        elif not tree:
+            report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
+            passed, reason, sha = sbqueue.verdict(t, t["repo"], run["base"], run=hub_base._recording(checks), report=report,
+                                                    first_base=run.get("first_base"),
+                                                    unity=lambda line, cwd, r: self.unity_line(line, cwd, r))
+            self.report_checks(t, run, passed, reason, sha, checks)
+        elif to:
+            passed, reason, sha, checks = self.hand(t, run, tree)
+            self.report_checks(t, run, passed, reason, sha, checks)
+            if passed:
+                return {**self.result(item, "handed", "checks passed; waits for {} to review and land it".format(to),
+                                      run, sha, checks), "checked": reason, "to": to}
+        else:
+            passed, reason, sha, checks = self.land(t, run, tree)
+            self.report_checks(t, run, passed, reason, sha, checks)
+            if run.get("integrate"):  # landed in the checkout, the Unity lock held: the Supervisor starts its stage
+                return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
+                        "integrate": run["integrate"], "t": t}
+        if run.get("blocking"):
+            return {**self.result(item, "unclean", "landed on its branch {}, waiting for a clean checkout: unsaved "
+                                  "changes to {}".format(branch, ", ".join(run["blocking"])), run, sha, checks),
+                    "blocking": run["blocking"]}
+        if passed is None:
+            return self.result(item, "recheck", reason.splitlines()[0], run, sha, checks)
+        if run.get("stack_failed"):  # its work is on its layer: no try can undo that, the owner merges up by hand
+            return self.fail(item, run, reason, sha, checks)
+        if tree and not passed:
+            reason += "\nIts work stays on branch {} in {}.".format(branch, tree)
+        if passed:  # a worker that did the work lands, whatever it printed afterwards; its map's second pass judges it
+            wait = "landed, not judged yet: the Opus review judges it when its map's run ends"
+            return {**self.result(item, "landed", wait, run, sha, checks), "checked": reason}
+        # a failed run whose own output (not an earlier try's) names a usage limit or a logout is tried again
+        if not over and not recheck:
+            stopped = self.stopped(item, run, checks)
+            if stopped:
+                return stopped
+            if hub_agents.resume_failed(run):  # no try and no stop: queued again at the front, to start afresh
+                self.release(item["key"])
+                note = "its session could not be resumed on {}; it starts afresh".format(run["agent"])
+                return {**self.result(item, "stopped", note, run, sha, checks), "stops": int(item.get("stops") or 0),
+                        "fresh": True}
+        return self.again(item, run, reason, sha, checks)
+
+    def again(self, item, run, reason, sha, checks=()):
+        """A try that failed (its check, its landing, its time, no commit): `retry`, queued again at the front from
+        its kept work with every try's reason, up to TRIES_MAX tries, from OPUS_FROM on Opus; `failed` for the owner
+        after the last, or once the same failure came SAME_MAX tries in a row with no new commit. A stop at a limit
+        or a logout never gets here: it is no try."""
+        t = run["t"]
+        fails = list(item.get("fails") or []) + [{"model": item.get("model") or t.get("tier") or "sonnet",
+                                                   "why": hub_base.firstline(reason)[:300], "commit": sha}]
+        last = [(_fail_class(f["why"]) or f["why"], f["commit"]) for f in fails[-hub_usage.SAME_MAX:]]
+        same = len(last) == hub_usage.SAME_MAX and len(set(last)) == 1
+        stuck = hub_git.UNDO_FAILED in reason  # its work is still in the checkout: another try would land on top of it
+        setup = sbqueue.SETUP_WRONG in reason  # the check can never reach Unity from here: no try changes that (ticket 188)
+        if len(fails) < hub_usage.TRIES_MAX and not same and not stuck and not setup:
+            model = "opus" if len(fails) + 1 >= hub_usage.OPUS_FROM else fails[-1]["model"]
+            self.release(item["key"])
+            return self.result(item, "retry", "try {} of {} failed, try {} {}: {}".format(
+                len(fails), hub_usage.TRIES_MAX, len(fails) + 1, "on " + model, hub_base.firstline(reason)), run, sha, checks,
+                retry={"model": model, "reason": reason, "fails": fails})
+        why = ("its landing could not be backed out" if stuck else
+               "its check is set up wrong, so another try cannot pass" if setup else
+               "the same failure {} tries in a row with no new commit".format(hub_usage.SAME_MAX) if same else
+               "{} tries, the most it gets".format(len(fails)))
+        every = "\n".join("try {} ({}): {}{}".format(n, f["model"], f["why"], ", commit " + f["commit"][:9]
+                                                    if f.get("commit") else "") for n, f in enumerate(fails, 1))
+        out = self.fail(item, run, "{}\nIt waits for you after {}. Every try:\n{}".format(reason, why, every), sha, checks)
+        return {**out, "fails": fails}
+
+    def stopped(self, item, run, checks=()):
+        """A `stopped` result when this try's own output shows a logout or a usage limit (a rejected window's
+        exact reset, else the reset its message names), else None. The claim is released and the item goes back
+        to the queue's front for any agent that fits; after STOPS_MAX stops it fails instead."""
+        stop = stop_of(run, self.hub.now())
+        if stop is None:
+            return None
+        run["stopped"] = True
+        stops = (item.get("stops") or 0) + 1
+        auth, until = stop["kind"] == "auth", stop["until"]
+        why = STOP_WHY[stop["kind"]]
+        if stops >= hub_usage.STOPS_MAX:  # something keeps cutting it off: the owner looks rather than the queue looping
+            out = self.fail(item, run, "stopped {} times at a usage limit or a logout (the last on {}, {}); not tried "
+                            "again".format(stops, run["agent"], why), None, checks)
+            return {**out, "stop": stop, "stops": stops}
+        self.release(item["key"])
+        note = "{} stopped {}{}; queued again at the front".format(
+            run["agent"], why, "" if auth else " (until {})".format(hub_usage._hm(until)))
+        return {**self.result(item, "stopped", note, run, checks=checks, stop=stop), "stops": stops}
+
+    def hand(self, t, run, tree):
+        """(passed, reason, sha, checks) of a worktree ticket handed to a chat: its commits rebased onto the
+        checkout's newest commit and its checks run there, in its worktree; nothing lands."""
+        report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
+        checks = []
+        layer = sbqueue.layer_of(t)
+        head = hub_git.layer_tip(t["repo"], layer) if layer else hub_git._git(t["repo"], "rev-parse", "HEAD")
+        why = (hub_git.rebase_tree(tree, head, "its layer " + layer if layer else "the checkout's branch") if head else
+               "its layer branch {} is gone".format(layer) if layer else "the checkout has no commit")
+        if why:
+            return False, "could not hand it over: " + why, None, checks
+        passed, reason, sha = sbqueue.verdict({**t, "checks": sbqueue.before_landing(t["checks"])}, tree, head,
+                                              run=hub_base._recording(checks), report=report, first_base=run.get("first_base"))
+        return passed, reason, sha, checks
+
+    def landed_by(self, item, run, ask):
+        """The result of landing a handed ticket its chat reviewed (ticket 172): landed like any worktree ticket, then
+        resolved as the chat's review (no Opus review follows); one that could not land yet waits for the chat again."""
+        t, tree = run["t"], run.get("tree")
+        passed, reason, sha, checks = self.land(t, run, tree)
+        self.report_checks(t, run, passed, reason, sha, checks)
+        if run.get("integrate"):  # its Unity stage starts, as for any landing
+            return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
+                    "integrate": run["integrate"], "t": t}
+        if passed is None or run.get("blocking"):
+            why = hub_base.firstline(reason) if passed is None else "the checkout has unsaved changes to " + ", ".join(run["blocking"])
+            return {**self.result(item, "handed", "not landed yet ({}); ask again".format(why), run, sha, checks),
+                    "checked": reason, "to": ask["by"]}
+        if run.get("stack_failed"):
+            return self.fail(item, run, reason, sha, checks)
+        if not passed:
+            return self.again(item, run, reason, sha, checks)
+        said = "{} reviewed it and landed it{}".format(ask["by"], ": " + ask["note"] if ask.get("note") else "")
+        return self.resolve(item, run, sha, "{}; {}".format(reason, said), checks)
+
+    def taken(self, item, t, chat):
+        """(fields, brief, None) once chat `chat` took a queued ticket (ticket 173): its own worktree and branch made
+        (a later take, or one after a chat left, goes on in the one it had), the ticket claimed as the hub's, a run
+        folder for its report; `brief` is what a worker would be told. (None, None, why) when it could not."""
+        nnn = "{:03d}".format(int(t["num"]))
+        board = self.board(t["map"])
+        if board is None:
+            return None, None, "sbmap run failed"
+        tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
+                        else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))
+        reuse = bool(item.get("tries") or item.get("from_chat")) and Path(tree).is_dir()
+        layer = sbqueue.layer_of(t)
+        if layer and (sbqueue.layer_problem(t) or not hub_git.layer_tip(t["repo"], layer)):
+            return None, None, sbqueue.layer_problem(t) or "its layer branch {} does not exist".format(layer)
+        base = (item.get("base_sha") if reuse else None) or (
+            hub_git._git(tree, "rev-parse", "HEAD") if reuse else hub_git.layer_tip(t["repo"], layer) if layer else
+            hub_git._git(t["repo"], "rev-parse", "HEAD"))
+        if not base:
+            return None, None, "the repo has no commit to start from"
+        note = None
+        if not reuse:
+            tree, branch, base, note, why = hub_git.place_tree(t["repo"], tree, branch, base)
+            if why:
+                return None, None, "could not make its worktree: " + hub_base.firstline(why)
+        if _hub_holds(t):  # an earlier try's claim: reopened, then claimed for the chat
+            self.sbmap("set", t["map"], nnn, "status=open")
+        rc, out, err = self.sbmap("claim", t["map"], nnn, "--by", "hub chat " + chat)
+        if rc != 0:
+            return None, None, "could not claim it: " + (err or out)
+        if note:
+            self.sbmap("comment", t["map"], nnn, "--text", note)
+        folder = Path(board).parent
+        fields = {"repo": t["repo"], "map": t["map"], "title": t["title"], "tree": tree, "branch": branch,
+                  "paths": list(t.get("paths") or []), "base_sha": base, "first_base": item.get("first_base") or base,
+                  "run": str(folder), "log": str(folder / "{}.log".format(int(t["num"]))), **frozen_of(t)}
+        brief = sbqueue.brief(t, _plain_words(t), str(folder), tree, branch)
+        return fields, brief + (hub_unity.LAYER_BRIEF.format(layer=layer, branch=branch) if layer else ""), None
+
+    def chat_done(self, item, run, to):
+        """The result of a ticket a chat built and said is done (ticket 173), judged as a worker's would be: `handed`
+        to `to`, or, with no chat to hand it to, landed the hub's way (its map's Opus review judges it). One whose
+        checks fail or could not run is `chat`: back to the chat that builds it, its work kept, no try spent."""
+        t, tree, chat = run["t"], run["tree"], item.get("agent")
+        passed, reason, sha, checks = (self.hand if to else self.land)(t, run, tree)
+        self.report_checks(t, run, passed, reason, sha, checks)
+        if passed and to:
+            return {**self.result(item, "handed", "built by {}; checks passed; waits for {} to review and land it".format(
+                chat, to), run, sha, checks), "checked": reason, "to": to}
+        if run.get("integrate"):
+            return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
+                    "integrate": run["integrate"], "t": t}
+        if run.get("blocking"):
+            return {**self.result(item, "unclean", "landed on its branch {}, waiting for a clean checkout: unsaved "
+                                  "changes to {}".format(run.get("branch"), ", ".join(run["blocking"])), run, sha, checks),
+                    "blocking": run["blocking"]}
+        if run.get("stack_failed"):
+            return self.fail(item, run, reason, sha, checks)
+        if passed:
+            return {**self.result(item, "landed", "built by {}, landed, not judged yet: the Opus review judges it when its "
+                                  "map's run ends".format(chat), run, sha, checks), "checked": reason}
+        return {**self.result(item, "chat", hub_base.firstline(reason), run, sha, checks), "checked": reason}
+
+    def land(self, t, run, tree):
+        self.rebuild.landing_in(t["repo"], 1)
+        try:
+            return (self._land_layer if sbqueue.layer_of(t) else self._land)(t, run, tree)
+        finally:
+            self.rebuild.landing_in(t["repo"], -1)
+
+    def _land_layer(self, t, run, tree):
+        """(passed, reason, sha, checks) of a layer ticket (ticket 194), under its layer's lock: its commits rebased
+        onto the layer's tip and judged there by its checks, then the layer branch moved to them (move_layer) and
+        merged up the stack (merge_up). The main folder never changes; after-landing and Unity check lines, which
+        run in the main folder, are not run. A merge up that conflicts goes to the merge fixer (_merge_fixer, ticket
+        200); one that still fails sets run["stack_failed"]: the ticket's work is on its layer, so it fails for the
+        owner with the branch, files and fixer's report named, never tried again."""
+        repo, layer = t["repo"], sbqueue.layer_of(t)
+        report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
+        first = {**t, "checks": sbqueue.before_landing(t["checks"])}
+        skipped = sbqueue.after_landing(t["checks"])
+        checks, sha = [], None
+        with hub_git.layer_lock(repo, layer) as held:
+            if not held:
+                return None, "could not land yet: another landing holds the lock of the layer {}".format(layer), \
+                    hub_git._git(tree, "rev-parse", "HEAD") or None, checks
+            for _ in range(hub_git.LAND_TRIES):
+                checks = []
+                tip = hub_git.layer_tip(repo, layer)
+                why = hub_git.rebase_tree(tree, tip, "its layer " + layer) if tip else "its layer branch {} is gone".format(layer)
+                if why:
+                    return False, "could not land: " + why, None, checks
+                passed, reason, sha = sbqueue.verdict(first, tree, tip, run=hub_base._recording(checks), report=report,
+                                                        first_base=run.get("first_base"))
+                if not passed:
+                    return passed, reason, sha, checks
+                if sha:
+                    self.on_landing(sbqueue.key(t), sha)
+                why = hub_git.move_layer(repo, layer, tip, sha) if sha else None
+                if why == hub_git.MOVED:
+                    continue  # the layer gained a commit meanwhile: on top of it, and checked again
+                if isinstance(why, list):  # unsaved edits in the layer's own worktree: it lands once they are gone
+                    return None, "could not land yet: the worktree {} of the layer {} has unsaved changes to {}".format(
+                        hub_git.checked_out(repo, layer), layer, ", ".join(why)), sha, checks
+                if why:
+                    return False, "could not land: " + why, sha, checks
+                if sha:
+                    run["landed_on"] = tip
+                above = sbqueue.layers_above(t)
+                fixed = []
+                merged, why = hub_git.merge_up(repo, [layer] + above, fix=self._merge_fixer(t, run, checks, fixed)) \
+                    if sha else ([], None)
+                note = "landed on its layer {}".format(layer) + (
+                    "; merged up into " + ", ".join(merged) if merged else "") + (
+                    "; the merge fixer settled the conflict merging into {} and the checks passed there ({})".format(
+                        ", ".join(u for u, _ in fixed), "; ".join(str(r) for _, r in fixed)) if fixed else "") + (
+                    "; its after-landing check lines were not run (they run in the main folder, which a layer "
+                    "ticket never changes): " + "; ".join(skipped) if skipped else "")
+                hub_git.drop_tree(repo, tree, run.get("branch") or "", layer)
+                if why:
+                    run["stack_failed"] = True
+                    return False, "{}, but the stack stopped: {}. Nothing above it was merged; merge it by hand, " \
+                                  "then resolve the ticket.".format(note, why), sha, checks
+                return passed, "{}\n{}".format(reason, note), sha, checks
+        return False, "could not land: the layer {} kept gaining commits ({} tries)".format(layer, hub_git.LAND_TRIES), sha, checks
+
+    def _merge_fixer(self, t, run, checks, fixed):
+        """merge_up's `fix` for a layer ticket (ticket 200): each merge goes through merge_fixed in its own hub
+        worktree, its conflict to the merge fixer (templates/merge-up.md, Opus, MERGE_FIX_MINUTES at most, waited
+        for here, under the layer's lock), its checks the ticket's before-landing lines, recorded in `checks`.
+        `fixed` gets (branch, report) for each merge the fixer settled."""
+        repo, num = t["repo"], int(t["num"])
+        folder = Path(run["log"]).parent if run.get("log") else Path(self.hub.home)
+        lines = sbqueue.before_landing(t["checks"])
+
+        def fix(low, up, lt, ut, files):
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "-", up).strip("-")
+            report = folder / "{}-merge-{}.md".format(num, safe)
+            tree = str(Path(hub_git.tree_of(self.hub.home, repo, t["map"], num)[0]).parent / "merge-{}-{:03d}".format(safe, num))
+            ran = []
+
+            def fixer(where, clash):
+                ran.append(True)
+                return self._run_merge_fixer(t, run, low, up, lt, ut, clash, where, report, lines)
+            why = hub_git.merge_fixed(repo, low, up, lt, ut, files, tree, lines, fixer, report, run=hub_base._recording(checks))
+            if not why and ran:
+                fixed.append((up, report))
+            return why
+        return fix
+
+    def _run_merge_fixer(self, t, run, low, up, lt, ut, files, tree, report, lines):
+        """Start the merge fixer in `tree` and wait for it: None when it ended by itself, else why not."""
+        inst = dict(run.get("inst") or {})
+        if not inst and run.get("agent"):  # a recheck's run names its agent only
+            with self.hub._lock:
+                inst = dict(self.hub._data["installed"].get(run["agent"]) or {})
+        if not inst or inst.get("kind") in hub_usage.NO_SESSION:
+            return "could not start: the ticket's agent cannot run it"
+        if self.stopping():
+            return "could not start: the hub is stopping"
+        nnn = "{:03d}".format(int(t["num"]))
+        base = hub_git._git(t["repo"], "merge-base", lt, ut) or ut
+        brief = hub_git.MERGE_FIX.read_text(encoding="utf-8").format(
+            low=low, up=up, repo_name=Path(t["repo"]).name, tree=tree, repo=t["repo"], title=t["title"],
+            sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3=nnn, layer=sbqueue.layer_of(t),
+            files=", ".join("`{}`".format(f) for f in files) or "(git named none)", low_sha=lt, up_sha=ut,
+            base_sha=base, checks="\n".join("   - `{}`".format(c) for c in lines) or
+            "   - (none: the ticket names no checks; it must still build)", minutes=hub_git.MERGE_FIX_MINUTES, out=report)
+        env = {"SB_HUB_AGENT": sbqueue.key(t), "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
+               "SB_HUB_RUN": str(Path(report).parent)}
+        log = str(Path(report).with_suffix(".log"))
+        try:
+            p = self.hub.launcher(inst, brief, tree, hub_git.MERGE_FIX_MODEL, env, log)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            return "could not start: {}".format(e)
+        try:
+            p.wait(timeout=hub_git.MERGE_FIX_MINUTES * 60)
+        except subprocess.TimeoutExpired:
+            hub_agents._kill_group(p)
+            return "ran past {} minutes and was stopped".format(hub_git.MERGE_FIX_MINUTES)
+        return None
+
+    def _land(self, t, run, tree):
+        """(passed, reason, sha, checks) of a worktree ticket: its commits rebased onto the checkout's newest commit,
+        judged there, then fast-forwarded into the checkout; the worktree and branch go once it landed.
+        Check lines marked `after-landing: ` (sbqueue.AFTER_LANDING) run in the checkout itself after the
+        fast-forward, under the repo's Unity lock (waiting while a chat session holds it); one that fails backs the
+        landing out with one revert commit and the work is replayed on its branch for the next try."""
+        report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
+        after = sbqueue.after_landing(t["checks"])
+        first = {**t, "checks": sbqueue.before_landing(t["checks"])}
+        checks, sha = [], None
+        for _ in range(hub_git.LAND_TRIES):
+            checks = []
+            nothing = t.get("type") == "research" and hub_git._git(tree, "rev-parse", "HEAD") == run.get("base")
+            down = None if nothing else self.unity_down(t["repo"])  # research with no commit lands nothing (ticket 193)
+            if down:  # no landing while the repo's Unity does not answer (ticket 189)
+                return None, "could not land yet: " + hub_unity.unity_down_note(down), hub_git._git(tree, "rev-parse", "HEAD") or None, checks
+            wrong = hub_git.session_branch_wait(t["repo"])
+            if wrong:  # the repo lands only on its session branch: it waits, no try spent
+                return None, "could not land yet: " + wrong, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
+            with self.hub._lock:
+                stuck = hub_undo.undo_hold(self.hub._data["queue"], t["repo"], sbqueue.key(t),
+                                  hub_git._git(tree, "diff", "--name-only", hub_git._git(t["repo"], "rev-parse", "HEAD") + "...HEAD").split()
+                                  or list(t.get("paths") or []))
+            if stuck:  # its files meet a landing whose undo failed: it waits for the owner, no try spent (ticket 192)
+                return None, "could not land yet: " + stuck[1], hub_git._git(tree, "rev-parse", "HEAD") or None, checks
+            locked = hub_git.checkout_lock(t["repo"])
+            if locked:  # before its checks run: they would only run again once the lock is gone
+                return None, "could not land yet: " + locked, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
+            head = hub_git._git(t["repo"], "rev-parse", "HEAD")
+            why = hub_git.rebase_tree(tree, head) if head else "the checkout has no commit"
+            if why:
+                return False, "could not land: " + why, None, checks
+            passed, reason, sha = sbqueue.verdict(first, tree, head, run=hub_base._recording(checks), report=report,
+                                                    first_base=run.get("first_base"))
+            elsewhere = broken_elsewhere(reason, hub_git._git(tree, "diff", "--name-only", head, sha).split()) \
+                if passed is False and sha else []
+            if elsewhere and self.check_main(t["repo"], {"cmd": _failed_cmd(reason), "after": False}, head) is False:
+                # the newest commit it was rebased on does not build either: not this ticket's try
+                self.build_mark(t["repo"], errors=compile_errors(reason)[1], by=sbqueue.key(t), held={
+                    "cmd": _failed_cmd(reason), "after": False, "files": elsewhere, "head": head,
+                    "at": self.hub.now()})
+                return None, "{} ({}): {}".format(hub_git.HELD, ", ".join(elsewhere[:3]), reason), sha, checks
+            if not passed:
+                return passed, reason, sha, checks
+            if sha:
+                self.on_landing(sbqueue.key(t), sha)
+            stage = hub_unity.is_unity(t["repo"])
+            landing = (after or stage) and sha and {"key": sbqueue.key(t), "repo": str(t["repo"]), "before": head,
+                                                    "sha": sha, "tree": str(tree), "branch": run.get("branch") or ""}
+            # Unity lines alone take no lock here: `unity-session:` takes it for its one command (unity_line)
+            locked = landing if landing and (stage or not all(map(sbqueue.is_unity_line, after))) else None
+            if locked:
+                held = self.take_unity(locked)
+                if held:
+                    return None, "could not land yet: {}".format(held), sha, checks
+            why = hub_git.land(t["repo"], sha) if sha else None
+            if why is None and sha:
+                run["landed_on"] = head
+            if locked and why is None and stage:  # its Unity stage: the lock stays held until the integrator ends
+                run["integrate"] = {**locked, "dirty": hub_undo.dirty_files(t["repo"])}
+                return True, reason, sha, checks
+            if landing and why is None:
+                failed = self.after_landing(landing, after, checks)
+                if failed:
+                    return failed + (sha, checks)
+            elif locked:
+                self.hub.unlock(hub_unity.unity_lock(t["repo"]), hub_git._landing_by(locked))
+            if why == hub_git.MOVED:
+                continue  # someone committed on the checkout meanwhile: on top of that, and checked again
+            if isinstance(why, list):  # unsaved edits to its files in the checkout: it waits on its branch for them
+                run["blocking"] = why
+                return None, "could not land yet: the checkout has unsaved changes to " + ", ".join(why), sha, checks
+            if why and why.startswith(hub_git.CHECKOUT_LOCKED):  # not its try: it lands once the lock is gone
+                return None, "could not land yet: " + why, sha, checks
+            if why:
+                return False, "could not land: " + why, sha, checks
+            hub_git.drop_tree(t["repo"], tree, run.get("branch") or "")
+            return passed, reason, sha, checks
+        return False, "could not land: the checkout kept gaining commits ({} tries)".format(hub_git.LAND_TRIES), sha, checks
+
+    def integrated(self, item, run, over):
+        """The result of a ticket whose Unity stage ended: the integrator's run in the main folder, the repo's Unity
+        lock held since the landing. Files Unity left changed are saved to a patch and restored, then:
+        `works` (or no verdict): the after-landing checks run on the main folder with the integrator's fixes in
+        (after_landing, which lets go of the lock), and it is `landed` when they pass;
+        `broken`, or a run past its limit: the whole stage is backed out, and the ticket is tried again, told the
+        integrator's report; `no unity`: backed out, not a try, it lands again at its recheck."""
+        t, stage = run["t"], dict(item.get("integrate") or run.get("integrate"))
+        repo, num = stage["repo"], int(t["num"])
+        folder = Path(stage.get("folder") or run.get("folder") or Path(run["log"]).parent)
+        report = folder / "{}-integrate.md".format(num)
+        hub_undo.tidy_stage(repo, stage.get("dirty") or [], folder / "{}-unity-leftovers.patch".format(num))
+        head = hub_git._git(repo, "rev-parse", "HEAD") or stage["sha"]
+        landing = {**{k: stage.get(k) for k in ("key", "repo", "before", "tree", "branch", "sha")},
+                   "own": hub_undo.stage_commits(repo, stage["sha"], stage["key"])}
+        verdict = "broken" if over else hub_undo.stage_verdict(report)
+        tell = "\nThe integrator's report: {}".format(report) if report.is_file() else ""
+        checks = []
+        if verdict in ("broken", "no unity"):
+            why = ("the integrator ran past {} minutes".format(int(self.limit // 60)) if over else
+                   "the integrator could not make it work in Unity" if verdict == "broken" else hub_unity.NO_UNITY)
+            err = hub_undo.undo_landing(landing, why)
+            if err and verdict == "no unity" and not over and hub_undo.main_backed_out(landing):  # Unity was out of reach
+                self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
+                return self.fail(item, run, "{}; {}{}".format(why, hub_undo.REPLAY_FAILED.format(
+                    landing.get("tree") or "none kept", err, hub_unity.unity_lock(repo)), tell), head, checks)
+            if err:  # its map waits for the owner; the rest of the repo goes on (ticket 192)
+                self.build_mark(repo, broken=True, by=landing["key"])
+                hub_undo.hold_undo(self.hub, landing, err)
+                return self.fail(item, run, "{}, and {}: {}\n{}{}".format(why, hub_git.UNDO_FAILED, err, hub_undo.UNDO_HELD.format(
+                    sbqueue.map_of(landing["key"]), hub_unity.unity_lock(repo)), tell), head, checks)
+            self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
+            tell = hub_undo.dropped_of(repo, hub_git._git(repo, "rev-parse", "HEAD")) + tell
+            if stage.get("only"):  # a Unity pass: its fixes undone, the ticket is the owner's again
+                return self.fail(item, run, "the Unity pass: {}; its fixes were backed out.{}".format(why, tell),
+                                 stage["sha"], checks)
+            if verdict == "no unity":
+                return self.result(item, "recheck", why + "; backed out, it lands again", run, stage["sha"], checks)
+            return hub_unity.unity_failed(self.again(item, run, "{}; its landing was backed out.{}".format(why, tell),
+                                           stage["sha"], checks))
+        failed = self.after_landing(landing, sbqueue.after_landing(t["checks"]), checks)
+        if failed:
+            passed, reason = failed
+            if stage.get("only"):
+                return self.fail(item, run, "the Unity pass: " + reason + tell, stage["sha"], checks)
+            if passed is None:
+                return self.result(item, "recheck", reason.splitlines()[0], run, stage["sha"], checks)
+            return hub_unity.unity_failed(self.again(item, run, reason + tell, stage["sha"], checks))
+        if stage.get("tree"):
+            hub_git.drop_tree(repo, stage["tree"], stage.get("branch") or "")
+        run["landed_on"] = stage["before"]
+        note = "landed and played in Unity{}; the Opus review judges it when its map's run ends".format(
+            "" if verdict else " (the integrator wrote no verdict)")
+        return {**self.result(item, "landed", note, run, head, checks),
+                "checked": "the integrator's verdict: {}".format(verdict or "none")}
+
+    def unity_down(self, repo):
+        """The repo's not-answering record ({since, at, why}) while its Unity does not answer, else None."""
+        if not repo:
+            return None
+        with self.hub._lock:
+            down = (self.hub._data["queue"].get("unity_down") or {}).get(str(repo))
+            return dict(down) if down else None
+
+    def in_stage(self, key):
+        """True while the queue item `key` is in its Unity stage (its integrator runs)."""
+        with self.hub._lock:
+            return any(i["key"] == key and i.get("integrate") for i in self.hub._data["queue"]["items"])
+
+    def take_unity(self, landing):
+        """Take the repo's Unity lock for this landing, waiting up to LAND_LOCK_WAIT while someone else holds it:
+        None once held, else who holds it."""
+        key, by = hub_unity.unity_lock(landing["repo"]), hub_git._landing_by(landing)
+        end = time.time() + hub_git.LAND_LOCK_WAIT
+        while True:
+            got = self.hub.lock(key, by, landing=landing)
+            if got.get("ok"):
+                return None
+            other = str(got.get("held_by") or "")[len("sb-hub landing "):]
+            if other and str(got.get("held_by")).startswith("sb-hub landing ") and self.in_stage(other):
+                return "{}: {} is in its Unity stage".format(hub_unity.UNITY_WAIT, other)  # it may hold it long: no wait
+            if time.time() >= end or self.stopping():
+                return "{} is held by {}".format(key, got.get("held_by"))
+            time.sleep(hub_git.LAND_LOCK_POLL)
+
+    def after_landing(self, landing, cmds, checks):
+        """Run the after-landing checks in the checkout, which holds the ticket's work now; then let go of the Unity
+        lock. None when they pass, else (passed, reason): False when one failed (the landing is reverted, the ticket
+        tried again or failed as any failed check), None when one could not run (reverted too: it lands again at
+        its recheck).
+        A compile that fails only in files this landing did not touch blames the earlier landing that last touched
+        them since the build was last green: that one is backed out (and queued again through `backed_out`), the
+        checks run again, and this ticket stays landed when they pass. A landing that cannot be backed out holds
+        its map and the tickets touching its files (hold_undo), not the repo's Unity lock."""
+        repo = landing["repo"]
+        self.checking(landing, True)  # a hub that stops now backs it out (Supervisor._unland), lock or none
+        if cmds and all(map(sbqueue.is_unity_line, cmds)):  # Unity lines only: the Editor is free until a session
+            self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
+        try:
+            changed = "\n".join([hub_git._git(repo, "diff", "--name-only", landing["before"], landing["sha"])] + [
+                hub_git._git(repo, "show", "--name-only", "--format=", c) for c in landing.get("own") or ()]).strip()
+            failed = self.run_checks(cmds, repo, hub_base._recording(checks), changed, landing)
+            if failed and not failed.startswith(sbqueue.NOT_RUN):
+                failed = self._blame_earlier(landing, failed, set(changed.split()), cmds, checks)
+            if not failed:
+                self.build_mark(repo, green=hub_git._git(repo, "rev-parse", "HEAD"))
+                return None
+            files, lines = compile_errors(failed)
+            elsewhere = [] if failed.startswith(sbqueue.NOT_RUN) else broken_elsewhere(failed, changed.split())
+            if failed.startswith(sbqueue.NOT_RUN):  # the board shows the first line: what was last known broken
+                head, _, rest = failed.partition("\n")
+                failed = "{}; {}\n{}".format(head, self.last_errors(repo), rest)
+            elif lines:
+                self.build_mark(repo, errors=lines, by=landing["key"])
+            why = "{}\nIt landed on {} as {}; the hub backed it out.".format(
+                failed, Path(repo).name, landing["sha"][:9])
+            err = hub_undo.undo_landing(landing, failed.splitlines()[0])
+            if not err:
+                why += hub_undo.dropped_of(repo, hub_git._git(repo, "rev-parse", "HEAD"))
+            if err and failed.startswith(sbqueue.NOT_RUN) and hub_undo.main_backed_out(landing):  # Unity was out of reach
+                return False, "after landing, {}\nIt landed on {} as {}; {}".format(
+                    failed, Path(repo).name, landing["sha"][:9], hub_undo.REPLAY_FAILED.format(
+                        landing.get("tree") or "none kept", err, hub_unity.unity_lock(repo)))
+            if err:  # the checkout keeps the broken work: its map and its files wait, the owner is asked once
+                self.build_mark(repo, broken=True, errors=lines, by=landing["key"])
+                hub_undo.hold_undo(self.hub, landing, err)
+                why = ("{}\nIt landed on {} as {} and " + hub_git.UNDO_FAILED + ": {}\n" + hub_undo.UNDO_HELD).format(
+                    failed, Path(repo).name, landing["sha"][:9], err, sbqueue.map_of(landing["key"]), hub_unity.unity_lock(repo))
+            elif elsewhere:  # backed out, its work kept on its branch: is the main folder broken without it too?
+                alone = self.run_checks(cmds, repo, hub_base._recording(checks), "", landing)
+                if alone is None:  # it builds without this landing: the clash is this ticket's to mend, its try
+                    self.build_mark(repo, green=hub_git._git(repo, "rev-parse", "HEAD"))
+                    return False, ("after landing, {}\nThe main folder builds without your work, so the clash is "
+                                   "between your change and {}: mend it on your branch (you may change those "
+                                   "files).").format(why, ", ".join(elsewhere[:5]))
+                self.build_mark(repo, held={"cmd": _failed_cmd(failed), "after": True, "files": elsewhere,
+                                            "head": hub_git._git(repo, "rev-parse", "HEAD"), "at": self.hub.now()})
+                return None, "after landing, {} ({}): {}".format(hub_git.HELD, ", ".join(elsewhere[:3]), why)
+            return (None if failed.startswith(sbqueue.NOT_RUN) and not err else False), "after landing, " + why
+        finally:
+            self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
+            self.checking(landing, False)
+
+    def checking(self, landing, on):
+        """Keep (on) or drop the landing whose after-landing checks run now in the queue's `checking`, so a hub that
+        stops mid-check backs it out even when it holds no lock (only `unity:` lines run)."""
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            if on:
+                q.setdefault("checking", {})[landing["key"]] = hub_git._landing_kept(landing)
+            elif landing["key"] in (q.get("checking") or {}):
+                del q["checking"][landing["key"]]
+                if not q["checking"]:
+                    del q["checking"]
+            else:
+                return
+            self.hub._save()
+
+    def run_checks(self, cmds, repo, run, changed, landing=None):
+        """sbqueue._run_checks, with the Unity lines run by unity_line."""
+        return sbqueue._run_checks(cmds, repo, run, changed,
+                                   unity=lambda line, cwd, r: self.unity_line(line, cwd, r, landing))
+
+    def unity_line(self, line, cwd, run, landing=None):
+        """One `unity:` line (no lock: the Editor's own queue orders it) or `unity-session:` line: the repo's Unity
+        lock for that one command, waited for up to LAND_LOCK_WAIT and let go right after, whatever it answered.
+        Held by the landing (kept with the lock, so a restarted hub backs it out as any after-landing lock); one
+        the landing already holds stays held."""
+        if not line.startswith(sbqueue.UNITY_SESSION):
+            return hub_unity.unity_check(line, cwd, run)
+        key = hub_unity.unity_lock(cwd)
+        by = hub_git._landing_by(landing) if landing else "sb-hub check " + Path(str(cwd)).name
+        with self.hub._lock:
+            mine = (self.hub._data["locks"].get(key) or {}).get("by") == by
+        end = time.time() + hub_git.LAND_LOCK_WAIT
+        while not mine:
+            got = self.hub.lock(key, by, **({"landing": hub_git._landing_kept(landing)} if landing else {}))
+            if got.get("ok"):
+                break
+            if time.time() >= end or self.stopping():
+                return "{}: {}: {} is held by {}".format(sbqueue.NOT_RUN, line, key, got.get("held_by"))
+            time.sleep(hub_git.LAND_LOCK_POLL)
+        try:
+            return hub_unity.unity_check(line, cwd, run)
+        finally:
+            if not mine:
+                self.hub.unlock(key, by)
+
+    def _blame_earlier(self, landing, failed, mine, cmds, checks):
+        """`failed` when this landing's own files are among the errors' or no earlier landing of tonight is to
+        blame; else the earlier landing that last touched the error files is backed out and the checks run again.
+        The blame sticks only when that makes them pass (None); when they still fail, the back-out is undone and
+        what failed is returned, so this landing is backed out as before."""
+        repo = landing["repo"]
+        files, lines = compile_errors(failed)
+        if not files or mine & set(files):
+            return failed
+        with self.hub._lock:
+            since = ((self.hub._data["queue"].get("bases") or {}).get(str(repo)) or {}).get("sha")
+        culprit = landing_of(repo, files, landing["before"], since)
+        if culprit is None or culprit["key"] == landing["key"]:
+            return failed
+        err, revert = hub_undo.revert_landing(repo, culprit["before"], culprit["sha"], "its files do not compile once {} "
+                                     "landed on top: {}".format(landing["key"], lines[0] if lines else hub_base.firstline(failed)))
+        if err or not revert:
+            return failed
+        again = self.run_checks(cmds, repo, hub_base._recording(checks),
+                                hub_git._git(repo, "diff", "--name-only", landing["before"], landing["sha"]), landing)
+        if again:  # backing it out did not mend the build: it was not that landing, so it goes back in
+            hub_undo.revert_landing(repo, hub_git._git(repo, "rev-parse", revert + "^"), revert,
+                           "backing out {} did not mend the build".format(culprit["key"]))
+            return again
+        if self.backed_out:
+            self.backed_out({**culprit, "repo": repo, "revert": revert, "files": files, "errors": lines,
+                             "after": landing["key"]})
+        return None
+
+    def build_of(self, repo):
+        with self.hub._lock:
+            return dict((self.hub._data["queue"].get("builds") or {}).get(str(repo)) or {})
+
+    def build_mark(self, repo, green=None, broken=None, errors=None, by=None, held=None):
+        """What the hub knows of a repo's build: `green`, the newest commit whose after-landing checks passed (it
+        clears the rest); `errors`, the last compile errors it saw, with the ticket and time; `broken` while the
+        checkout keeps a build that does not compile (the board says so); `held` while the build is broken outside
+        any ticket's files: {cmd, after, files, head, at}, the check that failed and where it last ran."""
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            b = q.setdefault("builds", {}).setdefault(str(repo), {})
+            if green:
+                b.clear()
+                b["green"] = green
+            if errors:
+                b.update(errors=list(errors)[:10], errors_by=by, errors_at=self.hub.now())
+            if broken:
+                b["broken"] = True
+            if held:
+                b["held"] = held
+            q["version"] += 1
+            self.hub._save()
+
+    def check_main(self, repo, held, head):
+        """Whether the check that held `repo` passes on its newest commit `head` now: True, False, or None when it
+        could not run (the Unity lock is busy, or the tool did not answer). An after-landing check runs in the
+        checkout under the Unity lock; any other in a clean copy of `head`."""
+        if held.get("after"):
+            by, cmd = "sb-hub build check", held["cmd"]
+            lock = not cmd.startswith(sbqueue.UNITY)  # a `unity:` line needs none; a session or a shell line does
+            if lock and not self.hub.lock(hub_unity.unity_lock(repo), by).get("ok"):
+                return None
+            try:
+                failed = (hub_unity.unity_check(cmd, repo) if sbqueue.is_unity_line(cmd) else
+                          sbqueue._run_checks([cmd], repo, subprocess.run, ""))
+            finally:
+                if lock:
+                    self.hub.unlock(hub_unity.unity_lock(repo), by)
+        else:
+            d = sbqueue._clean_copy(repo, head, subprocess.run)
+            if d is None:
+                return None
+            try:
+                failed = sbqueue._run_checks([held["cmd"]], d, subprocess.run, "")
+            finally:
+                sbqueue._drop_clean_copy(repo, d, subprocess.run)
+        if failed and failed.startswith(sbqueue.NOT_RUN):
+            return None
+        if failed and self.build_of(repo).get("held"):
+            self.build_mark(repo, errors=compile_errors(failed)[1], by=self.build_of(repo).get("errors_by"),
+                            held={**self.build_of(repo)["held"], "head": head, "at": self.hub.now()})
+        return not failed
+
+    def last_errors(self, repo):
+        """For a check that could not run, one line: not judged, and the last compile errors the hub saw in this repo
+        (their files, the landing and the time), or that it saw none since its last green build; the errors follow."""
+        b = self.build_of(repo)
+        if not b.get("errors"):
+            return "not judged; the hub has seen no compile error in {} since its last green build".format(
+                Path(str(repo)).name)
+        files = list(dict.fromkeys((e.split("(")[0] or e).rsplit("/", 1)[-1] for e in b["errors"]))
+        return "not judged; the last compile errors the hub saw were in {} (after {}, {}):\n{}".format(
+            ", ".join(files), b.get("errors_by"), hub_usage._hm(b["errors_at"]), "\n".join(b["errors"]))
+
+    def report_checks(self, t, run, passed, reason, sha, checks):
+        """Append the hub's verdict and every check to the worker's report in the run folder (a run file, not a
+        ticket: written directly), so the run itself shows what was tested."""
+        report = Path(run["log"]).parent / "{}.md".format(int(t["num"]))
+        try:
+            text = report.read_text(encoding="utf-8") if report.exists() else ""
+            if "\n## Hub checks\n" in text:  # checked again (a recheck): replace this try's section, never add a second
+                text = text[:text.index("\n## Hub checks\n")].rstrip("\n") + "\n"
+            stamp = datetime.fromtimestamp(self.hub.now()).strftime("%Y-%m-%d %H:%M")
+            report.write_text(text + hub_base.hub_checks_section(passed, reason, sha, checks, text, stamp), encoding="utf-8")
+        except OSError as e:
+            print("sb hub queue: report for {}: {}".format(t["map"], e), file=sys.stderr, flush=True)
+
+    def resolve(self, item, run, sha, reason="", checks=(), review=None, look=None):
+        """Resolve the ticket with its commit. `look`: the review's item lines it could not play: it resolves as
+        landed, waiting for the owner's look, and goes on the night's checklist note (result field `look`)."""
+        key, t = item["key"], run["t"]
+        judged = dict(verdict="finished", review=review) if review else {}
+        note = checklist_path(run["folder"], self.hub.now()) if look and run.get("folder") else None
+
+        def looked(res):  # resolved: a ticket left to play goes on the night's checklist, and says so on its item
+            if not look:
+                return res
+            nonlocal note
+            try:
+                if note:
+                    add_to_checklist(note, t, sbqueue.play_lines(t.get("done_when")) or look)
+            except OSError as e:  # the ticket is resolved already: the note is lost, never the result
+                print("sb hub queue: checklist {}: {}".format(note, e), file=sys.stderr, flush=True)
+                note = None
+            return {**res, "note": "{}; {}{}".format(res["note"], LOOK, " on " + str(note) if note else ""),
+                    "look": {"lines": list(look), "note": str(note) if note else None}}
+        found, now_t = self.row(key)
+        if found and not _hub_holds(now_t):
+            return self.result(item, "skipped", "passed its checks, but the ticket changed while it ran ({})".format(
+                "no longer open" if now_t is None else _ticket_now(now_t)), run, sha, checks,
+                **judged)
+        listed = "; ".join("`{}`".format(c) for c in t["checks"])
+        tail = "Model: {} on agent {} (try {}). Worker's report: {}/{}.md; its log: {}.".format(
+            item.get("model"), run["agent"], (item.get("tries") or 0) + 1, Path(run["log"]).parent, int(t["num"]),
+            run["log"])
+        if review and look:
+            tail += (" The Opus review met every item it could judge and could not play {} ({}): it is {}, on the "
+                     "night's checklist {}.").format("its In Play line" if len(look) == 1 else
+                                                     "{} In Play lines".format(len(look)), review, LOOK, note)
+        elif review:
+            tail += " The Opus review judged it finished: {}.".format(review)
+        nnn = "{:03d}".format(int(t["num"]))
+        # the second pass's verdict as properties a board shows; none given: sbmap marks a task `skipped`
+        judged_by = ["--review", "met", "--review-file", review] if review else []
+        if not sha:  # research that needed no commit: its findings are the report
+            rc, out, err = self.sbmap("resolve", t["map"], nnn, "--gist", t["title"], "--answer",
+                                      "Checked by the sb hub in code: {}. {}".format(reason, tail), *judged_by)
+            if rc != 0:
+                return {**self.fail(item, run, "the report is written, but sbmap resolve failed: " + (err or out), None,
+                                    checks), **judged}
+            return looked(self.result(item, "done", "resolved: {}, findings in the report".format(
+                "no change needed" if reason.startswith("no change needed") else "research"), run, None, checks,
+                **judged))
+        ran = ("every check exited 0 ({n} of {n}): {}".format(listed, n=len(t["checks"])) if t["checks"] else
+               "it has no check commands, so the Opus review of its Done when was its only check")
+        answer = "Checked by the sb hub in code: commit {} carries `Ticket: {}/{:03d}` and {}. {}{} {}".format(
+            sha, t["map"], int(t["num"]), ran, reason[:1].upper(), reason[1:] + ".", tail)
+        rc, out, err = self.sbmap("resolve", t["map"], nnn, "--gist", t["title"], "--answer", answer,
+                                  "--commit", sha, "--repo-root", t["repo"], *judged_by)
+        if rc != 0 and "remote" in err:  # sbmap stamps a commit only in a repo with an origin: name it in the gist
+            rc, out, err = self.sbmap("resolve", t["map"], nnn, "--gist", "{} ({})".format(t["title"], sha[:9]),
+                                      "--answer", answer, *judged_by)
+        if rc != 0:
+            return {**self.fail(item, run, "checks passed, but sbmap resolve failed: " + (err or out), sha, checks),
+                    **judged}
+        return looked(self.result(item, "done", "resolved, commit " + sha[:9], run, sha, checks, **judged))
+
+    # ---- the second pass: an Opus session judges the landed work against the ticket's Done when ----
+
+    @staticmethod
+    def review_file(run, t):
+        return str(Path(run["folder"]) / "{}-review.md".format(int(t["num"]))) if run.get("folder") else None
+
+    def _review_agent(self, run):
+        """(name, entry) of the agent the review runs on: the worker's own when its driver can review and it is
+        healthy, else the first healthy review-capable agent in the pool, else the first installed one, else plain
+        `claude`."""
+        installed = self.hub._data.get("installed") or {}
+        now = self.hub.now()
+        healthy = lambda e: (hub_agents.driver_for(e).can_review and e.get("login") != "expired"
+                             and not e.get("no_sandbox") and (e.get("limited_until") or 0) <= now)
+        name = run.get("agent")
+        inst = run.get("inst") or installed.get(name) or {}
+        if name and inst and healthy(inst):
+            return name, dict(inst)
+        q = self.hub._data.get("queue") or {}
+        in_pool = hub_usage.pool(q)
+        for n in in_pool + [n for n in sorted(installed) if n not in in_pool]:
+            e = installed.get(n)
+            if e and healthy(e):
+                return n, dict(e)
+        if name and inst and hub_agents.driver_for(inst).can_review:
+            return name, dict(inst)
+        return "claude", {"kind": "claude", "dir": None, "model": None}
+
+    def review_start(self, entries, unity=None):
+        """Start ONE second pass on REVIEW_MODEL in the map's repo over `entries`, a list of (item, run, sha): each
+        landed ticket. It is briefed from templates/review-brief.md with every ticket (`sbmap show`), its commits'
+        diff and its worker's report, and writes <run>/<num>-review.md for each (any earlier one is removed first,
+        so an old verdict is never read). Each ticket's In Play lines are listed under it; `unity` ({lock, held, who},
+        see sbqueue.review_brief) says whether the hub holds the repo's Unity lock for the review to play them.
+        Returns {p, agent, inst, log, start, files (item key -> review file), keys, limit}; OSError, ValueError or
+        SubprocessError when it could not start."""
+        item0, run0, _ = entries[0]
+        t0 = run0["t"]
+        if not run0.get("folder"):
+            raise ValueError("the run folder is not recorded")
+        cap = max(6000, sbqueue.DIFF_MAX // len(entries))
+        sections, files = [], {}
+        for item, run, sha in entries:
+            t = run["t"]
+            rc, shown, err = self.sbmap("show", t["map"], "{:03d}".format(int(t["num"])))
+            # a review-driven second try is judged with the first try's commit: both, oldest first
+            redo = item.get("redo") or {}
+            shas = [c for c in dict.fromkeys((redo.get("commit"), sha)) if c]
+            diff = ""
+            for c in shas:
+                rc2, one, err2 = hub_git._git_run(t["repo"], "show", "--stat", "--patch", "--format=fuller", c)
+                if rc2 != 0:
+                    raise ValueError("git show {} failed: {}".format(c[:9], hub_base.firstline(err2)))
+                diff += one
+            folder = Path(run["folder"])
+            report = folder / "{}.md".format(int(t["num"]))
+            try:
+                report_text = report.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                report_text = ""
+            integ = folder / "{}-integrate.md".format(int(t["num"]))  # what the integrator played and fixed on main
+            try:
+                integ_text = integ.read_text(encoding="utf-8", errors="replace") if integ.is_file() else ""
+            except OSError:
+                integ_text = ""
+            if integ_text.strip():
+                report_text = "{}\n\n### The integrator's report ({})\n\n{}".format(
+                    report_text.rstrip() or "(the worker wrote no report)", integ, integ_text.strip())
+            review = Path(self.review_file(run, t))
+            review.unlink(missing_ok=True)
+            files[item["key"]] = str(review)
+            sections.append(sbqueue.review_section(
+                shown if rc == 0 else "", t["repo"], shas, diff, report, report_text, review, redo=redo or None,
+                second=sha, diff_max=cap, play=sbqueue.play_lines(t.get("done_when")),
+                media=folder / "{}-media".format(int(t["num"]))))
+            layer = sbqueue.layer_of(t) or item.get("layer")
+            if layer:  # the main folder is on another branch: its files are not this ticket's
+                sections[-1] += hub_unity.LAYER_REVIEW.format(layer=layer, repo=t["repo"], sha=sha[:12] if sha else "its commit")
+        if unity is None and any(sbqueue.play_lines(run["t"].get("done_when")) for _, run, _ in entries):
+            unity = {"lock": hub_unity.unity_lock(t0["repo"]), "held": False}  # outside the queue: no lock, nothing played
+        folder = Path(run0["folder"])
+        fit = folder / "review-fit.md" if len(entries) > 1 else None  # how the map's tickets fit together
+        if fit:
+            fit.unlink(missing_ok=True)
+        brief = sbqueue.review_brief(sections, t0["repo"], unity=unity, fit=fit)
+        log = str(folder / ("{}-review.log".format(int(t0["num"])) if len(entries) == 1 else "review.log"))
+        try:
+            start = os.path.getsize(log)
+        except OSError:
+            start = 0
+        name, inst = self._review_agent(run0)
+        if self.stopping():
+            raise OSError("the hub is stopping")
+        env = {"SB_HUB_AGENT": item0["key"], "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
+               "SB_HUB_RUN": str(folder)}
+        # a review runs in its own throwaway worktree, never the repo's main folder; only one that plays the Unity
+        # project (the Editor has that folder open) needs the main folder
+        tree = None
+        if not (unity and unity.get("held")):
+            tree, why = hub_git.review_tree(self.hub.home, t0["repo"], "{}-{}".format(item0["key"], int(self.hub.now())))
+            if why:
+                raise OSError("could not make the review's worktree: " + hub_base.firstline(why))
+        try:
+            p = self.hub.launcher(inst, brief, tree or t0["repo"], hub_base.REVIEW_MODEL, env, log)
+        except BaseException:
+            if tree:
+                hub_git.drop_review_tree({"tree": tree, "repo": t0["repo"]})
+            raise
+        return {"p": p, "tree": tree, "repo": t0["repo"], "agent": name, "inst": inst, "log": log, "start": start, "files": files,
+                "keys": [i["key"] for i, _, _ in entries], "limit": hub_base.review_limit(len(entries)),
+                "fit": str(fit) if fit else None}
+
+    def review_end(self, item, run, sha, checked, checks, rv, over=False):
+        """The result once the second pass ended: `finished` resolves the ticket with its commit; `partly` and `not
+        met` leave it open and claimed by nobody, with the findings as a comment and the commit where it landed
+        (result `failed`, naming the verdict); a review that crashed, ran past its limit or wrote no verdict
+        could not run: `recheck`, the commit and the claim stay and only the review runs again."""
+        t = run["t"]
+        path = ((rv or {}).get("files") or {}).get(item["key"]) or self.review_file(run, t)
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace") if path else ""
+        except OSError:
+            text = ""
+        verdict = None if over else sbqueue.review_verdict(text)
+        if verdict is None:
+            code = getattr(rv.get("p"), "returncode", None) if rv else None
+            why = ("it ran past {} minutes".format(int((rv or {}).get("limit") or hub_base.review_limit(1)) // 60) if over else
+                   "it wrote no review file" if not text else "its review file names no verdict")
+            if code not in (None, 0) and not over:
+                why = "it exited {} and {}".format(code, why[3:])
+            return {**self.result(item, "recheck", "review could not run: " + why, run, sha, checks, review=path),
+                    "checked": checked}
+        findings = sbqueue.review_findings(text)
+        look = sbqueue.not_played(findings)
+        not_met = [f for f in findings if re.search(r"\bnot met\b", f, re.I) and f not in look]
+        if look and not not_met:
+            # only In Play lines are left, which no one could play: it lands for the owner's one sitting, no redo
+            return self.resolve(item, run, sha, checked, checks, review=path, look=look)
+        if verdict == "finished":
+            return self.resolve(item, run, sha, checked, checks, review=path)
+        # partly or not met: the first time, one more try with the findings (`redo`, once); after that try,
+        # the ticket waits for the owner. Either way the findings go on the ticket and no commit is reverted.
+        first = not item.get("redo") and (item.get("tries") or 0) + 1 < hub_usage.TRIES_MAX  # the redo is a try too
+        if first and path:  # the second try's review writes <num>-review.md afresh: the first one is kept beside it
+            kept = Path(path).with_name("{}-review-1.md".format(int(t["num"])))
+            try:
+                os.replace(path, kept)
+                path = str(kept)
+            except OSError:
+                pass
+        commits = [c[:9] for c in dict.fromkeys(((item.get("redo") or {}).get("commit"), sha)) if c]
+        landed = ("The worker made no commit." if not commits else "The commit {} is left where it landed.".format(
+            commits[0]) if len(commits) == 1 else "Both tries' commits, {} and {}, are left where they landed.".format(
+            *commits))
+        # short only for live Unity evidence, its code fine: the integrator plays it on main, no worker codes it again
+        unity_pass = first and hub_unity.is_unity(t["repo"]) and sbqueue.review_needs_unity(text)
+        then = ("It goes to a Unity pass: the integrator plays it on the main folder, no worker runs." if unity_pass
+                else "It gets one more try with these findings." if first else
+                "That was its second try: it waits for the owner.")
+        text_c = "The sb hub's Opus review judged this ticket {} against its Done when ({} on agent {}{}). {} {}\n  " \
+                 "{}\n  Review: {}".format(
+                     verdict, item.get("model"), run.get("agent"), "" if first else ", second try", landed, then,
+                     "\n  ".join(findings) or "(the review lists no item)", path)
+        self.sbmap("comment", t["map"], "{:03d}".format(int(t["num"])), "--text", text_c)
+        self.sbmap("set", t["map"], "{:03d}".format(int(t["num"])), "review=" + verdict, "--no-sync")
+        self.release(item["key"])
+        if first:
+            redo = {"commit": sha, "verdict": verdict, "findings": not_met or findings,
+                    "review": path, "base": item.get("base_sha") or run.get("base")}
+            if unity_pass:
+                redo["unity_pass"] = True
+            note = "judged {} by the Opus review; {}{}".format(
+                verdict, "a Unity pass plays it on main" if unity_pass else "one more try with its findings",
+                ": " + not_met[0][2:] if not_met else "")
+            return self.result(item, "redo", note[:2000], run, sha, checks, verdict=verdict, review=path, redo=redo)
+        note = "judged {} by the Opus review after its second try{}".format(
+            verdict, ": " + not_met[0][2:] if not_met else "")
+        return self.result(item, "failed", note[:2000], run, sha, checks, verdict=verdict, review=path)
+
+    def fail(self, item, run, reason, sha, checks=()):
+        """Leave the ticket open with the reason as a comment and release the claim."""
+        t = run["t"]
+        text = "The sb hub's run of this ticket failed ({} on agent {}): {}{}".format(
+            item.get("model"), run["agent"], reason.replace("\n", "\n  "),
+            "\n  The commit {} is left in place.".format(sha[:9]) if sha else "")
+        self.sbmap("comment", t["map"], "{:03d}".format(int(t["num"])), "--text", text)
+        self.release(item["key"])
+        return self.result(item, "failed", reason[:2000], run, sha, checks)
+
+
+# The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
+# turn. Loading them here, after everything above is defined, lets any hub module be imported first.
+import hub_agents  # noqa: E402
+import hub_git  # noqa: E402
+import hub_providers  # noqa: E402
+import hub_rebuild  # noqa: E402
+import hub_undo  # noqa: E402
+import hub_unity  # noqa: E402
+import hub_usage  # noqa: E402

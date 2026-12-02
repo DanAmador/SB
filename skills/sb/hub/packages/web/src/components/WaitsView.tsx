@@ -2,7 +2,7 @@
  * Waits for you: questions first, then landed, failed and done runs (a few lines each, a fold per project when there
  * are several), then tickets that wait for a decision, then accounts and widgets in trouble.
  */
-import { IconAlertTriangle, IconBan, IconCheck, IconChecks, IconCircleCheck, IconExternalLink, IconGitCommit, IconLock, IconRefresh, IconX } from "@tabler/icons-react";
+import { IconAlertTriangle, IconBan, IconCheck, IconChecklist, IconChecks, IconCircleCheck, IconExternalLink, IconGitCommit, IconHelpCircle, IconLock, IconRefresh, IconThumbUp, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import type * as React from "react";
 import type { QueueItem, TicketRow } from "@sb-hub/contract";
@@ -58,11 +58,11 @@ export function WaitsView({ w, projects }: { w: Waits; projects: readonly [strin
       <Ended title="Done" id="done" runs={w.done} />
       {w.tickets.length > 0 && (
         <Part id="decide" title="Tickets that need a decision" aside={<span className="text-xs text-muted-foreground">{String(w.tickets.length)}</span>}>
-          <p className="text-xs text-muted-foreground">Design questions no worker can settle. They wait days, not minutes, so the tab does not count them.</p>
+          <p className="text-sm text-muted-foreground">Design questions no worker can settle. They wait days, not minutes, so the tab does not count them.</p>
           <div className="flex flex-col divide-y rounded-xl border bg-card">
             {groupBy(w.tickets, (t) => projOf(t.map)).map(([p, ts]) => (
-              <Fold key={p} className="px-4 py-1" summary={<><span className="font-medium">{p}</span><span className="text-muted-foreground">{String(ts.length)}</span></>}>
-                <ul className="flex flex-col divide-y pb-1">
+              <Fold key={p} className="px-4 py-1.5" summary={<><span className="font-medium">{p}</span><span className="text-muted-foreground tabular-nums">{String(ts.length)}</span></>}>
+                <ul className="flex flex-col divide-y pb-2">
                   {ts.map((t) => (
                     <DecideLine key={tkey(t)} t={t} />
                   ))}
@@ -358,62 +358,75 @@ function DecideLine({ t }: { t: TicketRow }): React.JSX.Element {
     say(out);
     if (out.ok) setOwn("");
   };
+  const asks = options.length > 0;
   return (
-    <li className="flex flex-col gap-2 py-2.5 pl-5">
-      <div className="min-w-0">
-        <div className="flex items-center gap-1">
-          <TicketTitle itemKey={tkey(t)} links={t.links} className="truncate">
-            {t.title}
-          </TicketTitle>
-        </div>
-        <p className="truncate text-xs text-muted-foreground">
-          <MapName links={t.links} name={t.map.split("/").pop() ?? ""} title={mapTitle(t)} />
-          {` · ${t.type}`}
-        </p>
+    <li className="flex gap-3 py-4 pr-1 pl-5">
+      <div className="pt-0.5">
+        <ToneIcon icon={asks ? IconHelpCircle : IconChecklist} tone={asks ? "brand" : "muted"} label={asks ? "a question for you" : "a task for you"} />
       </div>
-      {options.length > 0 && (
-        <>
-          {t.question !== "" && <Markdown text={t.question} className="text-sm text-muted-foreground" />}
-          <div role="group" aria-label="Options" className="flex flex-col gap-1.5">
-            {options.map((o) => (
-              <Button
-                key={o.text}
-                size="xs"
-                variant={o.recommended ? "default" : "outline"}
-                disabled={off}
-                className="h-auto min-h-7 justify-start py-1 text-left whitespace-normal"
-                onClick={() => {
-                  void rule(o.text);
-                }}
-              >
-                {sending === o.text ? "Saving…" : o.text}
-                {o.recommended && <span className="shrink-0 font-normal opacity-70">· recommended</span>}
-              </Button>
-            ))}
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <div className="flex items-start gap-1">
+            <TicketTitle itemKey={tkey(t)} links={t.links} className="leading-snug text-pretty">
+              {t.title}
+            </TicketTitle>
           </div>
-          <form
-            className="flex gap-1.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (own.trim()) void rule(own.trim());
-            }}
-          >
-            <Input
-              value={own}
-              onChange={(e) => {
-                setOwn(e.target.value);
+          <p className="truncate text-xs text-muted-foreground">
+            <MapName links={t.links} name={t.map.split("/").pop() ?? ""} title={mapTitle(t)} />
+            {` · ${t.type}`}
+          </p>
+        </div>
+        {asks && (
+          <>
+            {t.question !== "" && <Markdown text={t.question} className="text-sm leading-relaxed text-foreground/85" />}
+            <div role="group" aria-label="Options" className="flex flex-col gap-2">
+              {options.map((o) => (
+                <button
+                  key={o.text}
+                  type="button"
+                  disabled={off}
+                  className={cn(
+                    "flex w-full flex-col-reverse items-start gap-1 rounded-lg border px-3 py-2.5 sm:flex-row sm:gap-3 text-left text-sm leading-snug transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
+                    o.recommended && "border-brand/50 bg-brand-soft/60 hover:bg-brand-soft",
+                  )}
+                  onClick={() => {
+                    void rule(o.text);
+                  }}
+                >
+                  <span className="min-w-0 text-pretty sm:flex-1">{sending === o.text ? "Saving…" : o.text}</span>
+                  {o.recommended && (
+                    <span className="flex shrink-0 items-center gap-1 pt-px text-xs font-medium text-brand">
+                      <IconThumbUp className="size-3.5" aria-hidden />
+                      Recommended
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (own.trim()) void rule(own.trim());
               }}
-              placeholder="Or answer in your own words"
-              aria-label={`Your own answer to: ${t.title}`}
-              disabled={off}
-              className="h-7 min-w-0 flex-1 text-sm"
-            />
-            <Button type="submit" size="xs" variant="outline" disabled={off || !own.trim()}>
-              {sending === own.trim() && own.trim() ? "Saving…" : "Answer"}
-            </Button>
-          </form>
-        </>
-      )}
+            >
+              <Input
+                value={own}
+                onChange={(e) => {
+                  setOwn(e.target.value);
+                }}
+                placeholder="Or answer in your own words"
+                aria-label={`Your own answer to: ${t.title}`}
+                disabled={off}
+                className="h-9 min-w-0 flex-1 text-sm"
+              />
+              <Button type="submit" size="sm" variant="outline" disabled={off || !own.trim()} className="h-9">
+                {sending === own.trim() && own.trim() ? "Saving…" : "Answer"}
+              </Button>
+            </form>
+          </>
+        )}
+      </div>
     </li>
   );
 }

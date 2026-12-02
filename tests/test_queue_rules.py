@@ -420,6 +420,20 @@ class VerdictTest(unittest.TestCase):
         listed = git(self.repo, "worktree", "list")
         self.assertEqual(len(listed.splitlines()), 1, listed)  # the clean copy is gone
 
+    def test_a_clean_copy_links_the_packages_of_a_deep_package_json(self):
+        # this repo's own hub lives at skills/sb/hub/packages/*: pnpm typecheck there needs its node_modules
+        pkg = "skills/sb/hub/packages/contract"
+        nm = self.repo / pkg / "node_modules" / ".bin"
+        nm.mkdir(parents=True)
+        (nm / "tsc").write_text("t")  # untracked, like an installed package
+        (self.repo / ".git" / "info" / "exclude").write_text("node_modules\n")
+        sha = self.commit([pkg + "/package.json", "src/a.py"])
+        (self.repo / "base.txt").write_text("bad")  # forces the clean copy
+        check = f"test -f {pkg}/node_modules/.bin/tsc && ! grep -q bad base.txt"
+        ok, why, got = verdict(T(5, paths=[], checks=[check]), self.repo, self.base)
+        self.assertEqual((ok, got), (True, sha), why)
+        self.assertIn("clean copy", why)
+
     def test_a_check_that_fails_on_the_clean_copy_too_still_fails(self):
         self.commit(["src/a.py"])
         (self.repo / "base.txt").write_text("bad")

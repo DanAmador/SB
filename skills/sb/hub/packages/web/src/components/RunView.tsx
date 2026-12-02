@@ -1,36 +1,27 @@
 /**
- * Run, the landing view, in four tabs under the run's head: Flow (the run's graph, or the picked map's), Now (who is
- * on a ticket and the other chats), Maps (one line of counts, then a block per map, a checklist of its tickets in run
+ * Run, the landing view, in three tabs under the run's head: Flow (the run's graph, or the picked map's), Maps (one line of counts, then a block per map, a checklist of its tickets in run
  * order) and Queue (the maps that can be queued and the search that finds one ticket to queue).
  */
 import { IconAlertTriangle, IconMap, IconTopologyStar3, IconArrowBackUp, IconBan, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconCircleDashed, IconClock, IconGitCommit, IconGripVertical, IconHourglass, IconLoader2, IconMail, IconMessages, IconPlus, IconRobot, IconX, IconZzz } from "@tabler/icons-react";
 import { useState } from "react";
 import type * as React from "react";
-import type { QueueItem } from "@sb-hub/contract";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ago, blockerTitles, sessionOf, brokenBuilds, dur, endsAt, firstLine, hm, itemTitle, mapTitle, plainReason, plural, projOf, runRows, tryOf, showOf, type RunRow, type RunTone, itemInScope, ticketInScope } from "@/lib/board.ts";
+import { ago, sessionOf, brokenBuilds, hubLines, type HubFields, dur, endsAt, firstLine, hm, itemTitle, mapTitle, plainReason, plural, projOf, tryOf, showOf, ticketInScope } from "@/lib/board.ts";
 import { healthOf, liveState, MARK_WORDS, nightBlocks, nightLine, pairNight, type MapPair, type Mark, type NightBlock, type NightRow, type Pairing } from "@/lib/night.ts";
 import { helperCards, sessionCards, type SessionCard } from "@/lib/sessions.ts";
 import { RUN_TABS, setLink, useLink } from "@/lib/link.ts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { Empty, FileLinks, Fold, MapName, SectionTitle, TicketTitle, ToneIcon } from "./bits.tsx";
+import { Empty, FileLinks, Fold, SectionTitle, ToneIcon } from "./bits.tsx";
+import { RowTitle } from "./BundleTitle.tsx";
+import { bundleOf } from "@/lib/bundle.ts";
 import { ReviewNow, RowMenu, TickBar, TickBox, WaitReason } from "./RunControls.tsx";
 import { MapView } from "./MapView.tsx";
 import { NightGraph } from "./NightGraph.tsx";
 import { TickedBar, TicketTable } from "./TicketTable.tsx";
 import { useBoard } from "./context.tsx";
-import { StuckFlag } from "./StuckFlag.tsx";
-import { useTrail } from "@/lib/hub.ts";
-import { actionWords } from "@/lib/sessions.ts";
 
-const DOT: Readonly<Record<RunTone, [string, string]>> = {
-  ok: ["bg-ok", "running"],
-  quiet: ["bg-warn", "no report for 5 minutes or more"],
-  stuck: ["bg-warn", "looks stuck"],
-  blocked: ["bg-destructive", "blocked"],
-};
 
 
 /** The map a block drags: its name. */
@@ -44,7 +35,6 @@ export function RunView(): React.JSX.Element {
   const pairing = pairNight(state, night, sessionCards(state, ix, agents), helperCards(state, ix, agents));
   const stop = endsAt(state, ix);
   const live = state.queue.night !== null;
-  const running = liveState(state).queue.items.filter((i) => i.state === "running" && itemInScope(scope, i)).length;
   const table = !(scope.map !== "" && link.mv === "table");
   const narrow = "mx-auto flex w-full max-w-4xl flex-col gap-6";
   return (
@@ -63,15 +53,16 @@ export function RunView(): React.JSX.Element {
           {line}
         </p>
       ))}
+      {hubLines(state.queue as HubFields).map((l) => (
+        <p key={l.text} role="status" data-testid="hub-update" className={cn("flex items-center gap-2 rounded-xl px-3 py-2 text-sm", l.bad ? "bg-destructive-soft text-destructive" : "bg-muted text-muted-foreground")}>
+          {l.bad ? <IconAlertTriangle className="size-4 shrink-0" aria-hidden /> : <IconHourglass className="size-4 shrink-0" aria-hidden />}
+          {l.text}
+        </p>
+      ))}
       <TabsList aria-label="Run" className="w-full max-w-full justify-start overflow-x-auto sm:w-auto sm:self-start">
         <TabsTrigger value="flow">
           <IconTopologyStar3 aria-hidden className="size-4" />
           Flow
-        </TabsTrigger>
-        <TabsTrigger value="now">
-          <IconLoader2 aria-hidden className="size-4" />
-          Now
-          {running > 0 && <span className="text-xs text-muted-foreground tabular-nums">{running}</span>}
         </TabsTrigger>
         <TabsTrigger value="maps">
           <IconMap aria-hidden className="size-4" />
@@ -86,10 +77,6 @@ export function RunView(): React.JSX.Element {
       <TabsContent value="flow" className="flex flex-col gap-4 outline-none">
         {scope.map !== "" ? <MapView map={scope.map} /> : <NightGraph />}
         {scope.map !== "" && link.mv !== "table" && <TickedBar />}
-      </TabsContent>
-      <TabsContent value="now" className={cn(narrow, "outline-none")}>
-        <RunningNow />
-        <OtherChats pairing={pairing} />
       </TabsContent>
       <TabsContent value="maps" className={cn(narrow, "outline-none")}>
         {live ? (
@@ -192,111 +179,13 @@ function MapBlocks({ night, pairing }: { night: ReturnType<typeof nightBlocks>; 
   );
 }
 
-// ---- running now ----
-
-function RunningNow(): React.JSX.Element {
-  const { state, ix, scope } = useBoard();
-  const live = liveState(state);
-  const rows = runRows(live, ix).filter((r) => itemInScope(scope, r.item));
-  const between = live.queue.items.filter((i) => (i.state === "landed" || i.state === "review") && itemInScope(scope, i));
-  const next = live.queue.items.find((i) => i.state === "queued" && itemInScope(scope, i));
-  function whyWaits(i: QueueItem): string {
-    if (state.queue.paused) return "the queue is paused";
-    const t = ix.byKey.get(i.key);
-    const after = t ? blockerTitles(t, ix) : [];
-    if (after.length > 0) return `it waits for ${after.join(", ")}`;
-    return "it starts when an account is free";
-  }
-  return (
-    <section aria-label="Running now" className="flex flex-col gap-2">
-      <SectionTitle>Running now</SectionTitle>
-      {rows.length === 0 && between.length === 0 ? (
-        <Empty>{next === undefined ? "No worker is running. Nothing is queued." : `No worker is running. Next: ${itemTitle(next, ix.byKey.get(next.key))}, ${whyWaits(next)}.`}</Empty>
-      ) : (
-        <ul aria-label="Running now" className="flex flex-col divide-y rounded-xl border bg-card">
-          {rows.map((r) => (
-            <RunLine key={r.item.key} r={r} />
-          ))}
-          {between.map((i) => (
-            <li key={i.key} data-key={i.key} className="flex items-center gap-3 px-4 py-3 text-sm">
-              <ToneIcon icon={IconHourglass} tone="brand" label={i.state === "review" ? "second pass" : "checks"} />
-              <TicketTitle itemKey={i.key} links={i.links} className="flex-1 truncate">
-                {itemTitle(i, ix.byKey.get(i.key))}
-              </TicketTitle>
-              <Badge>{i.state === "review" ? "second pass" : "in checks"}</Badge>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-function RunLine({ r }: { r: RunRow }): React.JSX.Element {
-  const { state, openMessage, down } = useBoard();
-  const [dot, word] = DOT[r.tone];
-  const trail = useTrail(sessionOf(r.item)).data;
-  const doing = trail === null || trail === undefined ? null : actionWords(trail.actions);
-  // the hub's note is often just the tool's name ("Bash"): the trail says what it did
-  const bare = r.last === "starting" || /^[A-Za-z]+$/.test(r.last);
-  const last = r.tone === "blocked" || doing === null || !bare ? r.last : doing;
-  return (
-    <li className={cn("group relative flex items-start gap-3 px-4 py-3 first:rounded-t-xl last:rounded-b-xl hover:bg-accent/40", r.tone === "blocked" && "bg-destructive/5", (r.tone === "quiet" || r.tone === "stuck") && "bg-warn-soft/50")}>
-      <span role="img" aria-label={word} title={word} className={cn("mt-1.5 size-2.5 shrink-0 rounded-full", dot, r.tone === "ok" && "motion-safe:animate-pulse")} />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1">
-          <TicketTitle itemKey={r.item.key} links={r.item.links} stretch className="line-clamp-2">
-            {r.title}
-          </TicketTitle>
-        </div>
-        <p className={cn("truncate text-sm", r.tone === "ok" || r.tone === "stuck" ? "text-muted-foreground" : r.tone === "quiet" ? "text-warn" : "text-destructive")} title={last}>
-          {last}
-          <span className="text-muted-foreground"> · {ago(state.now, r.lastAt)}</span>
-        </p>
-        <StuckFlag item={r.item} className="mt-0.5 text-sm" />
-        <div className="relative z-10 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span>
-            {`${r.project} · `}
-            <MapName links={r.item.links} name={r.mapName} {...(r.ticket ? { title: mapTitle(r.ticket) } : {})} />
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <IconRobot className="size-3.5" aria-hidden />
-            {r.account}
-          </span>
-          {r.item.model != null && <Badge>{r.item.model}</Badge>}
-          {tryOf(r.item) !== "" && <Badge>{tryOf(r.item)}</Badge>}
-          <FileLinks item={r.item} />
-        </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
-        <span className="text-sm text-muted-foreground tabular-nums" title={`running for ${dur(r.runFor)}`}>
-          {`${String(Math.floor(r.runFor / 60))} min`}
-        </span>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          disabled={down}
-          className="relative z-10"
-          aria-label={`Message the worker on ${r.title}`}
-          title="Message this worker"
-          onClick={() => {
-            openMessage(sessionOf(r.item));
-          }}
-        >
-          <IconMail aria-hidden />
-        </Button>
-      </div>
-    </li>
-  );
-}
-
-
 // ---- one map ----
 
 const MARKS: Readonly<Record<Mark, [typeof IconCircleCheck, "ok" | "bad" | "warn" | "brand" | "muted"]>> = {
   done: [IconCircleCheck, "ok"],
   landed: [IconGitCommit, "warn"],
   running: [IconLoader2, "brand"],
+  asks: [IconMessages, "warn"],
   checking: [IconHourglass, "brand"],
   next: [IconCircleDashed, "muted"],
   short: [IconX, "bad"],
@@ -432,10 +321,8 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
     <li data-key={i.key} data-mark={r.mark} {...(worker ? { "data-worker": healthOf(worker) } : {})} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
       {r.mark === "next" && <TickBox itemKey={i.key} title={title} />}
       <ToneIcon icon={Ic} tone={tone} label={MARK_WORDS[r.mark]} spin={r.mark === "running"} />
-      <div className="min-w-0 flex-1 basis-48">
-        <TicketTitle itemKey={i.key} links={i.links} className="line-clamp-2">
-          {title}
-        </TicketTitle>
+      <div className={cn("min-w-0 flex-1", bundleOf(i) === null ? "basis-48" : "basis-[calc(100%-4rem)] sm:basis-64")}>
+        <RowTitle item={i} title={title} className="line-clamp-2" />
         {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p className={cn("truncate text-xs", r.mark === "short" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
         {r.mark === "next" && <WaitReason item={i} />}
         {r.mark === "running" && worker === undefined && (
@@ -489,7 +376,7 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
 }
 
 /** A button that opens the session panel (?sess=). */
-function SessionButton({ c, label, children, className }: { c: SessionCard; label: string; children: React.ReactNode; className?: string }): React.JSX.Element {
+export function SessionButton({ c, label, children, className }: { c: SessionCard; label: string; children: React.ReactNode; className?: string }): React.JSX.Element {
   return (
     <button
       type="button"
@@ -541,7 +428,7 @@ function Helpers({ list }: { list: readonly SessionCard[] }): React.JSX.Element 
   );
 }
 
-function HelperList({ list }: { list: readonly SessionCard[] }): React.JSX.Element {
+export function HelperList({ list }: { list: readonly SessionCard[] }): React.JSX.Element {
   const { state } = useBoard();
   return (
     <ul className="mt-1 flex flex-col divide-y">
@@ -554,53 +441,6 @@ function HelperList({ list }: { list: readonly SessionCard[] }): React.JSX.Eleme
               {healthOf(h) === "ended" ? "ended" : healthOf(h) === "silent" ? `silent ${dur(h.quiet)}` : ago(state.now, h.agent.at)}
             </span>
           </SessionButton>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** A chat heard from longer ago than this folds away under "Quiet for over an hour". */
-const QUIET_CHAT = 3600;
-
-/** Chats in charge of no map, each with its helpers folded under it; the quiet ones folded away. */
-function OtherChats({ pairing }: { pairing: Pairing }): React.JSX.Element | null {
-  if (pairing.chats.length === 0) return null;
-  const awake = pairing.chats.filter((c) => c.chat.quiet < QUIET_CHAT);
-  const quiet = pairing.chats.filter((c) => c.chat.quiet >= QUIET_CHAT);
-  return (
-    <section aria-label="Joined chats" data-testid="other-chats" className="rounded-xl border bg-card">
-      <header className="flex items-center gap-2 px-3 py-2">
-        <IconMessages className="size-4 text-muted-foreground" aria-hidden />
-        <h3 className="font-medium">Joined chats</h3>
-        <span className="text-xs text-muted-foreground">{`${String(pairing.liveChats)} live`}</span>
-      </header>
-      {awake.length > 0 && <ChatList list={awake} />}
-      {quiet.length > 0 && (
-        <details data-testid="quiet-chats" className="border-t">
-          <summary className="cursor-pointer px-3 py-2 text-xs text-muted-foreground">{`Quiet for over an hour (${String(quiet.length)})`}</summary>
-          <ChatList list={quiet} />
-        </details>
-      )}
-    </section>
-  );
-}
-
-function ChatList({ list }: { list: Pairing["chats"] }): React.JSX.Element {
-  return (
-    <ul className="flex flex-col divide-y border-t">
-      {list.map(({ chat, helpers }) => (
-        <li key={chat.id} className="px-3 py-2 text-sm">
-          <SessionButton c={chat} label="Open the chat: " className="gap-2">
-            <span className="truncate font-medium">{chat.title}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">{`${chat.agent.joined?.role ?? "chat"} · ${chat.project !== "" ? `${chat.project} · ` : ""}${chat.agent.state ?? "working"}${chat.silent ? ` · silent ${dur(chat.quiet)}` : ""}`}</span>
-          </SessionButton>
-          {helpers.length > 0 && (
-            <details className="mt-1">
-              <summary className="cursor-pointer text-xs text-muted-foreground">{`Helpers (${String(helpers.length)})`}</summary>
-              <HelperList list={helpers} />
-            </details>
-          )}
         </li>
       ))}
     </ul>
