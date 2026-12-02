@@ -5,6 +5,7 @@ merge commits, runs tickets of one layer side by side and lands them one at a ti
 Same harness as test_hub_worktrees: Supervisor.tick() by hand, a temp vault, temp repos, tests/fake_worker.py."""
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -139,10 +140,106 @@ class LayerTest(RunnerCase):
         self.until(lambda: self.state_of("repo/one#1") == "failed")
         item = self.items()["repo/one#1"]
         self.assertIn("merging L2 into L3 conflicts in one/done.txt", item["note"])
-        self.assertEqual(len(self.launched), 1)  # its work is on its layer: never tried again
+        self.assertIn("the merge fixer's report: ", item["note"])  # the fake fixer is stuck by default
+        workers = [x for x in self.launched if not x["brief"].startswith("# Merge ")]
+        self.assertEqual(len(workers), 1)  # its work is on its layer: never tried again
         self.assertTrue(has(self.repo, "L1", item["commit"]) and has(self.repo, "L2", item["commit"]))
         self.assertEqual(tip(self.repo, "L3"), l3)
         self.assertEqual(git(own3, "status", "--porcelain"), "")  # the merge was aborted
+        self.assertEqual(self.open_tickets()[1]["status"], "open")
+        self.main_untouched()
+
+    def clash(self):
+        """The 26 Nov night's shape (ticket 200): L1 deletes old.txt, which L2 changes, and both change the one line of
+        shared.txt. Both files were on every layer first; L3 has no change of its own to them. Each check run appends
+        its folder to ran.txt, and a merge with broken.txt in it fails the checks."""
+        self.ran = self.root / "ran.txt"
+        self.sb("mapset", "repo/one", "checks=pwd >> {}; test ! -e broken.txt".format(self.ran))
+        tree = self.root / "edit"
+
+        def commit(branch, edit, msg=None):
+            where = sbhub.checked_out(str(self.repo), branch)
+            d = Path(where) if where else tree
+            if not where:
+                git(self.repo, "worktree", "add", "-q", str(tree), branch)
+            edit(d)
+            if msg:
+                git(d, "add", "-A")
+                git(d, "commit", "-q", "-m", msg)
+            if not where:
+                git(self.repo, "worktree", "remove", str(tree))
+        commit("L1", lambda d: ((d / "old.txt").write_text("old\n"), (d / "shared.txt").write_text("one line\n")),
+               "L1 adds old.txt and shared.txt")
+        for low, up in (("L1", "L2"), ("L2", "L3")):
+            commit(up, lambda d, low=low: git(d, "merge", "-q", "--no-edit", low))
+        commit("L1", lambda d: (git(d, "rm", "-q", "old.txt"), (d / "shared.txt").write_text("L1's line\n")),
+               "L1 drops old.txt and rewrites shared.txt")
+        commit("L2", lambda d: ((d / "old.txt").write_text("old, changed by L2\n"),
+                                (d / "shared.txt").write_text("L2's line\n")), "L2 changes old.txt and shared.txt")
+        os.environ["FAKE_MERGE_CALLS"] = str(self.root / "merge-calls.txt")
+        self.addCleanup(os.environ.pop, "FAKE_MERGE_CALLS", None)
+
+    def test_a_conflict_up_the_stack_goes_to_the_merge_fixer_and_every_layer_above_gets_one_merge(self):
+        own3 = self.checkout("L3")  # L2 is checked out nowhere: its merge is written without a checkout
+        self.clash()
+        os.environ["FAKE_MERGE"] = "merged"
+        self.addCleanup(os.environ.pop, "FAKE_MERGE", None)
+        before = {b: tip(self.repo, b) for b in STACK}
+        self.layer(1, "L1")
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        item = self.items()["repo/one#1"]
+        sha = item["commit"]
+        fixers = [x for x in self.launched if x["brief"].startswith("# Merge ")]
+        self.assertEqual(len(fixers), 1)  # L1 into L2 conflicts; L2 into L3 is clean, so no fixer there
+        self.assertEqual(fixers[0]["model"], "opus")
+        self.assertIn("`old.txt`", fixers[0]["brief"])
+        self.assertIn("`shared.txt`", fixers[0]["brief"])
+        said = (Path(item["log"]).parent / "1.md").read_text()  # the hub's verdict on the run's report
+        self.assertIn("merge fixer settled the conflict merging into L2", said)
+        self.assertTrue((Path(item["log"]).parent / "1-merge-L2.md").is_file())
+        for b in ("L2", "L3"):  # one merge commit each, on top of what the layer had
+            top = tip(self.repo, b)
+            self.assertEqual(parents(self.repo, top), [before[b], tip(self.repo, "L1" if b == "L2" else "L2")], b)
+            self.assertTrue(has(self.repo, b, sha), b)
+            self.assertEqual(git(self.repo, "show", "{}:shared.txt".format(b)), "L1's line")
+            self.assertNotIn("old.txt", git(self.repo, "ls-tree", "--name-only", b).split())
+        self.assertEqual(tip(self.repo, "L3"), git(own3, "rev-parse", "HEAD"))  # fast-forwarded where it is checked out
+        self.assertEqual(git(own3, "status", "--porcelain"), "")
+        self.assertEqual((own3 / "shared.txt").read_text(), "L1's line\n")
+        # the checks ran on the ticket's tree and on each merged layer, every one exited 0
+        ran = self.ran.read_text().split()
+        self.assertEqual(len(ran), 3, ran)
+        self.assertTrue(all("merge-L2-001" in r or "merge-L3-001" in r for r in ran[1:]), ran)
+        self.assertEqual(len(item["checks"]), 6)
+        self.assertEqual({c["code"] for c in item["checks"]}, {0})
+        self.assertFalse(any(Path(r).exists() for r in ran))  # the hub's merge worktrees are gone
+        self.assertEqual(git(self.repo, "worktree", "list").count("\n"), 1)  # main and wt-L3 only
+        self.assertNotIn(1, self.open_tickets())  # resolved
+        self.main_untouched()
+
+    def test_a_merge_the_fixer_cannot_make_pass_fails_the_ticket_naming_the_files_and_its_report(self):
+        own2 = self.checkout("L2")  # merged in its worktree first; that merge is aborted
+        self.clash()
+        os.environ["FAKE_MERGE"] = "break"
+        self.addCleanup(os.environ.pop, "FAKE_MERGE", None)
+        l2, l3 = tip(self.repo, "L2"), tip(self.repo, "L3")
+        self.layer(1, "L1")
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "failed")
+        item = self.items()["repo/one#1"]
+        self.assertIn("merging L1 into L2 conflicts in ", item["note"])
+        self.assertIn("old.txt", item["note"])
+        self.assertIn("shared.txt", item["note"])
+        self.assertIn("its checks do not pass on L2", item["note"])
+        report = re.search(r"the merge fixer's report: (\S+\.md)", item["note"]).group(1)
+        self.assertTrue(Path(report).is_file())
+        self.assertTrue(report.endswith("1-merge-L2.md"))
+        self.assertEqual((tip(self.repo, "L2"), tip(self.repo, "L3")), (l2, l3))  # nothing above moved
+        self.assertTrue(has(self.repo, "L1", item["commit"]))
+        self.assertEqual(git(own2, "status", "--porcelain"), "")
+        workers = [x for x in self.launched if not x["brief"].startswith("# Merge ")]
+        self.assertEqual(len(workers), 1)
         self.assertEqual(self.open_tickets()[1]["status"], "open")
         self.main_untouched()
 
@@ -212,6 +309,32 @@ class MergeUpTest(unittest.TestCase):
         self.assertEqual(merged, [])
         self.assertEqual(why, "merging L1 into L2 conflicts in L1.txt")
         self.assertEqual(tip(self.repo, "L2"), l2)
+
+    def test_the_merge_fixer_must_end_with_one_merge_commit_of_both_tips(self):
+        tree = self.repo.parent / "x"
+        for b, line in (("L2", "L2's line\n"), ("L1", "L1's new line\n")):
+            git(self.repo, "worktree", "add", "-q", str(tree), b)
+            (tree / "L1.txt").write_text(line)
+            git(tree, "commit", "-q", "-am", b + " edits L1.txt")
+            git(self.repo, "worktree", "remove", str(tree))
+        lt, ut = tip(self.repo, "L1"), tip(self.repo, "L2")
+        report = self.repo.parent / "1-merge-L2.md"
+        fix_tree = str(self.repo.parent / "fix")
+
+        def plain(where, files):  # gives up on the merge and makes a plain commit instead
+            git(where, "merge", "--abort")
+            (Path(where) / "L1.txt").write_text("whatever\n")
+            git(where, "commit", "-q", "-am", "not a merge")
+        calls = []
+        for fixer, said in ((lambda where, files: calls.append(files), "left the merge unfinished"),
+                            (plain, "is not one merge commit of L2 and L1")):
+            why = sbhub.merge_fixed(str(self.repo), "L1", "L2", lt, ut, ["L1.txt"], fix_tree, ["true"], fixer, report)
+            self.assertIn("merging L1 into L2 conflicts in L1.txt", why)
+            self.assertIn(said, why)
+            self.assertIn("wrote no report", why)
+            self.assertEqual(tip(self.repo, "L2"), ut)
+            self.assertFalse(Path(fix_tree).exists())
+        self.assertEqual(calls, [["L1.txt"]])
 
     def test_a_layer_checked_out_in_the_main_folder_is_never_moved(self):
         git(self.repo, "checkout", "-q", "L1")

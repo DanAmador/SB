@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QueueItem, Run } from "@sb-hub/contract";
-import { dayBlocks, nowNext } from "./now.ts";
+import { dayBlocks, long, nowNext } from "./now.ts";
 
 const item = (key: string, state: QueueItem["state"], more: Record<string, unknown> = {}): QueueItem =>
   ({ key, kind: "ticket", agent: null, state, note: "", commit: null, tries: 0, started: null, ended: null, ...more }) as unknown as QueueItem;
@@ -50,5 +50,11 @@ describe("dayBlocks", () => {
   });
   it("leaves out a run with no end, which the queue draws as running, and has one lane on an empty day", () => {
     expect(dayBlocks([run("a#1", FROM, null)], [], title, FROM, TO)).toEqual({ blocks: [], lanes: 1 });
+  });
+});
+
+describe("long", () => {
+  it("says minutes, then hours, then days", () => {
+    expect([long(59), long(25 * 60), long(3600), long(3 * 3600 + 5 * 60), long(26 * 3600 + 13 * 60), long(48 * 3600)]).toEqual(["0 min", "25 min", "1 h", "3 h 5 min", "1 d 2 h", "2 d"]);
   });
 });

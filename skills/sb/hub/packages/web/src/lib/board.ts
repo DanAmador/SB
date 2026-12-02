@@ -3,6 +3,7 @@
  * running, done and failed. The views only draw what these return; board.test.ts pins every rule.
  */
 import { TRIES_MAX, type AgentRow, type Build, type Installed, type Links, type MapTicket, type Message, type Question, type QueueItem, type State, type TicketRow } from "@sb-hub/contract";
+import { bundleOf, bundleTitle } from "./bundle.ts";
 
 /** A ticket's estimate when the queue's end is reckoned: 1.5 h. */
 export const ESTIMATE = 5400;
@@ -380,6 +381,8 @@ export function brokenBuilds(builds: Readonly<Record<string, Build>> | undefined
 }
 
 export function itemTitle(i: QueueItem, t: TicketRow | null | undefined): string {
+  const b = bundleOf(i); // a bundle's row is named for the bundle, not its first ticket (ticket 118)
+  if (b !== null) return bundleTitle(b);
   if (t) return t.title;
   if (i.title) return i.title;
   if (i.kind === "job") return i.name || "job";

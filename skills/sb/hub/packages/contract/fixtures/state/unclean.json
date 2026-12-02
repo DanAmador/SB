@@ -37,7 +37,7 @@
     "check": {
      "at": 1794528000.0,
      "from": "running",
-     "id": "7d1f8da0405e",
+     "id": "79aa34691f8e",
      "over": false,
      "recheck": false,
      "sha": "0000000000000000000000000000000000000000"
@@ -102,5 +102,15 @@
   "seeded": true,
   "version": 11
  },
- "seen": []
+ "seen": [],
+ "unlanded": [
+  {
+   "branch": "sb/repo-one-001",
+   "commits": 1,
+   "reason": "unclean",
+   "repo": "/tmp/sb/repoA",
+   "ticket": "repo/one#1",
+   "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001"
+  }
+ ]
 }

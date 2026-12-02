@@ -1,11 +1,11 @@
 /**
- * What the Run tab lets you set: how many tickets each repo runs at once, which accounts are in the run's pool, the
+ * What the Run tab and the toolbar's Status let you set: how many tickets each repo runs at once, which accounts are in the run's pool, the
  * account and model of a waiting ticket (one, or every ticked one), and the words for why a ticket waits.
  */
-import { IconAdjustmentsHorizontal, IconCheck, IconChecklist, IconChevronDown, IconMinus, IconPlus, IconRobot, IconX } from "@tabler/icons-react";
+import { IconCheck, IconChecklist, IconChevronDown, IconMinus, IconPlus, IconRobot, IconX } from "@tabler/icons-react";
 import { useState, useSyncExternalStore } from "react";
 import type * as React from "react";
-import type { QueueItem } from "@sb-hub/contract";
+import type { QueueItem, State } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { say } from "@/lib/notice.ts";
@@ -177,32 +177,7 @@ export function TickBar({ items }: { items: readonly QueueItem[] }): React.JSX.E
 
 // ---- how many run at once, and who is in the pool ----
 
-/** The run head's settings button: how many at once and which accounts, in a popover; a dot when an account runs low. */
-export function LimitsButton(): React.JSX.Element | null {
-  const { state } = useBoard();
-  const repos = repoLines(state.queue);
-  const accounts = accountLines(state);
-  if (repos.length === 0 && accounts.length === 0) return null;
-  const inPool = accounts.filter((a) => a.inPool);
-  const low = inPool.some((a) => (a.five ?? 0) >= 85 || (a.week ?? 0) >= 85);
-  const atOnce = repos.reduce((n, r) => n + r.atOnce, 0);
-  const words = [repos.length > 0 ? `${String(atOnce)} at once` : "", accounts.length > 0 ? `${String(inPool.length)} of ${plural(accounts.length, "account")}` : ""].filter(Boolean).join(" · ");
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" aria-label={`At once and accounts: ${words}${low ? " · an account runs low" : ""}`} title="How many tickets run at once, and on which accounts">
-          <IconAdjustmentsHorizontal aria-hidden />
-          <span className="tabular-nums">{words}</span>
-          {low && <span className="size-2 rounded-full bg-warn" aria-hidden />}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="max-h-[min(70dvh,36rem)] w-[min(42rem,calc(100vw-1rem))] overflow-y-auto p-2">
-        <Limits />
-      </PopoverContent>
-    </Popover>
-  );
-}
-
+/** How many each repo runs at once and which accounts take work, each with its two usage bars; the toolbar's Status holds it. */
 export function Limits(): React.JSX.Element | null {
   const { state, queueWrite, down, busy } = useBoard();
   const repos = repoLines(state.queue);
@@ -251,6 +226,8 @@ export function Limits(): React.JSX.Element | null {
           <AccountRow
             key={a.name}
             a={a}
+            kind={state.installed[a.name]?.kind}
+            models={state.installed[a.name]?.models}
             now={state.now}
             disabled={!can || (a.inPool && pool.length <= 1)}
             onSwitch={() => {
@@ -295,12 +272,18 @@ function Bar({ label, pct, resets, now }: { label: string; pct: number | null; r
   );
 }
 
-function AccountRow({ a, now, disabled, onSwitch }: { a: AccountLine; now: number; disabled: boolean; onSwitch: () => void }): React.JSX.Element {
+type Entry = State["installed"][string];
+
+function AccountRow({ a, kind, models, now, disabled, onSwitch }: { a: AccountLine; kind: Entry["kind"] | undefined; models: Entry["models"] | undefined; now: number; disabled: boolean; onSwitch: () => void }): React.JSX.Element {
+  const tiers = models ? `${models.haiku ? `Haiku-tier tickets: ${models.haiku}\n` : ""}Sonnet-tier tickets: ${models.sonnet}\nOpus-tier tickets and retries: ${models.opus}` : undefined;
   return (
     <div data-testid="account-line" data-account={a.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-sm">
-      <span className="inline-flex min-w-0 flex-[0_0_6rem] items-center gap-1 truncate font-medium">
-        <IconRobot className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="truncate">{a.name}</span>
+      <span className="inline-flex min-w-0 flex-[0_0_6rem] flex-col" title={tiers}>
+        <span className="inline-flex min-w-0 items-center gap-1 font-medium">
+          <IconRobot className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="truncate">{a.name}</span>
+        </span>
+        {(kind === "agy" || kind === "codex") && <span className="text-xs text-muted-foreground">{kind === "agy" ? "Antigravity" : "Codex"}</span>}
       </span>
       <div className="flex min-w-0 flex-[1_1_14rem] flex-wrap gap-x-4 gap-y-1.5">
         <Bar label="5 hours" pct={a.five} resets={a.fiveResets} now={now} />
