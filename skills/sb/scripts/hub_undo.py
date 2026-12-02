@@ -1,19 +1,29 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """Taking a landing back out: the Unity stage's verdict, reverts by name, putting the work back and the undo hold."""
+from __future__ import annotations
+
 import re
 import sys
 import threading
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypedDict, TypeVar
 
 import sbqueue
 
+if TYPE_CHECKING:
+    from hub_state import Hub
 
-def dirty_files(repo):
+_Item = TypeVar("_Item", bound=Mapping[str, Any])
+
+
+def dirty_files(repo: str | Path) -> list[str]:
     """The tracked files with unsaved changes in the checkout."""
     rc, out, _ = hub_git._git_run(repo, "status", "--porcelain", "--untracked-files=no", timeout=60, strip=False)
     return sorted({l[3:].split(" -> ")[-1].strip('"') for l in out.splitlines() if len(l) > 3}) if rc == 0 else []
 
 
-def tidy_stage(repo, stage, patch):
+def tidy_stage(repo: str | Path, stage: Mapping[str, Any], patch: str | Path) -> list[str]:
     """The files the stage itself changed (its landing's and its integrator's commits') that the Unity stage left with
     unsaved changes and that were clean when it began: their changes saved to `patch`, then the files restored, so a
     back-out or the next landing meets them clean. Any other file is left as it is. The files restored."""
@@ -32,7 +42,7 @@ def tidy_stage(repo, stage, patch):
     return left
 
 
-def stage_verdict(report):
+def stage_verdict(report: str | Path) -> str | None:
     """The integrator's last `VERDICT:` line (works, broken, no unity), or None when it wrote none."""
     try:
         text = Path(report).read_text(encoding="utf-8", errors="replace")
@@ -42,10 +52,10 @@ def stage_verdict(report):
     return found[-1].lower() if found else None
 
 
-def stage_commits(repo, sha, key):
+def stage_commits(repo: str | Path, sha: str, key: str) -> list[str]:
     """The commits after the landing `sha` whose Ticket line names the ticket `key` (map#num): its Unity stage's own
     fixes, newest first. Whatever anyone else committed meanwhile is not among them."""
-    own = []
+    own: list[str] = []
     for row in hub_git._git(repo, "log", "--format=%H\x1f%B\x1e", "{}..HEAD".format(sha)).split("\x1e"):
         h, _, body = row.partition("\x1f")
         m = re.fullmatch(r"(.+)/0*(\d+)", (re.findall(r"^Ticket: *(\S+) *$", body, re.M) or [""])[-1])
@@ -53,7 +63,8 @@ def stage_commits(repo, sha, key):
             own.append(h.strip())
     return own
 
-def revert_landing(repo, before, sha, why, own=()):
+def revert_landing(repo: str | Path, before: str, sha: str, why: str,
+                   own: Iterable[str] = ()) -> tuple[str | None, str | None]:
     """Undo one landing, the commits before..sha, and `own`, the commits its Unity stage made after it (newest first),
     by one new commit on the checkout's branch that names each of them on an `Undoes:` line. Only those: whatever
     else came after the landing is kept. History is never rewritten. (None, the revert's sha), or (why not, None).
@@ -104,13 +115,13 @@ def revert_landing(repo, before, sha, why, own=()):
     return None, new.strip()
 
 
-def _revert_of(repo, before, sha):
+def _revert_of(repo: str | Path, before: str, sha: str) -> str:
     """The newest revert on the checkout's branch that backs out the landing before..sha, or ''."""
     return (hub_git._git(repo, "log", "-1", "--format=%H", "--fixed-strings",
                          "--grep=Undoes-landing: {}..{}".format(before, sha), "{}..HEAD".format(sha)) or "").strip()
 
 
-def _undo_patch(repo, sha):
+def _undo_patch(repo: str | Path, sha: str) -> str:
     """Where a back-out of `sha` keeps the main folder's own changes to the files it had to drop: in the checkout's
     git folder, out of the work tree."""
     rc, path, _ = hub_git._git_run(repo, "rev-parse", "--path-format=absolute", "--git-path",
@@ -118,7 +129,7 @@ def _undo_patch(repo, sha):
     return path if rc == 0 and path else str(Path(repo) / ".git" / "sb-hub" / "undo-{}.patch".format(sha[:12]))
 
 
-def _drop_for_revert(repo, touched, patch):
+def _drop_for_revert(repo: str | Path, touched: set[str], patch: str | Path) -> list[str]:
     """Tracked files with unsaved changes in the main folder (Unity rewrites some by itself: the Inconsolata SDF atlas
     on 2026-11-22, sk4te/level-popit#1418) that the revert changes: their changes are added to `patch`, then the files
     are put back to HEAD, so the fast-forward meets them clean. The revert's copy is the one that stays; a dirty file
@@ -137,7 +148,7 @@ def _drop_for_revert(repo, touched, patch):
     return hit
 
 
-def dropped_of(repo, revert):
+def dropped_of(repo: str | Path, revert: str | None) -> str:
     """The main-folder files whose own changes the revert commit `revert` dropped, and the patch keeping them: a
     sentence for a ticket's note, '' when it dropped none."""
     body = hub_git._git(repo, "log", "-1", "--format=%B", revert) if revert else ""
@@ -149,13 +160,14 @@ def dropped_of(repo, revert):
             "{}.".format(", ".join(files), kept[-1] if kept else "no patch"))
 
 
-def undone(repo, revert, own=()):
+def undone(repo: str | Path, revert: str | None, own: Iterable[str] = ()) -> list[str]:
     """The commits the revert `revert` names on its `Undoes:` lines, oldest first, without `own` (the Unity stage's)."""
     body = hub_git._git(repo, "log", "-1", "--format=%B", revert) if revert else ""
     return [c for c in reversed(re.findall(r"^Undoes: ([0-9a-f]{40})$", body, re.M)) if c not in set(own)]
 
 
-def put_back(repo, tree, branch, revert, commits):
+def put_back(repo: str | Path, tree: str | Path | None, branch: str | None, revert: str,
+             commits: Sequence[str]) -> str | None:
     """After a back-out (rule 4: by name, never a range): the ticket's branch cut afresh at `revert` in `tree`, then
     `commits` (its landed ones, oldest first) picked onto it by id, so the next try and landing carry the work again.
     None, or why not. A branch that already holds the revert is left as it is."""
@@ -176,7 +188,7 @@ def put_back(repo, tree, branch, revert, commits):
     return "git cherry-pick of its commits onto the revert failed: " + hub_base.firstline(err or out)
 
 
-def undo_landing(landing, why):
+def undo_landing(landing: Mapping[str, Any], why: str) -> str | None:
     """A landing's revert in the checkout, then its commits put back on its branch: None, or why not."""
     repo, own = landing["repo"], landing.get("own") or ()
     err, new = revert_landing(repo, landing["before"], landing["sha"], why, own)
@@ -186,7 +198,7 @@ def undo_landing(landing, why):
     return put_back(repo, landing.get("tree"), landing.get("branch"), new, undone(repo, new, own)) if new else None
 
 
-def main_backed_out(landing):
+def main_backed_out(landing: Mapping[str, Any]) -> bool:
     """True when the main folder no longer holds the landing: its revert (revert_landing's `Undoes-landing:` line) is on
     the checkout's branch after it, or it never reached the branch. undo_landing can fail after that, putting the work
     back on its branch (2026-11-22, sk4te/build-mode#1390): the main folder is clean of it then, so a lock kept for a broken
@@ -213,7 +225,20 @@ UNDO_LEAVE = "Leave it, morning"
 UNDO_ASK_WAIT = 12 * 3600
 
 
-def hold_undo(hub, landing, err):
+class UndoFailedRecord(TypedDict):
+    """One failed back-out in queue["undo_failed"][key], as hold_undo writes it and undo_hold reads it."""
+    repo: str
+    map: str
+    files: list[str]
+    before: str
+    sha: str
+    own: list[str]
+    err: str
+    at: float
+    asked: str | None
+
+
+def hold_undo(hub: Hub, landing: Mapping[str, Any], err: str) -> UndoFailedRecord:
     """The undo of `landing` failed with `err`: the repo's Unity lock is let go (and any landing lock it held), and
     the landing is kept in the queue's `undo_failed`, so its map and the tickets that touch its files wait while the
     rest of the repo goes on; the owner is asked once, with UNDO_LEAVE the default. The record (see undo_hold)."""
@@ -225,9 +250,9 @@ def hold_undo(hub, landing, err):
     with hub._lock:
         q = hub._data["queue"]
         old = (q.get("undo_failed") or {}).get(key) or {}
-        rec = {"repo": repo, "map": sbqueue.map_of(key), "files": files, "before": landing["before"],
-               "sha": landing["sha"], "own": list(landing.get("own") or ()), "err": hub_base.firstline(err)[:300],
-               "at": hub.now(), "asked": old.get("asked")}
+        rec: UndoFailedRecord = {"repo": repo, "map": sbqueue.map_of(key), "files": files, "before": landing["before"],
+                                 "sha": landing["sha"], "own": list(landing.get("own") or ()),
+                                 "err": hub_base.firstline(err)[:300], "at": hub.now(), "asked": old.get("asked")}
         q.setdefault("undo_failed", {})[key] = rec
         q["version"] += 1
         hub._save()
@@ -249,13 +274,14 @@ def hold_undo(hub, landing, err):
     return rec
 
 
-def undo_free(q, items):
+def undo_free(q: Mapping[str, Any], items: list[_Item]) -> list[_Item]:
     """`items` without those of a map whose landing could not be backed out (queue["undo_failed"])."""
     held = {rec.get("map") for rec in (q.get("undo_failed") or {}).values()}
     return [i for i in items if sbqueue.map_of(i["key"]) not in held] if held else items
 
 
-def undo_hold(q, repo, key, paths):
+def undo_hold(q: Mapping[str, Any], repo: str | Path, key: str,
+              paths: Sequence[str] | None) -> tuple[str, str] | None:
     """(the failed landing's key, why) when a ticket of `repo` must wait for a landing whose undo failed: it is of
     that landing's map, or its `paths` touch that landing's files (a ticket naming no path touches all); else None.
     `paths` None: the map alone counts (a job or a ticket whose paths are not known)."""
