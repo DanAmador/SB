@@ -121,6 +121,33 @@ class WorktreeTest(RunnerCase):
         self.addCleanup(lambda: lock.unlink(missing_ok=True))
         return lock
 
+    def waiting_landing(self):
+        self.modes = {"repo/one#2": "slow"}
+        os.environ["FAKE_WORKER_SLEEP"] = "6"
+        self.hub.queue_set(["repo/one#1", "repo/one#2"], self.hub.state()["queue"]["version"])
+        self.hub.queue_item_agent("repo/one#2", "spare")
+
+    def test_a_finished_ticket_waits_when_the_folder_is_not_on_the_session_branch(self):
+        git(self.repo, "checkout", "-q", "-b", "night")  # .sb/branch says main
+        self.waiting_landing()
+        go(self.hub)
+        self.until(lambda: "session branch" in (self.items()["repo/one#1"].get("note") or ""))
+        item = self.items()["repo/one#1"]
+        self.assertIn("folder is on night, session branch is main", item["note"])
+        self.assertEqual(item["state"], "recheck")
+        self.assertFalse(item.get("fails"))  # keeps its tries
+        self.assertTrue(Path(item["tree"]).is_dir())
+        self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "night")  # never switched
+
+    def test_a_repo_with_no_sb_branch_waits(self):
+        (self.repo / ".sb" / "branch").unlink()
+        self.waiting_landing()
+        go(self.hub)
+        self.until(lambda: "no .sb/branch" in (self.items()["repo/one#1"].get("note") or ""))
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "recheck")
+        self.assertFalse(item.get("fails"))
+
     def test_a_landing_that_meets_a_git_lock_waits_for_it_and_lands_without_its_worker_again(self):
         lock = self.locked_landing()  # a git in the checkout, a moment ago: not the ticket's fault
         go(self.hub)
@@ -254,6 +281,91 @@ class WorktreeTest(RunnerCase):
         self.assertTrue((tree / "one" / "half.txt").exists())  # the same worktree, not a fresh one
 
 
+class ExistingTreeTest(RunnerCase):
+    """A ticket whose branch already has a worktree from an earlier try (ticket 154; sk4te party-playtest 1242 failed
+    on git's 'already used by worktree'). The clash is made with real `git worktree add` in the temp repo."""
+
+    MAPS = WorktreeTest.MAPS
+
+    def setUp(self):
+        RunnerCase.setUp(self)
+        self.repo = self.repos["repo/one"]
+        git(self.repo, "config", "sb.parallel", "3")
+
+    cwd_of = WorktreeTest.cwd_of
+    trees = WorktreeTest.trees
+
+    def clash(self, where="old-try"):
+        """The earlier try's worktree on the ticket's own branch, in a folder of its own."""
+        tree, branch = sbhub.tree_of(self.hub.home, str(self.repo), "repo/one", 1)
+        old = self.root / where
+        git(self.repo, "worktree", "add", "-b", branch, str(old))
+        return tree, branch, old
+
+    def start_one(self):
+        self.mode = "hang"
+        self.only(1)
+        self.sup.tick()
+        return self.until(lambda: self.items().get("repo/one#1"))
+
+    def comments(self):
+        return "\n".join(f.read_text(encoding="utf-8") for f in (self.vault / "wayfinder").glob("**/001*.md"))
+
+    def test_a_clean_worktree_on_the_branch_is_reused_and_the_try_is_not_failed(self):
+        tree, branch, old = self.clash()
+        git(old, "commit", "--allow-empty", "-m", "earlier try")
+        item = self.start_one()
+        self.assertEqual(item["state"], "running")
+        self.assertEqual(Path(self.cwd_of("repo/one#1")).resolve(), old.resolve())
+        self.assertEqual((item["branch"], Path(item["tree"]).resolve()), (branch, old.resolve()))
+        self.assertFalse(Path(tree).exists())
+        self.assertIn("already had its worktree", self.comments())
+        self.assertIn(str(old), self.comments())
+
+    def test_a_dirty_worktree_is_kept_and_the_try_runs_on_a_suffixed_branch(self):
+        tree, branch, old = self.clash()
+        (old / "half.txt").write_text("unsaved\n")
+        item = self.start_one()
+        self.assertEqual(item["state"], "running")
+        self.assertEqual((item["branch"], item["tree"]), (branch + "-2", tree + "-2"))
+        self.assertEqual(Path(self.cwd_of("repo/one#1")).resolve(), Path(tree + "-2").resolve())
+        self.assertEqual((old / "half.txt").read_text(), "unsaved\n")
+        self.assertEqual(git(old, "rev-parse", "--abbrev-ref", "HEAD"), branch)
+        text = self.comments()
+        self.assertIn(branch + "-2", text)
+        self.assertIn(str(old), text)
+
+    def test_a_third_try_takes_the_next_suffix(self):
+        tree, branch, old = self.clash()
+        (old / "half.txt").write_text("unsaved\n")
+        git(self.repo, "worktree", "add", "-b", branch + "-2", tree + "-2")
+        (Path(tree + "-2") / "more.txt").write_text("unsaved\n")
+        got = sbhub.place_tree(str(self.repo), tree, branch, git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual((got[0], got[1], got[4]), (tree + "-3", branch + "-3", None))
+
+    def test_a_hub_restart_leaves_both_folders_where_they_were(self):
+        tree, branch, old = self.clash()
+        (old / "half.txt").write_text("unsaved\n")
+        self.start_one()
+        self.sup.stop()  # the hub ends; a new one loads what the old one saved
+        self.hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
+        self.sup = Supervisor(self.hub)
+        self.sup.close_off = False
+        self.addCleanup(self.sup.stop)
+        self.sup.tick()
+        self.assertTrue((old / "half.txt").exists())
+        self.assertTrue(Path(tree + "-2").is_dir())
+        listed = {str(Path(p).resolve()) for p in self.trees()}
+        self.assertLessEqual({str(old.resolve()), str(Path(tree + "-2").resolve())}, listed)
+
+    def test_the_repos_main_folder_holding_the_branch_is_never_touched(self):
+        tree, branch = sbhub.tree_of(self.hub.home, str(self.repo), "repo/one", 1)
+        git(self.repo, "checkout", "-b", branch)
+        got = sbhub.place_tree(str(self.repo), tree, branch, git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual((got[0], got[1], got[4]), (tree + "-2", branch + "-2", None))
+        self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), branch)
+
+
 # sk4te's real .sb/checks (2026-11-16), its compile line marked to run in the checkout after landing
 SK4TE_CHECKS = """# sk4te's fast loop: sb runs these, one per line, for any ticket with no checks of its own or its map's.
 after-landing: python3 .sb/checks-compile.py
@@ -291,7 +403,7 @@ class AfterLandingTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")
         self.sb("mapset", "repo/one", "checks=")  # no map checks: the repo's .sb/checks decides, as in sk4te
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
         (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
         git(self.repo, "add", ".sb")
@@ -453,7 +565,7 @@ class BlameTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")  # worktrees: a ticket lands into the checkout
         self.sb("mapset", "repo/one", "checks=")
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
         (self.repo / ".sb" / "checks-compile.py").write_text(BLAME_COMPILE)
         git(self.repo, "add", ".sb")
@@ -534,28 +646,30 @@ class BlameTest(RunnerCase):
         self.assertFalse(self.build().get("broken"))
         self.assertEqual(self.hub.state()["locks"], {})
 
-    def test_a_landing_that_cannot_be_backed_out_keeps_the_lock_so_nothing_lands_on_the_broken_build(self):
+    def test_a_landing_that_cannot_be_backed_out_holds_its_map_not_the_unity_lock(self):
+        # ticket 192: the Unity lock no longer stays held for the whole repo (2026-11-22, sk4te 1418 and 1439)
         os.environ.update(FAKE_COMPILE="broken", FAKE_COMPILE_LOCK="keep")
-        with mock.patch.multiple(sbhub, INDEX_LOCK_WAIT=0.3, LAND_LOCK_WAIT=0.2):
+        with mock.patch.multiple(sbhub, INDEX_LOCK_WAIT=0.3, UNDO_LOCK_WAIT=0.3, LAND_LOCK_WAIT=0.2):
             self.only(1)
             a = self.until(lambda: self.state_of("repo/one#1") == "failed" and self.items()["repo/one#1"])
             # its work is still in the checkout: it waits for the owner instead of landing again on top
             self.assertIn("could NOT be backed out", a["note"])
-            self.assertIn("lock stays held", a["note"])
+            self.assertIn("Its map repo/one waits for you", a["note"])
             self.assertEqual(len(a["fails"]), 1)
             self.assertEqual(self.reverts(), [])
-            self.assertEqual(self.hub.state()["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
+            self.assertNotIn(self.lock, self.hub.state()["locks"])
+            self.assertIn("repo/one#1", self.hub.state()["queue"]["undo_failed"])
             build = self.build()
             self.assertTrue(build["broken"])
             self.assertEqual(build["errors_by"], "repo/one#1")
             head = git(self.repo, "rev-parse", "HEAD")
             self.only(2)
-            # the next ticket's work waits on its branch: it does not land on the broken build
-            b = self.until(lambda: "could not land yet" in ((self.items().get("repo/one#2") or {}).get("note") or "")
-                           and self.items()["repo/one#2"])
-            # held by the Unity lock or, first, by the index.lock the compile left in the checkout
-            self.assertTrue(self.lock in b["note"] or sbhub.CHECKOUT_LOCKED in b["note"], b["note"])
-            self.assertEqual(self.hub.state()["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
+            # the next ticket of its map waits in the queue: it does not start, nor land on the broken build
+            b = self.until(lambda: (self.items().get("repo/one#2") or {}).get("waits") and self.items()["repo/one#2"])
+            for _ in range(5):
+                self.sup.tick()
+            self.assertEqual(self.items()["repo/one#2"]["state"], "queued")
+            self.assertIn("its map waits: repo/one#1", b["waits"]["text"])
             self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
 
     def test_a_check_that_could_not_run_says_what_was_last_known_broken(self):

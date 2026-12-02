@@ -179,12 +179,16 @@ class FitTest(PacingCase):
         self.sup.tick()
         return self.launched[0]["name"]
 
-    def test_the_week_that_resets_sooner_wins_though_the_other_has_more_room(self):
+    def test_more_five_hour_usage_remaining_wins_even_if_other_resets_sooner(self):
         got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.50, week_resets=R + 2 * 86400))
+        self.assertEqual(got, "main")
+
+    def test_equal_five_hour_remaining_the_sooner_five_hour_reset_wins(self):
+        got = self._first(ev(0.20, resets=R + 3600), ev(0.20, resets=R))
         self.assertEqual(got, "spare")
 
-    def test_equal_weeks_the_sooner_five_hour_reset_wins(self):
-        got = self._first(ev(0.20, resets=R + 3600), ev(0.50, resets=R))
+    def test_equal_five_hour_and_reset_the_sooner_weekly_reset_wins(self):
+        got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.20, week_resets=R + 2 * 86400))
         self.assertEqual(got, "spare")
 
     def test_an_account_past_a_gate_is_never_picked_for_its_early_reset(self):
@@ -259,7 +263,8 @@ class StopsTest(PacingCase):
         brief = self.launched[1]["brief"]
         self.assertIn("An earlier try on main stopped at its usage limit.", brief)
         self.assertIn("read `git log {}..HEAD` and `git diff -- one/` first".format(base), brief)
-        self.assertIn("Its log: {}.".format(self.launched[0]["log"]), brief)
+        self.assertIn("-progress.md", brief)
+        self.assertNotIn(self.launched[0]["log"], brief)
         item = self.items()["repo/one#1"]
         self.assertEqual(git(self.repos["repo/one"], "rev-parse", item["commit"] + "~2"), base)  # wip, then the ticket's
         self.assertEqual(item["base_sha"], base)
@@ -436,6 +441,29 @@ class FixRoundOneTest(PacingCase):
         self.assertIsNotNone(sbhub.Supervisor._fit("main", old, "sonnet", {}, START)[0])
         bare = {**base, "usage": {**fresh, "five_hour_resets": None, "at": START}}
         self.assertEqual(sbhub.Supervisor._fit("main", bare, "sonnet", {}, START), ((0, 0.0), 0.0, ""))
+
+    def test_agy_wins_sonnet_and_haiku_over_a_measured_claude_but_not_opus(self):
+        claude = {"kind": "claude", "costs": {t: {"avg": 0.05, "n": 1} for t in ("sonnet", "haiku", "opus")},
+                  "usage": {"five_hour": 0.1, "five_hour_resets": R, "seven_day": 0.1,
+                            "seven_day_resets": R + 86400, "at": START}}
+        agy = {"kind": "agy"}
+        fit = sbhub.Supervisor._fit
+        for tier in ("sonnet", "haiku"):
+            ca, ag = fit("main", claude, tier, {}, START)[0], fit("agy", agy, tier, {}, START)[0]
+            self.assertEqual(ag, (2, 0, 0.0))
+            self.assertGreater(ag, ca)
+        self.assertEqual(fit("agy", agy, "sonnet", {"agy": [2, 0.0]}, START)[0], (2, -2, 0.0))
+        self.assertEqual(fit("agy", agy, "opus", {}, START)[0], (0, 0, 0.0))
+        self.assertGreater(fit("main", claude, "opus", {}, START)[0], fit("agy", agy, "opus", {}, START)[0])
+
+    def test_agy_falls_back_to_claude_when_limited_or_full(self):
+        agy = {"kind": "agy"}
+        fit = sbhub.Supervisor._fit
+        self.assertIsNotNone(fit("agy", agy, "sonnet", {"agy": [sbhub.MAX_PER_AGENT - 1, 0.0]}, START)[0])
+        self.assertIsNone(fit("agy", agy, "sonnet", {"agy": [sbhub.MAX_PER_AGENT, 0.0]}, START)[0])
+        limited = {"kind": "agy", "limited_until": START + 600}
+        self.assertIsNone(fit("agy", limited, "sonnet", {}, START)[0])
+        self.assertIsNotNone(fit("agy", {"kind": "agy", "limited_until": START - 1}, "sonnet", {}, START)[0])
 
     def test_the_brake_for_a_job_names_no_trailer(self):
         self.hub.queue_agents(["main"], None)

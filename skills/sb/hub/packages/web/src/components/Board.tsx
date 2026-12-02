@@ -150,12 +150,14 @@ function Loaded({ state, tickets, down, lastOk }: { state: State; tickets: Board
       } else if (ev.key === "/") {
         // the search sits in Run's Queue tab: with none on the page, open that tab first
         ev.preventDefault();
-        const focus = (): void => { document.querySelector<HTMLInputElement>("input[data-find]")?.focus(); };
-        if (document.querySelector("input[data-find]")) focus();
-        else {
-          setLink({ view: "run", rt: "queue" });
-          setTimeout(focus, 50);
-        }
+        // the tab can take a while to draw on a busy machine: look again for up to a second
+        const focus = (n = 0): void => {
+          const box = document.querySelector<HTMLInputElement>("input[data-find]");
+          if (box) box.focus();
+          else if (n < 40) setTimeout(() => { focus(n + 1); }, 25);
+        };
+        if (!document.querySelector("input[data-find]")) setLink({ view: "run", rt: "queue" });
+        focus();
       } else if (ev.key >= "1" && ev.key <= "3") {
         const view = VIEWS[Number(ev.key) - 1];
         if (view) setLink({ view });
@@ -216,7 +218,6 @@ function Loaded({ state, tickets, down, lastOk }: { state: State; tickets: Board
             </TabsList>
             <div className="ml-auto">
               <Toolbar
-                view={link.view}
                 onCommand={() => {
                   setDialog({ kind: "command" });
                 }}

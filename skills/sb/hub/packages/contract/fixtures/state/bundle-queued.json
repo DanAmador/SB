@@ -1,0 +1,58 @@
+{
+ "agents": {},
+ "aliases": {},
+ "charge": {},
+ "installed": {
+  "main": {
+   "dir": "/tmp/sb/.claude-main",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null
+  },
+  "spare": {
+   "dir": "/tmp/sb/.claude-spare",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null
+  }
+ },
+ "locks": {},
+ "messages": {},
+ "now": 1794528000.0,
+ "providers": {},
+ "questions": {},
+ "queue": {
+  "agent": "main",
+  "items": [
+   {
+    "agent": null,
+    "bundle": {
+     "keys": [
+      "repo/one#1",
+      "repo/one#2",
+      "repo/one#3"
+     ],
+     "name": "trio"
+    },
+    "commit": null,
+    "ended": null,
+    "key": "repo/one#1",
+    "kind": "ticket",
+    "note": "",
+    "started": null,
+    "state": "queued",
+    "title": "A",
+    "tries": 0
+   }
+  ],
+  "maps": [
+   "repo/one"
+  ],
+  "night": null,
+  "paused": true,
+  "seeded": true,
+  "version": 1
+ },
+ "seen": [],
+ "unlanded": []
+}

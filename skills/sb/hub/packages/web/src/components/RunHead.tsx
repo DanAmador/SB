@@ -1,10 +1,11 @@
 /**
  * The head of the live run, above its graph: its name (click to rename), when it started and who started it, one
- * line of counts, the at-once-and-accounts settings, and Stop run, which asks once. While the run stops it says so and names what still runs. With no
+ * line of counts, Fresh run (ends this run now and opens a new one with what it has
+ * not finished, so a long run's graph starts small again) and Stop run; each asks once. While the run stops it says so and names what still runs. With no
  * run live it says so, counts what waits for Start, offers Start (queueing never starts a run), and shows the last
  * run as one line with a link to it.
  */
-import { IconCheck, IconPencil, IconPlayerPlay, IconPlayerStop, IconX } from "@tabler/icons-react";
+import { IconCheck, IconPencil, IconPlayerPlay, IconPlayerStop, IconRefresh, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import type * as React from "react";
 import type { Night } from "@sb-hub/contract";
@@ -16,8 +17,7 @@ import { useNights } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { nightWords } from "@/lib/history.ts";
 import { nowNext } from "@/lib/now.ts";
-import { headLine, liveItems, liveRecord, stateWords, stopAsk, stoppingWords } from "@/lib/night.ts";
-import { LimitsButton } from "./RunControls.tsx";
+import { freshAsk, headLine, liveItems, liveRecord, stateWords, stopAsk, stoppingWords } from "@/lib/night.ts";
 import { useBoard } from "./context.tsx";
 
 const when = (sec: number): string => {
@@ -89,10 +89,12 @@ function Live({ rec }: { rec: Night | null }): React.JSX.Element {
   const items = liveItems(state.queue, state);
   const hubItems = liveItems(state.queue);
   const [asking, setAsking] = useState(false);
+  const [freshing, setFreshing] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
   const stopping = rec?.state === "stopping";
   const can = !down && !busy;
   const ask = stopAsk(hubItems);
+  const fresh = freshAsk(hubItems);
   const by = rec?.by == null ? null : (agentOf(state, rec.by)?.title ?? rec.by);
   const titleOf = (i: (typeof items)[number]): string => itemTitle(i, ix.byKey.get(i.key) ?? (tickets ?? []).find((t) => `${t.map}#${String(t.num)}` === i.key));
   const rename = async (): Promise<void> => {
@@ -131,15 +133,20 @@ function Live({ rec }: { rec: Night | null }): React.JSX.Element {
             <Button type="button" size="icon-sm" variant="ghost" aria-label="Cancel renaming" onClick={() => { setNaming(null); }}><IconX aria-hidden /></Button>
           </form>
         )}
-        <LimitsButton />
         {stopping ? (
           <Badge tone="warn">stopping</Badge>
         ) : (
-          !asking && (
-            <Button variant="outline" size="sm" disabled={!can || rec === null} onClick={() => { setAsking(true); }}>
-              <IconPlayerStop aria-hidden />
-              Stop run
-            </Button>
+          !asking && !freshing && (
+            <>
+              <Button variant="outline" size="sm" disabled={!can || rec === null} onClick={() => { setFreshing(true); }}>
+                <IconRefresh aria-hidden />
+                Fresh run
+              </Button>
+              <Button variant="outline" size="sm" disabled={!can || rec === null} onClick={() => { setAsking(true); }}>
+                <IconPlayerStop aria-hidden />
+                Stop run
+              </Button>
+            </>
           )
         )}
       </div>
@@ -151,6 +158,25 @@ function Live({ rec }: { rec: Night | null }): React.JSX.Element {
       )}
       <p className="text-sm font-medium" data-testid="head-counts">{headLine(items)}</p>
       {stopping && <p role="status" data-testid="stopping" className="text-sm text-warn">{stoppingWords(hubItems, titleOf)}</p>}
+      {freshing && !stopping && (
+        <div role="group" aria-label="Start a fresh run?" className="flex flex-col gap-2 rounded-lg border bg-muted px-3 py-2 text-sm">
+          <p data-testid="fresh-ask">{fresh.text}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              disabled={!can}
+              onClick={() => {
+                setFreshing(false);
+                void writes.night("POST /api/night/fresh", {}, `Fresh run started: ${String(fresh.carried)} carried over.`);
+              }}
+            >
+              <IconRefresh aria-hidden />
+              Start fresh run
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => { setFreshing(false); }}>Keep this run</Button>
+          </div>
+        </div>
+      )}
       {asking && !stopping && (
         <div role="group" aria-label="Stop the run?" className="flex flex-col gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm">
           <p>{ask.text}</p>

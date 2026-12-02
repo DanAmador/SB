@@ -41,6 +41,24 @@ class DirtyCheck(unittest.TestCase):
         self.assertEqual(git("status", "--porcelain", "--untracked-files=no", cwd=self.tree), "")
         self.assertEqual((self.tree / "fixture.json").read_text(), "{}\n")
 
+    def test_an_already_dirty_file_rewritten_by_the_check_fails(self):
+        (self.tree / "fixture.json").write_text('{"old": 1}\n')  # a worker left it modified
+        ok, why, _ = self.verdict("echo stamp > fixture.json")
+        self.assertIs(ok, False)
+        self.assertIn("fixture.json", why)
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=no", cwd=self.tree), "")
+
+    def test_a_failing_check_that_also_edits_a_file_names_the_file(self):
+        ok, why, _ = self.verdict("echo stamp > fixture.json; exit 1")
+        self.assertIs(ok, False)
+        self.assertIn("fixture.json", why)
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=no", cwd=self.tree), "")
+
+    def test_a_dirty_file_the_check_leaves_alone_is_not_blamed(self):
+        (self.tree / "fixture.json").write_text('{"old": 1}\n')
+        ok, why, _ = self.verdict("true")
+        self.assertIs(ok, True, why)
+
     def test_writing_an_untracked_file_passes(self):
         ok, why, _ = self.verdict("echo out > build.log")
         self.assertIs(ok, True, why)

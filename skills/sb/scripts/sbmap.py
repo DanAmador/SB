@@ -63,11 +63,14 @@ Bases see the whole route. It answers what an agent should never compute or type
     sbmap.py summary  <map> --text "<why, in the owner's words; where it stands; what they decide next>"
                                         writes the map's ## In plain words (in place, or first);
                                         an owner quote (--said) already there stays
+    sbmap.py settle   [<map>] [--dry]   resolves open grilling/architecture tickets that already carry a ruling
     sbmap.py comment  <map> <NNN> --text "<ruling or comment>"
                                         appends dated entry to ## Comments
-    sbmap.py rule     <map> <NNN> [--pick <N>] [--text "<the owner's own words>"]
+    sbmap.py rule     <map> <NNN> [--pick <N>] [--text "<the owner's own words>"] [--replace]
                                         the owner's answer to a decision ticket: option N of its
-                                        ## Options, their words, or both; stored as `ruling` and an R: comment
+                                        ## Options, their words, or both; stored as `ruling` and an R: comment,
+                                        and the ticket resolves with it as its Answer. Ruling a resolved one
+                                        asks first (--replace answers yes)
     sbmap.py set      <map> <NNN> key=value ... [--no-sync]   (question=, options= and done_when= write
                                         those sections; options= one a line, the recommended one ➡️)
                                         ticket properties (status, type, claimed_by, ...)
@@ -469,7 +472,7 @@ class Map:
 
     def frontier(self):
         return [t for t in self.order()
-                if t.status == "open" and all(self.blocker(b)[1] for b in t.blocked_by)]
+                if t.status == "open" and not is_ruled(t) and all(self.blocker(b)[1] for b in t.blocked_by)]
 
     def save(self, props, body):
         write_atomic(self.md_path, dump_fm(props, MAP_KEYS) + body.lstrip("\n"))
@@ -578,6 +581,11 @@ def opt_all(args, name):
 
 DECIDES = ("grilling", "architecture")  # ticket types the owner answers
 PICK = "➡️"
+
+
+def is_ruled(t):
+    """A decision ticket that carries the owner's ruling: it is answered, whatever its status says."""
+    return t.type in DECIDES and bool(str(t.props.get("ruling") or "").strip())
 
 
 def options_of(body):
@@ -1469,10 +1477,32 @@ def cmd_rule(args):
     ruling = f"{chosen} {words}".strip() if chosen and words else chosen or words
     if not ruling:
         sys.exit("sbmap: give --pick <N>, --text, or both")
+    before = str(t.props.get("ruling") or "").strip()
+    if t.status == "resolved" and "--replace" not in args:
+        # a ruled ticket is closed: a second answer would silently undo the first, so it has to be asked for
+        # a hub worker has nobody at its keyboard, even when its tool runs commands in a real terminal (agy does)
+        if sys.stdin.isatty() and not (os.environ.get("SB_HUB_AGENT") or os.environ.get("SB_HUB_RUN")):
+            if input(f"{t.id} is already ruled: {before or 'resolved'}. Replace it with: {ruling}? [y/N] ").strip().lower() != "y":
+                sys.exit("sbmap: kept the first ruling")
+        else:
+            sys.exit(f"sbmap: {t.id} is already ruled ({before or 'resolved'}); pass --replace to replace it with: {ruling}")
     props = dict(t.props)
     props["ruling"] = ruling
     t.save(props)
     cmd_comment([args[0], args[1], "--text", f"R: {ruling} (the owner's ruling)"])
+    if t.status != "resolved":
+        # the ruling is the answer: the ticket closes with it, so it is never offered as a question again
+        cmd_resolve([args[0], args[1], "--gist", ruling, "--answer", ruling] + (["--no-sync"] if "--no-sync" in args else []))
+        return
+    # replacing: the Answer and the Decisions line carry the new words; no second Decisions line
+    t = load(args[0]).ticket(args[1])
+    t.save(t.props, replace_section(t.body, "Answer", ruling))
+    m = load(args[0])
+    t = m.ticket(args[1])
+    link = f"- [{t.title}]({md_target(t.path.relative_to(m.folder).as_posix())}):"
+    body = "\n".join(f"{link} {ruling}" if l.startswith(link) else l for l in m.body.split("\n"))
+    m.save(m.props, body)
+    print(f"replaced the ruling of {t.id}")
 
 
 SPEND_ADD = ("run_minutes", "check_minutes", "tries", "tokens_in", "tokens_out", "cache_read", "cost_usd")
@@ -1926,7 +1956,7 @@ BOARD = """filters:
     - wayfinder == "ticket"
 formulas:
   open_blockers: if(blocked_by, blocked_by.filter(!{finished}.contains(value.asFile().properties.status)).length, 0)
-  ready: status == "Project.Planned" && formula.open_blockers == 0
+  ready: status == "Project.Planned" && formula.open_blockers == 0 && !ruling
 properties:
   file.name:
     displayName: Ticket
@@ -1997,7 +2027,7 @@ ALL_FRONTIERS = """filters:
     - wayfinder == "ticket"
 formulas:
   open_blockers: if(blocked_by, blocked_by.filter(!{finished}.contains(value.asFile().properties.status)).length, 0)
-  ready: status == "Project.Planned" && formula.open_blockers == 0
+  ready: status == "Project.Planned" && formula.open_blockers == 0 && !ruling
 properties:
   file.name:
     displayName: Ticket
@@ -2053,7 +2083,7 @@ REPO_BOARD = """filters:
     - wayfinder == "ticket"
 formulas:
   open_blockers: if(blocked_by, blocked_by.filter(!{finished}.contains(value.asFile().properties.status)).length, 0)
-  ready: status == "Project.Planned" && formula.open_blockers == 0
+  ready: status == "Project.Planned" && formula.open_blockers == 0 && !ruling
 properties:
   file.name:
     displayName: Ticket
@@ -2778,6 +2808,22 @@ def repo_checks(repo):
     return [x.strip() for x in lines if x.strip() and not x.strip().startswith("#")]
 
 
+def cmd_settle(args):
+    """Resolve every open decision ticket that already carries a ruling (ruled before `rule` resolved them),
+    with the ruling as its answer. With a map, only that one; --dry lists them without changing anything."""
+    maps = [load(args[0])] if args and not args[0].startswith("--") else [m for m in all_maps() if not m.archived]
+    n = 0
+    for m in maps:
+        for t in m.order():
+            if t.status == "open" and is_ruled(t):
+                ruling = str(t.props["ruling"]).strip()
+                print(f"{m.rel_name} {t.num}: {ruling}")
+                n += 1
+                if "--dry" not in args:
+                    cmd_resolve([m.rel_name, t.num, "--gist", ruling, "--answer", ruling, "--no-sync"])
+    print(f"{n} ruled decision ticket(s) " + ("found" if "--dry" in args else "resolved"))
+
+
 def cmd_tickets(args):
     """Every open or claimed ticket of every open map, as the facts a queue decides on; with --map, one map
     (closed or not) with all its tickets, resolved and out of scope included."""
@@ -2796,7 +2842,7 @@ def cmd_tickets(args):
         if m.archived or m.status == "resolved" or (repo and not belongs(m, repo)):
             continue
         for i, t in enumerate(m.order()):
-            if t.status not in ("open", "claimed"):
+            if t.status not in ("open", "claimed") or (t.status == "open" and is_ruled(t)):
                 continue
             blockers = [(t_b.num if t_b else str(ref), cleared)
                         for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]]
@@ -2917,11 +2963,11 @@ def cmd_bundle(args):
 COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier": cmd_frontier, "lanes": cmd_lanes, "bundle": cmd_bundle, "show": cmd_show,
             "next": cmd_next, "mapset": cmd_mapset, "tickets": cmd_tickets, "link": cmd_link, "uri": cmd_uri, "check": cmd_check, "verify": cmd_verify,
             "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "set": cmd_set, "claim": cmd_claim,
-            "comment": cmd_comment, "rule": cmd_rule, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
+            "comment": cmd_comment, "rule": cmd_rule, "settle": cmd_settle, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
             "resolve": cmd_resolve, "diagram": cmd_diagram, "board": cmd_board, "migrate": cmd_migrate,
             "fixrepos": cmd_fixrepos, "close": cmd_close, "run": cmd_run, "wiki": cmd_wiki}
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or (sys.argv[1] not in ("maps", "info", "wiki", "tickets", "check", "fixrepos") and len(sys.argv) < 3):
+    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or (sys.argv[1] not in ("maps", "info", "wiki", "tickets", "check", "fixrepos", "settle") and len(sys.argv) < 3):
         sys.exit(__doc__)
     COMMANDS[sys.argv[1]](sys.argv[2:])

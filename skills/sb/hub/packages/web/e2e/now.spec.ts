@@ -74,9 +74,9 @@ test("on a phone the Now panel is a fold above the view", async ({ page }) => {
   await page.goto("/next/");
   await expect(page.getByRole("complementary", { name: "Now and next" })).toHaveCount(0);
   const fold = page.getByTestId("now-panel");
-  await expect(fold.locator("summary")).toContainText("Now1 queued");
+  await expect(fold.locator(":scope > summary")).toContainText("Now1 queued");
   await expect(fold.getByRole("region", { name: "Queued" })).toContainText("Morning note at");
-  await fold.locator("summary").click();
+  await fold.locator(":scope > summary").click();
   await expect(fold.getByRole("region", { name: "Queued" })).toBeHidden();
   await page.screenshot({ path: test.info().outputPath("now-375.png"), fullPage: true });
 });

@@ -9,7 +9,7 @@ export type View = (typeof VIEWS)[number];
 export const DEFAULT_VIEW: View = "run";
 
 /** The Run view's own tabs: the graph, who runs now, the night map by map, and what can be queued. */
-export const RUN_TABS = ["flow", "now", "maps", "queue"] as const;
+export const RUN_TABS = ["flow", "maps", "queue"] as const;
 export type RunTab = (typeof RUN_TABS)[number];
 export const DEFAULT_RUN_TAB: RunTab = "flow";
 
@@ -61,7 +61,7 @@ export function readLink(search: string): Link {
   const rt = s.get("rt");
   return {
     view: v === "runs" || v === "queue" ? "run" : (VIEWS.find((x) => x === v) ?? DEFAULT_VIEW),
-    rt: RUN_TABS.find((x) => x === rt) ?? (v === "queue" ? "queue" : v === "sessions" ? "now" : DEFAULT_RUN_TAB),
+    rt: RUN_TABS.find((x) => x === rt) ?? (v === "queue" ? "queue" : DEFAULT_RUN_TAB),
     q: s.get("q") ?? "",
     project: s.get("project") ?? "",
     map: s.get("map") ?? "",

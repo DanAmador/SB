@@ -56,6 +56,7 @@ export const ROUTES = {
   "POST /api/night/start": post(s.NightStartBody, { 200: s.NightAnswer }),
   "POST /api/night/stop": post(s.NightStopBody, { 200: s.NightAnswer }),
   "POST /api/night/rename": post(s.NightRenameBody, { 200: s.NightAnswer }),
+  "POST /api/night/fresh": post(s.NightFreshBody, { 200: s.NightFreshAnswer }),
   "POST /api/run/join": post(s.RunJoinBody, { 200: s.RunJoinAnswer }),
   "POST /api/run/leave": post(s.RunLeaveBody, { 200: s.Ok }),
   "POST /api/run/integrate": post(s.RunIntegrateBody, { 200: s.QueueAnswer }),

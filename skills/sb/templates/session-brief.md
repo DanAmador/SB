@@ -25,9 +25,47 @@ These commands must all exit 0 when you finish:
 - A test whose data you wrote yourself (a fixture, a fake) only proves your code agrees with that data. When your code reads what another part produces (the hub's state, sbmap's rows, a file another tool writes), at least one test feeds it what that part really produces: call that part, record its output, or build the fixture from it. Name that test under `## Self-checks`.
 - When your change shows on screen, capture screenshots (or a short clip) with the repo's own tool named in its AGENTS.md or CLAUDE.md (a Unity screenshot command, Playwright), look at each one yourself and fix what looks wrong before you commit. Save them in {run_folder}/{num}-media/ under short names ending in .png, .jpg, .gif, .webp, .mp4 or .webm: at most 6 files, each under 8 MB, a clip at most 20 s. List each under `## Pictures` in your report with one line on what it shows; a change with nothing on screen says so there in one line.
 - A hook refuses, not just asks: sbmap resolve/close/new/set/block/claim, an empty or amended commit, git push, tag and reset, rm or mv inside .git, and Write or Edit outside the repo, the run folder and temp; each refusal names the way out and is counted on the run.
+- Keep {run_folder}/{num}-progress.md as you go: done, still to do, files and facts learned; a few lines, not a log. Update it after each step, so a try cut off mid-way leaves the next one where you were.
 - Never make an empty commit. When your honest result is that nothing needs to change, commit nothing and say so in your report under a heading `## No change needed`, with the evidence; a second pass judges it against the Done when like any change.
 - Commit once by pathspec, with this as the last line of the message:
   Ticket: {map}/{num3}
   Do not resolve the ticket; the operator does.
 - Write every ruling you make on the ticket: {sbmap} comment {map} {num3} --text "R: the ruling in plain words, cost if wrong: what it costs"
 - Write your report to {run_folder}/{num}.md: it opens with `## In plain words`: two to four sentences the owner can read on a phone, with no file, function or class names: what works now, what does not yet, and what they should look at or try. Then the detail: the commit, each check with its counts, what you could not verify, rulings, files. Say nothing along the way. Your last message, two lines: what works now and how to see it; the report's path.
+<!-- form: bundle. The prompt of a bundle's one session (`sbqueue.bundle_brief`): 2 to 4 tickets of one map that
+     one worker builds in order. {tickets} is one `bundle ticket` form per ticket, in bundle order. -->
+Background: {background}
+
+Implement the {count} tickets of one bundle, in the order below, alone, in {repo} on {branch}, unattended.
+Read each ticket first: {sbmap} show {map} <its number>.
+
+{tickets}
+
+The bundle's rule: one commit per ticket, in the order above, each naming its own ticket in its last line. After each commit, run that ticket's checks; stop at the first ticket whose checks fail and you cannot fix: commit nothing for the tickets after it, and say so in its report. The hub then checks each ticket's commit in order: every one that passes lands, and the first that fails goes back to the queue with everything after it, each as a single run.
+Test in this checkout and with the editor or dev server already running for it: never open a second copy.
+To compare with a clean tree (before and after, say), never `git stash`, `checkout`, `restore`, `reset --hard`, `switch` or `rebase`: add a throwaway worktree (`git worktree add --detach /tmp/clean-tree HEAD`), run there, and `git worktree remove --force` it after.
+
+- Verify each ticket's change before you commit it, by this repo's own rules (the verification section of its AGENTS.md or CLAUDE.md): run the tests that cover what you changed, or add one that proves the Done when where the repo allows tests; where it forbids them, use the checks it names instead. Put each command you ran and its result (counts, exit code) in that ticket's report under `## Self-checks`.
+- A test whose data you wrote yourself (a fixture, a fake) only proves your code agrees with that data. When your code reads what another part produces (the hub's state, sbmap's rows, a file another tool writes), at least one test feeds it what that part really produces: call that part, record its output, or build the fixture from it. Name that test under `## Self-checks`.
+- When a change shows on screen, capture screenshots (or a short clip) with the repo's own tool named in its AGENTS.md or CLAUDE.md (a Unity screenshot command, Playwright), look at each one yourself and fix what looks wrong before you commit. Save them in {run_folder}/<its number>-media/ under short names ending in .png, .jpg, .gif, .webp, .mp4 or .webm: at most 6 files a ticket, each under 8 MB, a clip at most 20 s. List each under `## Pictures` in that ticket's report with one line on what it shows; a change with nothing on screen says so there in one line.
+- A hook refuses, not just asks: sbmap resolve/close/new/set/block/claim, an empty or amended commit, git push, tag and reset, rm or mv inside .git, and Write or Edit outside the repo, the run folder and temp; each refusal names the way out and is counted on the run.
+- Never make an empty commit. When your honest result for a ticket is that nothing needs to change, commit nothing for it and say so in its report under a heading `## No change needed`, with the evidence; a second pass judges it against the Done when like any change.
+- Commit each ticket once by pathspec, with its own `Ticket:` line (shown under it above) as the last line of the message. Do not resolve the tickets; the operator does.
+- Write every ruling you make on the ticket it is about: {sbmap} comment {map} <its number> --text "R: the ruling in plain words, cost if wrong: what it costs"
+- Write one report per ticket, to the path shown under it: it opens with `## In plain words`: two to four sentences the owner can read on a phone, with no file, function or class names: what works now, what does not yet, and what they should look at or try. Then the detail: the commit, each check with its counts, what you could not verify, rulings, files. Say nothing along the way. Your last message, two lines: what works now and how to see it; the reports' folder.
+<!-- form: bundle ticket. One ticket of a bundle's prompt, filled from that ticket alone; a line whose value is empty
+     is dropped. -->
+## {position}. {title} (ticket {num3})
+Why: {why}
+Do: {question}
+Leave alone: {out}
+Files you own: {paths}. Start there, and change another file when the ticket truly needs it (a caller,
+a registry, a shared type, a test): name each one under `## Files` in its report with why. Do not stop
+only because a file is not on the list.
+Done when: {done_when}
+{play}
+These commands must all exit 0 after its commit:
+{checks}
+Its commit's last line:
+  Ticket: {map}/{num3}
+Its report: {run_folder}/{num}.md

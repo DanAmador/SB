@@ -215,7 +215,7 @@ class UnityLandingTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")
         self.sb("mapset", "repo/one", "checks=")
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(CHECKS)
         git(self.repo, "add", ".sb")
         git(self.repo, "commit", "-q", "-m", "checks")

@@ -79,7 +79,7 @@ class ProviderCase(unittest.TestCase):
         self.assertTrue(state in ("", "Z") or state.startswith("Z"), "child still running: " + state)
 
     def test_a_non_executable_file_is_ignored(self):
-        Path(self.repo, ".sb", "providers").mkdir(parents=True)
+        Path(self.repo, ".sb", "providers").mkdir(parents=True, exist_ok=True)
         Path(self.repo, ".sb", "providers", "README.md").write_text("notes")
         self.assertEqual(len(run_providers(self.repo)), 1)
 
@@ -93,7 +93,7 @@ class ProviderCase(unittest.TestCase):
         self.assertEqual(len(out), 2)
 
     def test_an_untrusted_project_without_scripts_gets_the_generic_one_only(self):
-        Path(self.repo, ".sb", "providers").mkdir(parents=True)
+        Path(self.repo, ".sb", "providers").mkdir(parents=True, exist_ok=True)
         Path(self.repo, ".sb", "providers", "README.md").write_text("notes")
         self.assertEqual(len(run_providers(self.repo, trusted=False)), 1)
 
@@ -123,7 +123,7 @@ class ProviderCase(unittest.TestCase):
         p = Path(real, "x")
         p.write_text("#!/bin/sh\necho '{\"widgets\": []}'\n")
         p.chmod(0o755)
-        Path(self.repo, ".sb").mkdir()
+        Path(self.repo, ".sb").mkdir(exist_ok=True)
         os.symlink(real, Path(self.repo, ".sb", "providers"))
         self.assertEqual(len(run_providers(self.repo)), 1)
 

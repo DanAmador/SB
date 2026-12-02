@@ -149,7 +149,7 @@ export function QuestionCard({ id, q }: { id: string; q: Question }): React.JSX.
               size="xs"
               variant={chosen ? "secondary" : o === q.default ? "default" : "outline"}
               disabled={off}
-              className={cn("h-auto min-h-7 py-1 whitespace-normal text-left", chosen && "opacity-100")}
+              className={cn("h-auto min-h-7 max-w-full shrink py-1 whitespace-normal text-left", chosen && "opacity-100")}
               onClick={() => {
                 void choose(o);
               }}

@@ -12,7 +12,7 @@ const queuedKeys = async (page: Page): Promise<string[]> => {
 };
 
 /** Opens one of the Run view's own tabs. */
-const runTab = async (page: Page, name: "Flow" | "Now" | "Maps" | "Queue"): Promise<void> => {
+const runTab = async (page: Page, name: "Flow" | "Maps" | "Queue"): Promise<void> => {
   await page.getByRole("tablist", { name: "Run" }).getByRole("tab", { name: new RegExp(`^${name}`) }).click();
 };
 
@@ -59,7 +59,7 @@ test.describe("The run's graph, vertical by default", () => {
 test("Run is the landing page: one row per worker run, the silent one amber, never a chat session", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto("/next/?rt=now");
+  await page.goto("/next/");
   await expect(page.getByRole("tab", { name: /^Run\b/ })).toHaveAttribute("aria-selected", "true");
   const runs = page.getByRole("list", { name: "Running now" });
   await expect(runs.getByRole("listitem")).toHaveCount(3);
@@ -95,7 +95,7 @@ test("Run is the landing page: one row per worker run, the silent one amber, nev
 test("a stuck worker's run row and Now card show the amber dot and the reason; a click opens its Live block", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto("/next/?rt=now");
+  await page.goto("/next/");
   const row = page.getByRole("list", { name: "Running now" }).getByRole("listitem").filter({ hasText: "writing the copy" });
   await expect(row.getByRole("img", { name: "looks stuck" })).toBeVisible();
   await expect(row.getByTestId("stuck")).toHaveText("Stuck: ran the same command 3 times in a row: pnpm build");
@@ -114,7 +114,7 @@ test("the panel's Stop asks why, confirms and calls the stop route; no message i
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.request.post("/api/__restore"); // a retry starts clean: the first try may have posted the stop
-  await page.goto("/next/?rt=now");
+  await page.goto("/next/");
   const row = page.getByRole("list", { name: "Running now" }).getByRole("listitem").filter({ hasText: "writing the copy" });
   await row.getByRole("button", { name: "Show details" }).click();
   const sheet = page.getByRole("dialog");
@@ -393,14 +393,13 @@ test.describe("Run tab", () => {
     await expect(page.getByRole("button", { name: /Unqueue this map: The demo board/ })).toBeVisible();
     // Running now: exactly the three workers; a ticket nobody queued is in neither it nor the blocks
     await expect(page.getByTestId("blocks")).not.toContainText("Drag a ticket into the queue");
-    await runTab(page, "Now");
     await expect(page.getByRole("list", { name: "Running now" }).getByRole("listitem")).toHaveCount(3);
     await expect(page.getByRole("list", { name: "Running now" })).not.toContainText("Drag a ticket into the queue");
   });
 
   test("Running now also holds the tickets in their checks and second pass, and still no unqueued one", async ({ page, request }) => {
     await request.post("/api/__between");
-    await page.goto("/next/?rt=now");
+    await page.goto("/next/");
     const now = page.getByRole("list", { name: "Running now" });
     await expect(now.getByRole("listitem")).toHaveCount(5);
     await expect(now.locator("li[data-key='other/site#5']")).toContainText("in checks");
@@ -525,7 +524,7 @@ test("Waits for you: the question first, then the failed run in plain words, the
 });
 
 test("Cmd-K opens the command menu with New job and Message", async ({ page }) => {
-  await page.goto("/next/?rt=now");
+  await page.goto("/next/");
   await expect(page.getByRole("list", { name: "Running now" })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+k");
   const menu = page.getByRole("dialog");
@@ -535,7 +534,7 @@ test("Cmd-K opens the command menu with New job and Message", async ({ page }) =
 });
 
 test("the sidebar picks a map and every view narrows; the pick lives in the page link and the x clears it", async ({ page }) => {
-  await page.goto("/next/?rt=now");
+  await page.goto("/next/");
   const side = page.getByRole("navigation", { name: "Projects and maps" });
   // Everything, then each project with its maps and two counts each
   await expect(side.getByRole("button", { name: "Everything" })).toHaveAttribute("aria-current", "page");
@@ -590,10 +589,12 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
   // each key waits for the page to answer the one before: a loaded machine dropped the Enter on 2026-11-18
   await page.keyboard.press("1");
   await expect(page.getByRole("tab", { name: /^Run\b/ })).toHaveAttribute("aria-selected", "true");
-  await runTab(page, "Now");
-  await expect(page.getByRole("list", { name: "Running now" }).getByRole("listitem").first()).toBeVisible();
+  await runTab(page, "Maps");
+  await expect(page.locator("main li").first()).toBeVisible();
   await page.keyboard.press("j");
   await expect(page.locator("main li:focus")).toHaveCount(1);
+  // on to the first ticket row (a map's fold row opens no panel)
+  for (let n = 0; n < 15 && (await page.locator("main li:focus button[aria-label='Show details']").count()) === 0; n += 1) await page.keyboard.press("j");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -634,7 +635,7 @@ test("every map shows in one list with no fold; a picked map stays picked after 
 });
 
 test("Cmd-K jumps to a map or a ticket", async ({ page }) => {
-  await page.goto("/next/?rt=now");
+  await page.goto("/next/");
   await expect(page.getByRole("list", { name: "Running now" })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+k");
   await page.getByRole("option", { name: "other/site", exact: true }).click();
@@ -646,7 +647,7 @@ test("Cmd-K jumps to a map or a ticket", async ({ page }) => {
 
 test("on a phone the sidebar is a sheet behind the menu button", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.goto("/next/?rt=now");
+  await page.goto("/next/");
   await expect(page.getByRole("navigation", { name: "Projects and maps" })).toHaveCount(0);
   await page.getByRole("button", { name: "Projects and maps" }).click();
   const sheet = page.getByRole("dialog", { name: "Projects" });
@@ -683,7 +684,6 @@ test.describe("The live run and its history", () => {
     await expect(page.getByTestId("blocks")).toBeVisible();
     await expect(page.getByTestId("blocks").getByText("The old attic")).toHaveCount(0);
     await expect(page.getByTestId("blocks").getByText("Drag a ticket into the queue")).toHaveCount(0);
-    await runTab(page, "Now");
     await expect(page.getByRole("list", { name: "Running now" }).getByRole("listitem")).toHaveCount(3);
     expect(errors).toEqual([]);
   });
@@ -706,6 +706,23 @@ test.describe("The live run and its history", () => {
     await page.getByRole("textbox", { name: "Run name" }).fill("The big night");
     await page.keyboard.press("Enter");
     await expect(head(page).getByTestId("run-name")).toHaveText("The big night");
+  });
+
+  test("Fresh run asks once, ends the run into History and carries what is unfinished into a new live run", async ({ page, request }) => {
+    await page.goto("/next/");
+    const before = await head(page).getByTestId("head-counts").textContent();
+    await head(page).getByRole("button", { name: "Fresh run" }).click();
+    const ask = head(page).getByRole("group", { name: "Start a fresh run?" });
+    await expect(ask).toContainText("End this run now and open a fresh one.");
+    await ask.getByRole("button", { name: "Keep this run" }).click();
+    await expect(ask).toHaveCount(0);
+    await head(page).getByRole("button", { name: "Fresh run" }).click();
+    await head(page).getByRole("button", { name: "Start fresh run" }).click();
+    await expect(head(page)).toHaveAttribute("data-live", "true");
+    await expect(head(page).getByTestId("head-counts")).not.toHaveText(before ?? "");
+    const nights = (await (await request.get("/api/nights")).json()) as { nights: { state: string; how: string | null }[] };
+    expect(nights.nights.filter((n) => n.how === "fresh").map((n) => n.state)).toEqual(["ended"]);
+    await request.post("/api/__restore");
   });
 
   test("Stop run asks once, posts mode after, and the head reads stopping and names what still runs", async ({ page, request }) => {
@@ -932,7 +949,6 @@ test.describe("Run tab: who is on each ticket", () => {
     await helpers.getByRole("button", { name: /Scout the tests/ }).click();
     await expect(page.getByRole("dialog")).toContainText("Scout the tests");
     await page.keyboard.press("Escape");
-    await runTab(page, "Now");
     const other = page.getByTestId("other-chats");
     await expect(other).toContainText("1 live");
     await expect(other).toContainText("Reading the old notes");
@@ -946,10 +962,11 @@ test.describe("Run tab: who is on each ticket", () => {
 
   test("a silent worker's row carries the silent mark", async ({ page }) => {
     await page.goto("/next/?rt=maps");
-    const row = page.locator("li[data-key='demo/board#8']");
+    const blocks = page.getByTestId("blocks");
+    const row = blocks.locator("li[data-key='demo/board#8']");
     await expect(row).toHaveAttribute("data-worker", "silent");
     await expect(row.getByTestId("silent")).toBeVisible();
-    await expect(page.locator("li[data-key='demo/board#5']").getByTestId("silent")).toHaveCount(0);
+    await expect(blocks.locator("li[data-key='demo/board#5']").getByTestId("silent")).toHaveCount(0);
   });
 
   test("?view=sessions and a sess link land on the Run tab with the panel open", async ({ page }) => {
@@ -967,7 +984,7 @@ test.describe("Run tab: who is on each ticket", () => {
 
   test("at 375 px nothing scrolls sideways", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 800 });
-    await page.goto("/next/?rt=now");
+    await page.goto("/next/");
     await expect(page.getByTestId("other-chats")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   });
@@ -978,7 +995,7 @@ test.describe("Run tab: who is on each ticket", () => {
     const to = (n: string): string => `${dir ?? ""}/${n}`;
     const shoot = async (scheme: "light" | "dark", name: string, sheet: boolean): Promise<void> => {
       await page.emulateMedia({ colorScheme: scheme });
-      await page.goto(sheet ? "/next/?sess=demo%2Fboard%235" : "/next/");
+      await page.goto(sheet ? "/next/?rt=maps&sess=demo%2Fboard%235" : "/next/?rt=maps");
       if (sheet) await expect(page.getByRole("dialog").getByRole("list", { name: "Last actions" })).toBeVisible();
       else await page.locator("[data-testid=helpers] summary").click();
       await expect(page.getByTestId("other-chats")).toBeVisible();
@@ -1423,7 +1440,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
     await page.goto("/next/?rt=maps");
     const row = page.locator("li[data-key='demo/board#3']");
     await expect(row.getByTestId("wait-reason")).toHaveText("waits for Run the board against the real hub: both change src/");
-    await page.getByRole("button", { name: /^At once and accounts/ }).click();
+    await page.getByTestId("status-button").click();
     const line = page.getByTestId("repo-line").first();
     await expect(line.getByTestId("repo-words")).toHaveText("2 running of 2 at once · 0 more could run side by side");
     await line.getByRole("button", { name: /one more at once/ }).click();
@@ -1436,17 +1453,18 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
   test("the toolbar shows when the run should finish, with no time input; final review lives in the Run settings", async ({ page }) => {
     await page.goto("/next/");
     await expect(page.locator("input[type=time]")).toHaveCount(0);
-    const chip = page.getByTestId("eta-chip");
+    const chip = page.getByTestId("status-button");
     await expect(chip).toContainText(/Done ~\d/);
     await chip.click();
     await expect(page.locator("input[type=time]")).toHaveCount(0);
+    // the Status fold-out: what runs, then at once and accounts, then the finish times folded away
+    await expect(page.getByTestId("status").getByRole("list", { name: "Running now" })).toBeVisible();
+    await page.getByTestId("eta-fold").locator(":scope > summary").click();
     // earlier tests may have queued more; the demo board's queued ticket is always listed
     await expect(page.getByTestId("eta-map").first()).toBeVisible();
     await expect(page.getByTestId("eta-maps")).toContainText("The demo board");
     await expect(page.getByTestId("eta-maps")).toContainText("queued at 90 min each");
     await page.screenshot({ path: "/Users/danamador/Documents/Second Brain/wayfinder/sb-workflow/runs/2026-11-19-hub-typed/183-media/eta-popover.png" });
-    await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: /^At once and accounts/ }).click();
     const box = page.getByRole("checkbox", { name: "Final review after the last ticket" });
     await expect(box).not.toBeChecked();
     await box.click();
@@ -1457,7 +1475,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
 
   test("an account's two bars, and its switch calls the agents route", async ({ page }) => {
     await page.goto("/next/");
-    await page.getByRole("button", { name: /^At once and accounts/ }).click();
+    await page.getByTestId("status-button").click();
     const spare = page.locator("[data-testid=account-line][data-account='spare']");
     await expect(spare.getByRole("progressbar", { name: "5 hours use" })).toHaveAttribute("aria-valuenow", "90");
     await expect(spare.getByRole("progressbar", { name: "week use" })).toHaveAttribute("aria-valuenow", "70");
