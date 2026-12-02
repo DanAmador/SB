@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """The agents the hub runs: the git guard, the Claude, Agy and Codex drivers, sessions and processes."""
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -10,8 +13,26 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Sequence, TypedDict
 
 import hub_usage
+
+
+class ScannedAgent(TypedDict):
+    """One installed agent entry built by AgentDriver.scan, before hub_state adds runtime fields."""
+    kind: str
+    dir: str | None
+    model: str | None
+    limited_until: float | None
+    models: dict[str, str]
+
+
+class LogSpend(TypedDict):
+    """Token counts and USD cost summed over one worker log slice by log_spend."""
+    tokens_in: int
+    tokens_out: int
+    cache_read: int
+    cost_usd: float
 
 
 GUARD = Path(__file__).resolve().parent.parent / "hooks" / "guard_git.py"
@@ -27,7 +48,7 @@ AGY_GUARD_HOOKS = {AGY_GUARD_PLUGIN: {"PreToolUse": [{"matcher": "|".join(AGY_GU
     {"type": "command", "command": GUARD_COMMAND, "timeout": 5}]}]}}
 
 
-def _agy_hooks_guard(path):
+def _agy_hooks_guard(path: str | os.PathLike[str]) -> bool:
     """True when this agy hooks.json runs guard_git.py on PreToolUse for every tool of AGY_GUARD_TOOLS."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -43,7 +64,7 @@ def _agy_hooks_guard(path):
     return False
 
 
-def agy_guard(home):
+def agy_guard(home: str | os.PathLike[str]) -> Path:
     """The hooks.json that gives an Antigravity worker the guard, written when none does. agy takes no hook for one
     launch (its `--settings` refuses `hooks`), so it reads the guard from a plugin under <home>/.gemini/config:
     hub-report's (install.sh puts the guard in it) or, when no plugin there runs the guard, the hub's own
@@ -79,7 +100,7 @@ PLUGIN = Path(__file__).resolve().parents[3] / "mods" / "hub-report"  # the hub'
 ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "CLAUDE_CONFIG_DIR")
 
 
-def worker_env(repo, env):
+def worker_env(repo: str | os.PathLike[str], env: Mapping[str, str]) -> dict[str, str]:
     """A worker's environment: the named variables of the hub's own, the repo's `.sb/env` names (one per line), then
     `env` (the hub's ids). Nothing else of the hub's environment reaches a worker."""
     try:
@@ -93,47 +114,51 @@ def worker_env(repo, env):
 class AgentDriver:
     """Unified interface for every headless agent CLI (`claude`, `agy`, `codex`): discovery, command building,
     session resume, stream parsing, spend accounting, scheduling fit, and auth/usage probing."""
-    kind = ""
-    models = {}
-    resumable_session = True
-    has_usage_readings = False
-    can_review = True
-    git_rule = GIT_RULE
+    kind: str = ""
+    models: dict[str, str] = {}
+    resumable_session: bool = True
+    has_usage_readings: bool = False
+    can_review: bool = True
+    git_rule: str = GIT_RULE
 
-    def scan(self, home, which):
+    def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         return {}
 
-    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+    def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
+                full_env: dict[str, str], env: Mapping[str, str],
+                resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         raise NotImplementedError
 
-    def session_dir(self, agent, session):
+    def session_dir(self, agent: Mapping[str, Any], session: str | None) -> str | None:
         return None
 
-    def resumable(self, item, agent, cwd, now=time.time):
+    def resumable(self, item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
+                  now: Callable[[], float] = time.time) -> str | None:
         return None
 
-    def extract_session(self, text):
+    def extract_session(self, text: str) -> str | None:
         return None
 
-    def has_turn(self, tail_no_ws):
+    def has_turn(self, tail_no_ws: str) -> bool:
         return False
 
-    def parse_said(self, d):
+    def parse_said(self, d: Mapping[str, Any]) -> list[str]:
         return []
 
-    def parse_spend(self, d):
+    def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         return None
 
-    def probe(self, agent, cwd):
+    def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
         return ""
 
-    def probe_ok(self, text):
+    def probe_ok(self, text: str) -> bool:
         return False
 
-    def sign_in_hint(self, name, agent):
+    def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}".format(name)
 
-    def fit(self, name, inst, tier, load, now):
+    def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
+            now: float) -> tuple[tuple[float, ...] | None, float, str]:
         """(score, need, why) for an unmetered driver (agy, codex): participates in the pool up to MAX_PER_AGENT
         concurrent workers, ranked by free concurrency slots alongside metered accounts."""
         n, _ = load.get(name, (0, 0.0))
@@ -153,8 +178,8 @@ class ClaudeDriver(AgentDriver):
     can_review = True
     git_rule = GIT_RULE
 
-    def scan(self, home, which):
-        found = {}
+    def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
+        found: dict[str, ScannedAgent] = {}
         for d in sorted(home.glob(".claude*")):
             if d.name != ".claude" and not d.name.startswith(".claude-") or not d.is_dir():
                 continue
@@ -164,7 +189,9 @@ class ClaudeDriver(AgentDriver):
                 "kind": "claude", "dir": str(d), "model": None, "limited_until": None, "models": dict(self.models)}
         return found
 
-    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+    def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
+                full_env: dict[str, str], env: Mapping[str, str],
+                resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         if agent.get("dir"):
             full_env["CLAUDE_CONFIG_DIR"] = agent["dir"]
         session = resume or str(uuid.uuid4())
@@ -177,10 +204,11 @@ class ClaudeDriver(AgentDriver):
             cmd += ["--mcp-config", str(Path(repo) / ".mcp.json")]
         return cmd, full_env, session
 
-    def session_dir(self, agent, session):
+    def session_dir(self, agent: Mapping[str, Any], session: str | None) -> str | None:
         return config_dir(agent) if session else None
 
-    def resumable(self, item, agent, cwd, now=time.time):
+    def resumable(self, item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
+                  now: Callable[[], float] = time.time) -> str | None:
         sid, was = item.get("session"), item.get("session_dir")
         if not sid or not was or was == "agy":
             return None
@@ -196,18 +224,18 @@ class ClaudeDriver(AgentDriver):
             return None
         return sid
 
-    def has_turn(self, tail_no_ws):
+    def has_turn(self, tail_no_ws: str) -> bool:
         return '"type":"assistant"' in tail_no_ws
 
-    def parse_said(self, d):
-        out = []
+    def parse_said(self, d: Mapping[str, Any]) -> list[str]:
+        out: list[str] = []
         if isinstance(d.get("error"), str):
             out.append(d["error"])
         if d.get("is_error") is True and isinstance(d.get("result"), str):  # a summary that went well is not a stop
             out.append(d["result"])
         return out
 
-    def parse_spend(self, d):
+    def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         if d.get("type") != "result":
             return None
         use = d.get("model_usage_since_last_result") or d.get("modelUsage")
@@ -223,7 +251,7 @@ class ClaudeDriver(AgentDriver):
                 cost += float(u.get("costUSD") or 0)
         return tin, tout, cache, cost
 
-    def probe(self, agent, cwd):
+    def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
         env = {**os.environ, "SB_HUB_PORT": "1"}  # ponytail: its own hooks report to a closed port: never a board row
         for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
             env.pop(k, None)
@@ -238,11 +266,12 @@ class ClaudeDriver(AgentDriver):
             return ""
         return r.stdout + "\n" + r.stderr
 
-    def sign_in_hint(self, name, agent):
+    def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}: run `CLAUDE_CONFIG_DIR={} claude`, type /login".format(
             name, agent.get("dir") or "~/.claude")
 
-    def fit(self, name, inst, tier, load, now):
+    def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
+            now: float) -> tuple[tuple[float, ...] | None, float, str]:
         n, owed = load.get(name, (0, 0.0))
         u = inst.get("usage")
         if u and (now - (u.get("at") or 0) > hub_usage.READING_OLD or not u.get("five_hour_resets")):
@@ -284,13 +313,14 @@ class AgyDriver(AgentDriver):
     can_review = True
     git_rule = GIT_RULE
 
-    def scan(self, home, which):
+    def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         if not which("agy"):
             return {}
         return {"agy": {"kind": "agy", "dir": None, "model": None, "limited_until": None,
                         "models": dict(self.models)}}
 
-    def fit(self, name, inst, tier, load, now):
+    def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
+            now: float) -> tuple[tuple[float, ...] | None, float, str]:
         """agy has no usage reading, so it takes up to MAX_PER_AGENT workers. Sonnet/haiku rank above every measured
         Claude account (score 2 beats their 1), so Neon is used first and Claude quota is kept for opus and overflow;
         opus ranks below them (score 0), so Claude takes opus first."""
@@ -299,7 +329,9 @@ class AgyDriver(AgentDriver):
             return None, 0.0, ""
         return ((0 if tier == "opus" else 2), -n, 0.0), 0.0, ""
 
-    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+    def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
+                full_env: dict[str, str], env: Mapping[str, str],
+                resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         agy_guard(full_env.get("HOME") or Path.home())  # agy reads its plugins from this HOME; no guard, no start
         cmd = [hub_usage._exe("agy", full_env), "-p", brief, "--model", model, "--output-format", "stream-json",
                "--dangerously-skip-permissions"]
@@ -311,24 +343,25 @@ class AgyDriver(AgentDriver):
             session = resume
         return cmd, full_env, session
 
-    def session_dir(self, agent, session):
+    def session_dir(self, agent: Mapping[str, Any], session: str | None) -> str | None:
         return "agy" if session else None
 
-    def resumable(self, item, agent, cwd, now=time.time):
+    def resumable(self, item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
+                  now: Callable[[], float] = time.time) -> str | None:
         sid, was = item.get("session"), item.get("session_dir")
         if not sid or was != "agy":
             return None
         ended = item.get("ended")
         return None if ended and now() - ended > SESSION_DAY else sid
 
-    def extract_session(self, text):
+    def extract_session(self, text: str) -> str | None:
         return hub_usage._agy_conversation_id(text)
 
-    def has_turn(self, tail_no_ws):
+    def has_turn(self, tail_no_ws: str) -> bool:
         return '"step_type":"agent_response"' in tail_no_ws
 
-    def parse_said(self, d):
-        out = []
+    def parse_said(self, d: Mapping[str, Any]) -> list[str]:
+        out: list[str] = []
         if d.get("event") == "result" and isinstance(d.get("result"), dict):
             r = d["result"]
             if r.get("status") not in (None, "SUCCESS"):
@@ -341,7 +374,7 @@ class AgyDriver(AgentDriver):
                 out.append(msg)
         return out
 
-    def parse_spend(self, d):
+    def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         if d.get("event") != "result" or not isinstance(d.get("result"), dict):
             return None
         u = d["result"].get("usage")
@@ -350,7 +383,7 @@ class AgyDriver(AgentDriver):
         return (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
                 int(u.get("cache_read_tokens") or 0), 0.0)
 
-    def probe(self, agent, cwd):
+    def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
         """Check whether `agy` is signed in by listing models (zero LLM tokens)."""
         env = {**os.environ, "SB_HUB_PORT": "1"}
         for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
@@ -364,10 +397,10 @@ class AgyDriver(AgentDriver):
         out = (r.stdout + "\n" + r.stderr).strip()
         return ("AGY_MODELS_OK\n" + out) if r.returncode == 0 and out else out
 
-    def probe_ok(self, text):
+    def probe_ok(self, text: str) -> bool:
         return isinstance(text, str) and text.startswith("AGY_MODELS_OK\n")
 
-    def sign_in_hint(self, name, agent):
+    def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}: run `agy` and sign in".format(name)
 
 
@@ -379,17 +412,19 @@ class CodexDriver(AgentDriver):
     can_review = True
     git_rule = GIT_RULE_CODEX
 
-    def scan(self, home, which):
+    def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         if not which("codex"):
             return {}
-        found = {}
+        found: dict[str, ScannedAgent] = {}
         for d in sorted(home.glob(".codex*")):
             if (d.name == ".codex" or d.name.startswith(".codex-")) and (d / "auth.json").is_file():
                 found[d.name[1:]] = {"kind": "codex", "dir": str(d), "model": None, "limited_until": None,
                                      "models": dict(self.models)}
         return found
 
-    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+    def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
+                full_env: dict[str, str], env: Mapping[str, str],
+                resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         if agent.get("dir"):
             full_env["CODEX_HOME"] = agent["dir"]
         cmd = [hub_usage._exe("codex", full_env), "exec", brief, "--json", "-C", str(repo), "--skip-git-repo-check",
@@ -397,36 +432,38 @@ class CodexDriver(AgentDriver):
                    agent.get("sandbox") or "workspace-write", repo, env)
         return cmd, full_env, None
 
-    def parse_said(self, d):
-        out = []
-        e = d.get("msg") if isinstance(d.get("msg"), dict) else d  # Codex before 0.40 wraps each event in `msg`
+    def parse_said(self, d: Mapping[str, Any]) -> list[str]:
+        out: list[str] = []
+        e = d["msg"] if isinstance(d.get("msg"), dict) else d  # Codex before 0.40 wraps each event in `msg`
         if e.get("type") in ("error", "stream_error") and isinstance(e.get("message"), str):
             out.append(e["message"])
         if e.get("type") == "turn.failed" and isinstance(e.get("error"), dict) and isinstance(e["error"].get("message"), str):
             out.append(e["error"]["message"])
         return out
 
-    def parse_spend(self, d):
+    def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         if d.get("type") != "turn.completed" or not isinstance(d.get("usage"), dict):
             return None
         u = d["usage"]
         return (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
                 int(u.get("cached_input_tokens") or 0), 0.0)
 
-    def sign_in_hint(self, name, agent):
+    def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}: run `CODEX_HOME={} codex login`".format(name, agent.get("dir") or "~/.codex")
 
 
-DRIVERS = {d.kind: d for d in (ClaudeDriver(), AgyDriver(), CodexDriver())}
+DRIVERS: dict[str, AgentDriver] = {d.kind: d for d in (ClaudeDriver(), AgyDriver(), CodexDriver())}
 
 
-def driver_for(agent):
+def driver_for(agent: Mapping[str, Any] | str | None) -> AgentDriver:
     """The AgentDriver for an installed agent entry or kind name (defaulting to Claude)."""
     kind = agent if isinstance(agent, str) else (agent or {}).get("kind")
     return DRIVERS.get(kind or "claude", DRIVERS["claude"])
 
 
-def launch(agent, brief, repo, model, env, log, resume=None):
+def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str | None,
+           env: Mapping[str, str], log: str | os.PathLike[str],
+           resume: str | None = None) -> subprocess.Popen[Any]:
     """Start one headless worker and return its Popen through its AgentDriver.
     Own process group, cwd the ticket's repo, stdout and stderr to `log`; `env` adds the hub's ids."""
     drv = driver_for(agent)
@@ -438,11 +475,11 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     with open(log, "ab") as out:
         p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL, stdout=out,
                              stderr=subprocess.STDOUT, start_new_session=True)
-    p.session = session  # pyright: ignore[reportAttributeAccessIssue]
+    p.session = session  # pyright: ignore[reportAttributeAccessIssue]  # attach driver session id on Popen for callers
     return p
 
 
-def _codex_sandbox(mode, repo, env):
+def _codex_sandbox(mode: str, repo: str | os.PathLike[str], env: Mapping[str, str]) -> list[str]:
     """`codex exec` sandbox flags. workspace-write lets a worker write only its repo and temp, so the repo's git
     folder (a worktree's lives in the main checkout; a commit writes there) and the run folder (its report) are added
     as writable roots, and the network is on (its checks may fetch). `bypass` runs it unsandboxed."""
@@ -462,24 +499,25 @@ def _codex_sandbox(mode, repo, env):
 SESSION_DAY = 86400  # a session older than this is not resumed: the try starts afresh, told the old log
 
 
-def config_dir(agent):
+def config_dir(agent: Mapping[str, Any]) -> str:
     """The Claude config dir an agent's workers run under (where their sessions are kept)."""
     return agent.get("dir") or os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
 
 
-def session_file(config, cwd, sid):
+def session_file(config: str | os.PathLike[str], cwd: str | os.PathLike[str], sid: str) -> Path:
     """Where Claude Code keeps a session: <config>/projects/<cwd, each character not a letter or digit a dash>/<id>.jsonl.
     ponytail: Claude shortens a very long cwd's folder name with a hash; such a session is not found, so it starts
     afresh."""
     return Path(config) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd)) / (sid + ".jsonl")
 
 
-def resumable(item, agent, cwd, now=time.time):
+def resumable(item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
+              now: Callable[[], float] = time.time) -> str | None:
     """The session id a stopped or reviewed ticket goes on with on `agent` in `cwd`, or None for a fresh start."""
     return driver_for(agent).resumable(item, agent, cwd, now)
 
 
-def resume_failed(run):
+def resume_failed(run: Mapping[str, Any]) -> bool:
     """A resumed worker that ended with an error before its session took a turn: the session could not go on."""
     rc = getattr(run.get("p"), "returncode", None)
     if not run.get("resumed") or rc in (None, 0):
@@ -491,21 +529,22 @@ def resume_failed(run):
     return not any(d.has_turn(tail) for d in DRIVERS.values())
 
 
-def _descendants(pid):
+def _descendants(pid: int) -> list[int]:
     """The pids of every process below `pid`, whatever group or session it moved to (a child that called setsid
     leaves the worker's process group but still has its parent until that ends: read before anything is killed)."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    kids = {}
+    kids: dict[int, list[int]] = {}
     for line in out.splitlines():
         try:
             child, parent = map(int, line.split())
         except ValueError:
             continue
         kids.setdefault(parent, []).append(child)
-    found, todo = [], [pid]
+    found: list[int] = []
+    todo: list[int] = [pid]
     while todo:
         for c in kids.get(todo.pop(), ()):
             if c not in found:
@@ -514,7 +553,7 @@ def _descendants(pid):
     return found
 
 
-def _signal_all(pids, sig):
+def _signal_all(pids: Iterable[int], sig: int) -> None:
     for pid in pids:
         try:
             os.kill(pid, sig)
@@ -522,7 +561,7 @@ def _signal_all(pids, sig):
             pass
 
 
-def _kill_group(p, grace=3.0):
+def _kill_group(p: subprocess.Popen[Any] | _Adopted, grace: float = 3.0) -> None:
     """Kill a worker's whole process group and every descendant that left it: TERM, `grace` seconds, then KILL for
     whatever is left."""
     kids = _descendants(p.pid)
@@ -538,7 +577,7 @@ def _kill_group(p, grace=3.0):
             pass
 
 
-def _proc_start(pid):
+def _proc_start(pid: int) -> str | None:
     """The process's start time as ps prints it: with the pid, it tells one process from a later reuse."""
     try:
         out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
@@ -547,7 +586,7 @@ def _proc_start(pid):
     return out.stdout.strip() or None
 
 
-def _pid_exists(pid):
+def _pid_exists(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -560,11 +599,15 @@ def _pid_exists(pid):
 class _Adopted:
     """A worker an earlier hub started that still runs: not this hub's child, so only its pid (and, when ps
     confirmed it, its start time: `sure`) is known. Quacks like the Popen parts the supervisor uses."""
+    pid: int
+    started: str | None
+    sure: bool
+    returncode: int | None
 
-    def __init__(self, pid, started):
+    def __init__(self, pid: int, started: str | None) -> None:
         self.pid, self.started, self.sure, self.returncode = pid, started, bool(started), None
 
-    def poll(self):
+    def poll(self) -> int | None:
         try:
             out = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", str(self.pid)], capture_output=True,
                                  text=True, timeout=10).stdout.strip()
@@ -574,16 +617,16 @@ class _Adopted:
         alive = bool(out) and not stat.startswith("Z") and (not self.sure or began.strip() == self.started)
         return None if alive else 0
 
-    def wait(self, timeout=None):
+    def wait(self, timeout: float | None = None) -> int:
         end = time.time() + (timeout or 0)
         while self.poll() is None:
             if time.time() >= end:
-                raise subprocess.TimeoutExpired("worker {}".format(self.pid), timeout)  # pyright: ignore[reportArgumentType]
+                raise subprocess.TimeoutExpired("worker {}".format(self.pid), timeout)  # pyright: ignore[reportArgumentType]  # TimeoutExpired stub expects float, runtime accepts None
             time.sleep(0.05)
         return 0
 
 
-def _result_ok(text):
+def _result_ok(text: str) -> bool:
     """The stream's last `result` line says it went well (`is_error` false)."""
     for line in reversed(text.splitlines()):
         try:
@@ -595,16 +638,17 @@ def _result_ok(text):
     return False
 
 
-def log_spend(path, start=0):
+def log_spend(path: str | os.PathLike[str] | None, start: int = 0) -> LogSpend | None:
     """{tokens_in, tokens_out, cache_read, cost_usd} summed over a worker log from byte `start` (one try's output)
     using each driver's spend parser; None when the log has no usage line or cannot be read."""
     try:
-        with open(path, "rb") as f:
+        with open(path, "rb") as f:  # pyright: ignore[reportCallIssue, reportArgumentType]  # None raises TypeError, caught below
             f.seek(start)
             text = f.read().decode("utf-8", "replace")
     except (OSError, TypeError):
         return None
-    out, seen = {"tokens_in": 0, "tokens_out": 0, "cache_read": 0, "cost_usd": 0.0}, False
+    out: LogSpend = {"tokens_in": 0, "tokens_out": 0, "cache_read": 0, "cost_usd": 0.0}
+    seen = False
     for line in text.splitlines():
         try:
             d = json.loads(line)
