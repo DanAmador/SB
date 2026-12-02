@@ -22,7 +22,7 @@
  "now": 1795132800.0,
  "providers": {},
  "questions": {
-  "9333fc60": {
+  "00000000": {
    "agent": "repo/one#1",
    "answer": null,
    "asked": 1794528000.0,
@@ -52,7 +52,7 @@
      "answer": null,
      "at": 1794528000.0,
      "q": "Which name for the file?",
-     "qid": "9333fc60",
+     "qid": "00000000",
      "session": "00000000-0000-0000-0000-000000000000",
      "session_dir": "/tmp/sb/.claude-main",
      "tree": "/tmp/sb/repoA"
@@ -62,7 +62,7 @@
     "check": {
      "at": 1794528000.0,
      "from": "running",
-     "id": "1cf59bcbb02c",
+     "id": "000000000000",
      "over": false,
      "recheck": false
     },
@@ -108,7 +108,7 @@
     "check": {
      "at": 1794528000.0,
      "from": "running",
-     "id": "8e4d151be253",
+     "id": "000000000000",
      "over": false,
      "recheck": false
     },

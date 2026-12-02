@@ -81,7 +81,11 @@ def state_fixture(state, root, name):
     text = re.sub(r'"pid_start": "[^"]+"', '"pid_start": "Mon Nov 16 10:05:45 2026"', text)
     text = re.sub(r"worktrees/[^/\"]+-[0-9a-f]{6}/", "worktrees/repoA-000000/", text)
     text = re.sub(r'"session": "[0-9a-f-]{36}"', '"session": "00000000-0000-0000-0000-000000000000"', text)
-    fixture = Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / "state" / name
+    # a check's id (ticket 141) and a question's id are random: left live, every run edits these tracked fixtures
+    text = re.sub(r'"id": "[0-9a-f]{12}"', '"id": "000000000000"', text)
+    for qid in set(re.findall(r'"qid": "([0-9a-f]{8})"', text)):
+        text = text.replace('"{}"'.format(qid), '"00000000"')
+    fixture =Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / "state" / name
     fixture.parent.mkdir(exist_ok=True)
     fixture.write_text(text + "\n", encoding="utf-8")
 
