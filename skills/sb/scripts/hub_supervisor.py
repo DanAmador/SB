@@ -1523,7 +1523,7 @@ class Supervisor:
                 if self.checkers.get(it["key"]) is me and it["key"] != key:  # the lead's is let go by its check
                     self.checkers.pop(it["key"], None)
         if run.get("tree") and not kept:
-            hub_git.drop_tree(item.get("repo") or rows[0].get("repo"), run["tree"], run.get("branch") or "")
+            hub_git.drop_tree(item.get("repo") or rows[0].get("repo"), run["tree"], run.get("branch") or "")  # pyright: ignore[reportArgumentType]  # bundle rows always carry repo
 
     def _finish(self, item, run, over):
         key = item["key"]
@@ -2732,8 +2732,8 @@ class Supervisor:
                                               if members else t.get("tier")) or "sonnet"  # pyright: ignore[reportOptionalMemberAccess]
                 layer = sbqueue.layer_of(t)
                 if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
-                    tree, branch = hub_git.bundle_tree(self.hub.home, t)
-                    paths = hub_git.bundle_paths(item, t, by)
+                    tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
+                    paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
                 elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]
                         item.get("from_bundle") and item.get("tree") and item.get("branch")):  # its own worktree; a later
                     # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
