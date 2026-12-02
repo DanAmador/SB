@@ -17,7 +17,7 @@ import { JoinedChats, RunningNow, runningOf } from "./NowRunning.tsx";
 import { waitWords } from "@/lib/night.ts";
 import { Store } from "@/lib/store.ts";
 import { cn } from "@/lib/utils";
-import { TicketTitle } from "./bits.tsx";
+import { RowTitle } from "./BundleTitle.tsx";
 import { useBoard } from "./context.tsx";
 
 const KEY = "sbhub.nowPanel";
@@ -138,9 +138,7 @@ function Body(): React.JSX.Element {
                 <span className="w-5 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{at + 1}</span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-start gap-1">
-                    <TicketTitle itemKey={i.key} links={i.links} className="line-clamp-2 flex-1">
-                      {titleOf(i)}
-                    </TicketTitle>
+                    <RowTitle item={i} title={titleOf(i)} className="line-clamp-2 flex-1" />
                   </span>
                   <span className="block truncate text-xs text-muted-foreground" title={why(i)}>
                     {`${i.kind === "job" ? "job · " : ""}${why(i)}`}

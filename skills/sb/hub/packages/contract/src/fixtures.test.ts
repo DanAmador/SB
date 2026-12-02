@@ -103,6 +103,19 @@ describe("fixtures written by the hub", () => {
     expect(parse().success).toBe(false); // a bundle is two tickets or more
   });
 
+  it("takes a bundle of three queued, running and judged (tests/test_hub_runner.py BundleTest, ticket 118)", () => {
+    const read = (name: string) => State.parse(addLinks("GET /api/state", JSON.parse(readFileSync(join(dir, "state", name), "utf8")), bare())).queue.items;
+    const keys = ["repo/one#1", "repo/one#2", "repo/one#3"];
+    for (const name of ["bundle-queued.json", "bundle-running.json"]) {
+      expect(read(name).map((i) => (i.kind === "ticket" ? i.bundle : undefined))).toEqual([{ name: "trio", keys }]);
+    }
+    const judged = read("bundle-judged.json")[0];
+    const done = judged?.kind === "ticket" ? judged.bundle?.done ?? [] : [];
+    expect(done.map((d) => d.key)).toEqual(keys);
+    expect((done[0]?.res as { state?: string } | undefined)?.state).toBe("landed");
+    expect(done.slice(1).map((d) => String(d.note).startsWith("back in the queue"))).toEqual([true, true]);
+  });
+
   it("takes a ticket whose landing waits for a clean checkout (tests/test_hub_runner.py UncleanCheckoutTest)", () => {
     const body: unknown = JSON.parse(readFileSync(join(dir, "state", "unclean.json"), "utf8"));
     const item = State.parse(addLinks("GET /api/state", body, bare())).queue.items.find((i) => i.state === "unclean");
