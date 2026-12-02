@@ -72,6 +72,37 @@ class IntegratorTest(RunnerCase):
         to = sorted(self.items()["repo/one#{}".format(n)]["handed"]["to"] for n in (1, 2))
         self.assertEqual(to, ["int-1", "int-2"])
 
+    def at_work_in(self, chat, folder):
+        with self.hub._lock:
+            self.hub._data["agents"].setdefault(chat, {})["project"] = str(folder)
+
+    def test_an_integrator_of_another_project_is_passed_over_and_the_hub_lands_it(self):
+        self.queue(1)
+        go(self.hub)
+        self.hub.join("int-game", "integrator")
+        self.at_work_in("int-game", "/somewhere/else/game")
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
+        self.assertTrue((self.repo / "one" / "done.txt").exists())
+
+    def test_a_ticket_held_by_a_chat_of_another_project_goes_back_to_the_hub(self):
+        self.queue(1)
+        go(self.hub)
+        self.hub.join("int-1", "integrator")  # its folder is not known yet: it serves any repo
+        self.until(lambda: self.handed("repo/one#1"))
+        self.at_work_in("int-1", "/somewhere/else/game")
+        self.assertEqual(self.hub.orphans(), ["repo/one#1"])
+        item = self.items()["repo/one#1"]
+        self.assertNotEqual(item["state"], "handed")
+        self.assertIn("works on another project", item["note"])
+
+    def test_a_chat_serves_its_own_repo_a_folder_inside_it_and_what_it_queued(self):
+        with self.hub._lock:
+            self.hub._data["agents"].update({"in": {"project": "/r/game/sub"}, "same": {"project": "/r/game"},
+                                             "out": {"project": "/r/gamer"}})
+            serves = lambda who, **item: self.hub._serves(who, {"repo": "/r/game", **item})
+            self.assertEqual([serves("in"), serves("same"), serves("out"), serves("out", by="out"), serves("new")],
+                             [True, True, False, True, True])
+
     def test_with_no_chat_joined_the_hub_lands_it_as_before(self):
         self.queue(1, by="chat-a")  # it queued it, but never joined
         go(self.hub)

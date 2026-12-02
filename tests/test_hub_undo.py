@@ -130,7 +130,7 @@ class UndoFailsTest(RunnerCase):
                 "three/", "--no-sync")
         self.sb("new", "repo/two", "--title", "D", "--why", "Because.", "--done-when", "It works.", "--paths",
                 "one/", "--no-sync")
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)  # the harness writes .sb/branch (session branch landing)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
         (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
         (self.repo / "ProjectSettings").mkdir()

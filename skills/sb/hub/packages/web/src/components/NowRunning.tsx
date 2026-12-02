@@ -15,6 +15,7 @@ import { long } from "@/lib/now.ts";
 import { actionWords, helperCards, sessionCards } from "@/lib/sessions.ts";
 import { cn } from "@/lib/utils";
 import { FileLinks, TicketTitle } from "./bits.tsx";
+import { RowTitle } from "./BundleTitle.tsx";
 import { useBoard } from "./context.tsx";
 import { HelperList, SessionButton } from "./RunView.tsx";
 import { StuckFlag } from "./StuckFlag.tsx";
@@ -93,9 +94,7 @@ function RunLine({ r }: { r: RunRow }): React.JSX.Element {
       <span role="img" aria-label={word} title={word} className={cn("mt-1.5 size-2 shrink-0 rounded-full", dot, r.tone === "ok" && "motion-safe:animate-pulse")} />
       <span className="min-w-0 flex-1">
         <span className="flex items-start gap-1">
-          <TicketTitle itemKey={r.item.key} links={r.item.links} className="line-clamp-2 flex-1">
-            {r.title}
-          </TicketTitle>
+          <RowTitle item={r.item} title={r.title} className="line-clamp-2 flex-1" />
         </span>
         <button
           type="button"
