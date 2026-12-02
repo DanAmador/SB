@@ -231,6 +231,18 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
     starts, and the other way round.
   - **Review**: the Opus review gets the ticket's diff as for any ticket, and its section says the ticket is on
     its layer: it reads files with `git show <layer>:<path>`, never the main folder's, which is on another branch.
+  - **Review comments become layer tickets** (ticket 201): `sbmap reviews <map>` reads the review threads
+    (CodeRabbit, other bots, people) of the open PR of each stack branch through `gh`'s GraphQL, drops resolved and
+    outdated threads and those a ticket of the map already links, and files one ticket per owning layer with
+    `layer` set, the flagged files as `paths`, and each comment's link, file and line, author, severity and title
+    in its Question; they queue like any layer ticket. The owning layer is the lowest stack branch whose own diff
+    (`<branch below>...<branch>`; the bottom's: its PR's base, else `origin/HEAD`) adds the flagged line:
+    `git blame` on the PR's pushed head names the commit that wrote the exact line, and the lowest layer holding
+    that commit that its base does not owns it (so a repeated `}` is placed by its own commit); when blame cannot
+    say, the line's text is matched in each layer's diff; a file-level comment or a line no layer adds stays on
+    its PR's layer, and the ticket says so. `--dry-run` files nothing, `--json` prints the comments and their
+    layers. It posts, replies, resolves and pushes nothing; a map with no stack does nothing. CodeRabbit's
+    review-body items (nitpicks, outside-diff) are not threads and are not read.
 - **Hub worktrees are ready to build** (any worktree ticket, layer or not): the main folder's `node_modules` (up to
   two levels down) are linked in, so checks and git hooks run with no install (a monorepo's install may need a
   package token). When the main folder's branch needs other packages than the worktrees' (a stack built beside
