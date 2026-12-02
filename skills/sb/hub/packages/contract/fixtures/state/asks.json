@@ -22,7 +22,7 @@
  "now": 1795132800.0,
  "providers": {},
  "questions": {
-  "b86ea019": {
+  "fcffa1f7": {
    "agent": "repo/one#1",
    "answer": null,
    "asked": 1794528000.0,
@@ -52,7 +52,7 @@
      "answer": null,
      "at": 1794528000.0,
      "q": "Which name for the file?",
-     "qid": "b86ea019",
+     "qid": "fcffa1f7",
      "session": "00000000-0000-0000-0000-000000000000",
      "session_dir": "/tmp/sb/.claude-main",
      "tree": "/tmp/sb/repoA"
@@ -159,5 +159,6 @@
   "seeded": true,
   "version": 12
  },
- "seen": []
+ "seen": [],
+ "unlanded": []
 }
