@@ -1,9 +1,15 @@
-/** The one toolbar: pause, the run's status (when it should be done, what runs, accounts and usage), then the command menu, settings and the theme. */
-import { IconCommand, IconMoon, IconSearch, IconSettings, IconSun } from "@tabler/icons-react";
+/** The one toolbar: pause, the run's status (when it should be done, what runs, accounts and usage), then restart, the command menu, settings and the theme. */
+import { IconCommand, IconMoon, IconRefresh, IconSearch, IconSettings, IconSun } from "@tabler/icons-react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import type * as React from "react";
+import { RestartLanding, type State } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { get, IN_WIDGET, post } from "@/lib/api.ts";
+import { plural } from "@/lib/board.ts";
 import { setGraphLayout, useGraphLayout, type GraphLayout } from "@/lib/layout.ts";
+import { say } from "@/lib/notice.ts";
 import { setTheme, useTheme } from "@/lib/theme.ts";
 import { cn } from "@/lib/utils";
 import { RunIcon } from "./bits.tsx";
@@ -28,6 +34,7 @@ export function Toolbar({ onCommand }: { onCommand: () => void }): React.JSX.Ele
         {q.paused ? "Resume" : "Pause"}
       </Button>
       <Status />
+      {!IN_WIDGET && <RestartHub />}
       <Button variant="outline" size="sm" onClick={onCommand} aria-label="Commands" aria-keyshortcuts="Meta+K" className="hidden gap-1 text-muted-foreground sm:inline-flex">
         <IconSearch aria-hidden />
         <kbd className="flex items-center font-sans text-xs">
@@ -40,6 +47,252 @@ export function Toolbar({ onCommand }: { onCommand: () => void }): React.JSX.Ele
       <Settings />
       <ThemeToggle />
     </div>
+  );
+}
+
+/** Tickets or repo locks currently in a landing. */
+export function activeLandings(state: State): string[] {
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(state.locks)) {
+    if (v.landing !== undefined) {
+      if (!out.includes(v.landing.key)) out.push(v.landing.key);
+    } else if (k.startsWith("land:") && !out.includes(k)) {
+      out.push(k);
+    }
+  }
+  for (const k of Object.keys(state.queue.checking ?? {})) {
+    if (!out.includes(k)) out.push(k);
+  }
+  for (const i of state.queue.items) {
+    if (i.state === "landing" && !out.includes(i.key)) out.push(i.key);
+  }
+  return out;
+}
+
+type RestartPhase = "idle" | "waiting" | "restarting";
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
+
+async function waitForHubReturn(
+  beforeItems: number,
+  beforeRunning: number,
+  qc: QueryClient,
+  alive: React.RefObject<boolean>,
+  setPhase: (v: RestartPhase) => void,
+): Promise<void> {
+  // Give the old hub time to exit (150 ms) before polling for the restarted one.
+  await sleep(350);
+  const deadline = Date.now() + 35_000;
+  while (alive.current && Date.now() < deadline) {
+    try {
+      const next = await get("GET /api/state");
+      qc.setQueryData<State>(["state"], next);
+      void qc.invalidateQueries({ queryKey: ["tickets"] });
+      void qc.invalidateQueries({ queryKey: ["nights"] });
+      const afterItems = next.queue.items.length;
+      const afterRunning = next.queue.items.filter((i) => i.state === "running").length;
+      say({
+        ok: true,
+        words: `Hub restarted: ${plural(afterItems, "queue item")}, ${String(afterRunning)} running (was ${String(beforeItems)} ${beforeItems === 1 ? "item" : "items"}, ${String(beforeRunning)} running).`,
+      });
+      setPhase("idle");
+      return;
+    } catch {
+      await sleep(500);
+    }
+  }
+  if (alive.current) {
+    say({ ok: false, words: "The hub did not answer within 35 s; check its log." });
+    setPhase("idle");
+  }
+}
+
+async function runRestart(
+  force: boolean,
+  snapItems: number,
+  snapRunning: number,
+  qc: QueryClient,
+  alive: React.RefObject<boolean>,
+  setServerLandings: (v: readonly string[] | null) => void,
+  setOpen: (v: boolean) => void,
+  setPhase: (v: RestartPhase) => void,
+): Promise<void> {
+  const out = await post("POST /api/restart", force ? { force: true } : {});
+  if (!alive.current) return;
+  if (out.ok) {
+    setServerLandings(null);
+    setOpen(false);
+    setPhase("restarting");
+    void waitForHubReturn(out.data.items, out.data.running, qc, alive, setPhase);
+    return;
+  }
+  const landing = out.status === 409 ? RestartLanding.safeParse(out.data) : null;
+  if (landing?.success === true) {
+    setServerLandings(landing.data.landings);
+    setOpen(true);
+    setPhase("idle");
+    return;
+  }
+  setOpen(false);
+  setPhase("idle");
+  say({ ok: false, words: out.error || `could not restart (had ${String(snapItems)} items, ${String(snapRunning)} running)` });
+}
+
+function RestartHub(): React.JSX.Element {
+  const { state, down } = useBoard();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [phase, setPhase] = useState<RestartPhase>("idle");
+  const [serverLandings, setServerLandings] = useState<readonly string[] | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  const liveLandings = activeLandings(state);
+  const landings = serverLandings !== null && serverLandings.length > 0 ? serverLandings : liveLandings;
+  const itemCount = state.queue.items.length;
+  const running = state.queue.items.filter((i) => i.state === "running").length;
+
+  const trigger = (force: boolean): void => {
+    void runRestart(force, itemCount, running, qc, alive, setServerLandings, setOpen, setPhase);
+  };
+
+  // When waiting for a landing to finish, start the restart as soon as the lock clears.
+  useEffect(() => {
+    if (phase === "waiting" && liveLandings.length === 0) {
+      void runRestart(false, itemCount, running, qc, alive, setServerLandings, setOpen, setPhase);
+    }
+  }, [phase, liveLandings.length, itemCount, running, qc]);
+
+  const busyRestart = phase === "restarting";
+  const label = phase === "restarting" ? "Restarting…" : phase === "waiting" ? "Waiting…" : "Restart";
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (busyRestart) return;
+        setOpen(next);
+        if (!next) setServerLandings(null);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busyRestart || (down && phase === "idle")}
+          aria-label={label}
+          title="Restart the hub"
+        >
+          <IconRefresh className={cn(busyRestart && "animate-spin")} aria-hidden />
+          <span className={cn(phase === "idle" && "hidden sm:inline")}>{label}</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-88">
+        {phase === "waiting" ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-semibold">Waiting for landing</p>
+              <p className="text-xs text-muted-foreground">
+                A landing holds a repo lock ({landings.join(", ")}). The hub will restart as soon as it finishes.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setPhase("idle");
+                  setServerLandings(null);
+                  setOpen(false);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => {
+                  trigger(true);
+                }}
+              >
+                Restart anyway
+              </Button>
+            </div>
+          </div>
+        ) : landings.length > 0 ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-semibold">Landing in progress</p>
+              <p className="text-xs text-muted-foreground">
+                A landing holds a repo lock ({landings.join(", ")}). Wait for it to finish, or confirm again to restart anyway.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setServerLandings(null);
+                  setOpen(false);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="brand"
+                onClick={() => {
+                  setPhase("waiting");
+                }}
+              >
+                Wait and restart
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => {
+                  trigger(true);
+                }}
+              >
+                Restart anyway
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-semibold">Restart the hub?</p>
+              <p className="text-xs text-muted-foreground">
+                {running === 1 ? "1 worker keeps running." : `${String(running)} workers keep running.`}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setOpen(false);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="brand"
+                onClick={() => {
+                  trigger(false);
+                }}
+              >
+                Restart hub
+              </Button>
+            </div>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 

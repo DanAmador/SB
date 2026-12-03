@@ -5,8 +5,8 @@
   sbhub_lan.py url [--port 8766]                    print http://<the Mac's WiFi address>:<port>/v/<token>/
 
 The hub itself only listens on 127.0.0.1. This server sits beside it: it serves the built board (the same page
-as /next/; it sees /v/<token>/ in its address and turns every control off) and its assets from
-packages/web/dist, and forwards GET requests under /api/ to the hub. Every POST answers 403. Every path without the token answers 404 with no body. The token is 32 random url-safe
+as /next/; it sees /v/<token>/ in its address and turns every control off except Restart) and its assets from
+packages/web/dist, and forwards GET requests under /api/ and POST /api/restart to the hub. Every other POST answers 403. Every path without the token answers 404 with no body. The token is 32 random url-safe
 characters in $SB_HUB_HOME/lan-token (default ~/.sb-hub), made on the first run.
 """
 import argparse
@@ -149,8 +149,16 @@ def make_handler(secret, hub_port):
             self.send(200, f.read_bytes(), ctype + ("; charset=utf-8" if ctype.startswith("text/") or ctype.endswith("javascript") else ""))
 
         def do_POST(self):
-            if self.rest() is not None:
-                self.send(403, b'{"ok": false, "error": "this page is read-only"}')
+            rest = self.rest()
+            if rest is None:
+                return
+            path = rest.split("?", 1)[0]
+            if path == "/api/restart":
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n > 0 else b"{}"
+                self.forward(rest, body)
+                return
+            self.send(403, b'{"ok": false, "error": "this page is read-only"}')
 
     return Handler
 

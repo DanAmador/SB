@@ -965,6 +965,7 @@ export const AgentsDismissBody = z.strictObject({ agent: z.string() });
 /** One agent's model for one tier; null puts back its kind's model. */
 export const AgentsModelBody = z.strictObject({ name: z.string(), tier: z.enum(["haiku", "sonnet", "opus"]), model: z.string().min(1).nullable() });
 export const EmptyBody = z.strictObject({});
+export const RestartBody = z.strictObject({ force: z.boolean().optional() });
 export const TICKET_ACTIONS = ["done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after"] as const;
 export const TicketAction = z.enum(TICKET_ACTIONS);
 export type TicketAction = z.infer<typeof TicketAction>;
@@ -1013,3 +1014,5 @@ export const ClearQuietAnswer = z.strictObject({ ok: z.literal(true), cleared: z
 /** POST /api/review/now: the maps whose review it started (none while each already runs one). */
 export const ReviewNowAnswer = z.strictObject({ ok: z.literal(true), started: z.array(z.string()) });
 export const ScanAnswer = z.strictObject({ ok: z.literal(true), installed: z.record(z.string(), Installed) });
+export const RestartAnswer = z.strictObject({ ok: z.literal(true), items: z.number().int(), running: z.number().int() });
+export const RestartLanding = z.strictObject({ ok: z.literal(false), error: z.string(), landings: z.array(z.string()) });
