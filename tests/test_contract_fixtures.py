@@ -143,8 +143,6 @@ class ContractFixturesTest(unittest.TestCase):
     def stable(self, text):
         for k, v in sorted(self.subs.items(), key=lambda kv: -len(kv[0])):
             text = text.replace(k, v)
-        # a local path the hub cut short (a feed event's first 600 characters) is past every whole-path substitution
-        text = re.sub(re.escape(str(Path(__file__).resolve().parents[1])[:24]) + r'[^"\s]*?(?:\u2026|\\u2026)', "/fixture/\u2026", text)
         text = re.sub(r"\b\d+(?:\.\d+)? s\b", "0.0 s", text)  # a check's seconds in a report
         return re.sub(r"\(\d+ \w+ ago\)", "(1 minute ago)", text)  # git's relative commit time
 
@@ -289,6 +287,10 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual(self.hub.nights()["nights"][0]["how"], "finished")
         self.clock.t = end + 60  # the ticket list's cache is read afresh
         self.sup.stop()
+        # normalise the worker's log before /api/item/feed reads it so its byte offset and 600-char line cut do not
+        # depend on the checkout's path length, the temp dir or sys.executable (ticket 98)
+        log = Path(item["run"], "1.log")
+        log.write_text(self.stable(log.read_text(encoding="utf-8")), encoding="utf-8")
         r("queue_pause", {"paused": True})
 
         # tonight's queue: B and C ticked, two jobs, a stop time, B on the spare account
