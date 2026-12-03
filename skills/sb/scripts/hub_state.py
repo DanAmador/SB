@@ -473,6 +473,40 @@ def bundle_single(t: TicketRow) -> bool:
     return bool(sbqueue.layer_of(t)) or hub_unity.is_unity(t.get("repo") or "")
 
 
+class TimedLock:
+    """The hub's lock (ticket 241): a threading.Lock that knows who holds it and since when, and logs one line when a
+    holder kept it past hub_base.LOCK_SLOW, so a slow api/state names what it waited on."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.holder: str | None = None  # the function that holds it now
+        self.since = 0.0  # time.monotonic() when it was taken
+
+    def acquire(self, blocking: bool = True, timeout: float = -1, depth: int = 1) -> bool:
+        if not self._lock.acquire(blocking, timeout):
+            return False
+        f = sys._getframe(depth)  # pyright: ignore[reportPrivateUsage]  # the caller's name, for the slow-holder line
+        self.holder, self.since = "{} ({}:{})".format(f.f_code.co_qualname, Path(f.f_code.co_filename).name,
+                                                      f.f_lineno), time.monotonic()
+        return True
+
+    def release(self) -> None:
+        held, holder = time.monotonic() - self.since, self.holder
+        self.holder = None
+        self._lock.release()
+        if held > hub_base.LOCK_SLOW:
+            print("sb hub: {} held the hub's lock {:.2f} s".format(holder, held), file=sys.stderr, flush=True)
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self) -> bool:
+        return self.acquire(depth=2)
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
 class Hub:
     def __init__(self, home: str | os.PathLike[str], now: Callable[[], float] = time.time, run: TicketsReader | None = None,
                  launcher: Callable[..., Any] | None = None) -> None:  # launcher: hub_agents.launch's own signature
@@ -490,10 +524,21 @@ class Hub:
         self._mcache = {}  # map -> (when, sbmap's answer or None when it had none), for /api/map
         self._tfailed = None  # when sbmap last failed
         self.now = now
-        self._lock = threading.Lock()
-        self._scan_lock = threading.Lock()
-        self._scan = (0.0, None, None)  # (when, the queue rows it was read for, unlanded_scan's rows)
-        self._scanning = False  # a thread is reading it again
+        self._lock = TimedLock()
+        self._scan_lock = threading.Condition()  # guards the _scan fields; never held while git runs
+        # (when, the signature it was read for, unlanded_scan's rows)
+        self._scan: tuple[float, tuple[Any, ...] | None, list[hub_git.UnlandedBranch] | None] = (0.0, None, None)
+        self._scanning = False  # a thread is reading git for the unlanded list
+        self._scan_want: tuple[tuple[Any, ...], set[Any]] | None = None  # (signature, repos) the next scan reads
+        self._scan_asked = 0  # bumped by every request for a scan the running one does not answer
+        self._scan_began = 0.0  # when the running scan started reading
+        self._last_state: dict[str, Any] | None = None  # api/state as last read under the lock, served while it is held
+        # state.json written on a thread of its own (serve sets save_async): _save serializes under the caller's
+        # lock and the file write happens outside it (ticket 241). Tests and other copies write at once.
+        self.save_async = False
+        self._save_cv = threading.Condition()
+        self._save_text: str | None = None  # the newest serialized state not yet on disk
+        self._saver: threading.Thread | None = None
         self.providers = {}
         self.queued = set()
         self._roots = {}  # a folder an agent reported from -> the checkout it belongs to (see project_root)
@@ -543,17 +588,52 @@ class Hub:
 
     def _save(self) -> bool:
         """Write state.json whole. A copy that is not the queue's own (`sole_writer` False) carries the version it
-        read: when the file changed since, the write fails (False) instead of overwriting the hub's newer state."""
+        read: when the file changed since, the write fails (False) instead of overwriting the hub's newer state.
+        With save_async the state is serialized here, under the caller's lock, and written on the saver thread."""
         if not self.sole_writer and self._stamp() != self._disk:
             print("sb hub: not saved: {} changed since this process read it (the running hub owns it)".format(
                 self.home / "state.json"), file=sys.stderr, flush=True)
             return False
+        text = json.dumps(self._data)
+        if self.save_async and self.sole_writer:
+            with self._save_cv:
+                self._save_text = text
+                if self._saver is None:
+                    self._saver = threading.Thread(target=self._save_loop, daemon=True, name="sb hub saver")
+                    self._saver.start()
+                self._save_cv.notify_all()
+            return True
+        self._write_state(text)
+        return True
+
+    def _write_state(self, text: str) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
         tmp = self.home / "state.json.tmp{}".format(os.getpid())
-        tmp.write_text(json.dumps(self._data), encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, self.home / "state.json")
         self._disk = self._stamp()
-        return True
+
+    def _save_loop(self) -> None:
+        """The saver thread: writes the newest serialized state, never under the hub's lock. A text that is
+        replaced before it was written is skipped: the newer one holds all of it."""
+        while True:
+            with self._save_cv:
+                while self._save_text is None:
+                    self._save_cv.wait()
+                text = self._save_text
+            try:
+                self._write_state(text)
+            except OSError as e:
+                print("sb hub: could not write state.json: {}".format(e), file=sys.stderr, flush=True)
+            with self._save_cv:
+                if self._save_text is text:
+                    self._save_text = None
+                self._save_cv.notify_all()
+
+    def flush(self, timeout: float = 10) -> bool:
+        """Wait until the saver thread wrote the newest state (a stopping hub); True when nothing waits."""
+        with self._save_cv:
+            return self._save_cv.wait_for(lambda: self._save_text is None, timeout)
 
     @overload
     def _resolve(self, agent: str) -> str: ...
@@ -1291,58 +1371,112 @@ class Hub:
             return cast(Question, dict(self._data["questions"][qid]))  # cast: a copy of the Question ask() stored
 
     def state(self) -> dict[str, Any]:  # state.json made JSON plus now, providers and unlanded: other modules' shapes
-        with self._lock:
-            self._settle()
-            out = json.loads(json.dumps({k: v for k, v in self._data.items() if k != "nights"}))
-            charge = out.setdefault("charge", {})
-            for k, v in out["agents"].items():
-                v["agent"] = k
-                if v.get("role") == "worker" and v.get("parent") == "queue":
-                    v["map"] = sbqueue.map_of(k)
-                    if charge.get(v["map"]) in out["agents"]:
-                        v["in_charge"] = charge[v["map"]]
-                    v["stuck"] = None if v.get("state") == "done" else self._stuck(k)
-            out = {**out, "now": self.now(), "providers": dict(self.providers)}
-            if self.queue_lock is not None:
-                out["queue_lock"] = dict(self.queue_lock)
-            items = [i for i in (out.get("queue") or {}).get("items") or [] if isinstance(i, dict)]
-        out["unlanded"] = hub_git.unlanded_rows(self._unlanded_scan(items), items)
+        """api/state, within hub_base.STATE_SLOW (ticket 241). No git command and no file write runs here: the
+        unlanded branches come from a scan on a thread of its own, waited for at most UNLANDED_WAIT, and a lock held
+        past STATE_LOCK_WAIT is not waited out: the state last read answers, marked `stale`. A call past STATE_SLOW
+        logs one line naming its slowest part."""
+        t0 = time.monotonic()
+        parts: dict[str, float] = {}
+        holder = self._lock.holder
+        got = self._lock.acquire(timeout=hub_base.STATE_LOCK_WAIT)
+        if not got and self._last_state is not None:
+            parts["the lock, held by {}".format(self._lock.holder or holder)] = time.monotonic() - t0
+            out = {**json.loads(json.dumps(self._last_state)), "now": self.now(), "stale": True}
+        else:
+            if not got:  # the first call: nothing kept to serve yet
+                self._lock.acquire()
+            parts["the lock, held by {}".format(holder)] = time.monotonic() - t0
+            try:
+                t = time.monotonic()
+                self._settle()
+                parts["settle"] = time.monotonic() - t
+                t = time.monotonic()
+                out = json.loads(json.dumps({k: v for k, v in self._data.items() if k != "nights"}))
+                charge = out.setdefault("charge", {})
+                for k, v in out["agents"].items():
+                    v["agent"] = k
+                    if v.get("role") == "worker" and v.get("parent") == "queue":
+                        v["map"] = sbqueue.map_of(k)
+                        if charge.get(v["map"]) in out["agents"]:
+                            v["in_charge"] = charge[v["map"]]
+                        v["stuck"] = None if v.get("state") == "done" else self._stuck(k)
+                out = {**out, "now": self.now(), "providers": dict(self.providers)}
+                if self.queue_lock is not None:
+                    out["queue_lock"] = dict(self.queue_lock)
+                self._last_state = out
+                parts["copy"] = time.monotonic() - t
+            finally:
+                self._lock.release()
+        items = [i for i in (out.get("queue") or {}).get("items") or [] if isinstance(i, dict)]
+        t = time.monotonic()
+        out["unlanded"] = hub_git.unlanded_rows(self._unlanded_scan(items, hub_base.STATE_BUDGET - (t - t0)), items)
+        parts["the unlanded scan"] = time.monotonic() - t
+        took = time.monotonic() - t0
+        if took > hub_base.STATE_SLOW:
+            slow = max(parts, key=lambda k: parts[k])
+            print("sb hub: api/state took {:.2f} s, {:.2f} s of it in {}".format(took, parts[slow], slow),
+                  file=sys.stderr, flush=True)
         return out
 
-    def _unlanded_scan(self, items: Sequence[Mapping[str, Any]]) -> list[hub_git.UnlandedBranch]:
+    def _unlanded_scan(self, items: Sequence[Mapping[str, Any]],
+                       budget: float | None = None) -> list[hub_git.UnlandedBranch]:
         """unlanded_scan for the queue's repos, kept between polls: the scan is some ninety git commands (2.5 s on
-        2026-12-02, on a page that asks every 2 s, so the answers piled up and every caller with a 2 s limit read "no
-        hub"). Read anew, while the caller waits, when the queue's rows changed or the hub ran a git command that
-        writes (GIT_WRITES: a start, a landing, a deleted branch), so the first poll after either is exact. Otherwise
-        the kept one answers, and one older than UNLANDED_CACHED_FOR is read again on a thread of its own, so a
-        commit made by hand shows within that time."""
+        2026-12-02, on a page that asks every 2 s), so it runs on a thread of its own, never in the caller. It is
+        read anew when the queue's rows changed or the hub ran a git command that writes (GIT_WRITES: a start, a
+        landing, a deleted branch), and the caller waits for that at most UNLANDED_WAIT, so the first poll after
+        either is exact while git is quick; a slower scan shows on a later poll. A branch the hub deleted leaves at
+        once, whatever scan answers (hub_git.DELETED_BRANCHES). `budget`: the caller's time left. A hub's very first
+        scan is waited for up to UNLANDED_FIRST_WAIT: with none read yet there is nothing to serve. A kept scan older
+        than UNLANDED_CACHED_FOR answers while a new one is read, so a commit made by hand shows within that time."""
         repos = {i.get("repo") for i in items}
         sig = (hub_git.GIT_WRITES[0], tuple(sorted(str(r) for r in repos if r)),
                tuple(sorted((str(i.get("key")), str(i.get("state")), str(i.get("branch")), str(i.get("commit")))
                             for i in items)))
-
-        def read() -> list[hub_git.UnlandedBranch]:
-            return hub_git.unlanded_scan(repos, self.home)
-
-        with self._scan_lock:  # one scan at a time: the callers that wait here leave with the one just read
+        with self._scan_lock:
             at, was, scan = self._scan
             if scan is None or was != sig:
-                scan = read()
-                self._scan = (self.now(), sig, scan)
-                return scan
-            if self.now() - at >= hub_base.UNLANDED_CACHED_FOR and not self._scanning:
-                self._scanning = True
+                self._ask_scan(sig, repos)
+                wait = hub_base.UNLANDED_FIRST_WAIT if scan is None else min(
+                    hub_base.UNLANDED_WAIT, hub_base.UNLANDED_WAIT if budget is None else budget)
+                self._scan_lock.wait_for(lambda: self._scan[1] == sig, max(0.0, wait))
+                at, was, scan = self._scan
+            elif self.now() - at >= hub_base.UNLANDED_CACHED_FOR:
+                self._ask_scan(sig, repos)
+        if scan is None:
+            return []
+        writes = was[0] if was else 0
+        return [r for r in scan if hub_git.DELETED_BRANCHES.get((os.path.realpath(r["repo"]), r["branch"]), -1) < writes]
 
-                def again() -> None:
-                    try:
-                        got = read()
-                        with self._scan_lock:
-                            if self._scan[1] == sig:  # the rows changed meanwhile: that poll read its own
-                                self._scan = (self.now(), sig, got)
-                    finally:
-                        self._scanning = False
-                threading.Thread(target=again, daemon=True).start()
-            return scan
+    def _ask_scan(self, sig: tuple[Any, ...], repos: set[Any]) -> None:
+        """Have the scan thread read git for `sig` (started when none runs). Call with _scan_lock held."""
+        if self._scanning and self._scan_want is not None and self._scan_want[0] == sig and \
+                self.now() - self._scan_began < hub_base.UNLANDED_CACHED_FOR:
+            return  # the scan running now is the one asked for, and recent enough
+        self._scan_want = (sig, repos)
+        self._scan_asked += 1
+        if not self._scanning:
+            self._scanning = True
+            threading.Thread(target=self._scan_loop, daemon=True, name="sb hub unlanded scan").start()
+
+    def _scan_loop(self) -> None:
+        """The scan thread: reads what was asked last, again while newer asks came in meanwhile."""
+        while True:
+            with self._scan_lock:
+                want, asked, self._scan_began = self._scan_want, self._scan_asked, self.now()
+            got: list[hub_git.UnlandedBranch] | None = None
+            if want is not None:
+                try:
+                    got = hub_git.unlanded_scan(want[1], self.home)
+                except Exception as e:  # noqa: BLE001  # a scan that broke keeps the last one; the next ask tries again
+                    print("sb hub: the unlanded scan failed: {!r}".format(e), file=sys.stderr, flush=True)
+            with self._scan_lock:
+                if got is not None and want is not None:
+                    self._scan = (self.now(), want[0], got)
+                if self._scan_asked == asked:
+                    self._scanning = False
+                    self._scan_lock.notify_all()
+                    return
+                self._scan_lock.notify_all()
 
     # ---- tonight's queue and the installed agents ----
 

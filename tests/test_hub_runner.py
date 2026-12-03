@@ -90,6 +90,17 @@ def state_fixture(state, root, name):
     fixture.write_text(text + "\n", encoding="utf-8")
 
 
+def settled_state(hub):
+    """hub.state() once the unlanded scan it asked for has been read: the scan runs on a thread of its own and a
+    poll waits for it only briefly (ticket 241), so a busy test run would record the scan before last."""
+    hub.state()
+    for _ in range(200):
+        if not hub._scanning:
+            break
+        time.sleep(0.05)
+    return hub.state()
+
+
 class RunnerCase(unittest.TestCase):
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/")),)
 
@@ -2154,7 +2165,7 @@ class WorkerAsksTest(RunnerCase):
         self.assertIsNone(self.hub.state()["questions"][asks["qid"]]["answer"])
         self.assertEqual(self.reviewed, [])  # its map's second pass waits for it: it keeps its place in the map
         # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
-        state_fixture(self.hub.state(), self.root, "asks.json")
+        state_fixture(settled_state(self.hub), self.root, "asks.json")
 
     def test_an_answer_resumes_the_same_session_in_the_same_worktree(self):
         git(self.repos["repo/one"], "config", "sb.parallel", "2")  # its own worktree, as side-by-side tickets get
@@ -3228,7 +3239,7 @@ class BundleTest(RunnerCase):
         self.assertEqual({t["num"]: t["queued"] for t in self.hub.tickets(fresh=True) if t["map"] == "repo/one"},
                          {1: True, 2: True, 3: True})  # each of its tickets reads as queued
         # the hub's own /api/state answer with the bundle queued, for the page's tests (ticket 118)
-        state_fixture(self.hub.state(), self.root, "bundle-queued.json")
+        state_fixture(settled_state(self.hub), self.root, "bundle-queued.json")
 
     def test_a_bundle_of_three_that_all_pass_runs_one_worker_and_lands_three_commits(self):
         os.environ.update(FAKE_BUNDLE_TURNS="1,3,2", FAKE_WORKER_COST="0.9")
@@ -3281,11 +3292,11 @@ class BundleTest(RunnerCase):
         pid, child = self.pids()
         # the hub's own answers for the page's tests (ticket 118): the bundle while its worker runs, and once judged
         # (one landed, two back in the queue) just before its tickets become items of their own
-        state_fixture(self.hub.state(), self.root, "bundle-running.json")
+        state_fixture(settled_state(self.hub), self.root, "bundle-running.json")
         fan_out = Supervisor._fan_out
 
         def judged(sup, *a):
-            state_fixture(sup.hub.state(), self.root, "bundle-judged.json")
+            state_fixture(settled_state(sup.hub), self.root, "bundle-judged.json")
             return fan_out(sup, *a)
         patch = mock.patch.object(Supervisor, "_fan_out", judged)
         patch.start()

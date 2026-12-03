@@ -63,6 +63,8 @@ def make_handler(hub: hub_state.Hub) -> type[BaseHTTPRequestHandler]:
                  headers: Sequence[tuple[str, str]] = ()) -> None:
             if not isinstance(body, bytes):
                 body = json.dumps(body).encode("utf-8")
+            if self.command == "POST":  # what a write changed is on disk before its caller hears back (the saver
+                hub.flush()  # thread writes it outside the lock, ticket 241): another copy reading state.json sees it
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             for k, v in headers:
@@ -70,8 +72,13 @@ def make_handler(hub: hub_state.Hub) -> type[BaseHTTPRequestHandler]:
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError) as e:  # the caller gave up first (ticket 241): one line
+                self.close_connection = True
+                print("sb hub: {} {} hung up before the answer ({})".format(
+                    self.command, self.path.split("?", 1)[0], type(e).__name__), file=sys.stderr, flush=True)
 
         def send_file(self, path: Path, ctype: str) -> None:
             """A whole file, or the one byte range asked for (a phone plays a video only from ranges)."""
@@ -372,6 +379,8 @@ def serve(port: int) -> int:
     queue_lock: QueueLock = {"mine": True, "holder": "pid {}".format(os.getpid())}
     hub.queue_lock = queue_lock  # pyright: ignore[reportAttributeAccessIssue]  # Hub.queue_lock is None in untyped hub_state
     hub.sole_writer = True  # this hub holds the queue lock: no other copy writes state.json
+    hub.save_async = True  # state.json is written on a thread of its own, never under the lock api/state needs
+    threading.Thread(target=hub.state, daemon=True).start()  # the first scan of git starts now, not on the first poll
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
     hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")
     threading.Thread(target=hub_providers.refresh_loop, args=(hub,), daemon=True).start()
@@ -392,6 +401,7 @@ def serve(port: int) -> int:
         server.server_close()
         if supervisor:
             supervisor.stop()
+        hub.flush()
         try:
             hub_port_file(home).unlink()
         except OSError:

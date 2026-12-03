@@ -64,6 +64,9 @@ GIT_READS = frozenset(("rev-parse", "symbolic-ref", "for-each-ref", "log", "cher
                        "status", "show", "cat-file", "ls-files", "ls-tree", "config", "check-ignore", "diff-tree",
                        "name-rev", "show-ref", "describe", "blame", "grep", "var", "version"))
 GIT_WRITES = [0]
+# (the repo's real path, branch) -> GIT_WRITES when the hub deleted that branch: a scan of the unlanded branches read
+# before then (Hub._unlanded_scan keeps one) no longer lists it, so it leaves the board at once, before git is read again
+DELETED_BRANCHES: dict[tuple[str, str], int] = {}
 
 
 def _git_run(repo: str | Path, *args: str | Path, timeout: float = 120, strip: bool = True,
@@ -411,8 +414,8 @@ def drop_tree(repo: str | Path, tree: str | Path, branch: str, onto: str = "HEAD
     _git_run(repo, "worktree", "remove", "--force", tree)
     shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
-    if branch:
-        _git_run(repo, "branch", "-D", branch)
+    if branch and _git_run(repo, "branch", "-D", branch)[0] == 0:
+        DELETED_BRANCHES[(os.path.realpath(repo), branch)] = GIT_WRITES[0]
     return True
 
 

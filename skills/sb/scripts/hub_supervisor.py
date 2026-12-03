@@ -2606,6 +2606,7 @@ class Supervisor:
         # the hub's own claim left by a release that failed is no claim against its own queued item
         mine = {k: ({**t, "status": "open", "claimed_by": None} if hub_run._hub_holds(t) else t) for k, t in by.items()}
         picks, changed = [], False
+        known = self._parallel_now([t.get("repo") for t in rows])
         with self.hub._lock:
             q = self.hub._data["queue"]
             if q["paused"]:
@@ -2649,7 +2650,8 @@ class Supervisor:
 
             def parallel(repo):
                 if repo not in par:
-                    par[repo] = hub_git.parallel_of(repo) if repo and hub_providers.usable_project(repo) else 1
+                    par[repo] = known[repo] if repo in known else (
+                        hub_git.parallel_of(repo) if repo and hub_providers.usable_project(repo) else 1)
                 return par[repo]
 
             def room(repo, paths):  # a repo is free, or runs worktree tickets none of whose paths meet these
@@ -2762,11 +2764,19 @@ class Supervisor:
             else:
                 self._launch(item, t, name, inst)
 
+    def _parallel_now(self, repos):
+        """{repo: parallel_of} for these repos and the queue's, read before the hub's lock is taken: git config is a
+        git command, and none runs under the lock api/state needs (ticket 241)."""
+        with self.hub._lock:
+            repos = set(repos) | {i.get("repo") for i in self.hub._data["queue"]["items"]}
+        return {r: hub_git.parallel_of(r) if hub_providers.usable_project(r) else 1 for r in repos if r}
+
     def _set_waits(self):
         """Say on each queued item what it waits for (item["waits"] = {kind, with, text}, gone once it does not) and
         keep queue["repos"]: per repo with anything queued or running, how many run at once, run now, and the most
         queued tickets that could run side by side. Read from the cached ticket list; never starts anything."""
         now = self.hub.now()
+        known = self._parallel_now([t.get("repo") for t in self.hub._tcache[1] or []])
         with self.hub._lock:
             q = self.hub._data["queue"]
             by = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
@@ -2778,7 +2788,8 @@ class Supervisor:
 
             def at_once(repo):
                 if repo not in par:
-                    par[repo] = hub_git.parallel_of(repo) if repo and hub_providers.usable_project(repo) else 1
+                    par[repo] = known[repo] if repo in known else (
+                        hub_git.parallel_of(repo) if repo and hub_providers.usable_project(repo) else 1)
                 return par[repo]
             try:
                 current, _ = sbqueue.current_maps(hub_undo.undo_free(q, items), by, q.get("maps") or [], self.hub._live_keys())

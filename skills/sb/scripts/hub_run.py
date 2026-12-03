@@ -871,10 +871,11 @@ class TicketRun:
             wrong = hub_git.session_branch_wait(t["repo"])
             if wrong:  # the repo lands only on its session branch: it waits, no try spent
                 return None, "could not land yet: " + wrong, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
-            with self.hub._lock:
+            head = hub_git._git(t["repo"], "rev-parse", "HEAD")
+            touched = hub_git._git(tree, "diff", "--name-only", head + "...HEAD").split()
+            with self.hub._lock:  # git runs before: never under the lock api/state needs (ticket 241)
                 stuck = hub_undo.undo_hold(self.hub._data["queue"], t["repo"], sbqueue.key(t),
-                                  hub_git._git(tree, "diff", "--name-only", hub_git._git(t["repo"], "rev-parse", "HEAD") + "...HEAD").split()
-                                  or list(t.get("paths") or []))
+                                           touched or list(t.get("paths") or []))
             if stuck:  # its files meet a landing whose undo failed: it waits for the owner, no try spent (ticket 192)
                 return None, "could not land yet: " + stuck[1], hub_git._git(tree, "rev-parse", "HEAD") or None, checks
             locked = hub_git.checkout_lock(t["repo"])

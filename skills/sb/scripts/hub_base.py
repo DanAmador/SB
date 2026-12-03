@@ -204,6 +204,17 @@ WORKER_LIMIT = 90 * 60  # a worker still running after this long has its process
 WORKER_SILENT = 20 * 60
 TICK_EVERY = 5
 UNLANDED_CACHED_FOR = 30  # seconds api/state answers with the unlanded branches it last read from git
+# api/state answers within STATE_SLOW, its own waits within STATE_BUDGET (ticket 241: 4.4 s once on 2026-12-02, and
+# its callers give up at 2 s). It waits at most UNLANDED_WAIT (and the time it has left) for a scan of git it asked
+# for, and at most STATE_LOCK_WAIT for the hub's lock, else the state it last read answers. A hub's first scan, with
+# none to serve yet, is waited for up to UNLANDED_FIRST_WAIT. A holder of the lock past LOCK_SLOW, and a state call
+# past STATE_SLOW, log one line each.
+UNLANDED_WAIT = 0.25
+UNLANDED_FIRST_WAIT = 3.0
+STATE_LOCK_WAIT = 0.2
+STATE_SLOW = 0.5
+STATE_BUDGET = 0.35
+LOCK_SLOW = 0.2
 TICK_FAILS = 3  # the same error this many passes in a row: the queue loop is stuck, not unlucky
 RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
 # a worker's commit is being judged: `checking` while its checks run, `landing` once its work goes into the checkout.
