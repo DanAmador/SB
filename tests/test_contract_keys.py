@@ -17,6 +17,7 @@ import copy
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -77,8 +78,8 @@ def node(script, stdin=""):
 
 # ---- what the Python writes, read off its source
 
-# Calls that hand back a queue item, and the supervisor's `_update(key, **fields)` that writes onto one.
-ITEM_CALLS = ("_item", "_single", "_asking_item", "_find")
+# Calls that hand back a queue item, and the supervisor's `_update`/`_end` that write onto one.
+ITEM_CALLS = ("_item", "_single", "_asking_item", "_find", "_member_item")
 NOT_FIELDS = ("front", "drop")  # _update's own parameters
 ITEM_NAMES = ("item", "it")  # a name the hub only ever gives a queue item, when the function never binds it
 QUEUE_NAMES = ("q",)
@@ -90,8 +91,57 @@ def _text(node):
     return ast.unparse(node)
 
 
-def _kind_of_value(value):
+def _returns_item(fn):
+    """True when `fn`'s return annotation names a single QueueItem (not a list/tuple/dict of them)."""
+    if fn.returns is None:
+        return False
+    ann = _text(fn.returns)
+    return "QueueItem" in ann and not any(c in ann for c in ("list[", "tuple[", "dict[", "Sequence[", "Iterable["))
+
+
+def _kind_of_value(value, item_calls=ITEM_CALLS, lists=(), known=None):
     """What a name bound to `value` holds: item, fail, queue, lock, agent, or None for anything else."""
+    if isinstance(value, ast.IfExp):
+        return _kind_of_value(value.body, item_calls, lists, known) \
+            or _kind_of_value(value.orelse, item_calls, lists, known)
+    if isinstance(value, ast.BoolOp):
+        for v in value.values:
+            k = _kind_of_value(v, item_calls, lists, known)
+            if k is not None:
+                return k
+        return None
+    if isinstance(value, ast.Call):
+        if isinstance(value.func, ast.Attribute) and value.func.attr in item_calls:
+            return "item"
+        if isinstance(value.func, ast.Name) and value.func.id in item_calls:
+            return "item"
+        if isinstance(value.func, ast.Name) and value.func.id == "next" and value.args \
+                and isinstance(value.args[0], ast.GeneratorExp):
+            if any(_is_item_list(g.iter, lists) for g in value.args[0].generators):
+                return "item"
+        if isinstance(value.func, ast.Name) and value.func.id == "dict" and len(value.args) == 1:
+            k = _kind_of_value(value.args[0], item_calls, lists, known)
+            if k is not None:
+                return k
+        if isinstance(value.func, ast.Attribute) and value.func.attr in ("deepcopy", "loads") and len(value.args) == 1:
+            inner = value.args[0]
+            if value.func.attr == "loads" and isinstance(inner, ast.Call) \
+                    and isinstance(inner.func, ast.Attribute) and inner.func.attr == "dumps" and len(inner.args) == 1:
+                inner = inner.args[0]
+            k = _kind_of_value(inner, item_calls, lists, known)
+            if k is not None:
+                return k
+    if isinstance(value, ast.Dict):
+        keys = {_str(k) for k in value.keys if k is not None}
+        if ITEM_LITERAL <= keys:
+            return "item"
+        for k, v in zip(value.keys, value.values):
+            if k is None and _kind_of_value(v, item_calls, lists, known) == "item":
+                return "item"
+    if isinstance(value, ast.Subscript) and not isinstance(value.slice, ast.Slice) and _is_item_list(value.value, lists):
+        return "item"
+    if isinstance(value, ast.Name) and known is not None and known.get(value.id) is not None:
+        return known[value.id]
     t = _text(value)
     if any(t.endswith(s) for s in ('["queue"]', "['queue']")):
         return "queue"
@@ -101,8 +151,6 @@ def _kind_of_value(value):
         return "agent"
     if '"locks"' in t or "'locks'" in t:
         return "lock"
-    if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr in ITEM_CALLS:
-        return "item"
     if ('"items"' in t or "'items'" in t) and not t.endswith(('["items"]', "['items']")):
         return "item"  # one item taken out of a queue's items (next(...), a for loop's target)
     return None
@@ -111,6 +159,10 @@ def _kind_of_value(value):
 def _is_item_list(value, lists=()):
     """A list of queue items: q["items"], a night's or the queue's cleared items, a local `items`, a slice of one, a
     list made of one's items ([i for i in q["items"] if ...]), or a local name in `lists` bound to one."""
+    if isinstance(value, ast.IfExp):
+        return _is_item_list(value.body, lists) or _is_item_list(value.orelse, lists)
+    if isinstance(value, ast.BoolOp):
+        return any(_is_item_list(v, lists) for v in value.values)
     if isinstance(value, (ast.ListComp, ast.GeneratorExp)):
         g = value.generators[0]
         return isinstance(value.elt, ast.Name) and isinstance(g.target, ast.Name) and value.elt.id == g.target.id \
@@ -119,6 +171,9 @@ def _is_item_list(value, lists=()):
         value = value.value
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in ("list", "reversed", "sorted"):
         return bool(value.args) and _is_item_list(value.args[0], lists)
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "get" \
+            and value.args and _str(value.args[0]) in ("items", "cleared"):
+        return True
     if isinstance(value, ast.Name):
         return value.id in ("items", "queued", "cleared") or value.id in lists
     return isinstance(value, ast.Subscript) and _str(value.slice) in ("items", "cleared")
@@ -143,12 +198,17 @@ class Scan:
     def __init__(self, files):
         self.keys = {k: {} for k in ("item", "fail", "queue", "lock", "agent")}
         self.states = {}
-        for path in files:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+        trees = [(path.name, ast.parse(path.read_text(encoding="utf-8"))) for path in files]
+        self.item_calls = set(ITEM_CALLS)
+        for _, tree in trees:
+            for fn in ast.walk(tree):
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _returns_item(fn):
+                    self.item_calls.add(fn.name)
+        for fname, tree in trees:
             for fn in ast.walk(tree):
                 if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    self._function(fn, path.name)
-            self._constants(tree, path.name)
+                    self._function(fn, fname)
+            self._constants(tree, fname)
 
     def add(self, kind, key, where):
         if kind in self.keys and isinstance(key, str):
@@ -164,36 +224,59 @@ class Scan:
     def _function(self, fn, name):
         binds = {}  # name -> [(line, kind)]
         dicts = {}  # a local dict's name -> the keys it was given (fields = {...}; fields["x"] = ...)
+        known = {}  # latest non-None kind by name, in source order, for simple aliases (old -> item)
         for a in [*fn.args.args, *fn.args.kwonlyargs]:
-            if a.annotation is not None and "QueueItem" in _text(a.annotation):
+            if a.annotation is not None and "QueueItem" in _text(a.annotation) \
+                    and not any(c in _text(a.annotation) for c in ("list[", "tuple[", "dict[", "Sequence[", "Iterable[")):
                 binds.setdefault(a.arg, []).append((fn.lineno, "item"))
+                known[a.arg] = "item"
         lists = set()  # local names bound to a list of queue items
-        for n in sorted((n for n in ast.walk(fn) if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
-            if len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and _is_item_list(n.value, lists):
-                lists.add(n.targets[0].id)
-        for n in ast.walk(fn):
-            target, value = None, None
+        for n in sorted((n for n in ast.walk(fn) if isinstance(n, (ast.Assign, ast.AnnAssign))), key=lambda n: n.lineno):
+            t = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else (
+                n.target if isinstance(n, ast.AnnAssign) else None)
+            if isinstance(t, ast.Name) and n.value is not None and _is_item_list(n.value, lists):
+                lists.add(t.id)
+        for n in sorted(ast.walk(fn), key=lambda x: getattr(x, "lineno", 0)):
+            target, value, ann = None, None, None
             if isinstance(n, ast.Assign) and len(n.targets) == 1:
                 target, value = n.targets[0], n.value
+            elif isinstance(n, ast.AnnAssign) and n.value is not None:
+                target, value, ann = n.target, n.value, n.annotation
             elif isinstance(n, (ast.For, ast.comprehension)):
                 target, value = n.target, n.iter
             elif isinstance(n, ast.NamedExpr):
                 target, value = n.target, n.value
-            if isinstance(target, ast.Tuple):  # for qid, q in questions.items(): none of them is known
-                for e in target.elts:
+            if isinstance(target, ast.Tuple):
+                # for k, v in out["agents"].items(): v is an agent/lock row; otherwise none of the tuple is known
+                val_kind = None
+                if isinstance(n, (ast.For, ast.comprehension)) and len(target.elts) == 2 \
+                        and isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) \
+                        and value.func.attr == "items":
+                    ok = _kind_of_value(value.func.value, self.item_calls, lists, known)
+                    if ok in ("agent", "lock"):
+                        val_kind = ok
+                for idx, e in enumerate(target.elts):
                     if isinstance(e, ast.Name):
-                        binds.setdefault(e.id, []).append((getattr(n, "lineno", fn.lineno), None))
-            elif isinstance(target, ast.Name):
-                k = _kind_of_value(value)
+                        ek = val_kind if idx == 1 else None
+                        binds.setdefault(e.id, []).append((getattr(n, "lineno", fn.lineno), ek))
+                        if ek is not None:
+                            known[e.id] = ek
+            elif isinstance(target, ast.Name) and value is not None:
+                k = _kind_of_value(value, self.item_calls, lists, known)
+                if k is None and ann is not None and "QueueItem" in _text(ann) \
+                        and not any(c in _text(ann) for c in ("list[", "tuple[", "dict[", "Sequence[", "Iterable[")):
+                    k = "item"
                 if isinstance(n, (ast.For, ast.comprehension)) and k is None and _is_item_list(value, lists):
                     k = "item"
                 binds.setdefault(target.id, []).append((getattr(n, "lineno", None) or value.lineno, k))
-                if isinstance(n, ast.Assign):
+                if k is not None:
+                    known[target.id] = k
+                if isinstance(n, (ast.Assign, ast.AnnAssign)):
                     dicts.setdefault(target.id, []).extend(self._dict_keys(value, {}))
 
         def kind(node, line):
             if not isinstance(node, ast.Name):
-                return _kind_of_value(node)
+                return _kind_of_value(node, self.item_calls, lists, known)
             before = [k for ln, k in sorted(binds.get(node.id, []), key=lambda b: b[0]) if ln <= line]
             if before:
                 return before[-1]
@@ -201,7 +284,7 @@ class Scan:
                 return binds[node.id][0][1]
             return "item" if node.id in ITEM_NAMES else "queue" if node.id in QUEUE_NAMES else None
 
-        # local dicts first, so `item.update(fields)` and `_update(key, **fields)` see every key fields gets
+        # local dicts first, so `item.update(fields)`, `_update(key, **fields)` and `_end(key, state, **fields)` see every key
         for n in ast.walk(fn):
             for target in self._targets(n):
                 if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) \
@@ -224,7 +307,7 @@ class Scan:
                         for s in _states(n.value):
                             self.states.setdefault(s, where(n))
                 # a whole row put in: self._data["locks"][key] = {...}, self._data["agents"][name] = {...}
-                outer = _kind_of_value(target.value)
+                outer = _kind_of_value(target.value, self.item_calls, lists, known)
                 if outer in ("lock", "agent") and isinstance(n, ast.Assign) and _str(target.slice) is None:
                     for key2 in self._dict_keys(n.value, dicts):
                         self.add(outer, key2, where(n))
@@ -240,17 +323,32 @@ class Scan:
                             if kw.arg == "state":
                                 for s in _states(kw.value):
                                     self.states.setdefault(s, where(n))
-                if meth == "_update":  # Supervisor._update(key, front=, drop=, **fields): fields go onto the item
+                if meth == "append" and kind(on, n.lineno) == "fail" and n.args:
+                    for key in self._dict_keys(n.args[0], dicts):
+                        self.add("fail", key, where(n))
+                if meth in ("_update", "_end"):  # Supervisor._update/_end: fields go onto the item
                     for key in self._call_keys(n, dicts):
                         if key not in NOT_FIELDS:
                             self.add("item", key, where(n))
+                    if meth == "_end" and len(n.args) >= 2:
+                        for s in _states(n.args[1]):
+                            self.states.setdefault(s, where(n))
                     for kw in n.keywords:
                         if kw.arg == "state":
                             for s in _states(kw.value):
                                 self.states.setdefault(s, where(n))
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add) \
+                    and (_kind_of_value(n.left, self.item_calls, lists, known) == "fail"
+                         or _kind_of_value(n.right, self.item_calls, lists, known) == "fail"):
+                for side in (n.left, n.right):
+                    if isinstance(side, ast.List):
+                        for elt in side.elts:
+                            for key in self._dict_keys(elt, dicts):
+                                self.add("fail", key, where(n))
             if isinstance(n, ast.Dict):
                 keys = {_str(k) for k in n.keys if k is not None}
-                if ITEM_LITERAL <= keys:
+                spreads_item = any(k is None and kind(v, n.lineno) == "item" for k, v in zip(n.keys, n.values))
+                if ITEM_LITERAL <= keys or spreads_item:
                     for key in self._dict_keys(n, dicts):
                         self.add("item", key, where(n))
                     for k2, v in zip(n.keys, n.values):
@@ -304,13 +402,45 @@ class PythonKeysTest(unittest.TestCase):
 
     def test_the_scan_finds_the_keys_it_should(self):
         # a scan that finds nothing passes every check below: these are keys each kind is known to be written with
-        self.assertLessEqual({"state", "note", "fails", "check", "review_run", "orphaned_from", "resume", "spend"},
-                             set(self.scan.keys["item"]))
-        self.assertIn("unity", self.scan.keys["fail"])
+        self.assertLessEqual(
+            {"state", "note", "fails", "check", "review_run", "orphaned_from", "resume", "spend",
+             "asks", "look", "media", "result"},
+            set(self.scan.keys["item"]))
+        self.assertLessEqual({"model", "why", "commit", "unity"}, set(self.scan.keys["fail"]))
         self.assertLessEqual({"stall", "hub_update", "unity_down", "version"}, set(self.scan.keys["queue"]))
         self.assertLessEqual({"by", "at", "landing"}, set(self.scan.keys["lock"]))
-        self.assertLessEqual({"state", "note", "at", "since", "ref"}, set(self.scan.keys["agent"]))
-        self.assertLessEqual({"queued", "running", "checking", "recheck", "skipped"}, set(self.scan.states))
+        self.assertLessEqual({"state", "note", "at", "since", "ref", "agent", "in_charge", "stuck"},
+                             set(self.scan.keys["agent"]))
+        self.assertLessEqual({"queued", "running", "checking", "recheck", "skipped", "done", "failed"},
+                             set(self.scan.states))
+
+    def test_scan_follows_conditional_or_spread_end_fail_and_agent_bindings(self):
+        snippet = """
+class Dummy:
+    def _asking_item(self, key: str) -> QueueItem | None: ...
+    def _afresh(self, item: QueueItem | None) -> QueueItem | None: ...
+    def _after_stop(self, key: str, fresh: QueueItem) -> QueueItem: ...
+    def probe(self, agent, worker, k, have, fresh, out):
+        item = self._asking_item(agent) if worker else None
+        if item is not None:
+            item["zz_cond"] = 1
+        item2 = self._afresh(have.get(k)) or self._after_stop(k, fresh(k))
+        item2["zz_or"] = 1
+        it = {**self._item(k), "zz_spread": 1}
+        it["zz_spread_mut"] = 1
+        self._end(k, "zz_state", zz_end=1)
+        fails: list[FailRecord] = list(item2.get("fails") or []) + [{"zz_fail": 1}]
+        for _, v in out["agents"].items():
+            v["zz_agent"] = 1
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "probe.py"
+            p.write_text(snippet, encoding="utf-8")
+            s = Scan([p])
+        self.assertLessEqual({"zz_cond", "zz_or", "zz_spread", "zz_spread_mut", "zz_end"}, set(s.keys["item"]))
+        self.assertIn("zz_fail", s.keys["fail"])
+        self.assertIn("zz_agent", s.keys["agent"])
+        self.assertIn("zz_state", s.states)
 
     def test_every_key_python_writes_is_in_the_contract(self):
         missing = []
