@@ -191,6 +191,8 @@ export const Fail = z.strictObject({
   model: z.string(),
   why: z.string(),
   commit: z.string().nullable(),
+  /** A failed Unity stage (hub_unity.unity_failed): the ticket's next stage runs on the retry model. */
+  unity: z.literal(true).optional(),
 });
 export type Fail = z.infer<typeof Fail>;
 /** The most tries a ticket gets (sbhub.py TRIES_MAX): the page says "try 3 of 5". */
