@@ -1,8 +1,9 @@
 /**
  * The run's graph as a timeline: a column per project, time running down, one row (ROW_H) per half hour (SLOT). What
  * ran and what runs sits at the time it started, measured from the night's first start, and is as tall as its run
- * took (at least a box's height); boxes of a project whose runs or boxes would overlap go side by side, each in the
- * first lane free (in start order), and keep that lane as the run goes on. A stretch over LONG_EMPTY with nothing
+ * took (at least a box's height); boxes of a project whose runs or boxes would overlap go side by side, and a layout
+ * pass (sweep) picks each one's lane so the boxes its arrows join sit near it; a box keeps its lane as the run goes on,
+ * and a new project's column goes where its arrows to the others run shortest. A stretch over LONG_EMPTY with nothing
  * shown running is drawn one slot tall. Below the now line what is
  * queued sits in the rows the hub would start it in (its queue order, the 'after' arrows, its maps one at a time per
  * project, one ticket per project at a time unless the project runs more at once). Every 'after' is an arrow, also
@@ -265,6 +266,8 @@ export interface NightInput {
   /** Seconds, for the clock of the rows still to come. */
   now?: number | undefined;
   prev?: NightMemo | undefined;
+  /** How many passes the layout makes (SWEEPS when absent); 0 keeps the first free lanes it starts from (the old layout). */
+  sweeps?: number | undefined;
 }
 
 /** The queue's repos as project -> tickets at once. */
@@ -477,30 +480,34 @@ export function nightGraph(input: NightInput): NightGraph {
   const spans = new Map(started.map((i) => [i.key, spanOf(i)]));
   const { yAt, breaks } = timeline([...spans.values(), ...(live ? [{ from: nowT, to: nowT }] : [])], t0);
 
-  // a lane per box, in start order: the one it had if still free, else the first free one; the boxes that had a lane
-  // go first, so one that shows up late with an earlier start never pushes them over. A box holds its lane from its
-  // top down to its bottom or its run's end, whichever is lower, plus a gap.
+  // the lanes the layout starts from (and keeps, with sweeps: 0): in start order, the one a box had if still free, else
+  // the first free one; the boxes that had a lane go first, so one that shows up late with an earlier start never
+  // pushes them over. A box holds its lane from its top down to its bottom or its run's end, whichever is lower, plus a gap.
   const prevSlots = input.prev?.slots ?? new Map<string, number>();
-  const slots = new Map(prevSlots);
   const where = new Map<string, { y: number; lane: number; h: number }>();
-  const taken = new Map<string, Span[][]>();
+  const places: Place[] = [];
+  const order = new Map(shown.map((i, n) => [i.key, n]));
+  const placeOf = (i: QueueItem, top: number, bottom: number, lane: number, fixed: boolean): void => {
+    places.push({ key: i.key, p: projectOf(i), top, bottom, lane, fixed, n: order.get(i.key) ?? 0 });
+  };
   let lowest = -Infinity;
   const byStart = [...started].sort((a, b) => (spans.get(a.key)?.from ?? 0) - (spans.get(b.key)?.from ?? 0));
   for (const i of [...byStart.filter((o) => prevSlots.has(o.key)), ...byStart.filter((o) => !prevSlots.has(o.key))]) {
     const s = spans.get(i.key) ?? { from: t0, to: t0 };
     const top = yAt(s.from);
     const bottom = Math.max(top + NODE_H, yAt(s.to));
-    const col = taken.get(projectOf(i)) ?? [];
-    taken.set(projectOf(i), col);
-    const fits = (l: number): boolean => (col[l] ?? []).every((o) => top >= o.to + GAP - 0.5 || bottom + GAP <= o.from + 0.5);
-    let l = prevSlots.get(i.key);
+    const me = { top, bottom };
+    const col = places.filter((o) => o.p === projectOf(i) && clash(o, me));
+    const fits = (l: number): boolean => col.every((o) => o.lane !== l);
+    const had = prevSlots.get(i.key);
+    let l = had;
     if (l === undefined || !fits(l)) {
       l = 0;
       while (!fits(l)) l += 1;
     }
-    (col[l] ??= []).push({ from: top, to: bottom });
+    // a box that ran keeps the lane the memo gave it: the layout moves only the boxes new since the last build
+    placeOf(i, top, bottom, l, l === had);
     where.set(i.key, { y: top, lane: l, h: bottom - top });
-    slots.set(i.key, l);
     lowest = Math.max(lowest, bottom);
   }
   const nowY = live ? yAt(nowT) : null;
@@ -512,7 +519,9 @@ export function nightGraph(input: NightInput): NightGraph {
     const p = projectOf(i);
     const n = waitRow.get(p) ?? 0;
     const across = Math.max(1, input.atOnce?.get(p) ?? 1);
-    where.set(i.key, { y: wTop + Math.floor(n / across) * ROW_H, lane: n % across, h: NODE_H });
+    const y = wTop + Math.floor(n / across) * ROW_H;
+    where.set(i.key, { y, lane: n % across, h: NODE_H });
+    placeOf(i, y, y + NODE_H, n % across, false);
     waitRow.set(p, n + 1);
   }
   const waitRows = Math.max(0, ...[...waitRow].map(([p, n]) => Math.ceil(n / Math.max(1, input.atOnce?.get(p) ?? 1))));
@@ -521,22 +530,44 @@ export function nightGraph(input: NightInput): NightGraph {
   const qRows = [...new Set(shown.filter((i) => phaseOf(i) === "next").map((i) => plan.row.get(i.key) ?? 0))].sort((a, b) => a - b);
   const qTop = nowY === null ? 0 : wTop + waitRows * ROW_H;
   const qY = (o: number): number => qTop + Math.max(0, qRows.indexOf(o)) * ROW_H;
-  for (const i of shown) if (phaseOf(i) === "next") where.set(i.key, { y: qY(plan.row.get(i.key) ?? 0), lane: plan.lane.get(i.key) ?? 0, h: NODE_H });
+  for (const i of shown) {
+    if (phaseOf(i) !== "next") continue;
+    const y = qY(plan.row.get(i.key) ?? 0);
+    where.set(i.key, { y, lane: plan.lane.get(i.key) ?? 0, h: NODE_H });
+    placeOf(i, y, y + NODE_H, plan.lane.get(i.key) ?? 0, false);
+  }
 
-  const lanes = new Map(input.prev?.lanes ?? []);
-  for (const i of shown) lanes.set(projectOf(i), Math.max(lanes.get(projectOf(i)) ?? 1, (where.get(i.key)?.lane ?? 0) + 1));
+  // the 'after' arrows among what is shown, which the layout pulls short
+  const shownKeys = new Set(shown.map((i) => i.key));
+  const links: [string, string][] = shown.flatMap((i) => after(i.key).filter((a) => shownKeys.has(a)).map((a): [string, string] => [a, i.key]));
+  const sweeps = input.sweeps ?? SWEEPS;
+  const projectOfKey = new Map(places.map((q) => [q.key, q.p]));
+  const lanesOf = (): Map<string, number> => {
+    const m = new Map(input.prev?.lanes ?? []);
+    for (const q of places) m.set(q.p, Math.max(m.get(q.p) ?? 1, q.lane + 1));
+    return m;
+  };
+  const cols = sweeps > 0 ? columnOrder(prevCols, projects, lanesOf(), links, (k) => projectOfKey.get(k) ?? "") : [...new Set([...prevCols, ...projects])];
+  const shownCols = cols.filter((p) => projects.includes(p));
+  sweep(places, links, shownCols, lanesOf(), sweeps);
+
+  const lanes = lanesOf();
   const columns: NightColumn[] = [];
   let x = CLOCK_W;
-  for (const p of projects) {
+  for (const p of shownCols) {
     const n = lanes.get(p) ?? 1;
     const w = n * NODE_W + (n - 1) * GAP;
     columns.push({ project: p, x, w });
     x += w + COL_GAP;
   }
   const colOf = new Map(columns.map((c) => [c.project, c]));
+  const laneOf = new Map(places.map((q) => [q.key, q.lane]));
+  const slots = new Map(prevSlots);
+  for (const i of started) slots.set(i.key, laneOf.get(i.key) ?? 0);
   const levels = [...new Set([...where.values()].map((w) => w.y))].sort((a, b) => a - b);
   const boxes: NightBox[] = shown.map((i) => {
-    const { y, lane: l, h } = where.get(i.key) ?? { y: HEAD, lane: 0, h: NODE_H };
+    const { y, h } = where.get(i.key) ?? { y: HEAD, h: NODE_H };
+    const l = laneOf.get(i.key) ?? 0;
     return { ...cardOf(i), phase: phaseOf(i), row: levels.indexOf(y), lane: l, x: (colOf.get(projectOf(i))?.x ?? CLOCK_W) + l * (NODE_W + GAP), y, h };
   });
 
@@ -571,7 +602,6 @@ export function nightGraph(input: NightInput): NightGraph {
     return { row: n, y: l.at - NODE_H / 2, clock: `${l.pre}${withDay ? `${weekday(l.t)} ` : ""}${clock(l.t)}`, phase: l.phase };
   });
 
-  const shownKeys = new Set(shown.map((i) => i.key));
   const edges: NightEdge[] = [];
   for (const i of shown) {
     for (const a of after(i.key)) {
@@ -593,7 +623,187 @@ export function nightGraph(input: NightInput): NightGraph {
   }
 
   const counts = tally(scoped);
-  return { frames, boxes, columns, rows, edges, nowY, done, counts, line: countsLine(counts), memo: { cols: [...new Set([...prevCols, ...projects])], lanes, slots } };
+  return { frames, boxes, columns, rows, edges, nowY, done, counts, line: countsLine(counts), memo: { cols, lanes, slots } };
+}
+
+/** The layout's passes over the boxes, alternately top down and bottom up; fixed, so a night always draws the same. */
+export const SWEEPS = 15;
+/** A box to lay out: its project, how far down it reaches (y, its run included), its lane, and whether the memo holds it. */
+interface Place {
+  key: string;
+  p: string;
+  top: number;
+  bottom: number;
+  lane: number;
+  fixed: boolean;
+  /** Its place among the shown items, the tie-break that keeps the layout the same each time. */
+  n: number;
+}
+/** Two boxes of a column that would touch (with a gap between) if they shared a lane. */
+const clash = (a: Pick<Place, "top" | "bottom">, b: Pick<Place, "top" | "bottom">): boolean => !(b.top >= a.bottom + GAP - 0.5 || b.bottom + GAP <= a.top + 0.5);
+
+/**
+ * The columns' order: the ones the memo keeps stay where they were, first; each new project, in the hub's order, goes
+ * in after them where the arrows across projects run shortest (at the end when that is a tie, as before).
+ */
+function columnOrder(prev: readonly string[], projects: readonly string[], lanes: ReadonlyMap<string, number>, links: readonly [string, string][], projOfKey: (k: string) => string): string[] {
+  const width = (p: string): number => {
+    const n = lanes.get(p) ?? 1;
+    return n * NODE_W + (n - 1) * GAP + COL_GAP;
+  };
+  const pairs = links.map(([a, b]) => [projOfKey(a), projOfKey(b)] as const).filter(([a, b]) => a !== b);
+  const cost = (cols: readonly string[]): number => {
+    const mid = new Map<string, number>();
+    let x = 0;
+    for (const p of cols) {
+      if (!projects.includes(p)) continue;
+      mid.set(p, x + width(p) / 2);
+      x += width(p);
+    }
+    let c = 0;
+    for (const [a, b] of pairs) {
+      const xa = mid.get(a);
+      const xb = mid.get(b);
+      if (xa !== undefined && xb !== undefined) c += Math.abs(xa - xb);
+    }
+    return c;
+  };
+  const cols = [...new Set(prev)];
+  // never before a column the memo keeps, so no box drawn already moves sideways
+  const kept = cols.length;
+  for (const p of projects) {
+    if (cols.includes(p)) continue;
+    let best = cols.length;
+    let low = Infinity;
+    for (let k = cols.length; k >= kept; k -= 1) {
+      const c = cost([...cols.slice(0, k), p, ...cols.slice(k)]);
+      if (c < low - 0.5) {
+        low = c;
+        best = k;
+      }
+    }
+    cols.splice(best, 0, p);
+  }
+  return cols;
+}
+
+/**
+ * The layout pass (ticket 221): each box's up-down stays its time; its lane moves. A pass takes the boxes in start
+ * order and gives each the free lane of its column nearest the middle of the boxes it comes after, wherever they are;
+ * every other pass goes from the bottom up and pulls toward the boxes that come after it instead (one side a pass, so
+ * two linked boxes never trade lanes back and forth). Linked boxes line up and arrows rarely cross. A lane is free
+ * when no box already given one this pass would touch it there; taking boxes in time order means one is always free
+ * within the lanes the column already has. A box with nothing pulling it this pass leans to its own lane; one the
+ * memo holds never moves. Of the passes (the lanes it starts from included) the one whose arrows cross least is kept.
+ */
+function sweep(places: Place[], links: readonly [string, string][], cols: readonly string[], lanes: ReadonlyMap<string, number>, sweeps: number): void {
+  const step = NODE_W + GAP;
+  const colX = new Map<string, number>();
+  let x = 0;
+  for (const p of cols) {
+    colX.set(p, x);
+    const n = lanes.get(p) ?? 1;
+    x += n * NODE_W + (n - 1) * GAP + COL_GAP;
+  }
+  const at = new Map(places.map((q) => [q.key, q]));
+  // what each box comes after (the pull on a pass down) and what comes after it (on a pass up)
+  const parents = new Map<string, Place[]>();
+  const children = new Map<string, Place[]>();
+  for (const [a, b] of links) {
+    const qa = at.get(a);
+    const qb = at.get(b);
+    if (qa === undefined || qb === undefined) continue;
+    parents.set(b, [...(parents.get(b) ?? []), qa]);
+    children.set(a, [...(children.get(a) ?? []), qb]);
+  }
+  const xOf = (q: Place): number => (colX.get(q.p) ?? 0) + q.lane * step;
+  const pairs = links.flatMap(([a, b]) => {
+    const qa = at.get(a);
+    const qb = at.get(b);
+    return qa === undefined || qb === undefined ? [] : [[qa, qb] as const];
+  });
+  const score = (): { crossings: number; sideways: number } =>
+    tangleOf(pairs.map(([a, b]) => ({ from: a.key, to: b.key, x1: xOf(a) + NODE_W / 2, y1: a.bottom, x2: xOf(b) + NODE_W / 2, y2: b.top })));
+  // the best pass wins (fewest crossings, then the shortest sideways run), never one that widens a column
+  let best = places.map((q) => q.lane);
+  let low = score();
+  const free = places.filter((q) => !q.fixed);
+  const down = [...free].sort((a, b) => a.top - b.top || a.n - b.n);
+  const up = [...free].sort((a, b) => b.bottom - a.bottom || a.n - b.n);
+  for (let s = 0; s < sweeps; s += 1) {
+    const given = new Map<string, Place[]>();
+    for (const q of places) if (q.fixed) given.set(q.p, [...(given.get(q.p) ?? []), q]);
+    const near = s % 2 === 0 ? parents : children;
+    for (const q of s % 2 === 0 ? down : up) {
+      const ns = near.get(q.key) ?? [];
+      const want = ns.length === 0 ? q.lane : (ns.reduce((sum, o) => sum + xOf(o), 0) / ns.length - (colX.get(q.p) ?? 0)) / step;
+      const mine = given.get(q.p) ?? [];
+      const blocked = new Set(mine.filter((o) => clash(o, q)).map((o) => o.lane));
+      const n = lanes.get(q.p) ?? 1;
+      let pick = -1;
+      let off = Infinity;
+      for (let l = 0; l < n || pick < 0; l += 1) {
+        if (blocked.has(l)) continue;
+        const d = Math.abs(l - want);
+        if (d < off - 1e-9) {
+          off = d;
+          pick = l;
+        }
+      }
+      q.lane = pick;
+      mine.push(q);
+      given.set(q.p, mine);
+    }
+    const now = score();
+    if (places.every((q) => q.lane < (lanes.get(q.p) ?? 1)) && (now.crossings < low.crossings || (now.crossings === low.crossings && now.sideways < low.sideways - 0.5))) {
+      low = now;
+      best = places.map((q) => q.lane);
+    }
+  }
+  for (const [k, q] of places.entries()) q.lane = best[k] ?? q.lane;
+}
+
+/** A straight 'after' arrow as drawn: from the bottom middle of one box to the top middle of the next. */
+interface Seg {
+  from: string;
+  to: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+/**
+ * How tangled the graph reads: the pairs of 'after' arrows that cross (two from or into the same box never count)
+ * and the arrows' total sideways run in px. The Done arrows are left out.
+ */
+export function tangle(g: Pick<NightGraph, "boxes" | "edges">): { crossings: number; sideways: number } {
+  const at = new Map(g.boxes.map((b) => [b.id, b]));
+  const segs: Seg[] = [];
+  for (const e of g.edges) {
+    const a = at.get(e.from);
+    const b = at.get(e.to);
+    if (a === undefined || b === undefined) continue;
+    segs.push({ from: e.from, to: e.to, x1: a.x + NODE_W / 2, y1: a.y + a.h, x2: b.x + NODE_W / 2, y2: b.y });
+  }
+  return tangleOf(segs);
+}
+function tangleOf(segs: readonly Seg[]): { crossings: number; sideways: number } {
+  const side = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number => Math.sign((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
+  let crossings = 0;
+  for (let i = 0; i < segs.length; i += 1) {
+    for (let j = i + 1; j < segs.length; j += 1) {
+      const s = segs[i];
+      const t = segs[j];
+      if (s === undefined || t === undefined) continue;
+      if (s.from === t.from || s.from === t.to || s.to === t.from || s.to === t.to) continue;
+      const d1 = side(s.x1, s.y1, s.x2, s.y2, t.x1, t.y1);
+      const d2 = side(s.x1, s.y1, s.x2, s.y2, t.x2, t.y2);
+      const d3 = side(t.x1, t.y1, t.x2, t.y2, s.x1, s.y1);
+      const d4 = side(t.x1, t.y1, t.x2, t.y2, s.x2, s.y2);
+      if (d1 * d2 < 0 && d3 * d4 < 0) crossings += 1;
+    }
+  }
+  return { crossings, sideways: segs.reduce((sum, s) => sum + Math.abs(s.x2 - s.x1), 0) };
 }
 
 /** The point to centre on: the now line, under the tickets that run (else the ones queued); null when nothing does. */
