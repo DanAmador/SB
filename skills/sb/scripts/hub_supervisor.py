@@ -204,12 +204,12 @@ class Supervisor:
         return None
 
     @property
-    def limit(self) -> int:
+    def limit(self) -> float:
         """How long a worker may run before its process group is killed (the runner's, so both agree)."""
         return self.runner.limit
 
     @limit.setter
-    def limit(self, value: int) -> None:
+    def limit(self, value: float) -> None:
         self.runner.limit = value
 
     def run(self, every: float = hub_base.TICK_EVERY) -> None:
