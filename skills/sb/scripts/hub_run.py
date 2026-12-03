@@ -599,7 +599,7 @@ class TicketRun:
                 "sbmap run failed" if board is None else "the repo has no commit to start from"), bare)
         note = None
         if tree and not reuse:
-            tree, branch, base, note, why = hub_git.place_tree(t["repo"], tree, branch, base)  # pyright: ignore[reportArgumentType]  # guarded by `if not base` above; untyped caller infers dict from `asked`
+            tree, branch, base, note, why = hub_git.place_tree(t["repo"], tree, branch, base, t.get("paths"))  # pyright: ignore[reportArgumentType]  # guarded by `if not base` above; untyped caller infers dict from `asked`
             bare.update(tree=tree, branch=branch)
             where = tree
             if why:
@@ -856,7 +856,7 @@ class TicketRun:
             return None, None, "the repo has no commit to start from"
         note = None
         if not reuse:
-            tree, branch, base, note, why = hub_git.place_tree(t["repo"], tree, branch, base)
+            tree, branch, base, note, why = hub_git.place_tree(t["repo"], tree, branch, base, t.get("paths"))
             if why:
                 return None, None, "could not make its worktree: " + hub_base.firstline(why)
         if _hub_holds(t):  # an earlier try's claim: reopened, then claimed for the chat

@@ -22,6 +22,7 @@ from typing import Any, Literal, NotRequired, Protocol, TypedDict, cast
 
 HUB_DIR = "skills/sb/hub"
 HUB_WEB = HUB_DIR + "/packages/web/"
+HUB_LOCK = HUB_DIR + "/pnpm-lock.yaml"  # a landing that changes it installs in the checkout before the build
 REBUILD_TAIL = 12  # lines of a failed build shown to the owner
 SERVICE_SH = Path(__file__).resolve().parent / "sbhub_service.sh"
 ON_DISK = ("done", "landed")  # a result whose commit is in the checkout: the hub's own code may have changed
@@ -119,6 +120,69 @@ def rebuild_kind(paths: Iterable[str]) -> RebuildKind | None:
     return kind
 
 
+def _inside(path: Path | str, root: Path | str) -> bool:
+    """`path`, its links followed, is something that exists inside the folder `root`."""
+    real, top = os.path.realpath(path), os.path.realpath(root)
+    return os.path.exists(real) and (real == top or real.startswith(top.rstrip(os.sep) + os.sep))
+
+
+def workspace_packages(root: Path | str) -> dict[str, Path]:
+    """{package name: its folder} of the hub's workspace packages in the checkout `root` (packages/*/package.json)."""
+    found: dict[str, Path] = {}
+    for pj in sorted((Path(root) / HUB_DIR / "packages").glob("*/package.json")):
+        try:
+            name = json.loads(pj.read_text(encoding="utf-8")).get("name")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(name, str) and name:
+            found[name] = pj.parent
+    return found
+
+
+def links_outside(root: Path | str) -> list[str]:
+    """The installed packages of the hub in the checkout `root` (its node_modules and each package's, a scope's
+    too; not the workspace's own packages, repair_links' part) whose link does not resolve inside `root`: dangling,
+    or into another checkout, as an install run through a worktree's link leaves them (ticket 240). Relative paths."""
+    hub, own, bad = Path(root) / HUB_DIR, set(workspace_packages(root)), []
+    for nm in [hub / "node_modules", *sorted((hub / "packages").glob("*/node_modules"))]:
+        if not nm.is_dir():
+            continue
+        entries: list[tuple[str, Path]] = []
+        for e in sorted(nm.iterdir()):
+            if e.name.startswith("."):
+                continue
+            if e.name.startswith("@") and e.is_dir() and not e.is_symlink():
+                entries += [(e.name + "/" + c.name, c) for c in sorted(e.iterdir())]
+            else:
+                entries.append((e.name, e))
+        bad += [os.path.relpath(e, root) for name, e in entries
+                if name not in own and e.is_symlink() and not _inside(e, root)]
+    return bad
+
+
+def repair_links(root: Path | str) -> tuple[list[str], list[str]]:
+    """Each package's link to a workspace package (packages/*/node_modules/@sb-hub/contract) pointed back at that
+    package in the checkout `root` when it resolves anywhere else (ticket 240). (repaired, left): relative paths;
+    `left` are those it may not write, a node_modules that is itself a link out of `root`, or a real folder."""
+    pkgs, fixed, left = workspace_packages(root), [], []
+    for nm in sorted((Path(root) / HUB_DIR / "packages").glob("*/node_modules")):
+        for name, d in pkgs.items():
+            link = nm / name
+            if not os.path.lexists(link) or os.path.realpath(link) == os.path.realpath(d):
+                continue
+            rel = os.path.relpath(link, root)
+            if not link.is_symlink() or not _inside(nm, root):
+                left.append(rel)  # never written through: it would change another checkout's packages
+                continue
+            tmp = link.with_name(link.name + ".sb-repair")
+            if os.path.lexists(tmp):
+                tmp.unlink()
+            tmp.symlink_to(os.path.relpath(os.path.realpath(d), os.path.realpath(link.parent)), target_is_directory=True)
+            os.replace(tmp, link)
+            fixed.append(rel)
+    return fixed, left
+
+
 class Rebuild:
     """Rebuilds the board and restarts the hub after a ticket landed in the checkout this hub runs from.
 
@@ -132,7 +196,8 @@ class Rebuild:
 
     def __init__(self, hub: Any, root: Path | str | None = None,
                  build: Callable[[], tuple[bool, str]] | None = None,
-                 restart: Callable[[], tuple[bool, str]] | None = None, wait: bool = True) -> None:
+                 restart: Callable[[], tuple[bool, str]] | None = None, wait: bool = True,
+                 run: Callable[[list[str], float], tuple[int, str]] | None = None) -> None:
         # hub is Hub from hub_state (untyped until its ticket)
         self.hub: Any = hub
         self.wait: bool = wait
@@ -143,6 +208,8 @@ class Rebuild:
         self.runs: str | None = hub_git._git(here, "rev-parse", "HEAD") if here else None  # the build this process runs
         self.build: Callable[[], tuple[bool, str]] = build or self._build
         self.restart: Callable[[], tuple[bool, str]] = restart or self._restart
+        self.run: Callable[[list[str], float], tuple[int, str]] = run or SwitchWatch._run  # pnpm, for _build
+        self.install_due: bool = False  # a landing changed the hub's lock file: the next build installs first
         self.cond = threading.Condition()
         self.landing: dict[str, int] = {}  # repo -> tickets landing now
         self.pending: dict[str, RebuildKind] = {}  # repo -> "web" | "restart", waiting for the build
@@ -184,8 +251,13 @@ class Rebuild:
 
     def after(self, repo: Path | str, paths: Iterable[str], change: str | None = None) -> threading.Thread | None:
         """A ticket landed with these changed paths (its commit `change`): start a rebuild when they are the hub's
-        own and the checkout is the one this hub runs from. Returns the thread (tests join it), or None."""
+        own and the checkout is the one this hub runs from. Returns the thread (tests join it), or None. A
+        changed lock file (HUB_LOCK) makes that build install first."""
+        paths = list(paths)
         kind = rebuild_kind(paths) if self.mine(repo) else None
+        if kind and HUB_LOCK in paths:
+            with self.cond:
+                self.install_due = True
         return self.ask(repo, kind, change) if kind else None
 
     def busy(self, repo: Path | str) -> bool:
@@ -361,12 +433,35 @@ class Rebuild:
             pass
 
     def _build(self) -> tuple[bool, str]:
-        try:
-            r = subprocess.run(["pnpm", "--dir", str(Path(self.root) / HUB_DIR), "build"], capture_output=True,  # pyright: ignore[reportArgumentType]  # _build runs only after mine()/stale() checked self.root
-                               text=True, timeout=600)
-        except (OSError, subprocess.SubprocessError) as e:
-            return False, str(e)
-        return r.returncode == 0, (r.stdout + r.stderr)
+        """pnpm build in the checkout, after its install is made right (ticket 240): `pnpm install --frozen-lockfile`
+        (offline first) when a landing changed the lock file or an installed package's link leads out of the
+        checkout, then each workspace package link pointed back inside it (repair_links)."""
+        root = Path(self.root)  # pyright: ignore[reportArgumentType]  # _build runs only after mine()/stale() checked self.root
+        hub, notes = str(root / HUB_DIR), []
+        with self.cond:
+            due, self.install_due = self.install_due, False
+        outside = links_outside(root)
+        if due or outside:
+            rc, out = self.run(["pnpm", "--dir", hub, "install", "--offline", "--frozen-lockfile"], 900)
+            if rc != 0:
+                rc, out = self.run(["pnpm", "--dir", hub, "install", "--frozen-lockfile"], 900)
+            if rc != 0:
+                with self.cond:
+                    self.install_due = self.install_due or due
+                return False, "pnpm install failed ({}):\n{}".format(
+                    "the lock file changed" if due else "packages linked outside the checkout: " + ", ".join(outside[:3]),
+                    out)
+            notes.append("installed: " + ("the lock file changed" if due else
+                                          "{} package links led out of the checkout".format(len(outside))))
+        fixed, left = repair_links(root)
+        if fixed:
+            notes.append("repaired links: " + ", ".join(fixed))
+        if left:
+            notes.append("links still outside the checkout: " + ", ".join(left))
+        for n in notes:
+            print("sbhub: rebuild " + n, file=sys.stderr, flush=True)
+        rc, out = self.run(["pnpm", "--dir", hub, "build"], 600)
+        return rc == 0, "\n".join(notes + [out])
 
     def switch_plan(self) -> SwitchPlan:
         """What the switch check needs (written to hub-switch.json): the build this process runs (`from`, where a

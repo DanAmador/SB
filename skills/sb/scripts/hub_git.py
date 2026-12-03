@@ -290,8 +290,10 @@ def bundle_commits(where: str | Path, base: str, rows: Sequence[Mapping[str, Any
     return got
 
 
-def make_tree(repo: str | Path, tree: str | Path, branch: str, base: str) -> str | None:
-    """A fresh worktree at `tree` on `branch`, reset to `base` (an old one there goes first): None, or why not."""
+def make_tree(repo: str | Path, tree: str | Path, branch: str, base: str,
+              paths: Iterable[str] | None = None) -> str | None:
+    """A fresh worktree at `tree` on `branch`, reset to `base` (an old one there goes first): None, or why not.
+    `paths`: the ticket's paths; one that names a package.json or pnpm-lock.yaml gets its own install (ready_tree)."""
     if Path(tree).exists():
         _git_run(repo, "worktree", "remove", "--force", tree)
         shutil.rmtree(tree, ignore_errors=True)
@@ -300,7 +302,7 @@ def make_tree(repo: str | Path, tree: str | Path, branch: str, base: str) -> str
     rc, out, err = _git_run(repo, "worktree", "add", "--quiet", "-B", branch, tree, base)
     if rc != 0:
         return err or out or "git worktree add failed"
-    ready_tree(repo, tree)
+    ready_tree(repo, tree, paths)
     return None
 
 
@@ -311,12 +313,13 @@ def tree_unsaved(tree: str | Path) -> list[str]:
     return [l[3:] for l in out.splitlines() if len(l) > 3] if rc == 0 else ["(git status failed)"]
 
 
-def place_tree(repo: str | Path, tree: str, branch: str,
-               base: str | Mapping[str, Any]) -> tuple[str, str, str, str | None, str | None]:
+def place_tree(repo: str | Path, tree: str, branch: str, base: str | Mapping[str, Any],
+               paths: Iterable[str] | None = None) -> tuple[str, str, str, str | None, str | None]:
     """(tree, branch, base, note, why) for a ticket's first start. A branch that already has a worktree (an earlier
     try's, git's 'already used by worktree') is not an error: a clean one is reused as it is (`base` becomes its fork
     point from `base`), a dirty one (or the main folder) is kept and the try goes on in a new worktree on `branch-2`,
-    `-3`, ... cut from `base`. `note` names both folders (None when there was no clash); `why`: it could not be made."""
+    `-3`, ... cut from `base`. `note` names both folders (None when there was no clash); `why`: it could not be made.
+    `paths`: the ticket's paths, for make_tree."""
     base = cast(str, base)  # always a sha string at runtime; widened until hub_run is typed (pyright infers str | dict there)
     found = checked_out(repo, branch)
     if found and Path(found).resolve() != Path(repo).resolve() and Path(found).is_dir():
@@ -332,7 +335,7 @@ def place_tree(repo: str | Path, tree: str, branch: str,
                                                          "refs/heads/" + new_branch)[0] != 0:
                 break
             n += 1
-        why = make_tree(repo, new_tree, new_branch, base)
+        why = make_tree(repo, new_tree, new_branch, base, paths)
         return new_tree, new_branch, base, (
             "The branch {} already had its worktree {} with unsaved work ({}); it is kept as it was, and this try "
             "runs on the new branch {} in {}.".format(branch, found, ", ".join(unsaved[:5]), new_branch, new_tree)), why
@@ -341,10 +344,10 @@ def place_tree(repo: str | Path, tree: str, branch: str,
         while _git_run(repo, "rev-parse", "--verify", "--quiet", "refs/heads/{}-{}".format(branch, n))[0] == 0:
             n += 1
         new_tree, new_branch = "{}-{}".format(tree, n), "{}-{}".format(branch, n)
-        why = make_tree(repo, new_tree, new_branch, base)
+        why = make_tree(repo, new_tree, new_branch, base, paths)
         return new_tree, new_branch, base, "The branch {} is checked out in the main folder; this try runs on {} in {}.".format(
             branch, new_branch, new_tree), why
-    return tree, branch, base, None, make_tree(repo, tree, branch, base)
+    return tree, branch, base, None, make_tree(repo, tree, branch, base, paths)
 
 
 def modules_source(repo: str | Path) -> str:
@@ -363,13 +366,67 @@ def modules_source(repo: str | Path) -> str:
     return str(repo)
 
 
-def ready_tree(repo: str | Path, tree: str | Path) -> None:
+INSTALL_FILES = ("package.json", "pnpm-lock.yaml")
+
+
+def install_roots(tree: str | Path, paths: Iterable[str] | None) -> list[str]:
+    """The pnpm workspaces of `tree` (folders relative to it, "." for its top, each holding a pnpm-lock.yaml) that a
+    ticket with these `paths` installs in itself (ticket 240): for each path naming a package.json or
+    pnpm-lock.yaml, the nearest folder at or above it with a lock file. [] when it names none."""
+    roots: list[str] = []
+    for p in paths or []:
+        rel = Path(str(p).strip().rstrip("/"))
+        if rel.name not in INSTALL_FILES:
+            continue
+        d = rel.parent
+        while True:
+            if (Path(tree) / d / "pnpm-lock.yaml").is_file():
+                roots.append(d.as_posix())
+                break
+            if d == d.parent:
+                break
+            d = d.parent
+    return list(dict.fromkeys(roots))
+
+
+def own_install(tree: str | Path, root: str) -> str | None:
+    """pnpm install in the workspace `root` of `tree`: offline from the store first, online when that fails, always
+    with the lock as it is. None, or why it failed (the last lines of pnpm's output)."""
+    out = ""
+    for argv in (["pnpm", "install", "--offline", "--frozen-lockfile"], ["pnpm", "install", "--frozen-lockfile"]):
+        try:
+            r = subprocess.run(argv, cwd=str(Path(tree) / root), capture_output=True, text=True, timeout=900,
+                               stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            out = str(e)
+            continue
+        if r.returncode == 0:
+            return None
+        out = r.stdout + r.stderr
+    return "\n".join(out.strip().splitlines()[-5:]) or "pnpm install failed"
+
+
+def ready_tree(repo: str | Path, tree: str | Path, paths: Iterable[str] | None = None) -> None:
     """A new worktree made ready to build and commit like the main folder: the installed node_modules linked in, the
     main folder's or those of `git config sb.nodeModules` (modules_source)
     (sbqueue.link_modules; a link git does not ignore is added to the repo's info/exclude, so it is never committed
     nor counted as unsaved), and, in a repo that uses husky, `husky` run there so its git hooks exist in the tree
-    (`.husky/_` is not tracked). A full install would need the repo's package tokens; nothing here installs."""
+    (`.husky/_` is not tracked). A full install would need the repo's package tokens, so the links are the rule;
+    but a ticket whose `paths` name a package.json or pnpm-lock.yaml gets a real install of that workspace in its
+    own tree instead of the links (ticket 240): an install run through a link wrote into the main folder's packages
+    and pointed its workspace links into the ticket's tree. When that install fails the workspace is left with no
+    node_modules at all (never the links), so a worker's own install stays in its tree."""
     made = sbqueue.link_modules(modules_source(repo), tree)
+    for root in install_roots(tree, paths):
+        prefix = "" if root == "." else root + "/"
+        for m in made:
+            link = Path(tree) / m
+            if (m == prefix + "node_modules" or m.startswith(prefix)) and link.is_symlink():
+                link.unlink()  # the link only: the main folder's packages it points to stay as they are
+        why = own_install(tree, root)
+        if why:
+            print("sb hub: the install in {} of {} failed; it has no packages until its worker installs: {}".format(
+                root, tree, why), file=sys.stderr, flush=True)
     loose = [m for m in made if _git_run(tree, "check-ignore", "-q", m)[0] != 0]
     if loose:
         rc, path, _ = _git_run(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10)
