@@ -1,4 +1,5 @@
 /** The hub's data as TanStack queries, and every write as one function that refreshes what it changed. */
+import { useEffect, useState } from "react";
 import { keepPreviousData, useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { MapRoute, Queue, RouteAnswer, RouteBody, State, TicketAction, TicketDetail, TicketRow } from "@sb-hub/contract";
 import { QueueStale } from "@sb-hub/contract";
@@ -115,6 +116,34 @@ export const useRuns = (since: number, limit: number) =>
     placeholderData: keepPreviousData,
     retry: 1,
   });
+/** The items cleared off the queue's list that ended in the last week, newest first, a page of up to 500. The hub keeps
+ * them in history.db and out of GET /api/state (ticket 243); the board folds them back in as `queue.cleared`. `since`
+ * moves once an hour, so the query keeps its key between polls. */
+const hourNow = (): number => Math.floor(Date.now() / 3_600_000) * 3600;
+/** The clock's hour, read outside render (react-hooks/purity) and looked at once a minute. */
+function useHour(): number {
+  const [hour, setHour] = useState(hourNow);
+  useEffect(() => {
+    const t = setInterval(() => {
+      setHour(hourNow());
+    }, 60_000);
+    return () => {
+      clearInterval(t);
+    };
+  }, []);
+  return hour;
+}
+export const useCleared = () => {
+  const since = useHour() - CLEARED_FOR;
+  return useQuery({
+    queryKey: ["cleared", since],
+    queryFn: () => get("GET /api/history", { since: String(since), limit: "500" }),
+    refetchInterval: TICKETS_MS,
+    placeholderData: keepPreviousData,
+    retry: 1,
+  });
+};
+const CLEARED_FOR = 7 * 86400;
 /** One run with its checks, report and log tail. */
 export const useRun = (key: string) =>
   useQuery({ queryKey: ["run", key], queryFn: () => get("GET /api/run", { key }), enabled: key !== "", refetchInterval: TICKETS_MS, retry: 1 });

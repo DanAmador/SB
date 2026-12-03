@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """The hub's HTTP server: the request handler, the queue lock and `serve`."""
+from __future__ import annotations
+
 import fcntl
 import json
 import os
@@ -8,9 +11,11 @@ import signal
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Sequence, TextIO, TypedDict
 
 import sbruns
 
@@ -18,7 +23,13 @@ import sbruns
 DEFAULT_PORT = 8765
 
 
-def notify(title, text):
+class QueueLock(TypedDict):
+    """Queue lock ownership set by serve and read by the HTTP handler and /api/state."""
+    mine: bool
+    holder: str
+
+
+def notify(title: str, text: str) -> None:
     """One desktop notification (osascript on macOS, notify-send on Linux); skipped elsewhere or with
     SB_HUB_NOTIFY=0."""
     if os.environ.get("SB_HUB_NOTIFY") == "0":
@@ -36,7 +47,7 @@ def notify(title, text):
         pass
 
 
-def default_port():
+def default_port() -> int:
     try:
         port = int(os.environ.get("SB_HUB_PORT") or DEFAULT_PORT)
     except ValueError:
@@ -44,14 +55,28 @@ def default_port():
     return port if 0 < port < 65536 else DEFAULT_PORT
 
 
-def make_handler(hub):
+def _exit_for_restart() -> None:
+    """End this hub process without running finally/supervisor.stop(), so running workers stay alive
+    and the service restarts the hub to adopt them (the same as `sbhub_service.sh restart`)."""
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        pass
+    os._exit(1)
+
+
+def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
+        def log_message(self, *args: object) -> None:
             pass
 
-        def send(self, code, body, ctype="application/json", headers=()):
+        def send(self, code: int, body: object, ctype: str = "application/json",
+                 headers: Sequence[tuple[str, str]] = ()) -> None:
             if not isinstance(body, bytes):
                 body = json.dumps(body).encode("utf-8")
+            if self.command == "POST":  # what a write changed is on disk before its caller hears back (the saver
+                hub.flush()  # thread writes it outside the lock, ticket 241): another copy reading state.json sees it
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             for k, v in headers:
@@ -59,10 +84,15 @@ def make_handler(hub):
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError) as e:  # the caller gave up first (ticket 241): one line
+                self.close_connection = True
+                print("sb hub: {} {} hung up before the answer ({})".format(
+                    self.command, self.path.split("?", 1)[0], type(e).__name__), file=sys.stderr, flush=True)
 
-        def send_file(self, path, ctype):
+        def send_file(self, path: Path, ctype: str) -> None:
             """A whole file, or the one byte range asked for (a phone plays a video only from ranges)."""
             data = path.read_bytes()  # ponytail: read whole, fine while media stay under MEDIA_BYTES
             n, m = len(data), re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
@@ -73,15 +103,15 @@ def make_handler(hub):
                 return self.send(416, b"", ctype, [("Content-Range", "bytes */{}".format(n))])
             self.send(206, data[a:b + 1], ctype, [("Accept-Ranges", "bytes"), ("Content-Range", "bytes {}-{}/{}".format(a, b, n))])
 
-        def for_this_hub(self):
+        def for_this_hub(self) -> bool:
             """The Host must name the hub itself: a page that rebinds its own name to 127.0.0.1 gets nothing."""
-            port = self.server.server_address[1]  # pyright: ignore[reportIndexIssue]
+            port = self.server.server_address[1]  # pyright: ignore[reportIndexIssue]  # ThreadingHTTPServer.server_address is (host, port)
             if self.headers.get("Host") in ("127.0.0.1:{}".format(port), "localhost:{}".format(port)):
                 return True
             self.send(403, {"ok": False, "error": "forbidden"})
             return False
 
-        def do_GET(self):
+        def do_GET(self) -> None:
             if not self.for_this_hub():
                 return
             path = self.path.split("?", 1)[0]
@@ -156,6 +186,15 @@ def make_handler(hub):
                 except ValueError:
                     return self.send(400, {"ok": False, "error": "since, offset and limit are numbers"})
                 self.send(200, hub.runs(n["since"], n["offset"], n["limit"]))
+            elif path == "/api/history":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                try:
+                    since = float((qs.get("since") or ["0"])[0])
+                    n = {k: int(float((qs.get(k) or [d])[0])) for k, d in (("offset", 0), ("limit", 100))}
+                except ValueError:
+                    return self.send(400, {"ok": False, "error": "since, offset and limit are numbers"})
+                self.send(200, hub.history_page(since, n["offset"], n["limit"]))
             elif path == "/api/run":
                 from urllib.parse import parse_qs, urlsplit
                 try:
@@ -170,15 +209,15 @@ def make_handler(hub):
             else:
                 self.send(404, {"ok": False, "error": "not found"})
 
-        def from_the_page_or_a_program(self):
+        def from_the_page_or_a_program(self) -> bool:
             """A POST must be JSON and not from another origin: a web page cannot post to the hub."""
             if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
                 return False
-            port = self.server.server_address[1]  # pyright: ignore[reportIndexIssue]
+            port = self.server.server_address[1]  # pyright: ignore[reportIndexIssue]  # ThreadingHTTPServer.server_address is (host, port)
             origin = self.headers.get("Origin")
             return origin is None or origin in ("http://127.0.0.1:{}".format(port), "http://localhost:{}".format(port))
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             if not self.for_this_hub():
                 return
             path = self.path.split("?", 1)[0]
@@ -194,7 +233,7 @@ def make_handler(hub):
                 d = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(d, dict):
                     raise ValueError("the body must be a JSON object")
-                code, out, alert = 200, None, None
+                code, out, alert, restart = 200, None, None, False
                 if path == "/api/report":
                     out = hub.report(d)
                     if out["needs_you"]:
@@ -278,11 +317,29 @@ def make_handler(hub):
                     out = {"ok": True, "installed": hub.agents_scan()}
                 elif path == "/api/agents/model":
                     out = hub.agents_model(d["name"], d["tier"], d.get("model"))
+                elif path == "/api/restart":
+                    force = d.get("force", False)
+                    if not isinstance(force, bool):
+                        raise ValueError("force must be true or false")
+                    code, out = hub.restart_prepare(force=force)
+                    if code == 200:
+                        restart = True
                 else:
                     code, out = 404, {"ok": False, "error": "not found"}
                 if out.get("stale"):
                     code = 409
                 self.send(code, out)
+                if restart:
+                    self.wfile.flush()
+                    if on_restart is not None:
+                        on_restart()
+                    else:
+                        def end() -> None:  # a write queued since the answer reaches disk first (ticket 241)
+                            hub.flush(2)
+                            _exit_for_restart()
+                        t = threading.Timer(0.15, end)
+                        t.daemon = True
+                        t.start()
                 if alert:  # after the answer: a slow osascript must not time the caller out
                     threading.Thread(target=notify, args=alert, daemon=True).start()
             except KeyError as e:
@@ -301,11 +358,11 @@ def make_handler(hub):
     return Handler
 
 
-def _interrupt(*_):
+def _interrupt(*_: object) -> None:
     raise KeyboardInterrupt
 
 
-def take_queue_lock(home):
+def take_queue_lock(home: str | os.PathLike[str]) -> tuple[TextIO, None] | tuple[None, str]:
     """Take the exclusive flock on <home>/queue.lock for this process. Returns (fd, None) when it is ours (the
     file then names this pid), or (None, holder) when another hub holds it; holder is what that hub wrote.
     A lock whose named process is dead is taken over: a worker the dead hub started can inherit the locked file
@@ -337,11 +394,11 @@ def take_queue_lock(home):
     return None, "unknown"
 
 
-def hub_port_file(home):
+def hub_port_file(home: str | os.PathLike[str]) -> Path:
     return Path(home) / "hub.port"
 
 
-def serve(port):
+def serve(port: int) -> int:
     home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
     other = hub_rebuild.pin_redirect(hub_git._git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel"), home)
     if other:  # a failed switch put the hub back on the previous build (ticket 135): run that one
@@ -358,18 +415,21 @@ def serve(port):
             holder, on, home / "queue.lock"), file=sys.stderr, flush=True)
         return 1
     hub = hub_state.Hub(home)
-    hub.queue_lock = {"mine": True, "holder": "pid {}".format(os.getpid())}  # pyright: ignore[reportAttributeAccessIssue]
+    queue_lock: QueueLock = {"mine": True, "holder": "pid {}".format(os.getpid())}
+    hub.queue_lock = queue_lock  # pyright: ignore[reportAttributeAccessIssue]  # Hub.queue_lock is None in untyped hub_state
     hub.sole_writer = True  # this hub holds the queue lock: no other copy writes state.json
+    hub.save_async = True  # state.json is written on a thread of its own, never under the lock api/state needs
+    hub.move_history()  # an old state.json's finished history goes to history.db, once (ticket 243)
+    threading.Thread(target=hub.state, daemon=True).start()  # the first scan of git starts now, not on the first poll
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
     hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")
     threading.Thread(target=hub_providers.refresh_loop, args=(hub,), daemon=True).start()
     supervisor = None
     if os.environ.get("SB_HUB_QUEUE") != "0":
         supervisor = hub_supervisor.Supervisor(hub, port=server.server_address[1])
-        hub_agents.sweep_agy_boxes()
         supervisor.check_async = True  # checks and landing on a thread of their own: the loop is never held up
         if (hub_run._vault() / "wayfinder").is_dir():
-            supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"  # pyright: ignore[reportAttributeAccessIssue]
+            supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"  # pyright: ignore[reportAttributeAccessIssue]  # Supervisor.note_path is None in untyped hub_supervisor
         threading.Thread(target=supervisor.run, daemon=True).start()
     signal.signal(signal.SIGTERM, _interrupt)  # a stopped hub kills its workers, as Ctrl-C does
     print("sb hub on http://127.0.0.1:{}".format(server.server_address[1]), flush=True)
@@ -381,6 +441,7 @@ def serve(port):
         server.server_close()
         if supervisor:
             supervisor.stop()
+        hub.flush()
         try:
             hub_port_file(home).unlink()
         except OSError:
@@ -388,7 +449,8 @@ def serve(port):
     return 0
 
 
-def close_off_check(home, folder, date, port=None):
+def close_off_check(home: str | os.PathLike[str], folder: str | os.PathLike[str], date: str,
+                    port: int | None = None) -> int:
     """The close-off job's first step: is the hub answering? 0 when it is. When it is not, write the phone note
     (`morning-note.md` in `folder`) from the saved state, its first line saying the hub was down and how to
     restart it, and return 3."""

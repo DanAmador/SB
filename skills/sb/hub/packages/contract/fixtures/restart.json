@@ -1,0 +1,11 @@
+{
+  "body": {
+    "items": 0,
+    "ok": true,
+    "running": 0
+  },
+  "contentType": "application/json",
+  "request": {},
+  "route": "POST /api/restart",
+  "status": 200
+}

@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """Unity projects: the Editor, its scenes and dialogs, the integrator's stage and restarts."""
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -6,9 +9,23 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import Any, TypedDict, cast
 
 import sbqueue
+
+RunFn = Callable[..., subprocess.CompletedProcess[Any]]
+SceneSetup = tuple[str, bool, bool]  # (path, loaded, active)
+
+
+class UnityWindow(TypedDict, total=False):
+    """One on-screen Unity window from the macOS window list (WINDOW_LIST_JS / unity_windows)."""
+    owner: str
+    name: str | None
+    layer: int | None
+    w: float | None
+    h: float | None
 
 
 # ---- the open scenes closed around every git write the hub makes in a Unity project's main folder (landing, back-out,
@@ -48,7 +65,7 @@ SCENES_RESTORE_WAIT = 5 * 60  # seconds a failed restore waits for the Editor to
 SCENES_RESTORE_POLL = 10
 
 
-def unity_eval(repo, code, run=subprocess.run):
+def unity_eval(repo: str | Path, code: str, run: RunFn = subprocess.run) -> str | None:
     """The string `code` (C#) returned in the Editor that has `repo` open, through `unity command eval`; None when
     no Editor answered (none open, one held by a dialog, one that did not answer in SCENES_EVAL)."""
     cmd = ["unity", "command", "eval", "--project-path", str(repo), "--format", "json",
@@ -63,7 +80,7 @@ def unity_eval(repo, code, run=subprocess.run):
     return result if isinstance(result, str) else None
 
 
-def close_scenes(repo, run=subprocess.run):
+def close_scenes(repo: str | Path, run: RunFn = subprocess.run) -> list[SceneSetup] | None:
     """Move the Editor that has the Unity project `repo` open to an empty untitled scene, unsaved scene changes
     dropped: the scene setup it had, a list of (path, loaded, active), or None when nothing was closed (not a Unity
     project, no Editor answering, or one in Play, which is never touched)."""
@@ -78,13 +95,14 @@ def close_scenes(repo, run=subprocess.run):
     return setup
 
 
-def restore_scenes(repo, setup, run=subprocess.run, sleep=time.sleep, clock=time.time):
+def restore_scenes(repo: str | Path, setup: Sequence[SceneSetup], run: RunFn = subprocess.run,
+                   sleep: Callable[[float], object] = time.sleep, clock: Callable[[], float] = time.time) -> bool:
     """After the write: the Editor refreshes its assets and opens the scene setup close_scenes kept again (scenes the
     write deleted are left out). True when the Editor said it did. An eval that gets no answer (the refresh started a
     compile and its reload dropped the reply, or the Editor was busy) is tried again, up to SCENES_RESTORE_TRIES
     times, each once the Editor answers editor_status again (at most SCENES_RESTORE_WAIT): an Editor left on the
     empty untitled scene is what raised 'Scene(s) Have Been Modified' on the next build of the 11-23 night."""
-    def lit(path):
+    def lit(path: str) -> str:
         return '@"{}"'.format(path.replace('"', '""'))
     rows = ", ".join("new UnityEditor.SceneManagement.SceneSetup {{ path = {}, isLoaded = {}, isActive = {} }}".format(
         lit(p), str(loaded).lower(), str(active).lower()) for p, loaded, active in setup)
@@ -108,21 +126,21 @@ class scenes_closed:
     """`with scenes_closed(repo):` around a git write in a Unity project's main folder (close_scenes, restore_scenes).
     Outside a Unity project, with no Editor answering, or in Play, the write goes ahead as it would have."""
 
-    def __init__(self, repo):
+    def __init__(self, repo: str | Path) -> None:
         self.repo = repo
-        self.setup = None
+        self.setup: list[SceneSetup] | None = None
 
-    def __enter__(self):
+    def __enter__(self) -> list[SceneSetup] | None:
         self.setup = close_scenes(self.repo)
         return self.setup
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> bool:
         if self.setup is not None:
             restore_scenes(self.repo, self.setup)
         return False
 
 
-def unity_failed(res):
+def unity_failed(res: dict[str, Any]) -> dict[str, Any]:
     """A result from TicketRun.again for a failed Unity stage: its newest fail is marked `unity`, so the ticket's next
     stage runs on INTEGRATE_RETRY_MODEL."""
     for f in ((res.get("retry") or {}).get("fails") or res.get("fails") or [])[-1:]:
@@ -130,13 +148,13 @@ def unity_failed(res):
     return res
 
 
-def integrate_model(item):
+def integrate_model(item: Mapping[str, Any]) -> str:
     """The integrator's model: Sonnet, or Opus once one of the ticket's earlier Unity stages failed (ticket 196, as
     OPUS_FROM moves a worker's retries)."""
     return INTEGRATE_RETRY_MODEL if any(f.get("unity") for f in item.get("fails") or []) else INTEGRATE_MODEL
 
 
-def unity_lock(repo):
+def unity_lock(repo: str | Path) -> str:
     """The lock a repo's one Unity editor goes by: chat sessions take it with sb_lock, the hub while it lands."""
     return "unity:" + Path(str(repo)).name
 
@@ -151,22 +169,22 @@ UNITY_LOST = "Job Not Found"  # a domain reload (a recompile) drops every queued
 UNITY_BUSY = re.compile(r"compil|domain ?reload|reloading|play ?mode|in play|not ready|is busy|importing", re.I)
 
 
-def _unity_json(out):
+def _unity_json(out: str | None) -> dict[str, Any] | None:
     """The first JSON object in a `unity --json` output, else None."""
     start = (out or "").find("{")
     try:
-        data = json.JSONDecoder().raw_decode(out[start:])[0] if start >= 0 else None
+        data = json.JSONDecoder().raw_decode(out[start:])[0] if start >= 0 else None  # pyright: ignore[reportOptionalSubscript]  # start >= 0 guarantees out is a non-empty str
     except ValueError:
         return None
     return data if isinstance(data, dict) else None
 
 
-def _unity_errors(data):
+def _unity_errors(data: Mapping[str, Any] | None) -> str:
     return "; ".join(str((e or {}).get("message") or e) for e in (data or {}).get("errors") or []
                      if isinstance(e, dict) or e)
 
 
-def unity_not_ready(result):
+def unity_not_ready(result: object) -> str:
     """Why a Unity command's result says the Editor was not ready to judge (compiling, reloading, in Play), else ''.
     The `editor` field of an sb check's answer (`ready`, `compiling`, `playing`), or editor_status's own fields."""
     if not isinstance(result, dict):
@@ -187,7 +205,7 @@ def unity_not_ready(result):
     return ""
 
 
-def unity_check(line, cwd, run=subprocess.run, wait=None):
+def unity_check(line: str, cwd: str | Path, run: RunFn = subprocess.run, wait: float | None = None) -> str | None:
     """Run one Unity check line's command in the Editor that has `cwd` open, as a detached job: None when it passed
     (the job `completed` and its result's `ok` is not false), else the failure in words, as sbqueue._run_checks
     words it. It could not run (NOT_RUN, the exit-75 path: not judged, never broken code) when the Editor did not
@@ -199,7 +217,7 @@ def unity_check(line, cwd, run=subprocess.run, wait=None):
     if not words:
         return "check failed: {}\na Unity line needs a command".format(line)
 
-    def call(args, timeout):
+    def call(args: Sequence[str], timeout: float) -> tuple[dict[str, Any] | None, str]:
         cmd = shlex.join(["unity", *args])
         try:
             r = run(cmd, shell=True, cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
@@ -208,7 +226,7 @@ def unity_check(line, cwd, run=subprocess.run, wait=None):
         out = (r.stdout or "") + (r.stderr or "")
         return _unity_json(out), "\n".join(out.splitlines()[-20:])
 
-    def not_run(why, tail=""):
+    def not_run(why: str, tail: str = "") -> str:
         return "{}: {}: {}\n{}".format(sbqueue.NOT_RUN, line, why, tail).rstrip()
 
     for attempt in (1, 2):
@@ -284,7 +302,7 @@ LAYER_REVIEW = ("\n\nThis ticket landed on the stack layer `{layer}`, not on the
 BLOCKED_BY_DIALOG = "blocked_by_dialog"
 
 
-def status_dialog(result):
+def status_dialog(result: object) -> str:
     """The dialog an editor_status result says holds the Editor's main thread, as its title (else its message, else
     "a dialog"), or '' when none does. The pipeline answers editor_status even while a modal is up, with
     {"status": "blocked_by_dialog", "dialog": {"id", "title", "message", "buttons", ...}}: a successful answer that
@@ -298,7 +316,7 @@ def status_dialog(result):
     return "a dialog"
 
 
-def _editor_status(repo, run=subprocess.run):
+def _editor_status(repo: str | Path, run: RunFn = subprocess.run) -> tuple[dict[str, Any] | None, str]:
     """(editor_status's result, '') when the Editor that has `repo` open answers, else (None, why it did not)."""
     cmd = ["unity", "command", "editor_status", "--json", "--timeout", str(max(1, UNITY_PROBE // 2)),
            "--project-path", str(repo)]
@@ -314,7 +332,7 @@ def _editor_status(repo, run=subprocess.run):
     return None, _unity_errors(data) or "editor_status gave no answer (exit {})".format(r.returncode)
 
 
-def editor_answers(repo, run=subprocess.run):
+def editor_answers(repo: str | Path, run: RunFn = subprocess.run) -> str:
     """'' when the Editor that has `repo` open answers `unity command editor_status` and can work (one compiling or
     in Play answers too), else why not: its errors (EDITOR_NOT_RUNNING when no Editor has it open), no answer in
     UNITY_PROBE seconds, no JSON at all, or a dialog holding its main thread (status blocked_by_dialog), which is an
@@ -326,7 +344,7 @@ def editor_answers(repo, run=subprocess.run):
     return "a Unity dialog holds the Editor: {}".format(shown) if shown else ""
 
 
-def editor_dialogs(repo, run=subprocess.run):
+def editor_dialogs(repo: str | Path, run: RunFn = subprocess.run) -> list[str]:
     """The dialog the Editor itself reports through editor_status, as [title], else []. Unlike the window list it
     works with the screen locked or asleep, which is when a night runs."""
     result, why = _editor_status(repo, run)
@@ -350,7 +368,7 @@ WINDOW_LIST_JS = (
 UNITY_MAIN_TITLE = re.compile(r"\bUnity \d|<(Metal|DX\d+|OpenGL|Vulkan)|- Unity\s*$", re.I)
 
 
-def unity_windows(run=subprocess.run):
+def unity_windows(run: RunFn = subprocess.run) -> list[UnityWindow]:
     """Unity's on-screen windows as the macOS window list gives them: [{owner, name, layer, w, h}]. [] off macOS,
     when osascript fails, or when the answer is not a list."""
     if sys.platform != "darwin":
@@ -360,16 +378,16 @@ def unity_windows(run=subprocess.run):
         got = json.loads(r.stdout or "[]") if r.returncode == 0 else []
     except (OSError, subprocess.SubprocessError, ValueError):
         return []
-    return [w for w in got if isinstance(w, dict) and w.get("owner") == "Unity"] if isinstance(got, list) else []
+    return [cast(UnityWindow, w) for w in got if isinstance(w, dict) and w.get("owner") == "Unity"] if isinstance(got, list) else []  # JSON object built by WINDOW_LIST_JS
 
 
-def unity_dialogs(windows):
+def unity_dialogs(windows: Iterable[UnityWindow]) -> list[str]:
     """The titles of the dialogs among Unity's windows: ordinary-layer windows that are not the editor's main window
     (its title names the Unity version or the graphics API) and are far smaller than the largest one. A window the
     list gives no title (the process may lack screen-recording rights) is named "a window". A lone window counts
     when it is small (DIALOG_SMALL): the editor's own is never that small."""
     wins = [w for w in windows if w.get("owner") == "Unity" and not w.get("layer")]
-    area = lambda w: (w.get("w") or 0) * (w.get("h") or 0)
+    area: Callable[[UnityWindow], float] = lambda w: (w.get("w") or 0) * (w.get("h") or 0)
     big = max([area(w) for w in wins] or [0])
     found = []
     for w in wins:
@@ -379,7 +397,7 @@ def unity_dialogs(windows):
     return list(dict.fromkeys(found))
 
 
-def dialog_text(titles):
+def dialog_text(titles: Iterable[str]) -> str:
     return "Unity shows {}: click it".format(", ".join(titles))
 
 
@@ -398,7 +416,7 @@ POPUP_ASK_WAIT = 8 * 3600
 POPUP_LEAVE, POPUP_AGAIN = "leave it", "restart it once more"
 
 
-def owner_idle(run=subprocess.run):
+def owner_idle(run: RunFn = subprocess.run) -> float | None:
     """Seconds since the owner last touched the keyboard or mouse (macOS HIDIdleTime), or None when unknown."""
     if sys.platform != "darwin":
         return None
@@ -410,7 +428,7 @@ def owner_idle(run=subprocess.run):
     return int(m.group(1)) / 1e9 if m else None
 
 
-def unity_editor(repo, run=subprocess.run):
+def unity_editor(repo: str | Path, run: RunFn = subprocess.run) -> dict[str, Any] | None:
     """The live Editor that has `repo` open as `unity status` lists it ({pid, version, state, ...}), or None."""
     try:
         r = run(["unity", "status", "--format", "json"], capture_output=True, text=True, timeout=30)
@@ -425,7 +443,7 @@ def unity_editor(repo, run=subprocess.run):
     return None
 
 
-def project_version(repo):
+def project_version(repo: str | Path) -> str:
     """The Editor version a Unity project names in ProjectSettings/ProjectVersion.txt, or ''."""
     try:
         text = (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").read_text(encoding="utf-8")
@@ -435,11 +453,12 @@ def project_version(repo):
     return m.group(1) if m else ""
 
 
-def restart_unity(repo, version, run=subprocess.run, sleep=time.sleep, clock=time.time):
+def restart_unity(repo: str | Path, version: str, run: RunFn = subprocess.run,
+                  sleep: Callable[[float], object] = time.sleep, clock: Callable[[], float] = time.time) -> str:
     """Quit the Editor that has `repo` open (gracefully, then forced) and start it again on `repo` and `version`,
     then wait for `unity status` to call it ready: '' once it is, else what went wrong. The CLI's own output is never
     logged (the start goes through Unity Hub, whose arguments carry an access token)."""
-    def call(*args, timeout=120):
+    def call(*args: str, timeout: float = 120) -> int:
         try:
             return run(["unity", *args], capture_output=True, text=True, timeout=timeout).returncode
         except (OSError, subprocess.SubprocessError):
@@ -462,19 +481,19 @@ def restart_unity(repo, version, run=subprocess.run, sleep=time.sleep, clock=tim
         sleep(POPUP_READY_POLL)
 
 
-def unity_unjudged(note):
+def unity_unjudged(note: str | None) -> bool:
     """True when a result's note says Unity was not reached: an integrator's `no unity`, or a `unity:` /
     `unity-session:` check line that could not run."""
     first = hub_base.firstline(note or "")
     return NO_UNITY in first or any(sbqueue.NOT_RUN + ": " + u in first for u in (sbqueue.UNITY, sbqueue.UNITY_SESSION))
 
 
-def unity_down_note(down):
+def unity_down_note(down: Mapping[str, Any]) -> str:
     """What a ticket of a repo whose Unity does not answer shows."""
     return "{}: not answering since {}".format(UNITY_WAIT, hub_usage._hm(down.get("since")))
 
 
-def is_unity(repo):
+def is_unity(repo: str | Path | None) -> bool:
     """A Unity project (it has ProjectSettings/ProjectVersion.txt): its tickets end in a Unity stage."""
     return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
 

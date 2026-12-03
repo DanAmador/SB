@@ -108,7 +108,7 @@ class ContractFixturesTest(unittest.TestCase):
         self.sup = Supervisor(self.hub, port=4321)
         self.sup.close_off = False
         self.addCleanup(self.sup.stop)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), make_handler(self.hub))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), make_handler(self.hub, on_restart=lambda: None))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -143,8 +143,6 @@ class ContractFixturesTest(unittest.TestCase):
     def stable(self, text):
         for k, v in sorted(self.subs.items(), key=lambda kv: -len(kv[0])):
             text = text.replace(k, v)
-        # a local path the hub cut short (a feed event's first 600 characters) is past every whole-path substitution
-        text = re.sub(re.escape(str(Path(__file__).resolve().parents[1])[:24]) + r'[^"\s]*?(?:\u2026|\\u2026)', "/fixture/\u2026", text)
         text = re.sub(r"\b\d+(?:\.\d+)? s\b", "0.0 s", text)  # a check's seconds in a report
         return re.sub(r"\(\d+ \w+ ago\)", "(1 minute ago)", text)  # git's relative commit time
 
@@ -289,6 +287,10 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual(self.hub.nights()["nights"][0]["how"], "finished")
         self.clock.t = end + 60  # the ticket list's cache is read afresh
         self.sup.stop()
+        # normalise the worker's log before /api/item/feed reads it so its byte offset and 600-char line cut do not
+        # depend on the checkout's path length, the temp dir or sys.executable (ticket 98)
+        log = Path(item["run"], "1.log")
+        log.write_text(self.stable(log.read_text(encoding="utf-8")), encoding="utf-8")
         r("queue_pause", {"paused": True})
 
         # tonight's queue: B and C ticked, two jobs, a stop time, B on the spare account
@@ -461,6 +463,28 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("answer-defaults", "/api/answer/defaults", {})
         fresh = self.record("night-fresh", "/api/night/fresh", {"name": "Fresh start", "by": "sess-1"})
         self.assertEqual((fresh["ended"]["how"], fresh["night"]["name"]), ("fresh", "Fresh start"))
+        self.record("restart", "/api/restart", {})
+        self.hub.lock("land:repo", "integrator")
+        self.record("restart-landing", "/api/restart", {}, 409)
+        self.hub.unlock("land:repo", "integrator")
+        # a finished job of no run leaves the list for history.db (ticket 243): GET /api/history pages it, and
+        # GET /api/state carries none of it
+        folder = self.hub.home / "close-off"  # as the supervisor queues the day's close-off (Supervisor._close_off)
+        folder.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256((str(folder) + "\n" + "Close off the day").encode("utf-8")).hexdigest()
+        self.subs.update({digest: "c" * 64, digest[:12]: "c" * 12})  # the hash names the temp folder: fixed here
+        tidy = self.hub._queue_job(str(folder), str(folder), "Close off the day", None, "sonnet", "close-off",
+                                   close_off=True)["key"]
+
+        def finish(q, rows):
+            for i in q["items"]:
+                if i["key"] == tidy:
+                    i.update(state="done", started=self.clock.t, ended=self.clock.t, note="done")
+        self.hub._queue_write(None, finish)
+        self.assertNotIn("cleared", self.hub.state()["queue"])
+        self.assertEqual([i["key"] for i in self.record("history", "/api/history")["items"]], [tidy])
+        self.record("history-page", "/api/history?limit=1&offset=1&since={}".format(int(START)))
+        self.record("history-refused", "/api/history?limit=many", status=400)
 
         self.settle_fixtures()
 

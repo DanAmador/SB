@@ -44,6 +44,9 @@ function addRowLinks(route: RouteName, body: unknown, ctx: LinkContext): unknown
     const map = body.map;
     return { ...body, tickets: body.tickets.map((r: unknown) => (isObj(r) && typeof r.file === "string" ? { ...r, links: rowLinks({ map, file: r.file }, ctx) } : r)) };
   }
+  if (route === "GET /api/history" && isObj(body) && Array.isArray(body.items)) {
+    return { ...body, items: linkItems(ctx)(body.items) };
+  }
   if (route === "GET /api/night" && isObj(body) && isObj(body.night)) {
     return { ...body, night: { ...body.night, items: linkItems(ctx)(body.night.items) } };
   }

@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """Git for the hub: worktrees, landing, rebase, stack layers and the unlanded scan."""
+from __future__ import annotations
+
 import fcntl
 import hashlib
 import os
@@ -8,6 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Sequence, TextIO, TypedDict, cast, overload
 
 import sbqueue
 
@@ -31,34 +35,11 @@ HELD = "the build is broken outside its files"
 HELD_EVERY = 5 * 60
 
 
-def _planted(repo):
-    """Why git must not run in `repo`: a `commondir` in its .git folder (an agy worker's, see
-    hub_agents._drop_commondir) points git at a folder the worker controls, with its config and hooks. "" otherwise."""
-    f = Path(repo) / ".git" / "commondir"
-    return "{} points git at another folder".format(f) if os.path.lexists(f) else ""
-
-
-def _git_env(repo):
-    """GIT_ENV for git in `repo`. While an agy run works in a checkout whose .git is a folder, GIT_DIR and
-    GIT_COMMON_DIR name it, so git takes no config, hooks or objects from a `commondir` a worker plants there between
-    _planted and git's start, or a FIFO it feeds. Git's ref store reads that file itself, so refs may still come from
-    the planted folder: _git and _git_run check again after git. Only while a run is live: hooks inherit both, and a
-    hook's git in another repo would use this one."""
-    d = Path(repo).absolute() / ".git"
-    if d.is_dir() and not d.is_symlink() and hub_agents._agy_live(repo):
-        return {**GIT_ENV, "GIT_DIR": str(d), "GIT_COMMON_DIR": str(d)}
-    return GIT_ENV
-
-
-def _git(repo, *args):
-    if _planted(repo):
-        return ""
+def _git(repo: str | Path, *args: str | Path) -> str:
     try:
         r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], capture_output=True,
-                           text=True, timeout=60, env=_git_env(repo))
+                           text=True, timeout=60, env=GIT_ENV)
     except (OSError, subprocess.SubprocessError):
-        return ""
-    if _planted(repo):  # one planted while git ran: the refs it read may be the planted folder's
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
@@ -83,27 +64,25 @@ GIT_READS = frozenset(("rev-parse", "symbolic-ref", "for-each-ref", "log", "cher
                        "status", "show", "cat-file", "ls-files", "ls-tree", "config", "check-ignore", "diff-tree",
                        "name-rev", "show-ref", "describe", "blame", "grep", "var", "version"))
 GIT_WRITES = [0]
+# (the repo's real path, branch) -> GIT_WRITES when the hub deleted that branch: a scan of the unlanded branches read
+# before then (Hub._unlanded_scan keeps one) no longer lists it, so it leaves the board at once, before git is read again
+DELETED_BRANCHES: dict[tuple[str, str], int] = {}
 
 
-def _git_run(repo, *args, timeout=120, strip=True, lock_wait=None):
+def _git_run(repo: str | Path, *args: str | Path, timeout: float = 120, strip: bool = True,
+             lock_wait: float | None = None) -> tuple[int, str, str]:
     """(returncode, stdout, stderr) of one git command in `repo`; (1, '', why) when git could not run. strip=False
     keeps stdout as git wrote it, for output whose leading spaces mean something (`status --porcelain`).
     `lock_wait`: seconds to wait out someone else's index.lock (INDEX_LOCK_WAIT when None)."""
     if not (args and (args[0] in GIT_READS or args[:2] == ("worktree", "list"))):
         GIT_WRITES[0] += 1
-    planted = _planted(repo)
-    if planted:
-        return 1, "", planted
     end = time.time() + (INDEX_LOCK_WAIT if lock_wait is None else lock_wait)
     while True:
         try:
             r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], capture_output=True,
-                               text=True, timeout=timeout, env=_git_env(repo))
+                               text=True, timeout=timeout, env=GIT_ENV)
         except (OSError, subprocess.SubprocessError) as e:
             return 1, "", str(e)
-        planted = _planted(repo)
-        if planted:  # one planted while git ran: git's ref store read and wrote refs in the folder it names
-            return 1, "", planted
         if r.returncode == 0 or "index.lock" not in r.stderr or time.time() >= end:
             return r.returncode, r.stdout.strip() if strip else r.stdout, r.stderr.strip()
         time.sleep(0.25)  # another git in this checkout holds its index for a moment: wait it out
@@ -118,13 +97,14 @@ LOCK_POLL = 60
 CHECKOUT_LOCKED = "another git holds the checkout's index.lock"
 
 
-def _lock_users(repo, lock):
+def _lock_users(repo: str | Path, lock: str | Path) -> list[str] | None:
     """Processes that may still own `lock`: those holding it open, and git processes working in `repo`, as
     'pid name' strings; None when lsof could not tell."""
     try:
         lsof = shutil.which("lsof") or "/usr/sbin/lsof"  # launchd's and the tests' PATH may lack /usr/sbin
         r = subprocess.run([lsof, "-F", "pc", "--", str(lock)], capture_output=True, text=True, timeout=10)
-        users, pid = [], None
+        users: list[str] = []
+        pid: str | None = None
         for line in r.stdout.splitlines():
             if line[:1] == "p":
                 pid = line[1:]
@@ -147,7 +127,7 @@ def _lock_users(repo, lock):
     return sorted(set(users))
 
 
-def checkout_lock(repo):
+def checkout_lock(repo: str | Path) -> str | None:
     """None when the checkout's index.lock is gone or was a stale leftover the hub just removed (said in the hub's
     log), else why the checkout is locked: CHECKOUT_LOCKED, the lock's age and who may hold it."""
     rc, path, _ = _git_run(repo, "rev-parse", "--path-format=absolute", "--git-path", "index.lock", timeout=10)
@@ -173,7 +153,15 @@ def checkout_lock(repo):
     return "{} ({} minutes old, {})".format(CHECKOUT_LOCKED, int(age // 60), who)
 
 
-def project_root(path):
+@overload
+def project_root(path: str) -> str: ...
+
+
+@overload
+def project_root(path: Path) -> str | Path: ...
+
+
+def project_root(path: str | Path) -> str | Path:
     """The checkout a folder belongs to: its repo's main checkout (a worktree's too), the folder itself outside git."""
     rc, common, _ = _git_run(path, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10)
     root = str(Path(common).parent) if rc == 0 and common and Path(common).name == ".git" else \
@@ -190,7 +178,7 @@ def project_root(path):
     return str(up)
 
 
-def parallel_of(repo):
+def parallel_of(repo: str | Path) -> int:
     """How many tickets may run at once in `repo`, each in its own worktree: `git config sb.parallel`, else 1."""
     try:
         n = int(_git(repo, "config", "--get", "sb.parallel") or 1)
@@ -199,7 +187,7 @@ def parallel_of(repo):
     return max(1, min(n, PARALLEL_MAX))
 
 
-def paths_overlap(a, b):
+def paths_overlap(a: Iterable[str] | None, b: Iterable[str] | None) -> bool:
     """True when two tickets' path lists could touch the same file: either names none, or one path lies in another."""
     a = [str(x).strip().strip("/") for x in a or []]
     b = [str(y).strip().strip("/") for y in b or []]
@@ -208,7 +196,7 @@ def paths_overlap(a, b):
     return any(not x or not y or x == y or x.startswith(y + "/") or y.startswith(x + "/") for x in a for y in b)
 
 
-def shared_path(a, b):
+def shared_path(a: Iterable[str] | None, b: Iterable[str] | None) -> str | None:
     """The first path of `a` that meets one of `b` (their overlap rule), or None; a ticket naming no path meets all."""
     a = [str(x).strip().strip("/") for x in a or []]
     b = [str(y).strip().strip("/") for y in b or []]
@@ -219,7 +207,7 @@ def shared_path(a, b):
     return "any path" if not a or not b else None
 
 
-def side_by_side(paths):
+def side_by_side(paths: Sequence[Iterable[str] | None]) -> int:
     """The most tickets (each a list of paths) of which no two overlap: exact up to 24 of them, else a greedy count."""
     n = len(paths)
     clash = [sum(1 << j for j in range(n) if j != i and paths_overlap(paths[i], paths[j])) for i in range(n)]
@@ -231,7 +219,7 @@ def side_by_side(paths):
             count += 1
         return count
 
-    def best(left):
+    def best(left: int) -> int:
         if not left:
             return 0
         i = (left & -left).bit_length() - 1
@@ -239,14 +227,14 @@ def side_by_side(paths):
     return best((1 << n) - 1)
 
 
-def tree_of(home, repo, map_name, num):
+def tree_of(home: str | Path, repo: str | Path, map_name: str, num: int | str) -> tuple[str, str]:
     """(folder, branch) of a ticket's own worktree: under the hub's home, one folder per repo."""
     tag = hashlib.sha1(str(repo).encode()).hexdigest()[:6]
     name = "{}-{:03d}".format(re.sub(r"[^A-Za-z0-9._-]+", "-", str(map_name)).strip("-"), int(num))
     return str(Path(home) / "worktrees" / "{}-{}".format(Path(repo).name, tag) / name), "sb/" + name
 
 
-def review_tree(home, repo, tag):
+def review_tree(home: str | Path, repo: str | Path, tag: str) -> tuple[str | None, str | None]:
     """A throwaway detached worktree of `repo`'s newest commit for a review to run in (ticket 98): a reviewer that
     runs tests or tools there never touches the main checkout. (folder, None), or (None, why not)."""
     folder = str(Path(home) / "review-trees" / "{}-{}".format(Path(repo).name, re.sub(r"[^A-Za-z0-9._-]+", "-", tag)))
@@ -262,7 +250,7 @@ def review_tree(home, repo, tag):
     return folder, None
 
 
-def drop_review_tree(rv):
+def drop_review_tree(rv: dict[str, Any]) -> None:
     """Remove a review's throwaway worktree (once, whatever ended the review)."""
     tree, repo = rv.pop("tree", None), rv.get("repo")
     if tree and repo:
@@ -271,28 +259,30 @@ def drop_review_tree(rv):
         _git_run(repo, "worktree", "prune")
 
 
-def bundle_tree(home, t):
+def bundle_tree(home: str | Path, t: Mapping[str, Any] | None) -> tuple[str, str]:
     """(folder, branch) of a bundle's one worktree (ticket 117): its first ticket's, with `-bundle`; each ticket
     then lands from a worktree of its own (tree_of) cut at its commit."""
+    t = cast(Mapping[str, Any], t)  # t is non-None when members is set; widened until hub_supervisor is typed
     tree, branch = tree_of(home, t["repo"], t["map"], t["num"])
     return tree + "-bundle", branch + "-bundle"
 
 
-def bundle_paths(item, t, by):
+def bundle_paths(item: Mapping[str, Any], t: Mapping[str, Any] | None,
+                 by: Mapping[str, Mapping[str, Any]]) -> list[str] | None:
     """The paths a queue item holds while it runs: a bundle's, every member's (ticket 117); else its ticket's."""
     if not item.get("bundle"):
-        return t.get("paths")
+        return cast(Mapping[str, Any], t).get("paths")  # t is non-None at runtime; widened until hub_supervisor is typed
     rows = [by.get(k) or {} for k in sbqueue.item_keys(item)]
     return list(dict.fromkeys(p for r in rows for p in r.get("paths") or []))
 
 
-def bundle_commits(where, base, rows):
+def bundle_commits(where: str | Path, base: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, str | None]:
     """{key: sha} of each bundled ticket's commit: the oldest commit after `base` in `where` whose message has the
     ticket's `Ticket:` line (sbqueue.verdict reads a trailer alike)."""
     rc, out, _ = _git_run(where, "log", "--reverse", "{}..HEAD".format(base), "--format=%H%x00%B%x01", strip=False)
     entries = [e.strip("\n").split("\x00", 1) for e in out.split("\x01") if e.strip()] if rc == 0 else []
     entries = [e for e in entries if len(e) == 2]
-    got = {}
+    got: dict[str, str | None] = {}
     for t in rows:
         pat = re.compile(r"Ticket: {}/[^/\s]+/0*{}".format(re.escape(t["map"].split("/")[0]), int(t["num"])))
         got[sbqueue.key(t)] = next((sha.strip() for sha, body in entries
@@ -300,8 +290,10 @@ def bundle_commits(where, base, rows):
     return got
 
 
-def make_tree(repo, tree, branch, base):
-    """A fresh worktree at `tree` on `branch`, reset to `base` (an old one there goes first): None, or why not."""
+def make_tree(repo: str | Path, tree: str | Path, branch: str, base: str,
+              paths: Iterable[str] | None = None) -> str | None:
+    """A fresh worktree at `tree` on `branch`, reset to `base` (an old one there goes first): None, or why not.
+    `paths`: the ticket's paths; one that names a package.json or pnpm-lock.yaml gets its own install (ready_tree)."""
     if Path(tree).exists():
         _git_run(repo, "worktree", "remove", "--force", tree)
         shutil.rmtree(tree, ignore_errors=True)
@@ -310,22 +302,25 @@ def make_tree(repo, tree, branch, base):
     rc, out, err = _git_run(repo, "worktree", "add", "--quiet", "-B", branch, tree, base)
     if rc != 0:
         return err or out or "git worktree add failed"
-    ready_tree(repo, tree)
+    ready_tree(repo, tree, paths)
     return None
 
 
-def tree_unsaved(tree):
+def tree_unsaved(tree: str | Path) -> list[str]:
     """The paths with unsaved work in a worktree (changed, staged or new files; the links `ready_tree` excludes do
     not count); [] when it is clean."""
     rc, out, _ = _git_run(tree, "status", "--porcelain", timeout=60, strip=False)
     return [l[3:] for l in out.splitlines() if len(l) > 3] if rc == 0 else ["(git status failed)"]
 
 
-def place_tree(repo, tree, branch, base):
+def place_tree(repo: str | Path, tree: str, branch: str, base: str | Mapping[str, Any],
+               paths: Iterable[str] | None = None) -> tuple[str, str, str, str | None, str | None]:
     """(tree, branch, base, note, why) for a ticket's first start. A branch that already has a worktree (an earlier
     try's, git's 'already used by worktree') is not an error: a clean one is reused as it is (`base` becomes its fork
     point from `base`), a dirty one (or the main folder) is kept and the try goes on in a new worktree on `branch-2`,
-    `-3`, ... cut from `base`. `note` names both folders (None when there was no clash); `why`: it could not be made."""
+    `-3`, ... cut from `base`. `note` names both folders (None when there was no clash); `why`: it could not be made.
+    `paths`: the ticket's paths, for make_tree."""
+    base = cast(str, base)  # always a sha string at runtime; widened until hub_run is typed (pyright infers str | dict there)
     found = checked_out(repo, branch)
     if found and Path(found).resolve() != Path(repo).resolve() and Path(found).is_dir():
         unsaved = tree_unsaved(found)
@@ -340,7 +335,7 @@ def place_tree(repo, tree, branch, base):
                                                          "refs/heads/" + new_branch)[0] != 0:
                 break
             n += 1
-        why = make_tree(repo, new_tree, new_branch, base)
+        why = make_tree(repo, new_tree, new_branch, base, paths)
         return new_tree, new_branch, base, (
             "The branch {} already had its worktree {} with unsaved work ({}); it is kept as it was, and this try "
             "runs on the new branch {} in {}.".format(branch, found, ", ".join(unsaved[:5]), new_branch, new_tree)), why
@@ -349,13 +344,13 @@ def place_tree(repo, tree, branch, base):
         while _git_run(repo, "rev-parse", "--verify", "--quiet", "refs/heads/{}-{}".format(branch, n))[0] == 0:
             n += 1
         new_tree, new_branch = "{}-{}".format(tree, n), "{}-{}".format(branch, n)
-        why = make_tree(repo, new_tree, new_branch, base)
+        why = make_tree(repo, new_tree, new_branch, base, paths)
         return new_tree, new_branch, base, "The branch {} is checked out in the main folder; this try runs on {} in {}.".format(
             branch, new_branch, new_tree), why
-    return tree, branch, base, None, make_tree(repo, tree, branch, base)
+    return tree, branch, base, None, make_tree(repo, tree, branch, base, paths)
 
 
-def modules_source(repo):
+def modules_source(repo: str | Path) -> str:
     """The checkout whose installed packages a hub worktree of `repo` links in: `git config sb.nodeModules <path>`
     (a checkout, or its node_modules folder) when it names a folder, else the repo's main folder. The main folder
     may be on a branch whose packages do not match the worktrees' (the monorepo's annotation stack)."""
@@ -371,13 +366,67 @@ def modules_source(repo):
     return str(repo)
 
 
-def ready_tree(repo, tree):
+INSTALL_FILES = ("package.json", "pnpm-lock.yaml")
+
+
+def install_roots(tree: str | Path, paths: Iterable[str] | None) -> list[str]:
+    """The pnpm workspaces of `tree` (folders relative to it, "." for its top, each holding a pnpm-lock.yaml) that a
+    ticket with these `paths` installs in itself (ticket 240): for each path naming a package.json or
+    pnpm-lock.yaml, the nearest folder at or above it with a lock file. [] when it names none."""
+    roots: list[str] = []
+    for p in paths or []:
+        rel = Path(str(p).strip().rstrip("/"))
+        if rel.name not in INSTALL_FILES:
+            continue
+        d = rel.parent
+        while True:
+            if (Path(tree) / d / "pnpm-lock.yaml").is_file():
+                roots.append(d.as_posix())
+                break
+            if d == d.parent:
+                break
+            d = d.parent
+    return list(dict.fromkeys(roots))
+
+
+def own_install(tree: str | Path, root: str) -> str | None:
+    """pnpm install in the workspace `root` of `tree`: offline from the store first, online when that fails, always
+    with the lock as it is. None, or why it failed (the last lines of pnpm's output)."""
+    out = ""
+    for argv in (["pnpm", "install", "--offline", "--frozen-lockfile"], ["pnpm", "install", "--frozen-lockfile"]):
+        try:
+            r = subprocess.run(argv, cwd=str(Path(tree) / root), capture_output=True, text=True, timeout=900,
+                               stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            out = str(e)
+            continue
+        if r.returncode == 0:
+            return None
+        out = r.stdout + r.stderr
+    return "\n".join(out.strip().splitlines()[-5:]) or "pnpm install failed"
+
+
+def ready_tree(repo: str | Path, tree: str | Path, paths: Iterable[str] | None = None) -> None:
     """A new worktree made ready to build and commit like the main folder: the installed node_modules linked in, the
     main folder's or those of `git config sb.nodeModules` (modules_source)
     (sbqueue.link_modules; a link git does not ignore is added to the repo's info/exclude, so it is never committed
     nor counted as unsaved), and, in a repo that uses husky, `husky` run there so its git hooks exist in the tree
-    (`.husky/_` is not tracked). A full install would need the repo's package tokens; nothing here installs."""
+    (`.husky/_` is not tracked). A full install would need the repo's package tokens, so the links are the rule;
+    but a ticket whose `paths` name a package.json or pnpm-lock.yaml gets a real install of that workspace in its
+    own tree instead of the links (ticket 240): an install run through a link wrote into the main folder's packages
+    and pointed its workspace links into the ticket's tree. When that install fails the workspace is left with no
+    node_modules at all (never the links), so a worker's own install stays in its tree."""
     made = sbqueue.link_modules(modules_source(repo), tree)
+    for root in install_roots(tree, paths):
+        prefix = "" if root == "." else root + "/"
+        for m in made:
+            link = Path(tree) / m
+            if (m == prefix + "node_modules" or m.startswith(prefix)) and link.is_symlink():
+                link.unlink()  # the link only: the main folder's packages it points to stay as they are
+        why = own_install(tree, root)
+        if why:
+            print("sb hub: the install in {} of {} failed; it has no packages until its worker installs: {}".format(
+                root, tree, why), file=sys.stderr, flush=True)
     loose = [m for m in made if _git_run(tree, "check-ignore", "-q", m)[0] != 0]
     if loose:
         rc, path, _ = _git_run(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10)
@@ -394,14 +443,14 @@ def ready_tree(repo, tree):
             pass  # the commit then runs without the repo's hooks, as before
 
 
-def landing_failed(item):
+def landing_failed(item: Mapping[str, Any]) -> bool:
     """A failed ticket run whose commit waits in its kept worktree (it could not land, or a check of it failed or
     broke): Land again checks it once more and lands it, without its worker running again."""
     return (item.get("kind") == "ticket" and item.get("state") == "failed" and bool(item.get("tree"))
             and bool(item.get("commit")) and Path(item["tree"]).is_dir())
 
 
-def commits_ahead(repo, branch, onto):
+def commits_ahead(repo: str | Path, branch: str, onto: str) -> int | None:
     """How many commits of `branch` are not on `onto` (by id, and by patch: a commit that landed as a different id
     counts as landed); None when git cannot say. 0 means all of its work is on `onto`."""
     if _git_run(repo, "merge-base", "--is-ancestor", branch, onto)[0] == 0:
@@ -412,9 +461,10 @@ def commits_ahead(repo, branch, onto):
     return sum(1 for line in out.splitlines() if line.startswith("+"))
 
 
-def drop_tree(repo, tree, branch, onto="HEAD"):
+def drop_tree(repo: str | Path | None, tree: str | Path, branch: str, onto: str = "HEAD") -> bool:
     """Remove a ticket's worktree and its branch, only once all its commits are on `onto` (the session branch: the
     checkout's, or a stack layer's), by id or by patch. Otherwise both stay. True when they went (ticket 162)."""
+    repo = cast("str | Path", repo)  # bundle rows always carry repo; widened until hub_supervisor is typed
     head = _git_run(tree, "rev-parse", "HEAD")[1] if Path(tree).is_dir() else ""
     for ref in (head, branch):
         if ref and commits_ahead(repo, ref, onto) not in (0, None):
@@ -425,8 +475,8 @@ def drop_tree(repo, tree, branch, onto="HEAD"):
     _git_run(repo, "worktree", "remove", "--force", tree)
     shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
-    if branch:
-        _git_run(repo, "branch", "-D", branch)
+    if branch and _git_run(repo, "branch", "-D", branch)[0] == 0:
+        DELETED_BRANCHES[(os.path.realpath(repo), branch)] = GIT_WRITES[0]
     return True
 
 
@@ -435,7 +485,26 @@ UNLANDED_REASONS = {"failed": "failed", "queued": "waiting", "ready": "waiting",
                     "stopped": "stopped", "running": "running", "done": "done, but not on the session branch"}
 
 
-def unlanded_scan(repos, home=None):
+class UnlandedBranch(TypedDict):
+    """One hub branch or worktree whose commits are not on the session branch, as unlanded_scan reads it from git."""
+    repo: str
+    branch: str
+    tree: str | None
+    commits: int
+    trailer: str | None
+
+
+class UnlandedRow(TypedDict):
+    """One row of api/state's `unlanded`: an unlanded hub branch paired with its queue item's reason."""
+    repo: str
+    branch: str
+    tree: str | None
+    ticket: str | None
+    commits: int
+    reason: str
+
+
+def unlanded_scan(repos: Iterable[str | Path | None], home: str | Path | None = None) -> list[UnlandedBranch]:
     """What git says of each hub branch or worktree whose commits are not on the session branch (the checkout's
     HEAD): {repo, branch, tree, commits, trailer (the ticket its newest commit names, or None)}. `repos`: the repos to
     look in (the hub's home adds those that have worktrees under it). Slow (several git commands a branch):
@@ -447,13 +516,15 @@ def unlanded_scan(repos, home=None):
                 m = re.match(r"gitdir: (.*)/\.git/worktrees/", g.read_text())
                 if m:
                     found.append(m.group(1))
-    rows, seen = [], set()
+    rows: list[UnlandedBranch] = []
+    seen: set[str] = set()
     for repo in found:
         real = os.path.realpath(repo)
         if real in seen or not Path(repo).is_dir() or _git_run(repo, "rev-parse", "--git-dir")[0] != 0:
             continue
         seen.add(real)
-        here, cur = {}, None  # branch -> its worktree folder
+        here: dict[str, str | None] = {}  # branch -> its worktree folder
+        cur: str | None = None
         for line in _git_run(repo, "worktree", "list", "--porcelain")[1].splitlines():
             if line.startswith("worktree "):
                 cur = line[9:]
@@ -475,26 +546,27 @@ def unlanded_scan(repos, home=None):
     return rows
 
 
-def unlanded_rows(scan, items):
+def unlanded_rows(scan: Sequence[UnlandedBranch], items: Sequence[Mapping[str, Any]]) -> list[UnlandedRow]:
     """api/state's `unlanded` from unlanded_scan's rows: {repo, branch, tree, ticket, commits, reason}. `items`: the
     queue's rows as they are now, which say why a ticket is not landed."""
-    rows = []
+    rows: list[UnlandedRow] = []
     for r in scan:
         item = next((i for i in items if i.get("branch") == r["branch"]), None)
         reason = "no queue item"
         if item:
-            reason = UNLANDED_REASONS.get(item.get("state"), item.get("state") or "no queue item")
+            reason = UNLANDED_REASONS.get(item.get("state"), item.get("state") or "no queue item")  # pyright: ignore[reportCallIssue, reportArgumentType]  # dict.get(None, default) is valid at runtime
         rows.append({"repo": r["repo"], "branch": r["branch"], "tree": r["tree"],
                      "ticket": (item or {}).get("key") or r["trailer"], "commits": r["commits"], "reason": reason})
     return rows
 
 
-def unlanded(repos, items, home=None):
+def unlanded(repos: Iterable[str | Path | None], items: Sequence[Mapping[str, Any]],
+             home: str | Path | None = None) -> list[UnlandedRow]:
     """One row per hub branch or worktree whose commits are not on the session branch, read from git now."""
     return unlanded_rows(unlanded_scan(repos, home), items)
 
 
-def set_aside(tree):
+def set_aside(tree: str | Path) -> Path | None:
     """A worktree's uncommitted changes to tracked files, saved as a patch beside it and taken out of it: the patch's
     path, or None when it had none or they could not be kept (then nothing is taken out). Git refuses to rebase over
     them, and what the hub lands is the worker's commits: on 2026-12-02 a test run's rewritten fixture cost one
@@ -517,7 +589,7 @@ def set_aside(tree):
     return patch
 
 
-def rebase_tree(tree, onto, where="the checkout's branch"):
+def rebase_tree(tree: str | Path, onto: str, where: str = "the checkout's branch") -> str | None:
     """Replay the worktree's commits onto `onto`, the newest commit of `where` (the checkout's branch, or a stack
     layer's): None, or why not (the rebase is undone, so the worktree stays as the worker left it)."""
     if _git_run(tree, "merge-base", "--is-ancestor", onto, "HEAD")[0] == 0:
@@ -539,12 +611,12 @@ def rebase_tree(tree, onto, where="the checkout's branch"):
     return "git rebase onto {} failed: {}".format(onto[:9], hub_base.firstline(err or out))
 
 
-def refused(err):
+def refused(err: str | None) -> list[str]:
     """The files git named when it refused to overwrite unsaved changes (git lists each on a tab-indented line)."""
     return re.findall(r"^\t(.+)$", err or "", re.M)
 
 
-def session_branch_wait(repo):
+def session_branch_wait(repo: str | Path) -> str | None:
     """None when the checkout is on the branch the repo names in `.sb/branch` (one line), else why the repo waits
     (ticket 160): no file, an empty one, or the folder on another branch. Never switches the folder's branch."""
     try:
@@ -562,7 +634,7 @@ def session_branch_wait(repo):
     return None
 
 
-def land(repo, sha):
+def land(repo: str | Path, sha: str) -> str | None:
     """Fast-forward the checkout's branch to `sha`: None when done, MOVED when the checkout gained commits since
     the rebase (rebase again), UNSAVED and the files when git refused over unsaved changes in the main folder (only
     landings change it, so it lands again at its recheck), else why not. The checkout is left as it was."""
@@ -596,24 +668,25 @@ LAYER_LOCK_WAIT = 600  # seconds a landing waits for another landing on its laye
 LAYER_LOCK_POLL = 0.5
 
 
-def layer_tip(repo, branch):
+def layer_tip(repo: str | Path, branch: str | None) -> str | None:
     """The commit a local branch points at, or None when there is no such branch."""
+    branch = cast(str, branch)  # layer is non-None at runtime; widened until hub_run is typed
     return _git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch) or None
 
 
-def layer_parallel(repo):
+def layer_parallel(repo: str | Path) -> int:
     """How many tickets of one layer may run at once: `git config sb.parallel` when set, else LAYER_PARALLEL."""
     return parallel_of(repo) if _git(repo, "config", "--get", "sb.parallel") else LAYER_PARALLEL
 
 
-def _same_dir(a, b):
+def _same_dir(a: str | Path, b: str | Path) -> bool:
     try:
         return os.path.realpath(str(a)) == os.path.realpath(str(b))
     except OSError:
         return False
 
 
-def checked_out(repo, branch):
+def checked_out(repo: str | Path, branch: str) -> str | None:
     """The folder of the worktree that has `branch` checked out (the main folder is one), or None."""
     path = None
     for line in _git(repo, "worktree", "list", "--porcelain").splitlines():
@@ -629,11 +702,13 @@ class layer_lock:
     `run-ticket`. `held` is False when another held it for LAYER_LOCK_WAIT seconds (the landing waits for a
     recheck)."""
 
-    def __init__(self, repo, layer, wait=None):
-        self.repo, self.layer, self.f = repo, layer, None
-        self.wait = LAYER_LOCK_WAIT if wait is None else wait
+    def __init__(self, repo: str | Path, layer: str | None, wait: float | None = None) -> None:
+        self.repo: str | Path = repo
+        self.layer: str = cast(str, layer)  # layer is non-None at runtime; widened until hub_run is typed
+        self.f: TextIO | None = None
+        self.wait: float = LAYER_LOCK_WAIT if wait is None else wait
 
-    def __enter__(self):
+    def __enter__(self) -> bool:
         rc, common, _ = _git_run(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10)
         folder = Path(common) if rc == 0 and common else Path(self.repo) / ".git"
         name = "sb-layer-" + re.sub(r"[^A-Za-z0-9._-]+", "-", self.layer) + ".lock"
@@ -650,17 +725,19 @@ class layer_lock:
                     return False
                 time.sleep(LAYER_LOCK_POLL)
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: Any) -> bool:
         if self.f is not None:
             fcntl.flock(self.f, fcntl.LOCK_UN)
             self.f.close()
         return False
 
 
-def move_layer(repo, layer, old, sha):
+def move_layer(repo: str | Path, layer: str | None, old: str | None, sha: str) -> str | None:
     """Move the branch `layer` from `old` to `sha` (a descendant of it): None when done, MOVED when the layer gained
     commits since the rebase (rebase again), UNSAVED and the files when the worktree that has the layer checked out
     holds unsaved changes the move would touch, else why not. The main folder is never changed."""
+    layer = cast(str, layer)  # layer is non-None at runtime; widened until hub_run is typed
+    old = cast(str, old)  # old is guarded non-None by caller; widened until hub_run is typed
     tip = layer_tip(repo, layer)
     if tip != old:
         return MOVED if tip else "its layer branch {} is gone".format(layer)
@@ -690,13 +767,15 @@ MERGE_FIX_MODEL = "opus"
 MERGE_FIX_MINUTES = 30
 
 
-def merge_fixed(repo, low, up, lt, ut, files, tree, checks, fixer, report, run=subprocess.run):
+def merge_fixed(repo: str | Path, low: str, up: str, lt: str, ut: str, files: list[str], tree: str | Path,
+                checks: Sequence[str], fixer: Callable[[str | Path, list[str]], str | None], report: str | Path,
+                run: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run) -> str | None:
     """Merge `lt` (the tip of `low`) into `ut` (the tip of `up`) in a hub worktree `tree` detached at `ut`: None once
     `up` was moved to a merge commit of the two whose `checks` (shell lines) all exited 0 there, else why not, naming
     the conflict's files and the fixer's `report`. A conflict goes to `fixer(tree, files)` (None when it ran to its
     end, else why not); a clean merge (a branch above a fixed one) needs no fixer and is checked the same. The
     worktree goes in every case; the main folder never changes."""
-    def named(fs):
+    def named(fs: Sequence[str]) -> str:
         return ", ".join(fs[:5]) + (" and {} more".format(len(fs) - 5) if len(fs) > 5 else "")
     what = "merging {} into {}".format(low, up) + (" conflicts in " + named(files) if files else "")
     if Path(tree).exists():
@@ -753,7 +832,8 @@ def merge_fixed(repo, low, up, lt, ut, files, tree, checks, fixer, report, run=s
         _git_run(repo, "worktree", "prune")
 
 
-def merge_up(repo, branches, fix=None):
+def merge_up(repo: str | Path, branches: Sequence[str | None],
+             fix: Callable[[str, str, str, str, list[str]], str | None] | None = None) -> tuple[list[str], str | None]:
     """Merge each branch of `branches` (bottom to top) into the next with a merge commit: ([upper branches it merged
     into], None), or (those, why) at the first that could not be merged, naming it. A branch that already holds the
     one below is left as it is. A branch checked out in a worktree is merged there (its hooks run); one checked out
@@ -762,8 +842,10 @@ def merge_up(repo, branches, fix=None):
     `fix(low, up, lt, ut, files)` (ticket 200): a conflict goes to it instead of stopping, and so does every merge
     above one it made (with files []), since that merge carries its resolution; it answers None once `up` holds a
     merge commit of `lt` whose checks passed, else why not, which stops it as a conflict did."""
-    merged, root, fixed = [], project_root(repo), False
-    for low, up in zip(branches, branches[1:]):
+    seq = cast("Sequence[str]", branches)  # layer is non-None at runtime; widened until hub_run is typed
+    merged: list[str] = []
+    root, fixed = project_root(repo), False
+    for low, up in zip(seq, seq[1:]):
         lt, ut = layer_tip(repo, low), layer_tip(repo, up)
         if not lt or not ut:
             return merged, "the stack's branch {} is gone".format(low if not lt else up)
@@ -819,16 +901,17 @@ def merge_up(repo, branches, fix=None):
     return merged, None
 
 
-def _landing_by(landing):
+def _landing_by(landing: Mapping[str, Any] | Sequence[Any]) -> str:
+    landing = cast(Mapping[str, Any], landing)  # always a landing dict here; widened until hub_run is typed (pyright joins a list into `locked`)
     return "sb-hub landing " + landing["key"]
 
 
-def _landing_kept(landing):
+def _landing_kept(landing: Mapping[str, Any]) -> dict[str, Any]:
     """The fields of a landing the hub saves with a lock or in the queue's `checking` (the contract's Landing)."""
     return {k: landing[k] for k in ("key", "repo", "before", "sha", "tree", "branch", "only") if k in landing}
 
 
-def landing_lock(repo):
+def landing_lock(repo: str | Path) -> str:
     """The lock an integrator chat's landing holds in a repo (ticket 172): two integrators never land at once, and a
     chat that lands by hand takes it with sb_lock first."""
     return "land:" + Path(str(repo)).name
@@ -836,6 +919,5 @@ def landing_lock(repo):
 
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
-import hub_agents  # noqa: E402
 import hub_base  # noqa: E402
 import hub_unity  # noqa: E402

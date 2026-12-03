@@ -5,8 +5,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { State, TicketRow } from "@sb-hub/contract";
 import { NODE_H, NODE_W } from "./map.ts";
-import { atOnceOf, BAR_GAP, chunkGraph, CHUNK_W, clock, countsLine, DONE_ID, focusOf, frozenInfo, spanOf, GAP, HEAD, infoOf, LEFT, nightGraph, pathsMeet, pathsOf, ROW_H, type ChunkGraph, type ChunkInput, type NightInput, type TicketInfo } from "./nightGraph.ts";
+import { atOnceOf, BAR_GAP, chunkGraph, CHUNK_W, clock, countsLine, DONE_ID, focusOf, frozenInfo, spanOf, GAP, HEAD, infoOf, LEFT, nightGraph, pathsMeet, pathsOf, projectOf, ROW_H, tangle, type ChunkGraph, type ChunkInput, type NightInput, type TicketInfo } from "./nightGraph.ts";
 import type { Queue } from "@sb-hub/contract";
+import { addLinks, NightDetail } from "@sb-hub/contract";
 
 const links = (report: string | null) => ({ ticket: null, map: null, board: null, report, log: null });
 const it_ = (key: string, state: QueueItem["state"], more: Record<string, unknown> = {}): QueueItem =>
@@ -213,7 +214,11 @@ describe("nightGraph", () => {
     // alpha runs two at once: #2 and #3 (both after #1) share a row, side by side
     const two = run({ items, atOnce: new Map([["alpha", 2]]) });
     expect([row("alpha/one#1", two), row("alpha/one#2", two), row("alpha/one#3", two)]).toEqual([0, 1, 1]);
-    expect([box("alpha/one#2", two)?.lane, box("alpha/one#3", two)?.lane]).toEqual([0, 1]);
+    // side by side; #2, which beta#1 comes after, on the side nearer beta's column (the layout keeps that arrow short)
+    expect([box("alpha/one#2", two)?.lane, box("alpha/one#3", two)?.lane]).toEqual([1, 0]);
+    expect([box("alpha/one#2", two), box("alpha/one#3", two)].map((b) => b?.x)).toEqual([(box("alpha/one#3", two)?.x ?? 0) + NODE_W + GAP, box("alpha/one#3", two)?.x]);
+    // the old first-free lanes would have put #2 first
+    expect([box("alpha/one#2", run({ items, atOnce: new Map([["alpha", 2]]), sweeps: 0 }))?.lane]).toEqual([0]);
     expect(two.columns[0]?.w).toBeGreaterThan(two.columns[1]?.w ?? 0);
     // a later map of a project waits for the earlier one; a job waits for its project to be empty
     const maps = run({ items: [it_("alpha/six#1", "queued"), it_("alpha/one#1", "queued"), job()], maps: ["alpha/one", "alpha/six"], atOnce: new Map([["alpha", 3]]) });
@@ -489,5 +494,117 @@ describe("chunkGraph: 15-minute columns, left to right", () => {
     // the running one, two queued beside it: 3 could run where the repo runs 2 at once
     expect(g.notes[0]).toMatchObject({ project: "repo", could: 3, runs: 2, text: "3 could run, hub runs 2" });
     for (const [a, b] of ends(g)) expect(a).toBeLessThan(b);
+  });
+});
+
+describe("nightGraph's layout pass (ticket 221): linked boxes side by side, y still the clock", () => {
+  // the busiest night the hub kept: 128 tickets of 4 projects, 114 'after' arrows (GET /api/night, recorded)
+  // recorded from the Python hub; the TypeScript server adds the links on the way out, so the test does too
+  const raw = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures/night-2026-11-26.json"), "utf8")) as unknown;
+  const none = { exists: () => false, real: (p: string) => p, findTicket: () => null, runs: {} };
+  const rec = NightDetail.parse(addLinks("GET /api/night", { night: (raw as { night: unknown }).night }, none)).night;
+  const nightInput = (items: readonly QueueItem[]): NightInput => ({
+    items, maps: rec.maps ?? [], info: frozenInfo(items, { tickets: new Map(), maps: new Map() }), scope: EVERYTHING, atOnce: atOnceOf(rec.repos), now: rec.ended ?? undefined,
+  });
+  // the hub kept no 'after' across projects on any night: the same night with some added, each ticket of a project
+  // after one of another that ended before it started, so the column order and the arrows between columns count too
+  const crossed = (): QueueItem[] => {
+    const its = rec.items.map((i) => ({ ...i }));
+    const ran = its.filter((i) => i.kind === "ticket" && i.started != null).sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
+    for (const [n, i] of ran.entries()) {
+      if (i.kind !== "ticket" || n % 4 !== 0) continue;
+      const p = projectOf(i);
+      const before = ran.slice(0, n).reverse().find((o) => projectOf(o) !== p && (o.ended ?? Infinity) <= (i.started ?? 0));
+      if (before !== undefined) i.after = [...(i.after ?? []), before.key];
+    }
+    return its;
+  };
+  const overlaps = (g: ReturnType<typeof nightGraph>): number => {
+    let n = 0;
+    for (const [k, a] of g.boxes.entries()) {
+      for (const b of g.boxes.slice(k + 1)) if (a.x < b.x + NODE_W && b.x < a.x + NODE_W && a.y < b.y + b.h && b.y < a.y + a.h) n += 1;
+    }
+    return n;
+  };
+
+  for (const [name, items] of [["as recorded", rec.items], ["with arrows across projects", crossed()]] as const) {
+    it(`untangles the recorded night ${name}: 30% fewer crossings and sideways run, no overlap, every y kept, projects in one column each`, () => {
+      const old = nightGraph({ ...nightInput(items), sweeps: 0 });
+      const now = nightGraph(nightInput(items));
+      expect(now.boxes.length).toBeGreaterThan(100);
+      expect(now.edges.filter((e) => e.to !== DONE_ID).length).toBeGreaterThan(100);
+      const a = tangle(old);
+      const b = tangle(now);
+      console.log(`221 ${name}: crossings ${String(a.crossings)} -> ${String(b.crossings)}, sideways ${String(Math.round(a.sideways))} -> ${String(Math.round(b.sideways))} px`);
+      expect(a.crossings).toBeGreaterThan(0);
+      expect(b.crossings).toBeLessThanOrEqual(0.7 * a.crossings);
+      expect(b.sideways).toBeLessThanOrEqual(0.7 * a.sideways);
+      expect(overlaps(now)).toBe(0);
+      const ys = new Map(old.boxes.map((x) => [x.id, [x.y, x.h]] as const));
+      for (const x of now.boxes) expect([x.y, x.h]).toEqual(ys.get(x.id));
+      expect(now.rows).toEqual(old.rows);
+      // each box inside its project's column, and the columns no wider than the old ones
+      for (const x of now.boxes) {
+        const c = now.columns.find((o) => o.project === x.project);
+        expect(x.x).toBeGreaterThanOrEqual(c?.x ?? Infinity);
+        expect(x.x + NODE_W).toBeLessThanOrEqual((c?.x ?? 0) + (c?.w ?? 0));
+      }
+      expect(Object.fromEntries(now.columns.map((c) => [c.project, c.w]))).toEqual(Object.fromEntries(old.columns.map((c) => [c.project, c.w])));
+    });
+  }
+
+  it("draws the same picture every time", () => {
+    const one = nightGraph(nightInput(crossed()));
+    const two = nightGraph(nightInput(crossed()));
+    expect(two.boxes.map((b) => [b.id, b.x, b.y])).toEqual(one.boxes.map((b) => [b.id, b.x, b.y]));
+    expect(two.columns).toEqual(one.columns);
+  });
+
+  it("keeps the boxes that ran where they were when the next one starts", () => {
+    const ran = [...rec.items].filter((i) => i.started != null).sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
+    const half = ran.slice(0, 60);
+    const at = (half[half.length - 1]?.started ?? 0) + 60;
+    const a = nightGraph({ ...nightInput(half), now: at });
+    const next = ran[60];
+    if (next === undefined) throw new Error("the night has more than 60 runs");
+    const b = nightGraph({ ...nightInput([...half, next]), now: (next.started ?? 0) + 60, prev: a.memo });
+    const where = (g: typeof a) => new Map(g.boxes.map((x) => [x.id, x.x - (g.columns.find((c) => c.project === x.project)?.x ?? 0)] as const));
+    for (const [id, x] of where(a)) expect([id, where(b).get(id)]).toEqual([id, x]);
+  });
+
+  it("lays out 150 boxes in under 50 ms", () => {
+    const its = crossed();
+    // 128 recorded and 22 more of them again, a day later, so 150 boxes with their arrows
+    const more = its.slice(0, 22).map((i) => ({ ...i, key: `${i.key}0`, started: i.started == null ? i.started : i.started + 86400, ended: i.ended == null ? i.ended : i.ended + 86400 })) as QueueItem[];
+    const input = nightInput([...its, ...more]);
+    expect(nightGraph(input).boxes).toHaveLength(150);
+    const t = performance.now();
+    nightGraph(input);
+    expect(performance.now() - t).toBeLessThan(50);
+  });
+});
+
+describe("nightGraph's column order (ticket 221)", () => {
+  const info: NightInput["info"] = {
+    maps: new Map(),
+    tickets: new Map([["gamma/three#1", { title: "Linked", after: ["alpha/one#1"] }]]),
+  };
+  const its = [
+    it_("alpha/one#1", "done", { started: T, ended: T + H }),
+    it_("beta/two#1", "done", { started: T, ended: T + H }),
+    it_("gamma/three#1", "done", { started: T + 2 * H, ended: T + 3 * H }),
+  ];
+  const g = (more: Partial<NightInput> = {}) => nightGraph({ items: its, maps: ["alpha/one", "beta/two", "gamma/three"], info, scope: EVERYTHING, ...more });
+
+  it("puts a project next to the one its arrows come from; the old layout kept the hub's order", () => {
+    expect(g().columns.map((c) => c.project)).toEqual(["alpha", "gamma", "beta"]);
+    expect(g({ sweeps: 0 }).columns.map((c) => c.project)).toEqual(["alpha", "beta", "gamma"]);
+  });
+
+  it("never puts a new project before a column already drawn: it goes after them", () => {
+    const first = g({ items: its.slice(0, 2) });
+    const next = g({ prev: first.memo });
+    expect(next.columns.map((c) => c.project)).toEqual(["alpha", "beta", "gamma"]);
+    expect(next.columns.slice(0, 2)).toEqual(first.columns);
   });
 });

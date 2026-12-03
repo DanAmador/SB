@@ -28,14 +28,13 @@ class DriverRegistryTest(unittest.TestCase):
         self.addCleanup(home.cleanup)
         full = {"PATH": "/usr/bin", "HOME": home.name}
         with mock.patch.object(sbhub, "_exe", return_value="/usr/local/bin/agy"):
-            # sandbox off: the plain command (bwrap's own is test_hub_runner's)
-            cmd, _, sid = drv.command({"kind": "agy", "sandbox": "off"}, "brief", "/repo", "gemini-4-neon-medium",
+            cmd, _, sid = drv.command({"kind": "agy"}, "brief", "/repo", "gemini-4-neon-medium",
                                       dict(full), {"SB_HUB_RUN": "/vault/run-1"})
         self.assertIsNone(sid)
         self.assertIn("--add-dir", cmd)
         self.assertEqual(cmd[cmd.index("--add-dir") + 1], "/vault/run-1")
         with mock.patch.object(sbhub, "_exe", return_value="/usr/local/bin/agy"):
-            cmd2, _, sid2 = drv.command({"kind": "agy", "sandbox": "off"}, "brief", "/repo", "gemini-4-neon-medium",
+            cmd2, _, sid2 = drv.command({"kind": "agy"}, "brief", "/repo", "gemini-4-neon-medium",
                                         dict(full), {}, resume="conv-99")
         self.assertEqual(sid2, "conv-99")
         self.assertNotIn("--add-dir", cmd2)

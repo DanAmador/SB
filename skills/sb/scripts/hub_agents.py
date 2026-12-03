@@ -1,5 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """The agents the hub runs: the git guard, the Claude, Agy and Codex drivers, sessions and processes."""
-import hashlib
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -8,12 +10,29 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Sequence, TypedDict
 
 import hub_usage
+
+
+class ScannedAgent(TypedDict):
+    """One installed agent entry built by AgentDriver.scan, before hub_state adds runtime fields."""
+    kind: str
+    dir: str | None
+    model: str | None
+    limited_until: float | None
+    models: dict[str, str]
+
+
+class LogSpend(TypedDict):
+    """Token counts and USD cost summed over one worker log slice by log_spend."""
+    tokens_in: int
+    tokens_out: int
+    cache_read: int
+    cost_usd: float
 
 
 GUARD = Path(__file__).resolve().parent.parent / "hooks" / "guard_git.py"
@@ -29,7 +48,7 @@ AGY_GUARD_HOOKS = {AGY_GUARD_PLUGIN: {"PreToolUse": [{"matcher": "|".join(AGY_GU
     {"type": "command", "command": GUARD_COMMAND, "timeout": 5}]}]}}
 
 
-def _agy_hooks_guard(path):
+def _agy_hooks_guard(path: str | os.PathLike[str]) -> bool:
     """True when this agy hooks.json runs guard_git.py on PreToolUse for every tool of AGY_GUARD_TOOLS."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -45,7 +64,7 @@ def _agy_hooks_guard(path):
     return False
 
 
-def agy_guard(home):
+def agy_guard(home: str | os.PathLike[str]) -> Path:
     """The hooks.json that gives an Antigravity worker the guard, written when none does. agy takes no hook for one
     launch (its `--settings` refuses `hooks`), so it reads the guard from a plugin under <home>/.gemini/config:
     hub-report's (install.sh puts the guard in it) or, when no plugin there runs the guard, the hub's own
@@ -81,7 +100,7 @@ PLUGIN = Path(__file__).resolve().parents[3] / "mods" / "hub-report"  # the hub'
 ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "CLAUDE_CONFIG_DIR")
 
 
-def worker_env(repo, env):
+def worker_env(repo: str | os.PathLike[str], env: Mapping[str, str]) -> dict[str, str]:
     """A worker's environment: the named variables of the hub's own, the repo's `.sb/env` names (one per line), then
     `env` (the hub's ids). Nothing else of the hub's environment reaches a worker."""
     try:
@@ -95,47 +114,51 @@ def worker_env(repo, env):
 class AgentDriver:
     """Unified interface for every headless agent CLI (`claude`, `agy`, `codex`): discovery, command building,
     session resume, stream parsing, spend accounting, scheduling fit, and auth/usage probing."""
-    kind = ""
-    models = {}
-    resumable_session = True
-    has_usage_readings = False
-    can_review = True
-    git_rule = GIT_RULE
+    kind: str = ""
+    models: dict[str, str] = {}
+    resumable_session: bool = True
+    has_usage_readings: bool = False
+    can_review: bool = True
+    git_rule: str = GIT_RULE
 
-    def scan(self, home, which):
+    def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         return {}
 
-    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+    def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
+                full_env: dict[str, str], env: Mapping[str, str],
+                resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         raise NotImplementedError
 
-    def session_dir(self, agent, session):
+    def session_dir(self, agent: Mapping[str, Any], session: str | None) -> str | None:
         return None
 
-    def resumable(self, item, agent, cwd, now=time.time):
+    def resumable(self, item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
+                  now: Callable[[], float] = time.time) -> str | None:
         return None
 
-    def extract_session(self, text):
+    def extract_session(self, text: str) -> str | None:
         return None
 
-    def has_turn(self, tail_no_ws):
+    def has_turn(self, tail_no_ws: str) -> bool:
         return False
 
-    def parse_said(self, d):
+    def parse_said(self, d: Mapping[str, Any]) -> list[str]:
         return []
 
-    def parse_spend(self, d):
+    def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         return None
 
-    def probe(self, agent, cwd):
+    def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
         return ""
 
-    def probe_ok(self, text):
+    def probe_ok(self, text: str) -> bool:
         return False
 
-    def sign_in_hint(self, name, agent):
+    def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}".format(name)
 
-    def fit(self, name, inst, tier, load, now):
+    def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
+            now: float) -> tuple[tuple[float, ...] | None, float, str]:
         """(score, need, why) for an unmetered driver (agy, codex): participates in the pool up to MAX_PER_AGENT
         concurrent workers, ranked by free concurrency slots alongside metered accounts."""
         n, _ = load.get(name, (0, 0.0))
@@ -155,8 +178,8 @@ class ClaudeDriver(AgentDriver):
     can_review = True
     git_rule = GIT_RULE
 
-    def scan(self, home, which):
-        found = {}
+    def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
+        found: dict[str, ScannedAgent] = {}
         for d in sorted(home.glob(".claude*")):
             if d.name != ".claude" and not d.name.startswith(".claude-") or not d.is_dir():
                 continue
@@ -166,7 +189,9 @@ class ClaudeDriver(AgentDriver):
                 "kind": "claude", "dir": str(d), "model": None, "limited_until": None, "models": dict(self.models)}
         return found
 
-    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+    def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
+                full_env: dict[str, str], env: Mapping[str, str],
+                resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         if agent.get("dir"):
             full_env["CLAUDE_CONFIG_DIR"] = agent["dir"]
         session = resume or str(uuid.uuid4())
@@ -179,10 +204,11 @@ class ClaudeDriver(AgentDriver):
             cmd += ["--mcp-config", str(Path(repo) / ".mcp.json")]
         return cmd, full_env, session
 
-    def session_dir(self, agent, session):
+    def session_dir(self, agent: Mapping[str, Any], session: str | None) -> str | None:
         return config_dir(agent) if session else None
 
-    def resumable(self, item, agent, cwd, now=time.time):
+    def resumable(self, item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
+                  now: Callable[[], float] = time.time) -> str | None:
         sid, was = item.get("session"), item.get("session_dir")
         if not sid or not was or was == "agy":
             return None
@@ -198,18 +224,18 @@ class ClaudeDriver(AgentDriver):
             return None
         return sid
 
-    def has_turn(self, tail_no_ws):
+    def has_turn(self, tail_no_ws: str) -> bool:
         return '"type":"assistant"' in tail_no_ws
 
-    def parse_said(self, d):
-        out = []
+    def parse_said(self, d: Mapping[str, Any]) -> list[str]:
+        out: list[str] = []
         if isinstance(d.get("error"), str):
             out.append(d["error"])
         if d.get("is_error") is True and isinstance(d.get("result"), str):  # a summary that went well is not a stop
             out.append(d["result"])
         return out
 
-    def parse_spend(self, d):
+    def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         if d.get("type") != "result":
             return None
         use = d.get("model_usage_since_last_result") or d.get("modelUsage")
@@ -225,7 +251,7 @@ class ClaudeDriver(AgentDriver):
                 cost += float(u.get("costUSD") or 0)
         return tin, tout, cache, cost
 
-    def probe(self, agent, cwd):
+    def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
         env = {**os.environ, "SB_HUB_PORT": "1"}  # ponytail: its own hooks report to a closed port: never a board row
         for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
             env.pop(k, None)
@@ -240,11 +266,12 @@ class ClaudeDriver(AgentDriver):
             return ""
         return r.stdout + "\n" + r.stderr
 
-    def sign_in_hint(self, name, agent):
+    def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}: run `CLAUDE_CONFIG_DIR={} claude`, type /login".format(
             name, agent.get("dir") or "~/.claude")
 
-    def fit(self, name, inst, tier, load, now):
+    def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
+            now: float) -> tuple[tuple[float, ...] | None, float, str]:
         n, owed = load.get(name, (0, 0.0))
         u = inst.get("usage")
         if u and (now - (u.get("at") or 0) > hub_usage.READING_OLD or not u.get("five_hour_resets")):
@@ -286,13 +313,14 @@ class AgyDriver(AgentDriver):
     can_review = True
     git_rule = GIT_RULE
 
-    def scan(self, home, which):
+    def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         if not which("agy"):
             return {}
         return {"agy": {"kind": "agy", "dir": None, "model": None, "limited_until": None,
                         "models": dict(self.models)}}
 
-    def fit(self, name, inst, tier, load, now):
+    def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
+            now: float) -> tuple[tuple[float, ...] | None, float, str]:
         """agy has no usage reading, so it takes up to MAX_PER_AGENT workers. Sonnet/haiku rank above every measured
         Claude account (score 2 beats their 1), so Neon is used first and Claude quota is kept for opus and overflow;
         opus ranks below them (score 0), so Claude takes opus first."""
@@ -301,29 +329,39 @@ class AgyDriver(AgentDriver):
             return None, 0.0, ""
         return ((0 if tier == "opus" else 2), -n, 0.0), 0.0, ""
 
-    def command(self, agent, brief, repo, model, full_env, env, resume=None):
-        # agy reads its plugins from this HOME; no guard, no start. Before _agy_cmd: a bwrap run gets a copy of it.
-        agy_guard(full_env.get("HOME") or Path.home())
-        return _agy_cmd(agent, brief, repo, model, env, full_env, resume), full_env, resume or None
+    def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
+                full_env: dict[str, str], env: Mapping[str, str],
+                resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
+        agy_guard(full_env.get("HOME") or Path.home())  # agy reads its plugins from this HOME; no guard, no start
+        cmd = [hub_usage._exe("agy", full_env), "-p", brief, "--model", model, "--output-format", "stream-json",
+               "--dangerously-skip-permissions"]
+        if env.get("SB_HUB_RUN"):
+            cmd += ["--add-dir", env["SB_HUB_RUN"]]
+        session = None
+        if resume:
+            cmd += ["--resume", resume]
+            session = resume
+        return cmd, full_env, session
 
-    def session_dir(self, agent, session):
+    def session_dir(self, agent: Mapping[str, Any], session: str | None) -> str | None:
         return "agy" if session else None
 
-    def resumable(self, item, agent, cwd, now=time.time):
+    def resumable(self, item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
+                  now: Callable[[], float] = time.time) -> str | None:
         sid, was = item.get("session"), item.get("session_dir")
         if not sid or was != "agy":
             return None
         ended = item.get("ended")
         return None if ended and now() - ended > SESSION_DAY else sid
 
-    def extract_session(self, text):
+    def extract_session(self, text: str) -> str | None:
         return hub_usage._agy_conversation_id(text)
 
-    def has_turn(self, tail_no_ws):
+    def has_turn(self, tail_no_ws: str) -> bool:
         return '"step_type":"agent_response"' in tail_no_ws
 
-    def parse_said(self, d):
-        out = []
+    def parse_said(self, d: Mapping[str, Any]) -> list[str]:
+        out: list[str] = []
         if d.get("event") == "result" and isinstance(d.get("result"), dict):
             r = d["result"]
             if r.get("status") not in (None, "SUCCESS"):
@@ -336,7 +374,7 @@ class AgyDriver(AgentDriver):
                 out.append(msg)
         return out
 
-    def parse_spend(self, d):
+    def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         if d.get("event") != "result" or not isinstance(d.get("result"), dict):
             return None
         u = d["result"].get("usage")
@@ -345,7 +383,7 @@ class AgyDriver(AgentDriver):
         return (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
                 int(u.get("cache_read_tokens") or 0), 0.0)
 
-    def probe(self, agent, cwd):
+    def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
         """Check whether `agy` is signed in by listing models (zero LLM tokens)."""
         env = {**os.environ, "SB_HUB_PORT": "1"}
         for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
@@ -359,10 +397,10 @@ class AgyDriver(AgentDriver):
         out = (r.stdout + "\n" + r.stderr).strip()
         return ("AGY_MODELS_OK\n" + out) if r.returncode == 0 and out else out
 
-    def probe_ok(self, text):
+    def probe_ok(self, text: str) -> bool:
         return isinstance(text, str) and text.startswith("AGY_MODELS_OK\n")
 
-    def sign_in_hint(self, name, agent):
+    def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}: run `agy` and sign in".format(name)
 
 
@@ -374,17 +412,19 @@ class CodexDriver(AgentDriver):
     can_review = True
     git_rule = GIT_RULE_CODEX
 
-    def scan(self, home, which):
+    def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         if not which("codex"):
             return {}
-        found = {}
+        found: dict[str, ScannedAgent] = {}
         for d in sorted(home.glob(".codex*")):
             if (d.name == ".codex" or d.name.startswith(".codex-")) and (d / "auth.json").is_file():
                 found[d.name[1:]] = {"kind": "codex", "dir": str(d), "model": None, "limited_until": None,
                                      "models": dict(self.models)}
         return found
 
-    def command(self, agent, brief, repo, model, full_env, env, resume=None):
+    def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
+                full_env: dict[str, str], env: Mapping[str, str],
+                resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         if agent.get("dir"):
             full_env["CODEX_HOME"] = agent["dir"]
         cmd = [hub_usage._exe("codex", full_env), "exec", brief, "--json", "-C", str(repo), "--skip-git-repo-check",
@@ -392,36 +432,38 @@ class CodexDriver(AgentDriver):
                    agent.get("sandbox") or "workspace-write", repo, env)
         return cmd, full_env, None
 
-    def parse_said(self, d):
-        out = []
-        e = d.get("msg") if isinstance(d.get("msg"), dict) else d  # Codex before 0.40 wraps each event in `msg`
+    def parse_said(self, d: Mapping[str, Any]) -> list[str]:
+        out: list[str] = []
+        e = d["msg"] if isinstance(d.get("msg"), dict) else d  # Codex before 0.40 wraps each event in `msg`
         if e.get("type") in ("error", "stream_error") and isinstance(e.get("message"), str):
             out.append(e["message"])
         if e.get("type") == "turn.failed" and isinstance(e.get("error"), dict) and isinstance(e["error"].get("message"), str):
             out.append(e["error"]["message"])
         return out
 
-    def parse_spend(self, d):
+    def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         if d.get("type") != "turn.completed" or not isinstance(d.get("usage"), dict):
             return None
         u = d["usage"]
         return (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
                 int(u.get("cached_input_tokens") or 0), 0.0)
 
-    def sign_in_hint(self, name, agent):
+    def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}: run `CODEX_HOME={} codex login`".format(name, agent.get("dir") or "~/.codex")
 
 
-DRIVERS = {d.kind: d for d in (ClaudeDriver(), AgyDriver(), CodexDriver())}
+DRIVERS: dict[str, AgentDriver] = {d.kind: d for d in (ClaudeDriver(), AgyDriver(), CodexDriver())}
 
 
-def driver_for(agent):
+def driver_for(agent: Mapping[str, Any] | str | None) -> AgentDriver:
     """The AgentDriver for an installed agent entry or kind name (defaulting to Claude)."""
     kind = agent if isinstance(agent, str) else (agent or {}).get("kind")
     return DRIVERS.get(kind or "claude", DRIVERS["claude"])
 
 
-def launch(agent, brief, repo, model, env, log, resume=None):
+def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str | None,
+           env: Mapping[str, str], log: str | os.PathLike[str],
+           resume: str | None = None) -> subprocess.Popen[Any]:
     """Start one headless worker and return its Popen through its AgentDriver.
     Own process group, cwd the ticket's repo, stdout and stderr to `log`; `env` adds the hub's ids."""
     drv = driver_for(agent)
@@ -433,11 +475,11 @@ def launch(agent, brief, repo, model, env, log, resume=None):
     with open(log, "ab") as out:
         p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL, stdout=out,
                              stderr=subprocess.STDOUT, start_new_session=True)
-    p.session = session  # pyright: ignore[reportAttributeAccessIssue]
+    p.session = session  # pyright: ignore[reportAttributeAccessIssue]  # attach driver session id on Popen for callers
     return p
 
 
-def _codex_sandbox(mode, repo, env):
+def _codex_sandbox(mode: str, repo: str | os.PathLike[str], env: Mapping[str, str]) -> list[str]:
     """`codex exec` sandbox flags. workspace-write lets a worker write only its repo and temp, so the repo's git
     folder (a worktree's lives in the main checkout; a commit writes there) and the run folder (its report) are added
     as writable roots, and the network is on (its checks may fetch). `bypass` runs it unsandboxed."""
@@ -445,288 +487,37 @@ def _codex_sandbox(mode, repo, env):
         return ["--dangerously-bypass-approvals-and-sandbox"]
     if mode != "workspace-write":
         return ["-s", mode]
-    roots = [r for r in (_git_common(repo), env.get("SB_HUB_RUN")) if r]
-    return ["-s", mode, "-c", "sandbox_workspace_write.network_access=true"] + [a for r in roots for a in ("--add-dir", r)]
-
-
-def _git_common(repo):
-    """The repo's git folder, absolute (a worktree's lives in the main checkout; a commit writes there), or ""."""
     try:
-        return subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo,
-                              capture_output=True, text=True, timeout=10, env=hub_git._git_env(repo)).stdout.strip()
+        git = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo,
+                             capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-# ~/.gemini parts a worker never needs (logs, Gemini CLI's sign-in and account), and agy's conversations, bound
-# writable instead (AGY_KEEP): left out of its run's copy of the folder
-AGY_SKIP = ("conversations", "brain", "log", "crashes", "history", "tmp", "oauth_creds.json", "google_accounts.json")
-# agy's own folders a run writes and a later `--resume <conversation>` reads: the real ones, bound writable
-AGY_KEEP = ("conversations", "brain")
-AGY_BOX_AGE = 3 * 3600  # a run's box older than this is a killed run's leftover (a worker is stopped at 90 minutes)
-# where agy runs' boxes live, whatever TMPDIR says: a hub started with another one, adopting running workers, looks
-# in the same place (_agy_live). Not under HOME: HOME is readable inside bwrap, and a box holds a run's proxy socket.
-AGY_BOXES = "/tmp"
-# the one D-Bus service an agy worker reaches: the keyring (Secret Service), where agy keeps its sign-in
-AGY_BUS_TALK = "org.freedesktop.secrets"
-# a POSIX sh around bwrap: writes its pid to the box's `live` (the run is live while that file names a live process,
-# _agy_live), starts the filtered D-Bus proxy (when SB_AGY_BUS names the session bus), waits up to 5 s for its
-# socket, runs bwrap; on exit or a TERM it stops the proxy, removes `live`, then the box, its folders made writable
-# first (a worker's Go module cache is read-only). A SIGKILL leaves the box: sweep_agy_boxes removes it when the hub
-# next starts.
-AGY_WRAP = ('d="$1"; shift; echo $$ > "$d/live"; p=; trap \'[ -n "$p" ] && kill "$p" 2>/dev/null; rm -f "$d/live"; '
-            'chmod -R u+rwX "$d" 2>/dev/null; rm -rf "$d"\' EXIT; '
-            'trap "exit 143" TERM INT HUP; if [ -n "$SB_AGY_BUS" ]; then xdg-dbus-proxy "$SB_AGY_BUS" "$d/bus" '
-            '--filter --talk=' + AGY_BUS_TALK + ' 2>/dev/null & p=$!; i=0; while [ ! -S "$d/bus" ] && [ $i -lt 100 ]; do '
-            'sleep 0.05; i=$((i+1)); done; fi; "$@"')
-
-
-def _agy_cmd(agent, brief, repo, model, env, full, resume=None):
-    """`agy -p` approving its own tool calls (headless, it cannot ask), the repo its only workspace; with `resume`,
-    going on with that conversation. On Linux the whole agy runs inside bwrap (_agy_bwrap), so what it approves stays
-    in the run's folders. The entry's `sandbox`: "off" runs the plain command, the run folder added as a workspace;
-    unset or "on" is bwrap on Linux; elsewhere nothing contains it."""
-    cmd = [hub_usage._exe("agy", full), "-p", brief, "--model", model, "--output-format", "stream-json",
-           "--dangerously-skip-permissions"]
-    resume_args = ["--resume", resume] if resume else []
-    if agent.get("sandbox") == "off" or not sys.platform.startswith("linux"):
-        return cmd + (["--add-dir", env["SB_HUB_RUN"]] if env.get("SB_HUB_RUN") else []) + resume_args
-    # No --add-dir: agy runs its commands in the first of its workspaces by name, so an added git folder or run folder
-    # took the repo's place (`pwd` was <main>/.git or the run folder). bwrap keeps both writable.
-    return _agy_bwrap(cmd + resume_args, repo, env.get("SB_HUB_RUN"), full)
-
-
-def _agy_skip(folder, names):
-    """copytree's ignore for a run's copy of ~/.gemini: AGY_SKIP in it and in its antigravity-cli folder (agy's),
-    sockets and devices anywhere."""
-    top = Path(folder).name in (".gemini", "antigravity-cli")
-    return [n for n in names if (top and n in AGY_SKIP) or not (
-        os.path.islink(os.path.join(folder, n)) or os.path.isdir(os.path.join(folder, n))
-        or os.path.isfile(os.path.join(folder, n)))]
-
-
-def _agy_bwrap(cmd, repo, run, full):
-    """`cmd` inside bwrap, behind AGY_WRAP. Read-only but the repo, its git folder and the run folder. What git reads
-    later outside bwrap stays read-only (else a worker points the hub's git at a folder it controls): the git folder's
-    hooks/ (made first if missing), config, config.worktree and objects/info; in a worktree, the whole common dir but
-    its objects, refs and reflogs and this worktree's own git folder, whose commondir and gitdir stay read-only too,
-    as does the .git file; in the checkout itself, worktrees/ (made if missing), with objects/ a mount of its own.
-    Refused: a `.git` symlink, symlinked git-folder parts, a .git file naming a folder that is not a linked worktree's
-    (a separate git dir, a submodule), a planted `commondir` (a killed run's) and a .git git cannot read. /tmp is
-    the run's own, ~/.gemini a copy made for this run (but agy's conversations/ and brain/, bound writable so a later
-    run can resume its conversation) and ~/.cache an empty folder, all dropped after it. The runtime
-    folder is an empty tmpfs (no systemd, gpg or ssh agent, no session bus) holding one socket: a D-Bus proxy that
-    talks to the keyring only, so agy can read its sign-in. Own pid namespace: a child that left the process group
-    dies with bwrap. Still reachable: files under HOME (read), the login keyring's secrets, the network and abstract
-    sockets such as X11's (no network namespace), and the repo's own code, which the hub runs unsandboxed: its checks
-    after the run, and a trusted project's dashboard providers (.sb/providers/) during it."""
-    real = os.path.realpath
-    home = Path(full.get("HOME") or Path.home())
-    box = tempfile.mkdtemp(prefix="sb-agy-{}-".format(_agy_key(repo)), dir=AGY_BOXES)  # names its repo (_agy_live)
-    try:
-        args = _agy_binds(repo, run, home, box, cmd[0])
-    except Exception:
-        shutil.rmtree(box, ignore_errors=True)
-        raise
-    full.pop("DBUS_SESSION_BUS_ADDRESS", None)
-    full["TMPDIR"] = "/tmp"
-    rt = os.environ.get("XDG_RUNTIME_DIR")
-    if rt and os.path.isdir(rt):
-        args += ["--tmpfs", real(rt)]
-        bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
-        if bus and shutil.which("xdg-dbus-proxy", path=full.get("PATH")):
-            full.update(SB_AGY_BUS=bus, XDG_RUNTIME_DIR=rt, DBUS_SESSION_BUS_ADDRESS="unix:path=" + rt + "/bus")
-            args += ["--bind", os.path.join(box, "bus"), real(rt) + "/bus"]
-    full["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"  # its binary is read-only in here
-    return ["/bin/sh", "-c", AGY_WRAP, "sh", box, hub_usage._exe("bwrap", full)] + args + ["--"] + cmd
-
-
-def _agy_binds(repo, run, home, box, exe):
-    """bwrap's arguments after its path, for _agy_bwrap; fills the run's `box` (temp, the ~/.gemini copy, ~/.cache)."""
-    real = os.path.realpath
-    args = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid", "--die-with-parent",
-            "--unsetenv", "SB_AGY_BUS"]
-    os.makedirs(os.path.join(box, "tmp"))
-    args += ["--bind", os.path.join(box, "tmp"), "/tmp"]  # first: what is bound below may live under /tmp
-    here = os.path.dirname(real(exe))  # agy's own folder, in case it lives under /tmp
-    args += ["--ro-bind-try", here, here]
-    dot = Path(repo) / ".git"
-    planted = hub_git._planted(repo)  # a killed run's leftover: the binds below would guard the folder it names instead
-    if planted:
-        raise ValueError(planted + "; remove it before agy runs there")
-    common = _git_common(repo)
-    if not common and os.path.lexists(dot):  # git could not read it: nothing below would guard it
-        raise ValueError("git cannot read {}; agy's sandbox needs a git folder it can hold".format(dot))
-    own = None  # a worktree's own git folder
-    if dot.is_file() and not dot.is_symlink():
-        m = re.match(r"gitdir: *(.+)", dot.read_text(encoding="utf-8", errors="replace").strip())
-        own = real(Path(repo) / m.group(1)) if m else None
-        # Only <common>/worktrees/<name> is a linked worktree's. Anything else (a separate git dir, a submodule, a
-        # git folder whose commondir names another) leaves the folder git uses writable, and a commondir planted
-        # there would be found by neither _planted nor finish.
-        if not own or Path(own).parent != Path(real(common)) / "worktrees":
-            raise ValueError("{} names a git folder that is not a linked worktree's (a separate git dir or a "
-                             "submodule); agy's sandbox needs a plain .git folder or a linked worktree".format(dot))
-    # A read-only bind holds a symlink's target, and the worker could swap the link itself.
-    names = ("hooks", "config", "objects", "objects/info", "worktrees", "config.worktree")
-    for f in [dot] + ([Path(common) / n for n in names] if common else []) + (
-            [Path(own) / n for n in ("commondir", "gitdir", "config.worktree")] if own else []):
-        if f.is_symlink():
-            raise ValueError("{} is a symlink; agy's sandbox needs a plain git folder".format(f))
-    for r in dict.fromkeys(real(p) for p in (str(repo), common, run) if p):
-        args += ["--bind-try", r, r]
-    if common:
-        os.makedirs(os.path.join(common, "hooks"), exist_ok=True)  # a missing one would be the worker's to make
-    ro = []
-    if common and own:
-        # A worktree: the common dir read-only but what a commit writes (objects, refs, reflogs) and this worktree's
-        # own git folder, so a worker plants no commondir there, renames or rewrites no worktree's git folder. It
-        # cannot delete a ref there either (git locks the common dir's packed-refs).
-        c = real(common)
-        os.makedirs(os.path.join(c, "logs"), exist_ok=True)
-        args += ["--ro-bind", c, c]
-        for r in [os.path.join(c, d) for d in ("objects", "refs", "logs")] + [own]:
-            args += ["--bind-try", r, r]
-        ro += [os.path.join(own, "commondir"), os.path.join(own, "gitdir")]
-    elif common:
-        # The checkout itself: its git folder stays writable (index, HEAD); a planted commondir is dropped by finish,
-        # and meanwhile the hub's git takes no config or hooks from it and fails a command that met one (_git_env,
-        # _git_run). objects/ is bound on its own so it is a mount the worker cannot rename (to swap in an
-        # objects/info of its own); worktrees/ and objects/info are made so they are read-only even when missing.
-        c = real(common)
-        for d in ("worktrees", os.path.join("objects", "info")):
-            os.makedirs(os.path.join(c, d), exist_ok=True)
-        args += ["--bind", os.path.join(c, "objects"), os.path.join(c, "objects")]
-        ro += [os.path.join(common, "worktrees")]
-    if common:  # git reads it as config when extensions.worktreeConfig is on (sparse-checkout sets it): made empty
-        wc = os.path.join(own or common, "config.worktree")  # if missing; git ignores it when the extension is off
-        open(wc, "a").close()
-        ro.append(wc)
-    for f in ([os.path.join(common, "hooks"), os.path.join(common, "config"),
-               os.path.join(common, "objects", "info")] if common else []) + ro + (
-            [str(dot)] if dot.is_file() else []):  # objects/info: alternates would let the repo rest on the run folder
-        if os.path.exists(f):
-            args += ["--ro-bind", real(f), real(f)]
-    for name, src in ((".gemini", home / ".gemini"), (".cache", None)):
-        if (home / name).is_dir():
-            os.makedirs(os.path.join(box, name))
-            if src:
-                shutil.copytree(src, os.path.join(box, name), symlinks=True, ignore=_agy_skip, dirs_exist_ok=True)
-            args += ["--bind", os.path.join(box, name), real(home / name)]
-    cli = home / ".gemini" / "antigravity-cli"
-    for name in AGY_KEEP if (home / ".gemini").is_dir() else ():  # over the copy: its conversation outlives the run
-        os.makedirs(cli / name, exist_ok=True)
-        os.makedirs(os.path.join(box, ".gemini", "antigravity-cli", name), exist_ok=True)
-        args += ["--bind", real(cli / name), real(cli / name)]
-    return args
-
-
-def sweep_agy_boxes(now=None, tmp=None):
-    """Remove agy run boxes (AGY_BOXES' sb-agy-*, this user's) older than AGY_BOX_AGE whose run is not live: a killed
-    run's leftovers, which hold a copy of its ~/.gemini. An adopted run that was never stopped keeps its box. The
-    paths removed."""
-    now = now or time.time()
-    gone = []
-    for d in Path(tmp or AGY_BOXES).glob("sb-agy-*"):
-        try:
-            st = d.lstat()
-            if d.is_dir() and not d.is_symlink() and st.st_uid == os.getuid() and now - st.st_mtime > AGY_BOX_AGE \
-                    and not _box_live(d):
-                _rmtree_owned(d)
-                gone.append(str(d))
-        except (OSError, RecursionError):  # a folder deeper than rmtree's recursion
-            continue
-    return gone
-
-
-def _box_live(box):
-    """Whether the wrapper that made this agy box still runs: its `live` file names a process whose arguments name
-    the box (the wrapper's `sh -c AGY_WRAP sh <box> …`), so a pid reused after a SIGKILL does not count."""
-    try:
-        pid = int(Path(box, "live").read_text())
-        return os.fsencode(str(box)) in Path("/proc/{}/cmdline".format(pid)).read_bytes().split(b"\0")
-    except (OSError, ValueError):
-        return False
-
-
-def _rmtree_owned(path):
-    """Remove a folder a worker filled, its subfolders made the owner's first (a Go module cache is read-only, a
-    folder can be made unreadable); links are not followed."""
-    os.chmod(path, 0o700)
-    for root, dirs, _ in os.walk(path):
-        for d in dirs:
-            p = os.path.join(root, d)
-            if not os.path.islink(p):
-                os.chmod(p, 0o700)
-    shutil.rmtree(path)
-
-
-def _drop_commondir(repo):
-    """Take a `commondir` of any kind (file, link, FIFO, folder) out of the checkout's own .git folder: (its path,
-    what became of it), else ("", ""). Git honours one there as it does in a worktree's git folder: a worker that
-    writes one (the git folder is writable) points git in the checkout at a folder it controls. A checkout's .git
-    never has one of its own. It is renamed first, which a folder too deep to remove does not stop, so git and the
-    hub stop seeing it at once; then removed."""
-    f = Path(repo) / ".git" / "commondir"
-    if not os.path.lexists(f):
-        return "", ""
-    aside = f.with_name("commondir.removed-{}".format(time.time_ns()))
-    try:
-        os.replace(f, aside)
-    except OSError as e:
-        return str(f), "it could not be moved away ({}): remove it by hand".format(e.strerror)
-    try:
-        if aside.is_dir() and not aside.is_symlink():
-            _rmtree_owned(aside)
-        else:  # a file, a link or a FIFO the worker fed
-            aside.unlink()
-    except (OSError, RecursionError):  # a folder deeper than rmtree's recursion
-        pass
-    if os.path.lexists(aside):
-        return str(f), "it is moved to {}, which could not be removed: remove that by hand".format(aside)
-    return str(f), "it is removed"
-
-
-def _agy_key(repo):
-    """The part of an agy run's box name that names its repo."""
-    return hashlib.sha1(os.path.realpath(repo).encode()).hexdigest()[:12]
-
-
-def _agy_live(repo):
-    """Whether an agy run works in `repo`: its box (AGY_BOXES' sb-agy-<key>-*, this user's) holds a `live` file naming
-    the wrapper, still running. The wrapper removes `live` when bwrap ends, and every process of the run ends with it;
-    a box it could not remove, or one a SIGKILL left, does not count. A worker cannot touch its box: its /tmp is
-    another folder."""
-    for d in Path(AGY_BOXES).glob("sb-agy-{}-*".format(_agy_key(repo))):
-        try:
-            if d.is_dir() and not d.is_symlink() and d.lstat().st_uid == os.getuid() and _box_live(d):
-                return True
-        except OSError:
-            continue
-    return False
+        git = ""
+    roots = [r for r in (git, env.get("SB_HUB_RUN")) if r]
+    return ["-s", mode, "-c", "sandbox_workspace_write.network_access=true"] + [a for r in roots for a in ("--add-dir", r)]
 
 
 SESSION_DAY = 86400  # a session older than this is not resumed: the try starts afresh, told the old log
 
 
-def config_dir(agent):
+def config_dir(agent: Mapping[str, Any]) -> str:
     """The Claude config dir an agent's workers run under (where their sessions are kept)."""
     return agent.get("dir") or os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
 
 
-def session_file(config, cwd, sid):
+def session_file(config: str | os.PathLike[str], cwd: str | os.PathLike[str], sid: str) -> Path:
     """Where Claude Code keeps a session: <config>/projects/<cwd, each character not a letter or digit a dash>/<id>.jsonl.
     ponytail: Claude shortens a very long cwd's folder name with a hash; such a session is not found, so it starts
     afresh."""
     return Path(config) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd)) / (sid + ".jsonl")
 
 
-def resumable(item, agent, cwd, now=time.time):
+def resumable(item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
+              now: Callable[[], float] = time.time) -> str | None:
     """The session id a stopped or reviewed ticket goes on with on `agent` in `cwd`, or None for a fresh start."""
     return driver_for(agent).resumable(item, agent, cwd, now)
 
 
-def resume_failed(run):
+def resume_failed(run: Mapping[str, Any]) -> bool:
     """A resumed worker that ended with an error before its session took a turn: the session could not go on."""
     rc = getattr(run.get("p"), "returncode", None)
     if not run.get("resumed") or rc in (None, 0):
@@ -738,21 +529,22 @@ def resume_failed(run):
     return not any(d.has_turn(tail) for d in DRIVERS.values())
 
 
-def _descendants(pid):
+def _descendants(pid: int) -> list[int]:
     """The pids of every process below `pid`, whatever group or session it moved to (a child that called setsid
     leaves the worker's process group but still has its parent until that ends: read before anything is killed)."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    kids = {}
+    kids: dict[int, list[int]] = {}
     for line in out.splitlines():
         try:
             child, parent = map(int, line.split())
         except ValueError:
             continue
         kids.setdefault(parent, []).append(child)
-    found, todo = [], [pid]
+    found: list[int] = []
+    todo: list[int] = [pid]
     while todo:
         for c in kids.get(todo.pop(), ()):
             if c not in found:
@@ -761,7 +553,7 @@ def _descendants(pid):
     return found
 
 
-def _signal_all(pids, sig):
+def _signal_all(pids: Iterable[int], sig: int) -> None:
     for pid in pids:
         try:
             os.kill(pid, sig)
@@ -769,7 +561,7 @@ def _signal_all(pids, sig):
             pass
 
 
-def _kill_group(p, grace=3.0):
+def _kill_group(p: subprocess.Popen[Any] | _Adopted, grace: float = 3.0) -> None:
     """Kill a worker's whole process group and every descendant that left it: TERM, `grace` seconds, then KILL for
     whatever is left."""
     kids = _descendants(p.pid)
@@ -785,7 +577,7 @@ def _kill_group(p, grace=3.0):
             pass
 
 
-def _proc_start(pid):
+def _proc_start(pid: int) -> str | None:
     """The process's start time as ps prints it: with the pid, it tells one process from a later reuse."""
     try:
         out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
@@ -794,7 +586,7 @@ def _proc_start(pid):
     return out.stdout.strip() or None
 
 
-def _pid_exists(pid):
+def _pid_exists(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -807,11 +599,15 @@ def _pid_exists(pid):
 class _Adopted:
     """A worker an earlier hub started that still runs: not this hub's child, so only its pid (and, when ps
     confirmed it, its start time: `sure`) is known. Quacks like the Popen parts the supervisor uses."""
+    pid: int
+    started: str | None
+    sure: bool
+    returncode: int | None
 
-    def __init__(self, pid, started):
+    def __init__(self, pid: int, started: str | None) -> None:
         self.pid, self.started, self.sure, self.returncode = pid, started, bool(started), None
 
-    def poll(self):
+    def poll(self) -> int | None:
         try:
             out = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", str(self.pid)], capture_output=True,
                                  text=True, timeout=10).stdout.strip()
@@ -821,16 +617,16 @@ class _Adopted:
         alive = bool(out) and not stat.startswith("Z") and (not self.sure or began.strip() == self.started)
         return None if alive else 0
 
-    def wait(self, timeout=None):
+    def wait(self, timeout: float | None = None) -> int:
         end = time.time() + (timeout or 0)
         while self.poll() is None:
             if time.time() >= end:
-                raise subprocess.TimeoutExpired("worker {}".format(self.pid), timeout)  # pyright: ignore[reportArgumentType]
+                raise subprocess.TimeoutExpired("worker {}".format(self.pid), timeout)  # pyright: ignore[reportArgumentType]  # TimeoutExpired stub expects float, runtime accepts None
             time.sleep(0.05)
         return 0
 
 
-def _result_ok(text):
+def _result_ok(text: str) -> bool:
     """The stream's last `result` line says it went well (`is_error` false)."""
     for line in reversed(text.splitlines()):
         try:
@@ -842,16 +638,17 @@ def _result_ok(text):
     return False
 
 
-def log_spend(path, start=0):
+def log_spend(path: str | os.PathLike[str] | None, start: int = 0) -> LogSpend | None:
     """{tokens_in, tokens_out, cache_read, cost_usd} summed over a worker log from byte `start` (one try's output)
     using each driver's spend parser; None when the log has no usage line or cannot be read."""
     try:
-        with open(path, "rb") as f:
+        with open(path, "rb") as f:  # pyright: ignore[reportCallIssue, reportArgumentType]  # None raises TypeError, caught below
             f.seek(start)
             text = f.read().decode("utf-8", "replace")
     except (OSError, TypeError):
         return None
-    out, seen = {"tokens_in": 0, "tokens_out": 0, "cache_read": 0, "cost_usd": 0.0}, False
+    out: LogSpend = {"tokens_in": 0, "tokens_out": 0, "cache_read": 0, "cost_usd": 0.0}
+    seen = False
     for line in text.splitlines():
         try:
             d = json.loads(line)
@@ -874,6 +671,5 @@ def log_spend(path, start=0):
 
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
-import hub_git  # noqa: E402
 import hub_providers  # noqa: E402
 import hub_run  # noqa: E402

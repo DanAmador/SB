@@ -1,0 +1,11 @@
+{
+  "body": {
+    "items": [],
+    "limit": 1,
+    "offset": 1,
+    "total": 1
+  },
+  "contentType": "application/json",
+  "route": "GET /api/history",
+  "status": 200
+}

@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """The sbhub.py commands, the session hooks and `main`."""
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -9,14 +12,79 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence, TypedDict, cast
 
 import sbqueue
 import hub_base
 
 
-def call(port, path, data=None, timeout=2):
+class TrailEntry(TypedDict):
+    """One activity trail entry attached to a hook report."""
+    kind: str
+    tool: str
+    label: str
+
+
+class HookReport(TypedDict, total=False):
+    """Report payload built by hook event handlers and sent to /api/report."""
+    agent: str | None
+    name: str
+    project: str
+    role: str
+    parent: str | None
+    session: str | None
+    state: str
+    note: str
+    asked: str
+    trail: TrailEntry
+    alias: str
+    ticket: str
+    spawn: str
+    title: str
+    via: str
+
+
+class BlockDelivery(TypedDict):
+    """Claude Code hook output that blocks a stop to deliver queued owner messages."""
+    decision: str
+    reason: str
+
+
+class HookSpecificContext(TypedDict):
+    """Inner payload of a Claude Code additionalContext hook output."""
+    hookEventName: str
+    additionalContext: str
+
+
+class ContextDelivery(TypedDict):
+    """Claude Code hook output that adds queued owner messages as context."""
+    hookSpecificOutput: HookSpecificContext
+
+
+class AgyContinueDelivery(TypedDict):
+    """Antigravity Stop hook output that continues the turn with queued owner messages."""
+    decision: str
+    reason: str
+
+
+class AgySystemMessage(TypedDict):
+    """Inner systemMessage object for Antigravity injectSteps."""
+    systemMessage: str
+
+
+class AgyInjectStep(TypedDict):
+    """One injected step in an Antigravity hook output."""
+    systemMessage: AgySystemMessage
+
+
+class AgyInjectDelivery(TypedDict):
+    """Antigravity hook output that injects queued owner messages."""
+    injectSteps: list[AgyInjectStep]
+
+
+def call(port: int, path: str, data: Mapping[str, Any] | None = None, timeout: float = 2) -> tuple[int, Any]:
     """(HTTP status, JSON body) from the hub; (0, {}) when it cannot be reached."""
     url = "http://127.0.0.1:{}{}".format(port, path)
     req = urllib.request.Request(url) if data is None else urllib.request.Request(
@@ -34,7 +102,7 @@ def call(port, path, data=None, timeout=2):
         return 0, {}
 
 
-def cmd_report(a):
+def cmd_report(a: argparse.Namespace) -> int:
     d = {k: getattr(a, k) for k in hub_state.AGENT_FIELDS if getattr(a, k, None) is not None}
     d["agent"] = a.agent
     if "project" in d:
@@ -43,7 +111,7 @@ def cmd_report(a):
     return 0
 
 
-def cmd_lock(a, verb):
+def cmd_lock(a: argparse.Namespace, verb: str) -> int:
     code, out = call(a.port, "/api/" + verb, {"key": a.key, "by": a.by})
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
@@ -55,7 +123,7 @@ def cmd_lock(a, verb):
     return 1
 
 
-def asker(agent=None, environ=None):
+def asker(agent: str | None = None, environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
     """(agent, worker): who a question is asked as. A worker the hub started for a queued ticket (SB_HUB_PARENT
     queue) asks as its ticket key, and its question pauses its run (ticket 134); anyone else asks as `agent`."""
     environ = os.environ if environ is None else environ
@@ -71,7 +139,7 @@ WORKER_PAUSE = ("Asked [{qid}]. Your run pauses here: end your turn now, with no
                 "worktree, however long they take.")
 
 
-def cmd_ask(a):
+def cmd_ask(a: argparse.Namespace) -> int:
     options = a.options.split("|")
     agent, worker = asker(a.agent)
     code, out = call(a.port, "/api/ask", {"agent": agent, "q": a.q, "options": options,
@@ -96,7 +164,7 @@ def cmd_ask(a):
     return 0
 
 
-def reported_agent(command):
+def reported_agent(command: object) -> str | None:
     """X in a shell command that runs `sbhub.py report --agent X` or `sbhub.py night join --agent X`, else None."""
     if not isinstance(command, str) or not command:
         return None
@@ -114,10 +182,10 @@ def reported_agent(command):
     return None
 
 
-def session_title(transcript):
+def session_title(transcript: str | os.PathLike[str] | None) -> str | None:
     """The title the Claude app gave a session: the last `custom-title` line near the end of its transcript."""
     try:
-        with open(transcript, "rb") as f:
+        with open(transcript, "rb") as f:  # pyright: ignore[reportArgumentType, reportCallIssue]  # None caught by except TypeError
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - 262144))
             tail = f.read().decode("utf-8", "replace")
@@ -134,7 +202,7 @@ def session_title(transcript):
     return None
 
 
-def claimed_ticket(command, vault=None):
+def claimed_ticket(command: object, vault: str | os.PathLike[str] | None = None) -> str | None:
     """The ticket a shell command claims with `sbmap.py claim <map> <NNN>`, by its title in the vault."""
     try:
         words = shlex.split(command) if isinstance(command, str) else []
@@ -155,7 +223,7 @@ def claimed_ticket(command, vault=None):
     return None
 
 
-def _mcp_alias(tname, tin):
+def _mcp_alias(tname: str, tin: object) -> str | None:
     """Agent name when an MCP sb_report (or sb_join) call reports an orchestrator (not a worker)."""
     if not any(tname == t or (tname.startswith("mcp__") and tname.endswith("__" + t)) for t in ("sb_report", "sb_join")):
         return None
@@ -165,7 +233,7 @@ def _mcp_alias(tname, tin):
     return agent if isinstance(agent, str) and agent else None
 
 
-def _agy_event_report(e, event):
+def _agy_event_report(e: Mapping[str, Any], event: str | None) -> HookReport | None:
     """The report body for one Antigravity hook event, or None if ignored."""
     event = event or e.get("hookEventName")
     cid = e.get("conversationId")
@@ -174,24 +242,24 @@ def _agy_event_report(e, event):
     ws = e.get("workspacePaths")
     cwd = (ws[0] if isinstance(ws, list) and ws and isinstance(ws[0], str) else "") or (
         e.get("cwd") if isinstance(e.get("cwd"), str) else "")
-    session = {"agent": cid, "name": "{} {}".format(os.path.basename(cwd.rstrip("/")), cid[:6]),
-               "project": cwd, "role": "orchestrator"} if cwd else {"agent": cid, "role": "orchestrator"}
+    session: HookReport = {"agent": cid, "name": "{} {}".format(os.path.basename(cwd.rstrip("/")), cid[:6]),
+                           "project": cwd, "role": "orchestrator"} if cwd else {"agent": cid, "role": "orchestrator"}
     if event == "SessionStart":
         return {**session, "state": "idle", "note": "session started"}
     if event == "PreInvocation":
         asked = " ".join(e["lastUserInput"].split())[:140] if isinstance(e.get("lastUserInput"), str) else ""
         if asked.startswith(("<", "[SYSTEM")):
             asked = ""
-        return {**session, "state": "working", "note": "thinking",
-                **({"asked": asked, "trail": {"kind": "prompt", "tool": "prompt", "label": asked}} if asked else {})}
+        return cast(HookReport, {**session, "state": "working", "note": "thinking",  # conditional dict unpack widens TypedDict
+                    **({"asked": asked, "trail": {"kind": "prompt", "tool": "prompt", "label": asked}} if asked else {})})
     if event == "PostToolUse":
         tc = e.get("toolCall") or {}
         tname = tc.get("name") or ""
         args = tc.get("args") or {}
         detail = next((args[k] for k in ("toolSummary", "CommandLine", "Path", "TargetFile", "Query",
                                          "question", "note", "Role") if args.get(k)), "")
-        r = {"state": "working", "note": ("{}: {}".format(tname, detail) if detail else tname)[:90],
-             "trail": {"kind": "fail" if e.get("error") else "post", "tool": tname, "label": detail}}
+        r: HookReport = {"state": "working", "note": ("{}: {}".format(tname, detail) if detail else tname)[:90],
+                         "trail": {"kind": "fail" if e.get("error") else "post", "tool": tname, "label": detail}}
         if tname == "run_command":
             alias = reported_agent(args.get("CommandLine"))
             ticket = claimed_ticket(args.get("CommandLine"))
@@ -199,7 +267,7 @@ def _agy_event_report(e, event):
             alias, ticket = _mcp_alias("sb_report", args.get("Arguments")), None
         else:
             alias, ticket = _mcp_alias(tname, args), None
-        return {**session, **r, **({"alias": alias} if alias else {}), **({"ticket": ticket} if ticket else {})}
+        return cast(HookReport, {**session, **r, **({"alias": alias} if alias else {}), **({"ticket": ticket} if ticket else {})})  # conditional dict unpack widens TypedDict
     if event == "Stop":
         if e.get("terminationReason") == "ERROR" or e.get("error"):
             return {**session, "state": "blocked", "note": str(e.get("error") or "error")[:90]}
@@ -207,7 +275,7 @@ def _agy_event_report(e, event):
     return None
 
 
-def _tool_detail(e):
+def _tool_detail(e: Mapping[str, Any]) -> tuple[str, str]:
     """The tool of a PreToolUse, PostToolUse or PostToolUseFailure event and what it works on."""
     tin = e.get("tool_input") or {}
     detail = next((tin[k] for k in ("description", "file_path", "pattern", "question", "note") if tin.get(k)), "")
@@ -216,41 +284,41 @@ def _tool_detail(e):
     return e["tool_name"].rsplit("__", 1)[-1], detail  # mcp__Server__navigate -> navigate
 
 
-def event_report(e, event=None):
+def event_report(e: Mapping[str, Any], event: str | None = None) -> HookReport | None:
     """The report body for one Claude Code or Antigravity hook event, or None if ignored."""
     if event or ("conversationId" in e and "hook_event_name" not in e):
         return _agy_event_report(e, event)
     name, sid, cwd = e.get("hook_event_name"), e.get("session_id"), e.get("cwd")
     # every event of the session's own carries who it is: the hub often starts after the session did
-    session = {"agent": sid, "name": "{} {}".format(os.path.basename(cwd.rstrip("/")), sid[:6]),
-               "project": cwd, "role": "orchestrator"} if sid and cwd else {"agent": sid}
+    session: HookReport = {"agent": sid, "name": "{} {}".format(os.path.basename(cwd.rstrip("/")), sid[:6]),
+                           "project": cwd, "role": "orchestrator"} if sid and cwd else {"agent": sid}
     if name == "SessionStart":
         return {**session, "state": "idle", "note": "session started"}
     if name == "UserPromptSubmit":
         asked = " ".join(e["prompt"].split())[:140] if isinstance(e.get("prompt"), str) else ""
         if asked.startswith(("<", "[SYSTEM", "Another Claude session")):
             asked = ""  # a subagent's hand-back or a system notice, not the owner's words
-        return {**session, "state": "working", "note": "reading your message", **({"asked": asked} if asked else {}),
-                "trail": {"kind": "prompt", "tool": "prompt", "label": asked}}
+        return cast(HookReport, {**session, "state": "working", "note": "reading your message", **({"asked": asked} if asked else {}),  # conditional dict unpack widens TypedDict
+                    "trail": {"kind": "prompt", "tool": "prompt", "label": asked}})
     if name in ("PostToolUse", "PostToolUseFailure"):
         tool, detail = _tool_detail(e)
-        trail = {"kind": "post" if name == "PostToolUse" else "fail", "tool": tool, "label": detail}
+        trail: TrailEntry = {"kind": "post" if name == "PostToolUse" else "fail", "tool": tool, "label": detail}
         if e.get("agent_id"):
             return {"agent": e["agent_id"], "role": "worker", "parent": sid, "trail": trail}
         return {**session, "trail": trail}
     if name == "PreToolUse":
         tin = e.get("tool_input") or {}
         tool, detail = _tool_detail(e)
-        r = {"state": "working", "note": ("{}: {}".format(tool, detail) if detail else tool)[:90],
-             "trail": {"kind": "pre", "tool": tool, "label": detail}}
+        r: HookReport = {"state": "working", "note": ("{}: {}".format(tool, detail) if detail else tool)[:90],
+                         "trail": {"kind": "pre", "tool": tool, "label": detail}}
         if e.get("agent_id"):
             return {**r, "agent": e["agent_id"], "role": "worker", "parent": sid}
         tname = e["tool_name"]
         alias = reported_agent(tin.get("command")) if tname == "Bash" else _mcp_alias(tname, tin)
         ticket = claimed_ticket(tin.get("command")) if tname == "Bash" else None
         spawn = tin.get("description") if tname in ("Agent", "Task") else None
-        return {**session, **r, **({"alias": alias} if alias else {}), **({"ticket": ticket} if ticket else {}),
-                **({"spawn": spawn} if isinstance(spawn, str) and spawn else {})}
+        return cast(HookReport, {**session, **r, **({"alias": alias} if alias else {}), **({"ticket": ticket} if ticket else {}),  # conditional dict unpack widens TypedDict
+                    **({"spawn": spawn} if isinstance(spawn, str) and spawn else {})})
     if name == "Notification":
         idle = (e["notification_type"] == "idle_prompt" if "notification_type" in e
                 else "waiting for your input" in e["message"])
@@ -270,7 +338,7 @@ def event_report(e, event=None):
     return None
 
 
-def worker_report(r, e, agent, parent):
+def worker_report(r: HookReport, e: Mapping[str, Any], agent: str, parent: str) -> HookReport:
     """A hook event of a worker the hub started (SB_HUB_AGENT=<ticket key>): the session reports as that
     queue item, a worker under `parent` whose ticket the hub fills in; its own subagents report under it;
     its end leaves the row done rather than gone."""
@@ -279,7 +347,7 @@ def worker_report(r, e, agent, parent):
     if r.get("state") == "gone":
         return {"agent": agent, "role": "worker", "parent": parent, "state": "done", "note": "finished"}
     mine = {k: v for k, v in r.items() if k not in ("alias", "name", "title", "spawn")}
-    return {**mine, "session": r.get("agent"), "agent": agent, "role": "worker", "parent": parent}
+    return cast(HookReport, {**mine, "session": r.get("agent"), "agent": agent, "role": "worker", "parent": parent})  # dict comprehension widens TypedDict
 
 
 # Claude Code and Antigravity events whose hook output can hand the session text, and how they do so
@@ -287,7 +355,7 @@ DELIVERS = {"UserPromptSubmit": "context", "PostToolUse": "context", "Stop": "bl
 AGY_DELIVERS = {"PreInvocation": "inject", "PostInvocation": "inject", "Stop": "continue"}
 
 
-def delivery(e, messages):
+def delivery(e: Mapping[str, Any], messages: Sequence[str]) -> BlockDelivery | ContextDelivery | None:
     """The hook output that hands queued owner messages to the session or worker, or None."""
     name = e.get("hook_event_name")
     if not messages or name not in DELIVERS:
@@ -298,7 +366,7 @@ def delivery(e, messages):
     return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
 
 
-def agy_delivery(event, messages):
+def agy_delivery(event: str | None, messages: Sequence[str]) -> AgyContinueDelivery | AgyInjectDelivery | None:
     """The Antigravity hook output that hands queued owner messages to the session or worker, or None."""
     if not messages or event not in AGY_DELIVERS:
         return None
@@ -308,7 +376,7 @@ def agy_delivery(event, messages):
     return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
 
 
-def cmd_hook(port, event=None):
+def cmd_hook(port: int, event: str | None = None) -> int:
     """Read one hook event on stdin, report it, and hand the session any messages queued for it.
     Whatever goes wrong, exit 0: a hook never fails a session."""
     out = None
@@ -333,13 +401,13 @@ def cmd_hook(port, event=None):
             if is_agy:
                 who = queued or e.get("conversationId")
                 if isinstance(who, str) and who and ev_name in AGY_DELIVERS:
-                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)  # pyright: ignore[reportArgumentType]
+                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)
                     msgs = got.get("messages") if code == 200 else None
                     out = agy_delivery(ev_name, [m for m in msgs if isinstance(m, str)] if isinstance(msgs, list) else [])
             else:
                 who = e.get("agent_id") or queued or e.get("session_id")
                 if isinstance(who, str) and who and ev_name in DELIVERS:
-                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)  # pyright: ignore[reportArgumentType]
+                    code, got = call(port, "/api/take", {"agent": who, "how": ev_name}, timeout=0.8)
                     msgs = got.get("messages") if code == 200 else None
                     out = delivery(e, [m for m in msgs if isinstance(m, str)] if isinstance(msgs, list) else [])
     except Exception:
@@ -351,7 +419,7 @@ def cmd_hook(port, event=None):
     return 0
 
 
-def cmd_send(a):
+def cmd_send(a: argparse.Namespace) -> int:
     code, out = call(a.port, "/api/send", {"to": a.to, "text": a.text})
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
@@ -363,14 +431,14 @@ def cmd_send(a):
     return 1
 
 
-def cmd_trust(a, yes):
+def cmd_trust(a: argparse.Namespace, yes: bool) -> int:
     project = os.path.abspath(a.project)
     hub_providers.set_trusted(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub", project, yes)
     print(("trusted " if yes else "untrusted ") + project)
     return 0
 
 
-def cmd_queue(a):
+def cmd_queue(a: argparse.Namespace) -> int:
     port, act, rest = a.port, a.action, a.rest
     code, rows = call(port, "/api/tickets", timeout=70)  # first: it also seeds the queue
     if code == 0:
@@ -447,7 +515,7 @@ def cmd_queue(a):
     return 1
 
 
-def cmd_night(a):
+def cmd_night(a: argparse.Namespace) -> int:
     """sbhub night start [--name N] [--by SESSION] | stop [--mode after] | show
     | join --agent X --role integrator|implementer | leave --agent X"""
     if a.action in ("join", "leave"):
@@ -503,7 +571,7 @@ def cmd_night(a):
     return 0
 
 
-def _handed_to(state, chat):
+def _handed_to(state: Mapping[str, Any], chat: str) -> tuple[str, bool, list[dict[str, Any]]]:
     """(chat, joined, items): the chat's own id, whether it is joined to a run, and the tickets handed to it that it
     has not asked about yet."""
     me = (state.get("aliases") or {}).get(chat, chat)
@@ -513,14 +581,14 @@ def _handed_to(state, chat):
     return me, joined, items
 
 
-def _sent_back(state, me):
+def _sent_back(state: Mapping[str, Any], me: str) -> dict[str, Any]:
     """{key: chat_back_at} of the tickets chat `me` builds itself whose checks failed and came back to it."""
     return {i["key"]: i.get("chat_back_at") for i in (state.get("queue") or {}).get("items") or []
             if i.get("state") == "running" and i.get("runner") == hub_state.CHAT_RUNNER and i.get("agent") == me
             and i.get("chat_back") and not i.get("done_ask")}
 
 
-def back_lines(me, items):
+def back_lines(me: str | None, items: Sequence[Mapping[str, Any]]) -> list[str]:
     out = []
     for i in items:
         out.append("{} came back to you: {}".format(i["key"], hub_base.firstline(i.get("chat_back") or "its checks failed")))
@@ -529,7 +597,7 @@ def back_lines(me, items):
     return out
 
 
-def handed_lines(me, items):
+def handed_lines(me: str, items: Sequence[Mapping[str, Any]]) -> list[str]:
     out = []
     for i in items:
         out.append("{} waits for you to review and land it: commit {}, branch {} in {}{}".format(
@@ -540,7 +608,7 @@ def handed_lines(me, items):
     return out
 
 
-def cmd_watch(a):
+def cmd_watch(a: argparse.Namespace) -> int:
     """sbhub watch --chat X: wait (run it in the background) until a finished ticket is handed to chat X, print each
     with where its work is and how to land it, and exit 0, which wakes the chat (ticket 171). Exits 3 when X has not
     joined a live run, 2 when the hub is down, 1 after --timeout seconds."""
@@ -573,7 +641,7 @@ def cmd_watch(a):
         time.sleep(max(0.2, a.every))
 
 
-def cmd_integrate(a):
+def cmd_integrate(a: argparse.Namespace) -> int:
     """sbhub integrate <key> land|back --agent X [--note N]: the chat a ticket was handed to lands it or sends it back."""
     agent = a.agent or os.environ.get("SB_HUB_AGENT")
     if not agent:
@@ -592,7 +660,7 @@ def cmd_integrate(a):
     return 0
 
 
-def cmd_take(a):
+def cmd_take(a: argparse.Namespace) -> int:
     """sbhub take <key> --agent X: joined chat X builds a queued ticket itself (ticket 173)."""
     agent = a.agent or os.environ.get("SB_HUB_AGENT")
     if not agent:
@@ -613,7 +681,7 @@ def cmd_take(a):
     return 0
 
 
-def cmd_done(a):
+def cmd_done(a: argparse.Namespace) -> int:
     """sbhub done <key> --agent X: the chat that took a ticket says it is built; waits for the hub's checks and prints
     how it went. Exits 0 when it was handed on or landed, 4 when it came back to fix, 1 on an error or --wait."""
     agent = a.agent or os.environ.get("SB_HUB_AGENT")
@@ -645,7 +713,7 @@ def cmd_done(a):
     return 1
 
 
-def cmd_agents(a):
+def cmd_agents(a: argparse.Namespace) -> int:
     if a.model:
         name, _, setting = a.model.partition(":")
         tier, _, model = setting.partition("=")
@@ -673,19 +741,19 @@ def cmd_agents(a):
 RUN_ITEM_FIELDS = ("tries", "stops", "retry", "resume", "base_sha", "first_base", "tree", "branch", "redo", "fails")
 
 
-def _hub_home():
+def _hub_home() -> Path:
     return Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
 
 
-def _emit(obj):
+def _emit(obj: Mapping[str, Any]) -> None:
     print(json.dumps(obj, indent=1), flush=True)
 
 
-def _run_status_file(home, pid):
+def _run_status_file(home: str | os.PathLike[str], pid: int) -> Path:
     return Path(home) / "run-ticket" / "{}.json".format(int(pid))
 
 
-def _ticket_agent(hub, name):
+def _ticket_agent(hub: hub_state.Hub, name: str | None) -> tuple[str, dict[str, Any]]:
     """(name, entry) of the agent a ticket runs on: the one named, else the queue's pool's first installed one,
     else the first installed Claude account, else plain `claude` with its default config. ValueError for a name
     that is not installed (except `claude`, `agy` and `codex` themselves; `codex` runs under ~/.codex)."""
@@ -702,8 +770,10 @@ def _ticket_agent(hub, name):
     return "claude", {"kind": "claude", "dir": None, "model": None}
 
 
-def run_ticket(key, agent=None, model=None, item=None, home=None, port=None, limit=hub_base.WORKER_LIMIT, hub=None,
-               on_start=None):
+def run_ticket(key: str, agent: str | None = None, model: str | None = None, item: Mapping[str, Any] | None = None,
+               home: str | os.PathLike[str] | None = None, port: int | None = None,
+               limit: float = hub_base.WORKER_LIMIT, hub: hub_state.Hub | None = None,
+               on_start: Callable[[Mapping[str, Any]], Any] | None = None) -> hub_run.RunResult:
     """Run one ticket to its end and return its result (TicketRun.result): read it, check it is ready, claim it,
     start its worker, wait (killed past `limit`), check it in code, resolve or comment, release. The hub's state
     is only read (its installed agents), never written: the queue applies the result. `item` carries an earlier
@@ -712,7 +782,7 @@ def run_ticket(key, agent=None, model=None, item=None, home=None, port=None, lim
         hub = hub_state.Hub(home or _hub_home())
         hub.sole_writer = False
     item = {"key": key, "kind": "ticket", **{k: v for k, v in (item or {}).items() if k in RUN_ITEM_FIELDS}}
-    runner = hub_run.TicketRun(hub, port or hub_http.default_port(), limit)
+    runner = hub_run.TicketRun(hub, port or hub_http.default_port(), limit)  # pyright: ignore[reportArgumentType]  # hub_run.TicketRun.__init__ untyped, infers int from WORKER_LIMIT
     try:
         name, inst = _ticket_agent(hub, agent)
     except ValueError as e:
@@ -771,7 +841,7 @@ def run_ticket(key, agent=None, model=None, item=None, home=None, port=None, lim
     return res
 
 
-def cmd_run_ticket(a):
+def cmd_run_ticket(a: argparse.Namespace) -> int:
     """`run-ticket`: one JSON result on stdout (exit 0 when done, 1 otherwise, 2 for a bad call); --detach, the
     child's pid and files; --status <pid>, a detached run's progress and, once it ended, its result."""
     home = _hub_home()
@@ -792,7 +862,7 @@ def cmd_run_ticket(a):
         return _run_detached(home, a)
     detached = os.environ.get("SB_RUN_DETACHED") == "1"  # a detached run notes its worker in <home>/run-ticket/<pid>.json
 
-    def started(run):
+    def started(run: Mapping[str, Any]) -> None:
         if detached:
             _note_status(home, os.getpid(), worker={"pid": run["p"].pid, "log": run["log"], "agent": run["agent"]})
     res = run_ticket(a.key, a.agent, a.model, item, home=home, port=a.port, limit=a.limit, on_start=started)
@@ -800,7 +870,7 @@ def cmd_run_ticket(a):
     return 0 if res["state"] == "done" else 1
 
 
-def _run_detached(home, a):
+def _run_detached(home: Path, a: argparse.Namespace) -> int:
     """Start `run-ticket` again without --detach in its own session: stdout (the result) to <stamp>.json, stderr
     to <stamp>.log under <home>/run-ticket/, and <pid>.json to find them by pid."""
     folder = home / "run-ticket"
@@ -821,7 +891,7 @@ def _run_detached(home, a):
     return 0
 
 
-def _note_status(home, of, **fields):
+def _note_status(home: Path, of: int, **fields: Any) -> Path:
     """Merge `fields` into a detached run's status file (the parent writes its files, the child its worker)."""
     path = _run_status_file(home, of)
     try:
@@ -834,7 +904,7 @@ def _note_status(home, of, **fields):
     return path
 
 
-def _run_status(home, pid):
+def _run_status(home: Path, pid: int) -> int:
     """A detached run's progress: running (its own process is alive), its worker once started, and its result
     once it printed one."""
     path = _run_status_file(home, pid)
@@ -860,7 +930,7 @@ def _run_status(home, pid):
     return 0
 
 
-def cmd_review_now(a):
+def cmd_review_now(a: argparse.Namespace) -> int:
     code, out = call(a.port, "/api/review/now", {}, timeout=70)
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
@@ -869,7 +939,7 @@ def cmd_review_now(a):
     return 0
 
 
-def cmd_status(a):
+def cmd_status(a: argparse.Namespace) -> int:
     """sbhub status: what the hub holds that has not landed (ticket 162): one line per branch."""
     code, s = call(a.port, "/api/state")
     if code != 200 or not isinstance(s, dict):
@@ -883,12 +953,12 @@ def cmd_status(a):
     return 0
 
 
-def cmd_state(a):
+def cmd_state(a: argparse.Namespace) -> int:
     print(json.dumps(call(a.port, "/api/state")[1]))
     return 0
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         print(__doc__)
@@ -896,7 +966,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="sbhub.py")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    def add(name, *args):
+    def add(name: str, *args: tuple[str, Mapping[str, Any]]) -> argparse.ArgumentParser:
         sp = sub.add_parser(name)
         sp.add_argument("--port", type=int, default=hub_http.default_port())
         for a in args:

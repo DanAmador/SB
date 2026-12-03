@@ -191,6 +191,8 @@ export const Fail = z.strictObject({
   model: z.string(),
   why: z.string(),
   commit: z.string().nullable(),
+  /** A failed Unity stage (hub_unity.unity_failed): the ticket's next stage runs on the retry model. */
+  unity: z.literal(true).optional(),
 });
 export type Fail = z.infer<typeof Fail>;
 /** The most tries a ticket gets (sbhub.py TRIES_MAX): the page says "try 3 of 5". */
@@ -463,7 +465,8 @@ export const Queue = z.strictObject({
   final_review: z.boolean().optional(),
   /** The id of the night that is live or stopping, null when none is. */
   night: z.string().nullable().optional(),
-  /** Finished items taken off the list: the page's log. */
+  /** Finished items taken off the list that history.db has not taken yet (a write to it failed and waits to be tried
+   * again). Never in GET /api/state: GET /api/history serves the cleared items (ticket 243). */
   cleared: z.array(QueueItem).optional(),
   /** Map -> tonight's run board. */
   runs: z.record(z.string(), z.string()).optional(),
@@ -499,6 +502,12 @@ export const Queue = z.strictObject({
   /** A switch whose check failed put the hub back on the previous build `sha` (ticket 135): the new build `to`,
    * why it failed and when. */
   hub_pinned: z.strictObject({ sha: z.string(), to: z.string().nullable(), why: z.string(), at: Seconds }).optional(),
+  /** Step of the queue loop -> its error, while it has failed the same way three passes in a row (sbhub
+   * `_step_stuck`, ticket 239): the other steps go on; since when, and the id of the one question put to the owner
+   * (null when the hub restarted onto newer code instead). Gone once the step runs clean. */
+  failing_steps: z
+    .record(z.string(), z.strictObject({ error: z.string(), since: Seconds, asked: z.string().nullable() }))
+    .optional(),
   /** Queue key -> a landing whose undo failed (sbhub hold_undo, ticket 192): its map and the tickets whose paths touch
    * its files wait for the owner, who is asked once (`asked`: the question's id); the repo's other maps go on. */
   undo_failed: z
@@ -664,6 +673,11 @@ export type Run = z.infer<typeof Run>;
 /** One page of runs, newest first; `total` counts every run in the time range asked for. */
 export const RunsPage = z.strictObject({ runs: z.array(Run), total: z.number().int(), offset: z.number().int(), limit: z.number().int() });
 export type RunsPage = z.infer<typeof RunsPage>;
+
+/** GET /api/history: one page of the finished items cleared off the queue's list (no run's), newest first. The hub
+ * keeps them in history.db, out of its state file and out of GET /api/state (ticket 243). */
+export const HistoryPage = z.strictObject({ items: z.array(QueueItem), total: z.number().int(), offset: z.number().int(), limit: z.number().int() });
+export type HistoryPage = z.infer<typeof HistoryPage>;
 
 /** What the run viewer shows: the run, its checks, its report and the end of its log (null where it has none). */
 export const RunDetail = z.strictObject({ run: Run, checks: z.array(CheckRun), report: z.string().nullable(), log: z.string().nullable() });
@@ -965,6 +979,7 @@ export const AgentsDismissBody = z.strictObject({ agent: z.string() });
 /** One agent's model for one tier; null puts back its kind's model. */
 export const AgentsModelBody = z.strictObject({ name: z.string(), tier: z.enum(["haiku", "sonnet", "opus"]), model: z.string().min(1).nullable() });
 export const EmptyBody = z.strictObject({});
+export const RestartBody = z.strictObject({ force: z.boolean().optional() });
 export const TICKET_ACTIONS = ["done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after"] as const;
 export const TicketAction = z.enum(TICKET_ACTIONS);
 export type TicketAction = z.infer<typeof TicketAction>;
@@ -1013,3 +1028,5 @@ export const ClearQuietAnswer = z.strictObject({ ok: z.literal(true), cleared: z
 /** POST /api/review/now: the maps whose review it started (none while each already runs one). */
 export const ReviewNowAnswer = z.strictObject({ ok: z.literal(true), started: z.array(z.string()) });
 export const ScanAnswer = z.strictObject({ ok: z.literal(true), installed: z.record(z.string(), Installed) });
+export const RestartAnswer = z.strictObject({ ok: z.literal(true), items: z.number().int(), running: z.number().int() });
+export const RestartLanding = z.strictObject({ ok: z.literal(false), error: z.string(), landings: z.array(z.string()) });

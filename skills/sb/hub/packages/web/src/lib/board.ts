@@ -380,12 +380,14 @@ export function brokenBuilds(builds: Readonly<Record<string, Build>> | undefined
     });
 }
 
-/** The Run tab's lines about the hub's own code (ticket 135): landed changes waiting to switch on, and a switch
- * that failed and left the hub on the previous build. Its fields are the contract's Queue.hub_update and
- * Queue.hub_pinned, typed here too so the board builds against a contract package linked from an older checkout. */
+/** The Run tab's lines about the hub itself: landed changes waiting to switch on and a switch that failed and left
+ * the hub on the previous build (ticket 135), and each step of the queue loop that keeps failing (ticket 239). Its
+ * fields are the contract's Queue.hub_update, Queue.hub_pinned and Queue.failing_steps, typed here too so the board
+ * builds against a contract package linked from an older checkout. */
 export interface HubFields {
   hub_update?: { changes: number; waits: string | null; since: number } | undefined;
   hub_pinned?: { sha: string; to: string | null; why: string; at: number } | undefined;
+  failing_steps?: Record<string, { error: string; since: number; asked: string | null }> | undefined;
 }
 export function hubLines(queue: HubFields): { text: string; bad: boolean }[] {
   const out: { text: string; bad: boolean }[] = [];
@@ -398,6 +400,9 @@ export function hubLines(queue: HubFields): { text: string; bad: boolean }[] {
     const { sha, to, why } = queue.hub_pinned;
     const tried = to === null ? "" : ` (${to})`;
     out.push({ text: `hub update did not switch on${tried}: ${why}. The hub runs the previous build ${sha}; the next hub change tries again`, bad: true });
+  }
+  for (const [step, f] of Object.entries(queue.failing_steps ?? {})) {
+    out.push({ text: `queue step ${step} keeps failing: ${f.error}. The other steps go on`, bad: true });
   }
   return out;
 }
@@ -587,6 +592,10 @@ export function dayStart(now: number): number {
   d.setHours(0, 0, 0, 0);
   return d.getTime() / 1000;
 }
+
+/** The state with the cleared items GET /api/history gave (none yet: as the hub sent it). */
+export const withCleared = (state: State, cleared: readonly QueueItem[] | undefined): State =>
+  cleared === undefined ? state : { ...state, queue: { ...state.queue, cleared: [...cleared] } };
 
 /** Runs that ended today, on the list or cleared from it, newest first. */
 export function endedToday(state: Pick<State, "queue" | "now">): QueueItem[] {

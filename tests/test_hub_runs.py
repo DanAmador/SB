@@ -157,10 +157,12 @@ class StoppingNightTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             night, items, real = self.stuck()
             h = self.hub(night, items[:-1], Path(t))  # every item ended while no hub watched
-            n = h._data["nights"][0]
+            n = h.night(night["id"])["night"]
             self.assertEqual((n["state"], n["how"], h._data["queue"]["night"]), ("ended", "stopped", None))
             self.assertEqual(len(n["items"]), len(real["items"]))
-            self.assertEqual(json.loads((Path(t) / "state.json").read_text())["nights"][0]["state"], "ended")
+            # saved: the ended night is history, in history.db and out of state.json (ticket 243)
+            self.assertEqual(json.loads((Path(t) / "state.json").read_text())["nights"], [])
+            self.assertEqual(h.history.night(night["id"])["state"], "ended")
 
     def test_a_hub_started_with_a_stopping_night_and_a_landed_ticket_leaves_it_open(self):
         with tempfile.TemporaryDirectory() as t:
@@ -195,7 +197,7 @@ class StoppingNightTest(unittest.TestCase):
             sup.tick()
             self.assertEqual(len(calls), 2)
             self.assertEqual(started, [])  # dropped as not reached before anything could start it
-            n = h._data["nights"][0]
+            n = h.night(night["id"])["night"]
             self.assertEqual((n["state"], n["not_reached"][-1]["key"]), ("ended", "sk4te/party-playtest#1048"))
 
 

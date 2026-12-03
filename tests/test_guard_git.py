@@ -115,8 +115,7 @@ class AgyGuardTest(unittest.TestCase):
                 mock.patch.object(sbhub, "_exe", return_value="agy"):
             home = Path(d) / "home"
             home.mkdir()
-            sbhub.launch({"kind": "agy", "sandbox": "off"}, "b", d, "m", {"HOME": str(home), "SB_HUB_AGENT": "m#1"},
-                         str(Path(d) / "log"))  # sandbox off: the guard alone
+            sbhub.launch({"kind": "agy"}, "b", d, "m", {"HOME": str(home), "SB_HUB_AGENT": "m#1"}, str(Path(d) / "log"))
             hooks = json.loads((home / ".gemini/config/plugins/sb-worker-guard/hooks.json").read_text())
         entry = hooks["sb-worker-guard"]["PreToolUse"][0]
         self.assertIn("run_command", entry["matcher"].split("|"))
