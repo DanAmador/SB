@@ -1992,6 +1992,33 @@ class RetryTest(RunnerCase):
         self.assertIn("passed", text)
         self.assertIn("ran it: 3 passed", text)
 
+    def test_a_worker_cut_at_90_minutes_is_finished_by_its_next_try_from_the_progress_file(self):
+        self.modes = {"repo/one#1": "hang"}
+        self.only(1)
+        self.sup.tick()
+        self.pids()  # try 1 is running
+        runs = self.runs("repo/one#1")
+        folder = Path(runs[0]["log"]).parent
+        progress = folder / "1-progress.md"
+        progress.write_text("# Progress\nDone: read spec files.\nStill to do: commit.\n", encoding="utf-8")
+        self.modes = {"repo/one#1": "commit"}
+        self.clock.t += sbhub.WORKER_LIMIT + 1  # cut at 90 minutes
+        self.sup.tick()
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        runs = self.runs("repo/one#1")
+        self.assertEqual(len(runs), 2)
+        retry_part = runs[1]["brief"].split("## This is try")[1]
+        self.assertIn("ran past 90 minutes", retry_part)
+        self.assertIn(str(progress), retry_part)
+        self.assertIn("do not redo or reread what the progress file lists as done", retry_part)
+        self.assertNotIn(runs[0]["log"], retry_part)
+        item = self.items()["repo/one#1"]
+        self.assertEqual([f["why"] for f in item["fails"]], ["ran past 90 minutes"])
+        report = (folder / "1.md").read_text(encoding="utf-8")
+        self.assertEqual(report.count("## Hub checks"), 1)
+        self.assertIn("passed", report.split("## Hub checks")[1])
+        self.assertTrue(progress.is_file())
+
     def test_a_ticket_its_map_waits_on_is_tried_again_before_an_unrelated_ticket_of_its_repo(self):
         self.sb("block", "repo/one", "002", "1", "--no-sync")
         self.hub.queue_set(["repo/one#1", "repo/one#2", "repo/one#3"], self.hub.state()["queue"]["version"])
