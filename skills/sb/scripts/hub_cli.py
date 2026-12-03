@@ -773,7 +773,7 @@ def _ticket_agent(hub: hub_state.Hub, name: str | None) -> tuple[str, dict[str, 
 def run_ticket(key: str, agent: str | None = None, model: str | None = None, item: Mapping[str, Any] | None = None,
                home: str | os.PathLike[str] | None = None, port: int | None = None,
                limit: float = hub_base.WORKER_LIMIT, hub: hub_state.Hub | None = None,
-               on_start: Callable[[Mapping[str, Any]], Any] | None = None) -> dict[str, Any]:
+               on_start: Callable[[Mapping[str, Any]], Any] | None = None) -> hub_run.RunResult:
     """Run one ticket to its end and return its result (TicketRun.result): read it, check it is ready, claim it,
     start its worker, wait (killed past `limit`), check it in code, resolve or comment, release. The hub's state
     is only read (its installed agents), never written: the queue applies the result. `item` carries an earlier

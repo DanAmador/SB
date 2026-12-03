@@ -83,6 +83,21 @@ class LanTest(HubCase):
     def test_a_picture_the_hub_does_not_have_is_its_empty_404(self):
         self.assertEqual(self.req(self.v("api/media?key=repo%2Fone%231&name=a.png"), headers={"Range": "bytes=0-1"}), (404, b""))
 
+    def test_restart_goes_through_behind_the_token_only(self):
+        # Without the token: empty 404.
+        self.assertEqual(self.req("/v/wrong/api/restart", {}), (404, b""))
+        # While a landing lock is held: 409 landing in progress forwarded through the LAN proxy.
+        self.post("/api/lock", {"key": "land:repo", "by": "integrator"})
+        code, body = self.req(self.v("api/restart"), {})
+        self.assertEqual(code, 409)
+        self.assertEqual(json.loads(body)["error"], "landing in progress")
+        # Unlocking lets the LAN restart succeed and end the hub process.
+        self.post("/api/unlock", {"key": "land:repo", "by": "integrator"})
+        code, body = self.req(self.v("api/restart"), {})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.server.wait(timeout=5)
+
     def test_a_hub_that_is_down_is_a_502_not_a_hang(self):
         self.server.kill()
         self.server.wait()

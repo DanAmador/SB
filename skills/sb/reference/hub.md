@@ -335,9 +335,16 @@ byte ranges, so a phone plays the clips) and answers anything else with an empty
 **Phone page.** `python3 scripts/sbhub_lan.py serve` (port 8766, every interface; the `sb-hub-lan` entry in
 `.claude/launch.json`) serves the same page read-only to a phone on the WiFi: `sbhub_lan.py url` prints its
 address, `http://<the machine's WiFi address>:8766/v/<token>/`. The token (32 characters, `$SB_HUB_HOME/lan-token`)
-is in every path; without it every path answers an empty 404. It forwards reads under `/api/` to the hub and
-only the writes that change display state: dismiss, clear quiet sessions. Every other write answers
-403, and the page hides its controls.
+is in every path; without it every path answers an empty 404. It forwards reads under `/api/` and
+`POST /api/restart` to the hub. Every other write answers 403, and the page turns its other controls off.
+
+**Restarting the hub.** The toolbar's **Restart** button (available on both the board and the LAN phone page)
+calls `POST /api/restart {force?}`: it saves state, answers `{ok: true, items, running}`, and ends the hub
+process without ending its workers (`os._exit(1)`), so the service (`com.sb.hub`) starts a new hub that adopts
+running workers and keeps the queue intact. While a landing holds a repo's lock, `POST /api/restart` answers
+`409 {ok: false, error: "landing in progress", landings: [...]}` unless `{force: true}` is sent; the toolbar
+offers to wait for the landing or confirm a second time to restart anyway. Once `/api/state` answers again, the
+page shows one line comparing the queue item and running worker counts before and after.
 
 ## Nights
 

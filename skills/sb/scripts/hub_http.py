@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -54,7 +55,18 @@ def default_port() -> int:
     return port if 0 < port < 65536 else DEFAULT_PORT
 
 
-def make_handler(hub: hub_state.Hub) -> type[BaseHTTPRequestHandler]:
+def _exit_for_restart() -> None:
+    """End this hub process without running finally/supervisor.stop(), so running workers stay alive
+    and the service restarts the hub to adopt them (the same as `sbhub_service.sh restart`)."""
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        pass
+    os._exit(1)
+
+
+def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             pass
@@ -205,7 +217,7 @@ def make_handler(hub: hub_state.Hub) -> type[BaseHTTPRequestHandler]:
                 d = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(d, dict):
                     raise ValueError("the body must be a JSON object")
-                code, out, alert = 200, None, None
+                code, out, alert, restart = 200, None, None, False
                 if path == "/api/report":
                     out = hub.report(d)
                     if out["needs_you"]:
@@ -289,11 +301,26 @@ def make_handler(hub: hub_state.Hub) -> type[BaseHTTPRequestHandler]:
                     out = {"ok": True, "installed": hub.agents_scan()}
                 elif path == "/api/agents/model":
                     out = hub.agents_model(d["name"], d["tier"], d.get("model"))
+                elif path == "/api/restart":
+                    force = d.get("force", False)
+                    if not isinstance(force, bool):
+                        raise ValueError("force must be true or false")
+                    code, out = hub.restart_prepare(force=force)
+                    if code == 200:
+                        restart = True
                 else:
                     code, out = 404, {"ok": False, "error": "not found"}
                 if out.get("stale"):
                     code = 409
                 self.send(code, out)
+                if restart:
+                    self.wfile.flush()
+                    if on_restart is not None:
+                        on_restart()
+                    else:
+                        t = threading.Timer(0.15, _exit_for_restart)
+                        t.daemon = True
+                        t.start()
                 if alert:  # after the answer: a slow osascript must not time the caller out
                     threading.Thread(target=notify, args=alert, daemon=True).start()
             except KeyError as e:

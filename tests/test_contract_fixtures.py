@@ -108,7 +108,7 @@ class ContractFixturesTest(unittest.TestCase):
         self.sup = Supervisor(self.hub, port=4321)
         self.sup.close_off = False
         self.addCleanup(self.sup.stop)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), make_handler(self.hub))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", free_port()), make_handler(self.hub, on_restart=lambda: None))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -463,6 +463,10 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("answer-defaults", "/api/answer/defaults", {})
         fresh = self.record("night-fresh", "/api/night/fresh", {"name": "Fresh start", "by": "sess-1"})
         self.assertEqual((fresh["ended"]["how"], fresh["night"]["name"]), ("fresh", "Fresh start"))
+        self.record("restart", "/api/restart", {})
+        self.hub.lock("land:repo", "integrator")
+        self.record("restart-landing", "/api/restart", {}, 409)
+        self.hub.unlock("land:repo", "integrator")
 
         self.settle_fixtures()
 

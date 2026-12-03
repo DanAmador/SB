@@ -9,11 +9,16 @@ import { ROUTES, addLinks, answerSchema, lenient, type RouteAnswer, type RouteBo
 const phone = /^\/v\/[^/]+(?=\/)/.exec(typeof location === "undefined" ? "" : location.pathname);
 const BASE = phone?.[0] ?? "";
 
+/** True on the LAN phone page (/v/<token>/). */
+export const IN_PHONE = phone !== null;
 /** True in the in-chat widget, whose host script sets the flag and answers /api/ reads itself (see sbhub_mcp.py). */
 export const IN_WIDGET = typeof window !== "undefined" && "__SB_WIDGET__" in window;
-/** The phone page and the widget change nothing on the hub; the widget alone may answer a question. */
-export const READONLY = phone !== null || IN_WIDGET;
-const mayPost = (route: string): boolean => !READONLY || (IN_WIDGET && (route === "POST /api/answer" || route === "POST /api/answer/defaults"));
+/** The phone page and the widget change nothing on the hub; the phone page may restart the hub, the widget may answer a question. */
+export const READONLY = IN_PHONE || IN_WIDGET;
+const mayPost = (route: string): boolean =>
+  !READONLY
+  || (IN_PHONE && route === "POST /api/restart")
+  || (IN_WIDGET && (route === "POST /api/answer" || route === "POST /api/answer/defaults"));
 
 export class HubError extends Error {
   constructor(

@@ -68,6 +68,7 @@ describe("fixtures written by the hub", () => {
     }
     expect(seen).toContain("POST /api/queue/set 409");
     expect(seen).toContain("POST /api/lock 409");
+    expect(seen).toContain("POST /api/restart 409");
   });
 
   it("holds the hub's own provider panel to its exact shape", () => {
