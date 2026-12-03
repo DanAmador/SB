@@ -427,6 +427,7 @@ def serve(port: int) -> int:
     supervisor = None
     if os.environ.get("SB_HUB_QUEUE") != "0":
         supervisor = hub_supervisor.Supervisor(hub, port=server.server_address[1])
+        hub_bwrap.sweep()  # boxes a killed agy run left
         supervisor.check_async = True  # checks and landing on a thread of their own: the loop is never held up
         if (hub_run._vault() / "wayfinder").is_dir():
             supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"  # pyright: ignore[reportAttributeAccessIssue]  # Supervisor.note_path is None in untyped hub_supervisor
@@ -504,6 +505,7 @@ def close_off_check(home: str | os.PathLike[str], folder: str | os.PathLike[str]
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
 import hub_agents  # noqa: E402
 import hub_base  # noqa: E402
+import hub_bwrap  # noqa: E402
 import hub_cli  # noqa: E402
 import hub_git  # noqa: E402
 import hub_providers  # noqa: E402

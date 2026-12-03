@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence, TypedDict
 
+import hub_bwrap
 import hub_usage
 
 
@@ -120,9 +121,22 @@ class AgentDriver:
     has_usage_readings: bool = False
     can_review: bool = True
     git_rule: str = GIT_RULE
+    sandbox_off: str = ""  # the entry's `sandbox` value that runs its workers unsandboxed (named to the owner)
 
     def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         return {}
+
+    def sandboxed(self, agent: Mapping[str, Any]) -> bool:
+        """Whether this entry's workers run in a sandbox the hub tries every SANDBOX_CHECK (sandbox_ok)."""
+        return False
+
+    def sandbox_ok(self, agent: Mapping[str, Any]) -> tuple[bool, str]:
+        """(ok, why): whether its sandbox starts, with no model call."""
+        return True, ""
+
+    def needs_worktree(self, agent: Mapping[str, Any]) -> bool:
+        """Whether a ticket this entry runs always gets a worktree of its own, never the checkout."""
+        return False
 
     def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
                 full_env: dict[str, str], env: Mapping[str, str],
@@ -312,6 +326,7 @@ class AgyDriver(AgentDriver):
     has_usage_readings = False
     can_review = True
     git_rule = GIT_RULE
+    sandbox_off = "off"
 
     def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         if not which("agy"):
@@ -332,19 +347,31 @@ class AgyDriver(AgentDriver):
     def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
                 full_env: dict[str, str], env: Mapping[str, str],
                 resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
-        agy_guard(full_env.get("HOME") or Path.home())  # agy reads its plugins from this HOME; no guard, no start
+        """`agy -p` approving its own tool calls (headless, it cannot ask). Sandboxed (Linux), the whole agy runs
+        inside bwrap (hub_bwrap) with the repo its only workspace: agy runs its commands in the first of its
+        workspaces by name, so an added run folder would take the repo's place. Unsandboxed, the run folder is added
+        as a workspace."""
+        # agy reads its plugins from this HOME; no guard, no start. Written first: a bwrap run gets a copy of it.
+        agy_guard(full_env.get("HOME") or Path.home())
         cmd = [hub_usage._exe("agy", full_env), "-p", brief, "--model", model, "--output-format", "stream-json",
                "--dangerously-skip-permissions"]
-        if env.get("SB_HUB_RUN"):
-            cmd += ["--add-dir", env["SB_HUB_RUN"]]
-        session = None
-        if resume:
-            cmd += ["--resume", resume]
-            session = resume
-        return cmd, full_env, session
+        tail = ["--resume", resume] if resume else []
+        if self.sandboxed(agent):
+            return hub_bwrap.wrap(cmd + tail, repo, env.get("SB_HUB_RUN"), full_env), full_env, resume
+        return cmd + (["--add-dir", env["SB_HUB_RUN"]] if env.get("SB_HUB_RUN") else []) + tail, full_env, resume
 
     def session_dir(self, agent: Mapping[str, Any], session: str | None) -> str | None:
         return "agy" if session else None
+
+    def sandboxed(self, agent: Mapping[str, Any]) -> bool:
+        return hub_bwrap.on(agent)
+
+    def sandbox_ok(self, agent: Mapping[str, Any]) -> tuple[bool, str]:
+        return hub_bwrap.ok()
+
+    def needs_worktree(self, agent: Mapping[str, Any]) -> bool:
+        """Sandboxed, its checkout's .git is read-only (hub_bwrap): a ticket commits in a worktree of its own."""
+        return self.sandboxed(agent)
 
     def resumable(self, item: Mapping[str, Any], agent: Mapping[str, Any], cwd: str | os.PathLike[str],
                   now: Callable[[], float] = time.time) -> str | None:
@@ -411,6 +438,13 @@ class CodexDriver(AgentDriver):
     has_usage_readings = False
     can_review = True
     git_rule = GIT_RULE_CODEX
+    sandbox_off = "bypass"
+
+    def sandboxed(self, agent: Mapping[str, Any]) -> bool:
+        return agent.get("sandbox") not in ("bypass", "danger-full-access")
+
+    def sandbox_ok(self, agent: Mapping[str, Any]) -> tuple[bool, str]:
+        return hub_usage.codex_sandbox_ok(agent)
 
     def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         if not which("codex"):
