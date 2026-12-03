@@ -106,6 +106,23 @@ class RepoRoom(TypedDict):
     side_by_side: int
 
 
+class StepError(TypedDict):
+    """One step of the tick that raised (Supervisor.step_errors[name], ticket 239): its error, how many passes in a row
+    it failed with it, since when, and the last pass counted (a step the tick calls twice counts once a pass)."""
+    error: str
+    passes: int
+    since: float
+    seen: int
+
+
+class FailingStep(TypedDict):
+    """queue["failing_steps"][name] (_step_stuck): a step that failed the same way TICK_FAILS passes in a row, kept for
+    the board's Run tab until it runs clean; `asked` is the owner's question (None when the hub restarted instead)."""
+    error: str
+    since: float
+    asked: str | None
+
+
 class Supervisor:
     """Runs tonight's queue, one pass per `tick()` (every TICK_EVERY s from `serve`; tests call it).
 
@@ -145,6 +162,9 @@ class Supervisor:
         self.unity_asking = set()  # repos whose Unity is asked editor_status again right now (_unity_watch)
         self.stopped = False
         self.tick_error = [None, 0, None]  # the last pass's error, how many passes in a row it ended, since when
+        self.passes = 0  # the tick's passes so far: a step's failures count once a pass
+        self.step_errors: dict[str, StepError] = {}  # step name -> its error while it keeps raising (_step)
+        self.pass_steps: tuple[set[str], set[str]] = (set(), set())  # this pass's (failed, ran clean) steps
         self.unlanded = False  # the landings an earlier hub left half done are undone at the first tick
         # a worker's commit is judged (checks, landing, the wait for Unity) on a thread of its own, never in the tick,
         # so Stop and every other event go on meanwhile; `serve` turns it on, tests of other things judge inline
@@ -289,35 +309,128 @@ class Supervisor:
         return r.returncode, r.stdout.strip(), r.stderr.strip()
 
     def tick(self) -> None:
+        """One pass: its steps in order, each under _step, so one that raises is logged and the steps after it still
+        run (ticket 239: one step's KeyError stopped every pass for 8 hours). A step that needs an earlier one is
+        skipped for this pass when that one failed; each such call says why."""
+        self.passes += 1
+        self.pass_steps = (set(), set())
+        step = self._step
         if not self.unlanded:
-            self._unland()
-        self.hub.tickets()  # keeps the page's ticket cache fresh and seeds the queue (both cached)
-        self._watch()
-        self._reap()
-        self._resume_checks()  # a check or landing an earlier hub left goes on, with no worker
-        self._reviews()  # a review that ended is judged before the night's end is looked for
-        self._final_review()
-        self._close_off()
-        self._settle_night(False)  # a night that stops starts nothing new
+            step(self._unland)
+        step(self.hub.tickets, name="tickets")  # keeps the page's ticket cache fresh and seeds the queue (both cached)
+        step(self._watch)
+        step(self._reap)
+        step(self._resume_checks)  # a check or landing an earlier hub left goes on, with no worker
+        step(self._reviews)  # a review that ended is judged before the night's end is looked for
+        step(self._final_review)
+        step(self._close_off)
+        step(self._settle_night, False)  # a night that stops starts nothing new
         if not self.stopped:
-            self._held_builds()
-            self._unity_watch()
-            self._undo_watch()
-            self._rechecks()
-            self.hub.orphans()  # a hand-off whose chat is gone goes on before anything waits on it
-            self._handoffs()
-            self._chat_dones()
-            self._reviews()  # and one a recheck asked for starts at once
-            self._probe()
-            self._codex_usage()
-            self._codex_checks()
-            self._settle_night(False)  # a redo or retry the steps above queued for a stopping night never starts
-            self._start()
-        self._set_waits()
-        self._stall()
-        self._digest()
-        self._settle_night()
-        self._night_note()
+            step(self._held_builds)
+            step(self._unity_watch)
+            step(self._undo_watch)
+            step(self._rechecks)
+            step(self.hub.orphans, name="orphans")  # a hand-off whose chat is gone goes on before anything waits on it
+            step(self._handoffs)
+            step(self._chat_dones)
+            step(self._reviews)  # and one a recheck asked for starts at once
+            step(self._probe)
+            step(self._codex_usage)
+            step(self._codex_checks)
+            # a redo or retry the steps above queued for a stopping night never starts. Skipped _start when this
+            # settle failed: a stopping night's queued items would start, the one thing the settle is there to stop
+            if step(self._settle_night, False):
+                step(self._start)
+        step(self._set_waits)
+        step(self._stall)
+        # the night ends only after the board and the digest have read its items. Skipped the ending settle when the
+        # digest failed: a night ended now would clear the run boards the digest has not written yet
+        if step(self._digest):
+            step(self._settle_night)
+        step(self._night_note)
+        self._steps_settled()
+
+    def _step(self, fn: Callable[..., object], *args: Any, name: str | None = None) -> bool:
+        """Run one step of the tick; True when it returned. One that raises is told to _step_failed and the tick goes
+        on with the next step."""
+        step = name or str(getattr(fn, "__name__", "step")).lstrip("_")
+        try:
+            fn(*args)
+        except Exception as e:  # one failing step never stops the others (ticket 239)
+            self.pass_steps[0].add(step)
+            self._step_failed(step, e)
+            return False
+        self.pass_steps[1].add(step)
+        return True
+
+    def _step_failed(self, name: str, e: Exception) -> None:
+        """A step raised. A new error of the step prints once with its traceback; the same one TICK_FAILS passes in a
+        row puts the step on the board and tells the owner once (_step_stuck). Never raises itself."""
+        try:
+            sig = "{}: {}".format(type(e).__name__, e)
+            rec = self.step_errors.get(name)
+            if rec is None or rec["error"] != sig:
+                rec = self.step_errors[name] = StepError(error=sig, passes=0, since=self.hub.now(), seen=0)
+                print("sb hub queue: step {} failed (the other steps go on): {}\n{}".format(
+                    name, sig, "".join(traceback.format_exception(e)).rstrip()), file=sys.stderr, flush=True)
+            if rec["seen"] == self.passes:
+                return  # a step the tick calls twice counts once a pass
+            rec["seen"] = self.passes
+            rec["passes"] += 1
+            n = rec["passes"]
+            if n % 360 == 0:  # about every half hour: the log says it goes on, without a line per pass
+                print("sb hub queue: step {}: {} ({} passes in a row)".format(name, sig, n), file=sys.stderr, flush=True)
+            if n == hub_base.TICK_FAILS:
+                self._step_stuck(name, rec)
+        except Exception as e2:
+            print("sb hub queue: step {} failed, and so did noting it: {}: {}".format(name, type(e2).__name__, e2),
+                  file=sys.stderr, flush=True)
+
+    def _step_stuck(self, name: str, rec: StepError) -> None:
+        """A step failed the same way TICK_FAILS passes in a row: what it does waits until it is fixed. When the
+        checkout holds newer hub code the hub restarts onto it, once per error (as _tick_failed); otherwise the
+        owner is asked once, and queue["failing_steps"] names the step and its error on the Run tab until it runs
+        clean. A hub restarted onto the same failure does not ask again."""
+        sig, since = rec["error"], rec["since"]
+        with self.hub._lock:
+            shown = cast(dict[str, FailingStep], self.hub._data["queue"].get("failing_steps") or {}).get(name)
+        asked = shown["asked"] if shown and shown["error"] == sig else None
+        rb = self.runner.rebuild
+        stale = rb.stale()
+        if stale and self._restart_once("queue step {} {}".format(name, rb.root), sig):
+            print("sb hub queue: step {} failed {} passes the same way and the hub's code on disk is newer: restarting"
+                  .format(name, rec["passes"]), file=sys.stderr, flush=True)
+            rb.ask(rb.root, "restart", now=True)
+        elif asked is None:
+            text = ("The queue's step {} has failed the same way {} passes in a row since {}: {}. The other steps go "
+                    "on; what {} does waits until it is fixed.{}").format(
+                name, rec["passes"], time.strftime("%H:%M", time.localtime(since)), sig, name,
+                " A restart onto the hub's newer code did not clear it." if stale else "")
+            asked = self.hub.ask("hub", text, ["Got it", "Dismiss"], "Got it", 10 * 365 * 86400)["id"]
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            q.setdefault("failing_steps", {})[name] = FailingStep(error=sig, since=since, asked=asked)
+            q["version"] += 1
+            self.hub._save()
+
+    def _steps_settled(self) -> None:
+        """After a pass: a step that ran clean and did not fail in it is forgotten, and its board line goes."""
+        failed, clean = self.pass_steps
+        ok = [n for n in self.step_errors if n in clean and n not in failed]
+        for n in ok:
+            del self.step_errors[n]
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            shown = q.get("failing_steps")
+            gone = [n for n in shown or {} if n in clean and n not in failed]
+            if not gone:
+                return
+            for n in gone:
+                del shown[n]
+            if not shown:
+                del q["failing_steps"]
+            q["version"] += 1
+            self.hub._save()
 
     def _settle_night(self, ending: bool = True) -> None:
         """A stopping night drops what is queued; with `ending`, a night whose items are all judged ends. The tick

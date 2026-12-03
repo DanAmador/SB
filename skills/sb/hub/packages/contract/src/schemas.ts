@@ -499,6 +499,12 @@ export const Queue = z.strictObject({
   /** A switch whose check failed put the hub back on the previous build `sha` (ticket 135): the new build `to`,
    * why it failed and when. */
   hub_pinned: z.strictObject({ sha: z.string(), to: z.string().nullable(), why: z.string(), at: Seconds }).optional(),
+  /** Step of the queue loop -> its error, while it has failed the same way three passes in a row (sbhub
+   * `_step_stuck`, ticket 239): the other steps go on; since when, and the id of the one question put to the owner
+   * (null when the hub restarted onto newer code instead). Gone once the step runs clean. */
+  failing_steps: z
+    .record(z.string(), z.strictObject({ error: z.string(), since: Seconds, asked: z.string().nullable() }))
+    .optional(),
   /** Queue key -> a landing whose undo failed (sbhub hold_undo, ticket 192): its map and the tickets whose paths touch
    * its files wait for the owner, who is asked once (`asked`: the question's id); the repo's other maps go on. */
   undo_failed: z

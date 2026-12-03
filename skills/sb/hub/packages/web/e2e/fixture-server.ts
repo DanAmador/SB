@@ -132,6 +132,8 @@ const queue = {
   // the hub's own code waiting to switch on, or a switch that went back (ticket 135): POST /api/__hub sets them
   hub_update: undefined as { changes: number; waits: string | null; since: number } | undefined,
   hub_pinned: undefined as { sha: string; to: string | null; why: string; at: number } | undefined,
+  // a step of the queue loop that keeps failing (ticket 239): POST /api/__hub sets it too
+  failing_steps: undefined as Record<string, { error: string; since: number; asked: string | null }> | undefined,
 };
 const first = JSON.stringify(queue.items);
 /**
@@ -550,9 +552,10 @@ createServer((req, res) => {
     if (req.method === "GET" && path === "/api/__calls") { send(res, 200, calls); return; }
     if (req.method === "POST" && path === "/api/__between") { queue.items = [...queue.items.filter((i) => !between.some((b) => b.key === i.key)), ...between]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__hub") {
-      const b = (await body(req)) as Pick<typeof queue, "hub_update" | "hub_pinned">;
+      const b = (await body(req)) as Pick<typeof queue, "hub_update" | "hub_pinned" | "failing_steps">;
       queue.hub_update = b.hub_update;
       queue.hub_pinned = b.hub_pinned;
+      queue.failing_steps = b.failing_steps;
       queue.version += 1;
       send(res, 200, { ok: true });
       return;
