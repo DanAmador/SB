@@ -139,7 +139,8 @@ class Supervisor:
         self.probe = probe or hub_usage.probe_usage  # (agent entry, cwd) -> its output; tests hand in their own
         self.probe_async, self.probing = True, []  # probes run in their own thread (tests may run them inline)
         self.codex_usage = os.environ.get("SB_HUB_CODEX_USAGE") != "0"  # read Codex accounts' session files
-        self.codex_sandbox = hub_usage.codex_sandbox_ok  # (agent entry) -> (ok, why); tests hand in their own
+        # (agent entry) -> (ok, why): whether its sandbox starts (its driver's sandbox_ok); tests hand in their own
+        self.sandbox_ok: Callable[[Mapping[str, Any]], tuple[bool, str]] = lambda e: hub_agents.driver_for(e).sandbox_ok(e)
         self.agy_usage = os.environ.get("SB_HUB_AGY_USAGE") != "0"  # total agy workers' tokens for the board
         self.idle_usage = os.environ.get("SB_HUB_IDLE_USAGE") != "0"  # probe the pool with nothing to start
         self.close_off = True  # the daily morning close-off job (tests of other things turn it off)
@@ -336,7 +337,7 @@ class Supervisor:
             step(self._reviews)  # and one a recheck asked for starts at once
             step(self._probe)
             step(self._codex_usage)
-            step(self._codex_checks)
+            step(self._sandbox_checks)
             # a redo or retry the steps above queued for a stopping night never starts. Skipped _start when this
             # settle failed: a stopping night's queued items would start, the one thing the settle is there to stop
             if step(self._settle_night, False):
@@ -700,19 +701,29 @@ class Supervisor:
             t["at"] = now
             self.hub._save()
 
-    def _codex_checks(self) -> None:
-        """Each installed Codex account: its sandbox is tried every CODEX_SANDBOX_CHECK (unless its entry runs
-        unsandboxed); one that cannot start takes nothing and the owner is asked once, until it starts again. A
-        signed-out one is signed in again once its auth.json changed (`codex login` rewrote it)."""
+    def _sandbox_checks(self) -> None:
+        """Each installed account whose workers run in a sandbox (Codex's, agy's bwrap on Linux): it is tried every
+        SANDBOX_CHECK; one that cannot start takes nothing and the owner is asked once, until it starts again or its
+        entry turns the sandbox off. A signed-out Codex account is signed in again once its auth.json changed
+        (`codex login` rewrote it)."""
         now = self.hub.now()
         with self.hub._lock:
-            codex = {n: dict(e) for n, e in self.hub._data["installed"].items() if e.get("kind") == "codex"}
-        for n, e in codex.items():
-            if e.get("login") == "expired" and hub_usage._codex_auth_mtime(e) != e.get("login_seen"):
+            entries = {n: dict(e) for n, e in self.hub._data["installed"].items()}
+        for n, e in entries.items():
+            if e.get("kind") == "codex" and e.get("login") == "expired" and hub_usage._codex_auth_mtime(e) != e.get("login_seen"):
                 self._signed_in(n)
-            if e.get("sandbox") in ("bypass", "danger-full-access") or now - (e.get("sandbox_tried") or 0) < hub_usage.CODEX_SANDBOX_CHECK:
+            drv = hub_agents.driver_for(e)
+            if not drv.sandboxed(e):
+                if e.get("no_sandbox"):  # turned off, as the owner's note offered: it takes work again
+                    with self.hub._lock:
+                        if n in self.hub._data["installed"]:
+                            self.hub._data["installed"][n]["no_sandbox"] = None
+                            self.hub._save()
+                    self.hub._remove("sandbox:" + n)
                 continue
-            ok, why = self.codex_sandbox(e)
+            if now - (e.get("sandbox_tried") or 0) < hub_usage.SANDBOX_CHECK:
+                continue
+            ok, why = self.sandbox_ok(e)
             with self.hub._lock:
                 inst = self.hub._data["installed"].get(n)
                 if inst is None:
@@ -724,10 +735,11 @@ class Supervisor:
             if ok and was:
                 self.hub._remove("sandbox:" + n)
             elif not ok and not was:
-                text = ("Codex's sandbox does not start for {}: {}. On Ubuntu 24.04 and later, allow bubblewrap user "
+                who = "Codex" if drv.kind == "codex" else drv.kind
+                text = ("{}'s sandbox does not start for {}: {}. On Ubuntu 24.04 and later, allow bubblewrap user "
                         "namespaces with an AppArmor profile for /usr/bin/bwrap (reference/hub.md), or set the "
-                        "entry's sandbox to bypass.").format(n, why or "it did not start")
-                self.hub.report({"agent": "sandbox:" + n, "name": "Codex sandbox on " + n, "role": "orchestrator",
+                        "entry's sandbox to {}.").format(who, n, why or "it did not start", drv.sandbox_off)
+                self.hub.report({"agent": "sandbox:" + n, "name": who + " sandbox on " + n, "role": "orchestrator",
                                  "state": "needs you", "note": text})
                 hub_http.notify("sb hub: needs you", text)
 
@@ -2683,7 +2695,7 @@ class Supervisor:
         if inst.get("login") == "expired":
             return None, 0.0, "{} is signed out until you sign in to it".format(name)
         if inst.get("no_sandbox"):
-            return None, 0.0, "{} cannot start its Codex sandbox: {}".format(name, inst["no_sandbox"])
+            return None, 0.0, "{} cannot start its sandbox: {}".format(name, inst["no_sandbox"])
         if (inst.get("limited_until") or 0) > now:
             return None, 0.0, "{} is at its usage limit until {}".format(name, hub_usage._hm(inst["limited_until"]))
         return hub_agents.driver_for(inst).fit(name, inst, tier, load, now)
@@ -2945,9 +2957,11 @@ class Supervisor:
                     tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
                     paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
                 elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                        item.get("from_bundle") and item.get("tree") and item.get("branch")):  # its own worktree; a later
+                        item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
+                        hub_agents.driver_for(inst).needs_worktree(inst or {})):  # its own worktree; a later
                     # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
-                    # ticket that failed, which goes on from its commit
+                    # ticket that failed, which goes on from its commit; a sandboxed agy worker's checkout .git is
+                    # read-only, so its ticket always gets one
                     tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
                                     else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                     paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above

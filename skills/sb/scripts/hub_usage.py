@@ -124,7 +124,8 @@ def model_for(agent: Mapping[str, Any], tier: str | None) -> str:
 SAME_MAX = 3  # the same failure this many tries in a row with no new commit: it waits for the owner sooner
 AUTH_PATTERNS = ("authentication_failed", "failed to authenticate", "oauth session expired",
                  "access token could not be refreshed", "401 unauthorized",  # Codex
-                 "unauthenticated", "not logged in", "login required")  # Antigravity
+                 "unauthenticated", "not logged in", "login required",  # Antigravity
+                 "authentication required")  # agy's, run headless with no saved sign-in
 RESUME = ("\n## An earlier try stopped\n\nAn earlier try on {agent} stopped {why}. Its changes may already be in "
           "the tree, committed or not: read `git log {base}..HEAD` and {diff} first, continue from there, do not "
           "redo finished work.{notes}\n")
@@ -235,7 +236,7 @@ def readings(text: str) -> list[tuple[UsageReading, float | None]]:
 
 CODEX_TAIL = 262144  # the end of a Codex session file searched for its newest rate limits
 CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}  # a Codex rate limit's window_minutes: our window
-CODEX_SANDBOX_CHECK = 3600  # a Codex account's sandbox is tried this often (`codex sandbox -- true`, no model call)
+SANDBOX_CHECK = 3600  # a sandboxed account (Codex, agy on Linux) has its sandbox tried this often (no model call)
 CODEX_COST = "codex"  # a Codex account's learned cost per ticket is kept under this key, apart from Claude's tiers
 
 
@@ -326,7 +327,7 @@ def codex_sandbox_ok(agent: Mapping[str, Any]) -> tuple[bool, str]:
     env = dict(os.environ)
     if agent.get("dir"):
         env["CODEX_HOME"] = agent["dir"]
-    try:  # ponytail: run on the tick, once per CODEX_SANDBOX_CHECK; it takes well under a second when it works
+    try:  # ponytail: run on the tick, once per SANDBOX_CHECK; it takes well under a second when it works
         r = subprocess.run([_exe("codex", env), "sandbox", "--", "true"], cwd=str(Path.home()), env=env,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError) as e:

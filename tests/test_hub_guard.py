@@ -474,7 +474,8 @@ class AgyWorkerGuardTest(unittest.TestCase):
             return mock.Mock()
         with mock.patch.object(sbhub.subprocess, "Popen", side_effect=popen), \
                 mock.patch.object(sbhub, "_exe", return_value="agy"):
-            sbhub.launch({"kind": "agy"}, "b", self._d.name, "m", {"HOME": str(self.home), "SB_HUB_AGENT": "r/m#1"},
+            # sandbox off: the guard alone (bwrap's launch is test_hub_runner's)
+            sbhub.launch({"kind": "agy", "sandbox": "off"}, "b", self._d.name, "m", {"HOME": str(self.home), "SB_HUB_AGENT": "r/m#1"},
                          str(Path(self._d.name) / "l"))
         return seen
 

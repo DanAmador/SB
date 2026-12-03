@@ -457,8 +457,8 @@ class CodexRunTest(RunnerCase):
         row = self.hub.state()["agents"]["sandbox:codex"]
         self.assertEqual(row["state"], "needs you")
         self.assertIn("AppArmor profile for /usr/bin/bwrap", row["note"])
-        self.assertIn("cannot start its Codex sandbox", self.items()["repo/one#1"]["note"])
-        self.clock.t += sbhub.CODEX_SANDBOX_CHECK  # fixed: the next try finds it working
+        self.assertIn("cannot start its sandbox", self.items()["repo/one#1"]["note"])
+        self.clock.t += sbhub.SANDBOX_CHECK  # fixed: the next try finds it working
         self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertIsNone(self.hub.state()["installed"]["codex"]["no_sandbox"])
         self.assertNotIn("sandbox:codex", self.hub.state()["agents"])
@@ -599,6 +599,43 @@ class AgyRunTest(RunnerCase):
             server.server_close()
         self.assertEqual(code, 200)
         return body
+
+    def test_a_sandboxed_agy_ticket_runs_in_a_worktree_of_its_own(self):
+        # inside bwrap the checkout's .git is read-only, so a ticket on a sandboxed agy commits in its own worktree,
+        # though the repo runs one ticket at a time
+        self.sup.sandbox_ok = lambda e: (True, "")
+        with mock.patch.object(sbhub.hub_bwrap, "on", return_value=True), \
+                mock.patch.object(sbhub.hub_bwrap, "wrap", side_effect=lambda cmd, repo, run, full: cmd):
+            self.only(1)
+            self.until(lambda: self.state_of("repo/one#1") == "done")
+        item = self.items()["repo/one#1"]
+        self.assertEqual(self.launched[0]["agent"]["kind"], "agy")
+        self.assertEqual(self.launched[0]["cwd"], item["tree"])
+        self.assertNotEqual(Path(item["tree"]).resolve(), self.repos["repo/one"].resolve())
+
+    def test_an_agy_account_whose_bwrap_cannot_start_takes_nothing_and_says_so(self):
+        self.sup.sandbox_ok = lambda e: (False, "bwrap: setting up uid map: Permission denied")
+        with mock.patch.object(sbhub.sys, "platform", "linux"):
+            self.sup._sandbox_checks()
+        self.assertIn("uid map", self.hub.state()["installed"]["agy"]["no_sandbox"])
+        note = self.hub.state()["agents"]["sandbox:agy"]["note"]
+        self.assertIn("agy's sandbox does not start", note)
+        self.assertIn("set the entry's sandbox to off", note)
+        self.sup.sandbox_ok = lambda e: self.fail("an agy entry with its sandbox off is not tried")
+        with self.hub._lock:
+            self.hub._data["installed"]["agy"].update(sandbox="off", sandbox_tried=0)
+        with mock.patch.object(sbhub.sys, "platform", "linux"):
+            self.sup._sandbox_checks()
+        self.assertIsNone(self.hub.state()["installed"]["agy"]["no_sandbox"])  # off, as the note offered: it takes work
+        self.assertNotIn("sandbox:agy", self.hub.state()["agents"])
+
+    def test_an_agy_run_reads_its_response_and_its_sign_in_error(self):
+        step = json.dumps({"event": "step_update", "step_update": {"conversation_id": "c", "text_delta": "Wrote"}})
+        done = json.dumps({"event": "result", "result": {"conversation_id": "c", "num_turns": 6,
+                                                         "response": "done: 237ca10", "status": "SUCCESS"}})
+        self.assertEqual(sbhub._job_result("\n".join(["noise", step, done])), "done: 237ca10")
+        self.assertTrue(sbhub.logged_out(sbhub._said(json.dumps(
+            {"event": "result", "result": {"status": "ERROR", "error": "authentication required"}}))))
 
     def test_an_agy_ticket_puts_its_tokens_on_the_board_learns_a_ticket_and_its_spend_goes_on_the_note(self):
         self.only(1)
@@ -2646,7 +2683,7 @@ class LaunchAndHookTest(RunnerCase):
         with mock.patch.dict(os.environ, {"UNITY_PATH": "u", "OPENAI_API_KEY": "k", "LC_ALL": "C", "SB_HUB_PORT": "1"}), \
                 mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", return_value="claude"):
             sbhub.launch({"kind": "claude", "dir": "/cfg"}, "b", str(repo), "sonnet", {"SB_HUB_AGENT": "a"}, str(self.root / "l"))
-            sbhub.launch({"kind": "agy"}, "b", str(self.root), "m", {}, str(self.root / "l"))
+            sbhub.launch({"kind": "agy", "sandbox": "off"}, "b", str(self.root), "m", {}, str(self.root / "l"))
         argv, env = popen.call_args_list[0].args[0], popen.call_args_list[0].kwargs["env"]
         self.assertIn("--strict-mcp-config", argv)
         self.assertEqual(argv[argv.index("--setting-sources") + 1], "project,local")

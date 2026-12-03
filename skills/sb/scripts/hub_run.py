@@ -393,8 +393,11 @@ def _job_result(text: str) -> str:
             continue
         if not isinstance(got, dict):
             continue
-        if isinstance(got.get("result"), str):
-            return got["result"]
+        res = got.get("result")
+        if isinstance(res, dict):  # agy's stream-json `result` event
+            res = res.get("response")
+        if isinstance(res, str):
+            return res
         item = got.get("item") if isinstance(got.get("item"), dict) else got.get("msg")  # Codex, new and old
         if isinstance(item, dict) and item.get("type") == "agent_message":
             said = item.get("text") or item.get("message")
