@@ -115,6 +115,20 @@ export const useRuns = (since: number, limit: number) =>
     placeholderData: keepPreviousData,
     retry: 1,
   });
+/** The items cleared off the queue's list that ended in the last week, newest first, a page of up to 500. The hub keeps
+ * them in history.db and out of GET /api/state (ticket 243); the board folds them back in as `queue.cleared`. `since`
+ * moves once an hour, so the query keeps its key between polls. */
+export const useCleared = () => {
+  const since = Math.floor(Date.now() / 3_600_000) * 3600 - CLEARED_FOR;
+  return useQuery({
+    queryKey: ["cleared", since],
+    queryFn: () => get("GET /api/history", { since: String(since), limit: "500" }),
+    refetchInterval: TICKETS_MS,
+    placeholderData: keepPreviousData,
+    retry: 1,
+  });
+};
+const CLEARED_FOR = 7 * 86400;
 /** One run with its checks, report and log tail. */
 export const useRun = (key: string) =>
   useQuery({ queryKey: ["run", key], queryFn: () => get("GET /api/run", { key }), enabled: key !== "", refetchInterval: TICKETS_MS, retry: 1 });

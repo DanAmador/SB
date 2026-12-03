@@ -593,6 +593,10 @@ export function dayStart(now: number): number {
   return d.getTime() / 1000;
 }
 
+/** The state with the cleared items GET /api/history gave (none yet: as the hub sent it). */
+export const withCleared = (state: State, cleared: readonly QueueItem[] | undefined): State =>
+  cleared === undefined ? state : { ...state, queue: { ...state.queue, cleared: [...cleared] } };
+
 /** Runs that ended today, on the list or cleared from it, newest first. */
 export function endedToday(state: Pick<State, "queue" | "now">): QueueItem[] {
   const from = dayStart(state.now);

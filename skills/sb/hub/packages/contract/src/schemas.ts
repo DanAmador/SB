@@ -465,7 +465,8 @@ export const Queue = z.strictObject({
   final_review: z.boolean().optional(),
   /** The id of the night that is live or stopping, null when none is. */
   night: z.string().nullable().optional(),
-  /** Finished items taken off the list: the page's log. */
+  /** Finished items taken off the list that history.db has not taken yet (a write to it failed and waits to be tried
+   * again). Never in GET /api/state: GET /api/history serves the cleared items (ticket 243). */
   cleared: z.array(QueueItem).optional(),
   /** Map -> tonight's run board. */
   runs: z.record(z.string(), z.string()).optional(),
@@ -672,6 +673,11 @@ export type Run = z.infer<typeof Run>;
 /** One page of runs, newest first; `total` counts every run in the time range asked for. */
 export const RunsPage = z.strictObject({ runs: z.array(Run), total: z.number().int(), offset: z.number().int(), limit: z.number().int() });
 export type RunsPage = z.infer<typeof RunsPage>;
+
+/** GET /api/history: one page of the finished items cleared off the queue's list (no run's), newest first. The hub
+ * keeps them in history.db, out of its state file and out of GET /api/state (ticket 243). */
+export const HistoryPage = z.strictObject({ items: z.array(QueueItem), total: z.number().int(), offset: z.number().int(), limit: z.number().int() });
+export type HistoryPage = z.infer<typeof HistoryPage>;
 
 /** What the run viewer shows: the run, its checks, its report and the end of its log (null where it has none). */
 export const RunDetail = z.strictObject({ run: Run, checks: z.array(CheckRun), report: z.string().nullable(), log: z.string().nullable() });

@@ -1421,7 +1421,8 @@ class NightTest(unittest.TestCase):
         q = h.state()["queue"]
         self.assertEqual([i["key"] for i in q["items"]], ["repo/one#2"])
         self.assertEqual((q["night"], q["items"][0]["night"]), (nights[0]["id"], nights[0]["id"]))
-        self.assertEqual([i["key"] for i in q["cleared"]], ["repo/one#9"])  # the ones cleared earlier stay where they are
+        self.assertNotIn("cleared", q)  # the ones cleared earlier are history: history.db, its own route (ticket 243)
+        self.assertEqual([i["key"] for i in h.history_page()["items"]], ["repo/one#9"])
         self.assertEqual(h.night(before["id"])["night"]["items"][0]["commit"], "abc")
         self.assertNotIn("nights", h.state())
         again = Hub(home, run=lambda: json.dumps(TICKETS))  # loaded twice: not migrated twice

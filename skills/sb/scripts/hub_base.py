@@ -18,7 +18,6 @@ SBMAP = Path(__file__).resolve().parent / "sbmap.py"
 SBHUB = Path(__file__).resolve().parent / "sbhub.py"  # the command itself: the hub's code is in the modules beside it
 JOB_DUPLICATE_WINDOW = 86400  # the same project and prompt is refused again for this long
 SEEN_KEPT = 2000  # runs marked seen that the hub remembers; older marks drop off
-CLEARED_KEPT = 300  # finished items cleared off the queue list that the page's log still shows
 QUIET_FOR = 2 * 3600  # a row idle or on "your turn" this long is quiet (agents_clear_quiet)
 LOG_SERVED = 1 << 20  # the end of a worker's log the page can open
 FEED_FIRST = 96 << 10  # the end of a worker's log the live feed opens on

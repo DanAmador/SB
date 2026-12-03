@@ -1,0 +1,32 @@
+{
+  "body": {
+    "items": [
+      {
+        "agent": null,
+        "close_off": true,
+        "commit": null,
+        "created": 1794528060.0,
+        "ended": 1794528060.0,
+        "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "key": "job:cccccccccccc:1",
+        "kind": "job",
+        "model": "sonnet",
+        "name": "close-off",
+        "note": "done",
+        "project": "/fixture/hub/close-off",
+        "prompt": "Close off the day",
+        "repo": "/fixture/hub/close-off",
+        "started": 1794528060.0,
+        "state": "done",
+        "title": "close-off",
+        "tries": 0
+      }
+    ],
+    "limit": 100,
+    "offset": 0,
+    "total": 1
+  },
+  "contentType": "application/json",
+  "route": "GET /api/history",
+  "status": 200
+}

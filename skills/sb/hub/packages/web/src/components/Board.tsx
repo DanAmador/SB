@@ -6,10 +6,10 @@ import type { RouteBody, State } from "@sb-hub/contract";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { sidebarTree } from "@/lib/sidebar.ts";
-import { itemInScope, itemProject, plural, projOf, queueView, scopeWaits, splitAgents, ticketIndex, waitsFor, withBlockers } from "@/lib/board.ts";
+import { itemInScope, itemProject, plural, projOf, queueView, scopeWaits, splitAgents, ticketIndex, waitsFor, withBlockers, withCleared } from "@/lib/board.ts";
 import { liveItems } from "@/lib/night.ts";
 import { READONLY } from "@/lib/api.ts";
-import { useHubState, useTickets, useWrites, type Outcome } from "@/lib/hub.ts";
+import { useCleared, useHubState, useTickets, useWrites, type Outcome } from "@/lib/hub.ts";
 import { setLink, useLink, VIEWS, type View } from "@/lib/link.ts";
 import { say, useNotices } from "@/lib/notice.ts";
 import { useProblem } from "@/lib/problem.ts";
@@ -54,8 +54,10 @@ const VIEW_WORDS: Readonly<Record<View, string>> = { run: "Run", waits: "Waits f
 
 export function Board(): React.JSX.Element {
   const stateQ = useHubState();
+  const clearedQ = useCleared();
   const ticketsQ = useTickets();
-  const state = stateQ.data;
+  // finished items cleared off the list come from history.db, on a route of their own (ticket 243)
+  const state = stateQ.data === undefined ? undefined : withCleared(stateQ.data, clearedQ.data?.items);
   const down = stateQ.isError;
   if (state === undefined) {
     return down ? <Offline first /> : <BoardSkeleton />;

@@ -1,0 +1,9 @@
+{
+  "body": {
+    "error": "since, offset and limit are numbers",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "route": "GET /api/history",
+  "status": 400
+}

@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -15,7 +15,7 @@ const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map,
 // ---- the real half: one map on a throwaway vault, steered by the real Hub through sbmap ----
 const STEER_HUB = new URL("./steer_hub.py", import.meta.url).pathname;
 const vault = mkdtempSync(join(tmpdir(), "sb-steer-"));
-const steerEnv = { ...process.env, SB_VAULT: vault, SB_HUB_HOME: join(vault, ".hub"), PATH: "/usr/bin:/bin:/opt/homebrew/bin" };
+const steerEnv = { ...process.env, SB_VAULT: vault, SB_HUB_HOME: join(vault, ".hub"), PATH: "/opt/homebrew/bin:/usr/bin:/bin" } // a Python new enough for the typed hub (3.11+) before macOS's 3.9;
 const py = (...a: string[]): string => execFileSync("python3", [STEER_HUB, ...a], { env: steerEnv, encoding: "utf8" });
 py("setup", vault);
 const steerRows = (): unknown[] => (JSON.parse(py("rows")) as Record<string, unknown>[]).map((r) => ({ state: "ready", reason: "ready", queued: false, ...r }));
@@ -344,6 +344,12 @@ createServer((req, res) => {
       }
       events.push(...log.slice(shown));
       send(res, 200, ItemFeed.parse({ log: "5.log", offset: (reads + 1) * READ + log.length, events, live: true, cut: false }));
+      return;
+    }
+    if (req.method === "GET" && path === "/api/history") {
+      // the items cleared off the list (history.db on the real hub): this hub's queue has none
+      const limit = Number(new URL(req.url ?? "", "http://x").searchParams.get("limit") ?? "100");
+      send(res, 200, HistoryPage.parse({ items: [], total: 0, offset: 0, limit }));
       return;
     }
     if (req.method === "GET" && path === "/api/runs") {

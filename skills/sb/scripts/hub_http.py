@@ -186,6 +186,15 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                 except ValueError:
                     return self.send(400, {"ok": False, "error": "since, offset and limit are numbers"})
                 self.send(200, hub.runs(n["since"], n["offset"], n["limit"]))
+            elif path == "/api/history":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                try:
+                    since = float((qs.get("since") or ["0"])[0])
+                    n = {k: int(float((qs.get(k) or [d])[0])) for k, d in (("offset", 0), ("limit", 100))}
+                except ValueError:
+                    return self.send(400, {"ok": False, "error": "since, offset and limit are numbers"})
+                self.send(200, hub.history_page(since, n["offset"], n["limit"]))
             elif path == "/api/run":
                 from urllib.parse import parse_qs, urlsplit
                 try:
@@ -410,6 +419,7 @@ def serve(port: int) -> int:
     hub.queue_lock = queue_lock  # pyright: ignore[reportAttributeAccessIssue]  # Hub.queue_lock is None in untyped hub_state
     hub.sole_writer = True  # this hub holds the queue lock: no other copy writes state.json
     hub.save_async = True  # state.json is written on a thread of its own, never under the lock api/state needs
+    hub.move_history()  # an old state.json's finished history goes to history.db, once (ticket 243)
     threading.Thread(target=hub.state, daemon=True).start()  # the first scan of git starts now, not on the first poll
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
     hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")

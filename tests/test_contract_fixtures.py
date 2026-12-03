@@ -467,6 +467,24 @@ class ContractFixturesTest(unittest.TestCase):
         self.hub.lock("land:repo", "integrator")
         self.record("restart-landing", "/api/restart", {}, 409)
         self.hub.unlock("land:repo", "integrator")
+        # a finished job of no run leaves the list for history.db (ticket 243): GET /api/history pages it, and
+        # GET /api/state carries none of it
+        folder = self.hub.home / "close-off"  # as the supervisor queues the day's close-off (Supervisor._close_off)
+        folder.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256((str(folder) + "\n" + "Close off the day").encode("utf-8")).hexdigest()
+        self.subs.update({digest: "c" * 64, digest[:12]: "c" * 12})  # the hash names the temp folder: fixed here
+        tidy = self.hub._queue_job(str(folder), str(folder), "Close off the day", None, "sonnet", "close-off",
+                                   close_off=True)["key"]
+
+        def finish(q, rows):
+            for i in q["items"]:
+                if i["key"] == tidy:
+                    i.update(state="done", started=self.clock.t, ended=self.clock.t, note="done")
+        self.hub._queue_write(None, finish)
+        self.assertNotIn("cleared", self.hub.state()["queue"])
+        self.assertEqual([i["key"] for i in self.record("history", "/api/history")["items"]], [tidy])
+        self.record("history-page", "/api/history?limit=1&offset=1&since={}".format(int(START)))
+        self.record("history-refused", "/api/history?limit=many", status=400)
 
         self.settle_fixtures()
 

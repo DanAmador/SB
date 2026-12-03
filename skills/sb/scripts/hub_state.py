@@ -8,6 +8,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast, overload
 
+import hub_history
 import sbqueue
 import sbruns
 
@@ -284,6 +286,14 @@ class ReviewNowReply(TypedDict):
     started: list[str]  # the maps whose reviews started
 
 
+class HistoryPage(TypedDict):
+    """GET /api/history: one page of the items cleared off the queue's list, newest first (Hub.history_page)."""
+    items: list[QueueItem]
+    total: int
+    offset: int
+    limit: int
+
+
 class ClearedReply(TypedDict):
     ok: bool
     cleared: int
@@ -376,7 +386,9 @@ STUCK_NO_EDIT = 15 * 60  # no file changed for this long
 STUCK_CTX = 70  # context past this percent
 EDIT_TOOLS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
 DONE_WORKER_LIMIT = 600  # a finished worker stays on its session's row this long
-DECIDED_KEPT = 50
+DECIDED_KEPT = 50  # answered questions the live state keeps at most; older ones move to history.db
+ANSWER_KEPT_FOR = 86400  # an answered question moves to history.db once it is this old (ticket 243)
+HISTORY_RETRY = 30  # s after a failed write to history.db before it is tried again
 SENT_KEPT = 30  # finished messages kept for the page's log
 MESSAGE_MAX = 4000
 # a queue worker's question (ticket 134) has no time limit: its deadline is this far off, so no default ever applies
@@ -567,6 +579,11 @@ class Hub:
         if isinstance(saved, dict):
             self._data.update(saved)
         self._disk = self._stamp()
+        # finished history lives in history.db (ticket 243); what the loaded file still holds moves there on the first
+        # save, after a dated copy of the file goes to backups/ (an old state.json, from before the move)
+        self.history = hub_history.History(self.home / "history.db")
+        self._history_retry_at = 0.0  # a failed write to history.db is tried again from then on
+        self._history_backup = isinstance(saved, dict) and self._history_due(force=True) != ([], [], {})
         self._migrate_nights()
         for a in self._data["agents"].values():  # a row saved with a state the board does not know
             if isinstance(a, dict) and a.get("state") not in (None, *AGENT_STATES):
@@ -594,6 +611,8 @@ class Hub:
             print("sb hub: not saved: {} changed since this process read it (the running hub owns it)".format(
                 self.home / "state.json"), file=sys.stderr, flush=True)
             return False
+        if self.sole_writer:
+            self._to_history()
         text = json.dumps(self._data)
         if self.save_async and self.sole_writer:
             with self._save_cv:
@@ -634,6 +653,92 @@ class Hub:
         """Wait until the saver thread wrote the newest state (a stopping hub); True when nothing waits."""
         with self._save_cv:
             return self._save_cv.wait_for(lambda: self._save_text is None, timeout)
+
+    # ---- finished history: history.db (ticket 243) ----
+
+    def _history_due(self, force: bool = False) -> tuple[list[QueueItem], list[Night], dict[str, Question]]:
+        """(the lock is held) What the live state holds that is finished history: the items cleared off the list,
+        the ended nights, and the answered questions older than ANSWER_KEPT_FOR or past the DECIDED_KEPT newest.
+        Nothing while a failed write waits to be tried again, unless `force`."""
+        now = self.now()
+        if not force and now < self._history_retry_at:
+            return [], [], {}
+        cleared = list(self._data["queue"].get("cleared") or [])
+        nights = [n for n in self._data.get("nights") or [] if n.get("state") == "ended"]
+        questions = self._data["questions"]
+        when = {k: q.get("answered") or q["asked"] for k, q in questions.items() if q.get("answer") is not None}
+        decided = sorted(when, key=lambda k: when[k])
+        old = set(decided[:-DECIDED_KEPT]) | {k for k in decided if now - when[k] > ANSWER_KEPT_FOR}
+        return cleared, nights, {k: questions[k] for k in decided if k in old}
+
+    def _to_history(self) -> bool:
+        """(the lock is held) Move what became history to history.db and drop it from the live state; True when
+        anything moved. A write that fails leaves all of it in the live state, logs one line and is tried again
+        HISTORY_RETRY later: the queue never waits on history.db. The first move out of a state.json that still held
+        history (one saved before ticket 243) copies that file to backups/ first."""
+        cleared, nights, questions = self._history_due()
+        if not (cleared or nights or questions):
+            return False
+        try:
+            if self._history_backup:
+                self._backup_state()
+            self.history.add(cleared, nights, questions)
+        except (sqlite3.Error, OSError) as e:
+            self._history_retry_at = self.now() + HISTORY_RETRY
+            print("sb hub: could not write {} ({}): {} finished records stay in state.json, tried again in {} s".format(
+                self.history.path, e, len(cleared) + len(nights) + len(questions), HISTORY_RETRY),
+                file=sys.stderr, flush=True)
+            return False
+        self._history_retry_at = 0.0
+        q = self._data["queue"]
+        if cleared:
+            gone = {id(i) for i in cleared}
+            q["cleared"] = [i for i in q.get("cleared") or [] if id(i) not in gone]
+            if not q["cleared"]:
+                del q["cleared"]
+        if nights:
+            gone = {id(n) for n in nights}
+            self._data["nights"] = [n for n in self._data["nights"] if id(n) not in gone]
+        for k in questions:
+            self._data["questions"].pop(k, None)
+        return True
+
+    def _backup_state(self) -> None:
+        """A dated copy of state.json as this hub read it, in backups/ (before the first move to history.db)."""
+        src = self.home / "state.json"
+        if src.exists():
+            folder = self.home / "backups"
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.fromtimestamp(self.now()).strftime("%Y%m%d-%H%M%S")
+            shutil.copy2(src, folder / "state-{}-before-history.json".format(stamp))
+        self._history_backup = False
+
+    def move_history(self) -> bool:
+        """Move what the live state holds of finished history to history.db now (serve calls it once at start, for
+        an old state.json); True when anything moved."""
+        with self._lock:
+            if not self.sole_writer or not self._to_history():
+                return False
+            self._save()
+            return True
+
+    def _past_live(self) -> list[QueueItem]:
+        """(the lock is held) Finished items still in the live state, their write to history.db not done yet: the
+        ended nights' newest first, then the cleared ones."""
+        past = [i for n in reversed(self._data.get("nights") or []) if n.get("state") == "ended"
+                for i in n.get("items") or []]
+        return past + list(self._data["queue"].get("cleared") or [])
+
+    def history_page(self, since: float = 0, offset: int = 0, limit: int = 100) -> HistoryPage:
+        """GET /api/history: the items cleared off the queue's list (no night's), newest first, one page."""
+        limit, offset = max(1, min(int(limit), 500)), max(0, int(offset))
+        with self._lock:
+            live = json.loads(json.dumps([i for i in self._data["queue"].get("cleared") or []
+                                          if (i.get("ended") or 0) >= since]))
+        live.sort(key=lambda i: -(i.get("ended") or 0))
+        kept, total = self.history.cleared(since, max(0, offset - len(live)), limit)
+        page = (live[offset:offset + limit] + kept)[:limit]
+        return {"items": page, "total": total + len(live), "offset": offset, "limit": limit}
 
     @overload
     def _resolve(self, agent: str) -> str: ...
@@ -680,11 +785,8 @@ class Hub:
             if q["answer"] is None and now >= q["deadline"]:
                 q["answer"], q["by"], q["answered"] = q["default"], "default", now
                 changed = True
-        decided = sorted((k for k, q in questions.items() if q["answer"] is not None),
-                         key=lambda k: questions[k].get("answered", questions[k]["asked"]))
-        for k in decided[:-DECIDED_KEPT]:
-            del questions[k]
-            changed = True
+        if self.sole_writer and self._history_due()[2]:
+            changed = True  # an answer older than a day, or past the DECIDED_KEPT newest: it moves to history.db
         for k, v in list(self._data["agents"].items()):
             age = now - v.get("at", now)
             if k in self._data["agents"] and (age > SILENT_LIMIT or age > DONE_WORKER_LIMIT
@@ -1366,9 +1468,16 @@ class Hub:
             return {"ok": True, "messages": [m["text"] for m in mine]}
 
     def question(self, qid: str) -> Question:
+        """One question card, from the live state or, answered over a day ago, history.db; KeyError when none."""
         with self._lock:
             self._settle()
-            return cast(Question, dict(self._data["questions"][qid]))  # cast: a copy of the Question ask() stored
+            q = self._data["questions"].get(qid)
+            if q is not None:
+                return cast(Question, dict(q))  # cast: a copy of the Question ask() stored
+        kept = self.history.question(qid)
+        if kept is None:
+            raise KeyError(qid)
+        return cast(Question, kept)
 
     def state(self) -> dict[str, Any]:  # state.json made JSON plus now, providers and unlanded: other modules' shapes
         """api/state, within hub_base.STATE_SLOW (ticket 241). No git command and no file write runs here: the
@@ -1391,7 +1500,9 @@ class Hub:
                 self._settle()
                 parts["settle"] = time.monotonic() - t
                 t = time.monotonic()
-                out = json.loads(json.dumps({k: v for k, v in self._data.items() if k != "nights"}))
+                # finished history is not live work: nights and cleared items have routes of their own (ticket 243)
+                out = json.loads(json.dumps({k: v if k != "queue" else {f: x for f, x in v.items() if f != "cleared"}
+                                             for k, v in self._data.items() if k != "nights"}))
                 charge = out.setdefault("charge", {})
                 for k, v in out["agents"].items():
                     v["agent"] = k
@@ -1580,13 +1691,15 @@ class Hub:
         if got is None:
             raise KeyError(name)
         rows = {t["num"]: t for t in self.tickets() if t["map"] == got["map"]}
+        # history.db's, oldest first: the cleared ones, then the nights' by their nights' ends
+        old = [i for i in reversed(self.history.items(map_=got["map"])) if i["kind"] == "ticket"]
         with self._lock:
             q = self._data["queue"]
             items = [i for i in q["items"] if i["kind"] == "ticket"]
             place = {i["key"]: n for n, i in enumerate((i for i in items if i["state"] == "queued"), 1)}
             ran = {}
-            past = [i for n in self._data.get("nights") or [] for i in n.get("items") or [] if i["kind"] == "ticket"]
-            for i in [i for i in q.get("cleared") or [] if i["kind"] == "ticket"] + past + items:  # the newest wins
+            past = [i for i in reversed(self._past_live()) if i["kind"] == "ticket"]  # not in history.db yet
+            for i in old + past + items:  # the newest wins
                 if i["state"] != "queued":
                     ran[i["key"]] = {"state": i["state"], "note": i.get("note") or "", "ended": i.get("ended")}
         out = []
@@ -1685,10 +1798,15 @@ class Hub:
     def _after_stop(self, key: str, fresh: QueueItem) -> QueueItem:
         """`fresh`, the new item of ticket `key`, with what Stop kept when its newest run ended stopped by you (that
         run's night ended, so the item left the line)."""
-        for night in reversed(self._data.get("nights") or []):
+        last = None
+        for night in reversed(self._data.get("nights") or []):  # an ended night not in history.db yet
             last = next((i for i in night.get("items") or [] if i["key"] == key), None)
             if last is not None:
-                return {**fresh, **(self._kept_by_stop(last) if last.get("state") == "skipped" else {})}
+                break
+        if last is None:
+            last = self.history.find(key, nights_only=True)
+        if last is not None:
+            return {**fresh, **(self._kept_by_stop(last) if last.get("state") == "skipped" else {})}
         return fresh
 
     def _afresh(self, item: QueueItem | None) -> QueueItem | None:
@@ -1740,10 +1858,15 @@ class Hub:
 
     NIGHT_ENDED = ("done", "failed", "skipped")
 
-    def _ever(self, q: Queue) -> list[QueueItem]:
-        """Every item the hub still holds, the live line first, then each night's record newest first, then cleared."""
-        past = [i for n in reversed(self._data.get("nights") or []) for i in n.get("items") or []]
-        return q["items"] + past + (q.get("cleared") or [])
+    def _ever_find(self, key: str) -> QueueItem | None:
+        """The item of `key` the hub knows, a copy: the live line's, else the newest finished one (an ended night's
+        before a cleared one), in the live state or in history.db. The hub's lock is held only to read the live state."""
+        with self._lock:
+            q = self._data["queue"]
+            item = next((i for i in q["items"] + self._past_live() if i["key"] == key), None)
+            if item is not None:
+                return json.loads(json.dumps(item))
+        return self.history.find(key)
 
     def _night_live(self) -> Night | None:
         """The night that is live or stopping, or None."""
@@ -1768,7 +1891,7 @@ class Hub:
         ids = {n["id"] for n in self._data["nights"]}
         base = "night-" + stamp.strftime("%Y%m%d-%H%M%S")
         nid, k = base, 1
-        while nid in ids:
+        while nid in ids or self.history.has_night(nid):  # an ended one may be in history.db
             k += 1
             nid = "{}-{}".format(base, k)
         night: Night = {"id": nid, "name": (str(name).strip() if name else "") or stamp.strftime("Night of %Y-%m-%d, %H:%M"),
@@ -1830,17 +1953,28 @@ class Hub:
         return json.loads(json.dumps(out))
 
     def nights(self) -> NightsReply:
-        """Every night, newest first, with its counts and without its items."""
+        """Every night, newest first, with its counts and without its items: the live state's (the live one, an
+        ended one not in history.db yet) and history.db's."""
+        kept = self.history.nights()
         with self._lock:
-            return {"nights": [self._night_view(n) for n in reversed(self._data["nights"])]}
+            live = [self._night_view(n) for n in self._data["nights"]]
+        ids = {v["id"] for v in live}
+        views = [self._night_view(cast(Night, {**n, "items": [{"state": st} for st in n.pop("states")]}))
+                 for n in kept if n["id"] not in ids] + live  # oldest first: history.db's, then the live state's
+        views.reverse()
+        views.sort(key=lambda v: -v["started"])  # stable: nights that started at once keep newest first
+        return {"nights": views}
 
     def night(self, nid: str) -> OneNight:
-        """One night with its items; KeyError when there is none."""
+        """One night with its items, from the live state or history.db; KeyError when there is none."""
         with self._lock:
             n = next((n for n in self._data["nights"] if n["id"] == nid), None)
-            if n is None:
-                raise KeyError(nid)
-            return {"night": self._night_view(n, with_items=True)}
+            if n is not None:
+                return {"night": self._night_view(n, with_items=True)}
+        kept = self.history.night(nid)
+        if kept is None:
+            raise KeyError(nid)
+        return {"night": self._night_view(cast(Night, kept), with_items=True)}
 
     def night_start(self, name: str | None = None, by: str | None = None, drain: bool = False) -> NightReply:
         """Start: open a run, take in what waits for it, and resume the queue, so its work starts."""
@@ -1932,7 +2066,7 @@ class Hub:
         gone = [i for i in q["items"] if not i.get("night") and i.get("state") in self.NIGHT_ENDED]
         if gone:
             q["items"] = [i for i in q["items"] if i not in gone]
-            q["cleared"] = ((q.get("cleared") or []) + gone)[-hub_base.CLEARED_KEPT:]
+            q["cleared"] = (q.get("cleared") or []) + gone  # moved to history.db on this save (_to_history)
             changed = True
         night = self._night_live()
         if night is None:
@@ -2121,9 +2255,7 @@ class Hub:
     def item_file(self, key: str, what: str) -> tuple[str, str]:
         """(path, text) of a queue item's worker report (`report`) or log (`log`, its last LOG_SERVED bytes);
         the path is the item's own, never one from the request. KeyError when it has none."""
-        with self._lock:
-            q = self._data["queue"]
-            item = next((i for i in self._ever(q) if i["key"] == key), None)
+        item = self._ever_find(key)
         if item is None:
             raise KeyError(key)
         if what == "log":
@@ -2143,8 +2275,7 @@ class Hub:
         It writes nothing and runs only when a page asks. KeyError for an item the hub does not know."""
         sup = self.supervisor
         run = sup.procs.get(key) if sup is not None else None
-        with self._lock:
-            item = next((i for i in self._ever(self._data["queue"]) if i["key"] == key), None)
+        item = self._ever_find(key)
         if item is None and run is None:
             raise KeyError(key)
         if run and run.get("log"):
@@ -2168,9 +2299,11 @@ class Hub:
                 "events": sbruns.feed_events(body.decode("utf-8", "replace"))}
 
     def _run_items(self) -> list[QueueItem]:
+        """Every item the hub knows, a copy: the live line, the finished ones the live state still holds, then
+        history.db's (read outside the hub's lock)."""
         with self._lock:
-            q = self._data["queue"]
-            return json.loads(json.dumps(self._ever(q)))
+            live = json.loads(json.dumps(self._data["queue"]["items"] + self._past_live()))
+        return live + self.history.all_items()
 
     def runs(self, since: float = 0, offset: int = 0, limit: int = 100) -> dict[str, Any]:  # sbruns.list_runs's page
         """Every run for History: the queue's finished ticket items and the vault's run folders, newest first."""
@@ -2196,9 +2329,7 @@ class Hub:
     def media_file(self, key: str, name: str) -> tuple[Path, str]:
         """(path, content type) of one of an item's recorded media; KeyError for a name it did not record, a name
         with a path in it, or a file that now resolves outside its media folder."""
-        with self._lock:
-            q = self._data["queue"]
-            item = next((dict(i) for i in self._ever(q) if i["key"] == key), None)
+        item = self._ever_find(key)
         if item is None or not name or name not in (item.get("media") or []) or any(c in name for c in ("/", "\\", "..")):
             raise KeyError(name)
         d = self._media_dir(item)
@@ -2391,7 +2522,8 @@ class Hub:
                 old = None
                 if item is None and not any(i["key"] == k for i in q["items"] if i["state"] not in self.NIGHT_ENDED):
                     old = next((i for n in reversed(self._data["nights"]) for i in reversed(n.get("items") or [])
-                                if failed(i, k)), None)
+                                if failed(i, k)), None) or next(
+                        (i for i in self.history.items(key=k, nights_only=True) if failed(i, k)), None)
                 if item is None and old is None:
                     bad.append(k)
                 plan.append((k, item, old))
