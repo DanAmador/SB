@@ -442,7 +442,7 @@ class TicketRun:
                 "sbmap run failed" if board is None else "the repo has no commit to start from"), bare)
         note = None
         if tree and not reuse:
-            tree, branch, base, note, why = hub_git.place_tree(t["repo"], tree, branch, base)  # pyright: ignore[reportArgumentType]  # guarded by `if not base` above; untyped caller infers dict from `asked`
+            tree, branch, base, note, why = hub_git.place_tree(t["repo"], tree, branch, base)
             bare.update(tree=tree, branch=branch)
             where = tree
             if why:
@@ -753,13 +753,13 @@ class TicketRun:
         first = {**t, "checks": sbqueue.before_landing(t["checks"])}
         skipped = sbqueue.after_landing(t["checks"])
         checks, sha = [], None
-        with hub_git.layer_lock(repo, layer) as held:  # pyright: ignore[reportArgumentType]  # _land_layer is only called when layer is set
+        with hub_git.layer_lock(repo, layer) as held:
             if not held:
                 return None, "could not land yet: another landing holds the lock of the layer {}".format(layer), \
                     hub_git._git(tree, "rev-parse", "HEAD") or None, checks
             for _ in range(hub_git.LAND_TRIES):
                 checks = []
-                tip = hub_git.layer_tip(repo, layer)  # pyright: ignore[reportArgumentType]  # _land_layer is only called when layer is set
+                tip = hub_git.layer_tip(repo, layer)
                 why = hub_git.rebase_tree(tree, tip, "its layer " + layer) if tip else "its layer branch {} is gone".format(layer)  # pyright: ignore[reportOperatorIssue]
                 if why:
                     return False, "could not land: " + why, None, checks
@@ -769,7 +769,7 @@ class TicketRun:
                     return passed, reason, sha, checks
                 if sha:
                     self.on_landing(sbqueue.key(t), sha)
-                why = hub_git.move_layer(repo, layer, tip, sha) if sha else None  # pyright: ignore[reportArgumentType]  # layer is set; tip guarded by `if why` above
+                why = hub_git.move_layer(repo, layer, tip, sha) if sha else None
                 if why == hub_git.MOVED:
                     continue  # the layer gained a commit meanwhile: on top of it, and checked again
                 if why and why.startswith(hub_git.UNSAVED):  # in the layer's own worktree: not its try
@@ -780,8 +780,8 @@ class TicketRun:
                     run["landed_on"] = tip
                 above = sbqueue.layers_above(t)
                 fixed = []
-                merged, why = (hub_git.merge_up(repo, [layer] + above, fix=self._merge_fixer(t, run, checks, fixed))  # pyright: ignore[reportArgumentType]  # _land_layer is only called when layer is set
-                               if sha else ([], None))
+                merged, why = hub_git.merge_up(repo, [layer] + above, fix=self._merge_fixer(t, run, checks, fixed)) \
+                    if sha else ([], None)
                 note = "landed on its layer {}".format(layer) + (
                     "; merged up into " + ", ".join(merged) if merged else "") + (
                     "; the merge fixer settled the conflict merging into {} and the checks passed there ({})".format(
@@ -918,7 +918,7 @@ class TicketRun:
                 if failed:
                     return failed + (sha, checks)
             elif locked:
-                self.hub.unlock(hub_unity.unity_lock(t["repo"]), hub_git._landing_by(locked))  # pyright: ignore[reportArgumentType]  # locked is a landing dict here; untyped caller widens it with list
+                self.hub.unlock(hub_unity.unity_lock(t["repo"]), hub_git._landing_by(locked))
             if why == hub_git.MOVED:
                 continue  # someone committed on the checkout meanwhile: on top of that, and checked again
             if why and why.startswith(hub_git.UNSAVED):  # rule 2 broken: not its try, the owner clears the files
