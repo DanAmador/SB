@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketRow } from "@sb-hub/contract";
+import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -22,6 +22,10 @@ const steerRows = (): unknown[] => (JSON.parse(py("rows")) as Record<string, unk
 
 const PORT = Number(process.env.FIXTURE_PORT ?? "8799");
 const now = (): number => Date.now() / 1000;
+const localDay = (): string => {
+  const d = new Date();
+  return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 
 type Raw<T> = Omit<T, "links">;
 const ticket = (num: number, title: string, more: Partial<Raw<TicketRow>> = {}): Raw<TicketRow> => ({
@@ -125,8 +129,28 @@ const queue = {
     { ...item("demo/board#3", "queued"), tries: 1, waits: { kind: "files", with: "demo/board#5", text: "shares src/ with demo/board#5, which is running" } },
   ] as Raw<QueueItem>[],
   repos: { "/demo": { at_once: 2, running: 2, side_by_side: 1 } } as Record<string, { at_once: number; running: number; side_by_side: number }>,
+  // the hub's own code waiting to switch on, or a switch that went back (ticket 135): POST /api/__hub sets them
+  hub_update: undefined as { changes: number; waits: string | null; since: number } | undefined,
+  hub_pinned: undefined as { sha: string; to: string | null; why: string; at: number } | undefined,
 };
 const first = JSON.stringify(queue.items);
+/**
+ * For the bundle test (ticket 118), as the hub writes bundles (ticket 117): batch A, B and C in one worker while the
+ * hub judges them (A landed, B back in the queue, C not judged yet), and batch D and E queued as one bundle.
+ */
+const bundles: Raw<TicketItem>[] = [
+  {
+    ...item("demo/batch#1", "running"), kind: "ticket", runner: "main", started: start - 1800, run: RUN, log: `${RUN}/b1.log`,
+    bundle: {
+      name: "batch trio", keys: ["demo/batch#1", "demo/batch#2", "demo/batch#3"], cut: null, total: { run_minutes: 28, tries: 1 },
+      done: [
+        { key: "demo/batch#1", res: { state: "landed", commit: "0123456789abcdef" } },
+        { key: "demo/batch#2", note: "back in the queue as a single run: check failed: pnpm test" },
+      ],
+    },
+  },
+  { ...item("demo/batch#4", "queued"), kind: "ticket", bundle: { name: "batch pair", keys: ["demo/batch#4", "demo/batch#5"] } },
+];
 
 // ---- runs: a live one (the queue above) and an ended one the owner stopped, with two tickets it never reached ----
 interface NightRec { id: string; name: string; started: number; by: string | null; state: "live" | "stopping" | "ended"; ended: number | null; how: "finished" | "stopped" | "stop_time" | null; not_reached: { key: string; title: string }[]; drain: boolean }
@@ -141,7 +165,9 @@ const freshNights = (): NightRec[] => [
 ];
 let nights = freshNights();
 let oldRun = oldItems();
-const nightItems = (id: string): Raw<QueueItem>[] => (id === queue.night ? queue.items.filter((i) => i.night === id) : id === "n-old" ? oldRun : []);
+/** The items each Fresh run left on the run it ended. */
+const freshEnded = new Map<string, Raw<QueueItem>[]>();
+const nightItems = (id: string): Raw<QueueItem>[] => (id === queue.night ? queue.items.filter((i) => i.night === id) : id === "n-old" ? oldRun : freshEnded.get(id) ?? []);
 const nightView = (n: NightRec): Record<string, unknown> => {
   const items = nightItems(n.id);
   const c = (...st: string[]): number => items.filter((i) => st.includes(i.state)).length;
@@ -254,6 +280,8 @@ function state(): State {
     installed: {
       main: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.42, five_hour_resets: now() + 7200, seven_day: 0.3, seven_day_resets: now() + 3 * 86400, at: now() } },
       spare: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.9, five_hour_resets: now() + 3600, seven_day: 0.7, seven_day_resets: now() + 2 * 86400, at: now() } },
+      // an Antigravity agent: tokens only (sbhub.py _agy_tokens), today's local day
+      agy: { kind: "agy", dir: null, model: null, limited_until: null, tokens: { day: localDay(), tokens_in: 1_284_300, tokens_out: 41_200, cache_read: 0, runs: 3, last: { tokens_in: 25157, tokens_out: 20, cache_read: 0 }, at: now() - 300, per_ticket: { avg: 441_800, n: 3 } } },
     },
     seen: [...seen],
     now: now(),
@@ -488,6 +516,27 @@ createServer((req, res) => {
       send(res, 200, { ok: true, night: nightView(n) });
       return;
     }
+    if (req.method === "POST" && path === "/api/night/fresh") {
+      const b = NightFreshBody.parse(await body(req));
+      const old = liveNight();
+      if (old?.state !== "live") { send(res, 400, { ok: false, error: "no night is live" }); return; }
+      // the finished stay on the old run; what is queued or at work moves to the fresh one
+      const done = queue.items.filter((i) => i.night === old.id && ["done", "failed", "skipped"].includes(i.state));
+      freshEnded.set(old.id, done);
+      Object.assign(old, { state: "ended", ended: now(), how: "fresh" });
+      queue.items = queue.items.filter((i) => !done.includes(i));
+      queue.night = null;
+      startNight();
+      const n = liveNight();
+      if (n === undefined) { send(res, 400, { ok: false, error: "no night is live" }); return; }
+      n.name = b.name ?? old.name;
+      const carried = queue.items.filter((i) => i.night === old.id);
+      for (const i of carried) i.night = n.id;
+      syncMaps();
+      queue.version += 1;
+      send(res, 200, { ok: true, night: nightView(n), ended: nightView(old), carried: carried.length });
+      return;
+    }
     if (req.method === "POST" && path === "/api/night/start") {
       NightStartBody.parse(await body(req));
       startNight();
@@ -500,6 +549,15 @@ createServer((req, res) => {
     if (req.method === "GET" && path === "/api/__stops") { send(res, 200, stops); return; }
     if (req.method === "GET" && path === "/api/__calls") { send(res, 200, calls); return; }
     if (req.method === "POST" && path === "/api/__between") { queue.items = [...queue.items.filter((i) => !between.some((b) => b.key === i.key)), ...between]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__hub") {
+      const b = (await body(req)) as Pick<typeof queue, "hub_update" | "hub_pinned">;
+      queue.hub_update = b.hub_update;
+      queue.hub_pinned = b.hub_pinned;
+      queue.version += 1;
+      send(res, 200, { ok: true });
+      return;
+    }
+    if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__advance") { advance(); send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__restore") { stops.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }

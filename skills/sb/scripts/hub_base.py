@@ -1,0 +1,240 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
+"""What every part of the hub shares: paths, limits, the stoppable check runner and small text helpers."""
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable, Sequence, TypedDict
+
+
+SBMAP = Path(__file__).resolve().parent / "sbmap.py"
+SBHUB = Path(__file__).resolve().parent / "sbhub.py"  # the command itself: the hub's code is in the modules beside it
+JOB_DUPLICATE_WINDOW = 86400  # the same project and prompt is refused again for this long
+SEEN_KEPT = 2000  # runs marked seen that the hub remembers; older marks drop off
+CLEARED_KEPT = 300  # finished items cleared off the queue list that the page's log still shows
+QUIET_FOR = 2 * 3600  # a row idle or on "your turn" this long is quiet (agents_clear_quiet)
+LOG_SERVED = 1 << 20  # the end of a worker's log the page can open
+FEED_FIRST = 96 << 10  # the end of a worker's log the live feed opens on
+FEED_STEP = 512 << 10  # the most of a log one feed read takes
+# a worker's pictures and clips, in <run folder>/<num>-media/: the kinds the board shows, how many, how big
+MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm"}
+MEDIA_MAX, MEDIA_BYTES = 6, 8 << 20
+CHECK_TAIL = 40  # output lines kept per check
+CLOSE_OFF_AT = (9, 0)  # the morning close-off job's local time
+CLOSE_OFF = Path(__file__).resolve().parents[1] / "templates" / "close-off.md"
+# a build held for a break no ticket owns gets one fix run: a job in the repo's main folder, briefed from this
+FIX_BUILD = Path(__file__).resolve().parents[1] / "templates" / "fix-build.md"
+FIX_MODEL = "opus"
+FIX_ASK_WAIT = 12 * 3600
+
+
+def next_clock(hhmm: str | None, now: float) -> float:
+    """The next epoch time (after `now`) the local clock shows "HH:MM"; ValueError for anything else."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(hhmm or "").strip())
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        raise ValueError("a time is HH:MM, e.g. 09:00")
+    at = datetime.fromtimestamp(now).replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    if at.timestamp() <= now:
+        at += timedelta(days=1)
+    return at.timestamp()
+
+
+class StopAsked(BaseException):
+    """The owner pressed Stop while this ticket's checks ran: they were ended and nothing more of the try runs. A
+    BaseException, so no `except Exception` of the checks' callers turns it into a failed check."""
+
+
+_STOP_ASKED: set[str] = set()  # keys of tickets Stop was pressed for, until their worker's end is dealt with
+_LIVE_CHECKS: dict[str, set[subprocess.Popen[Any]]] = {}  # key -> the check processes running now for that ticket
+_CHECK_LOCK = threading.Lock()
+_CHECKING = threading.local()  # .key: the ticket whose try the calling thread is judging
+
+
+def stop_checks(key: str) -> None:
+    """Stop was pressed for `key`: its checks that run now end at once, and one that would start raises StopAsked."""
+    with _CHECK_LOCK:
+        _STOP_ASKED.add(key)
+        procs = list(_LIVE_CHECKS.get(key, ()))
+    for p in procs:
+        kids = hub_agents._descendants(p.pid)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        hub_agents._signal_all(kids, signal.SIGKILL)
+
+
+def _stoppable_run(cmd: str | Sequence[str], timeout: float | None = None, capture_output: bool = False,
+                   input: Any = None, check: bool = False, **kw: Any) -> subprocess.CompletedProcess[Any]:
+    """subprocess.run for a ticket's check: in its own process group, so Stop (stop_checks) can end it and what it
+    started; plain subprocess.run for a thread judging no ticket."""
+    key = getattr(_CHECKING, "key", None)
+    if key is None:
+        return subprocess.run(cmd, timeout=timeout, capture_output=capture_output, input=input, check=check, **kw)
+    if capture_output:
+        kw["stdout"] = kw["stderr"] = subprocess.PIPE
+    with _CHECK_LOCK:
+        if key in _STOP_ASKED:
+            raise StopAsked(key)
+        p = subprocess.Popen(cmd, start_new_session=True, **kw)
+        _LIVE_CHECKS.setdefault(key, set()).add(p)
+    try:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            hub_agents._kill_group(p, grace=1)
+            p.communicate()
+            raise
+    finally:
+        with _CHECK_LOCK:
+            _LIVE_CHECKS.get(key, set()).discard(p)
+            asked = key in _STOP_ASKED
+    if asked:
+        raise StopAsked(key)
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
+
+
+class CheckRecord(TypedDict):
+    """One check a ticket's verdict ran, as _recording keeps it and the report's `## Hub checks` shows it."""
+    cmd: str
+    code: int | None  # None: it timed out
+    secs: float
+    tail: str  # its last CHECK_TAIL output lines
+
+
+def _recording(checks: list[CheckRecord]) -> Callable[..., subprocess.CompletedProcess[Any]]:
+    """A `run` for sbqueue.verdict that also keeps each check (the shell commands) as {cmd, code, secs, tail}:
+    code None when it timed out, tail its last CHECK_TAIL output lines."""
+    def run(cmd: Any, **kw: Any) -> subprocess.CompletedProcess[Any]:  # Any: a str whenever shell=True, the one case kept
+        if not kw.get("shell"):
+            return subprocess.run(cmd, **kw)
+        began = time.time()
+        try:
+            r = _stoppable_run(cmd, **kw)
+        except subprocess.TimeoutExpired:
+            checks.append({"cmd": cmd, "code": None, "secs": round(time.time() - began, 1),
+                           "tail": "timed out after 20 minutes"})
+            raise
+        out = ((r.stdout or "") + (r.stderr or "")).splitlines()[-CHECK_TAIL:]
+        checks.append({"cmd": cmd, "code": r.returncode, "secs": round(time.time() - began, 1),
+                       "tail": "\n".join(line[:300] for line in out)})
+        return r
+    return run
+
+
+def hub_checks_section(passed: bool | None, reason: str, sha: str | None, checks: Sequence[CheckRecord],
+                       report_text: str | None, stamp: str) -> str:
+    """The `## Hub checks` section the hub appends to a worker's report: the verdict, each check, and the
+    worker's own `## Self-checks` section (or "none reported")."""
+    lines = ["", "## Hub checks", "", "Checked by the sb hub at {}: {}{}.".format(
+        stamp, "passed" if passed else firstline(reason) if passed is None else "failed: " + firstline(reason), ", commit " + sha[:9] if sha else "")]
+    more = (reason or "").split("\n", 1)[1].strip() if passed and "\n" in (reason or "") else ""
+    if more:  # a layer ticket's landing: where it was merged up, and what the merge fixer settled (ticket 200)
+        lines += ["", more]
+    if not checks:
+        lines.append("No check ran ({}).".format("the ticket has no check commands: the Opus review of its Done when "
+                                                 "is its only check" if passed and reason.startswith("commit and checks")
+                                                 else "the verdict stopped before the checks"))
+    for c in checks:
+        lines += ["", "- `{}`: {}, {} s".format(c["cmd"], "timed out" if c["code"] is None else "exit {}".format(c["code"]),
+                                              c["secs"]), "", "  ```", *("  " + l for l in c["tail"].splitlines()), "  ```"]
+    m = re.search(r"^## Self-checks[^\n]*\n(.*?)(?=^## |\Z)", report_text or "", re.M | re.S)
+    lines += ["", "### The worker's self-checks", "", (m.group(1).strip() if m and m.group(1).strip() else "none reported"), ""]
+    return "\n".join(lines)
+
+
+TICKET_ACTIONS = ("done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after")
+# the steering fields: action -> (what the comment calls it, the ticket row's key for its old value)
+STEER = {"done_when": ("Done when", "done_when"), "paths": ("files", "paths"), "after": ("what it comes after", "blocked_by")}
+WHILE_RUNNING = ("comment", "done_when", "paths")  # saved while its worker runs, and the worker is told (ticket 197)
+
+
+def sbmap_call(*args: str) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of one sbmap command, run as the agents run it."""
+    try:
+        r = subprocess.run([sys.executable, str(SBMAP), *args], capture_output=True, text=True, errors="replace",
+                           timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, "", str(e)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def obsidian_uri(path: str | os.PathLike[str]) -> str:
+    """The obsidian:// link `sbmap uri` prints for a vault file, or '' when it has none."""
+    rc, out, _ = sbmap_call("uri", str(path))
+    i = out.rfind("](obsidian://")
+    return out[i + 2:-1] if rc == 0 and i >= 0 and out.endswith(")") else ""
+
+
+def _first_words(path: str | os.PathLike[str], heading: bool = False) -> str:
+    """A note's first line of prose (after its properties and headings): what a handoff says first."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        text = text[end + 4:] if end >= 0 else text
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    if heading:
+        return next((l.lstrip("# ") for l in lines if l.startswith("# ")), Path(path).stem)
+    return next((l for l in lines if not l.startswith(("#", ">", "```"))), lines[0].lstrip("# ") if lines else "")[:200]
+
+
+def firstline(text: object) -> str:
+    return next((l.strip() for l in str(text or "").splitlines() if l.strip()), "")
+REFRESH_EVERY = 15
+TICKETS_CACHED_FOR = 15
+TICKETS_FAILED_FOR = 5  # after a failed sbmap, no new try for this long
+
+# ---- the runner: the hub starts a headless worker per queued ticket and checks it in code ----
+
+WORKER_LIMIT = 90 * 60  # a worker still running after this long has its process group killed
+# a worker whose log has not grown for this long is hung (a command waiting for a key, a dead connection): it is
+# killed like one past WORKER_LIMIT and tried again. No tool call of a worker may run longer than 10 minutes, so
+# 20 minutes of nothing is never honest work. On 2026-12-01 an agy worker sat 90 minutes on a y/N prompt.
+WORKER_SILENT = 20 * 60
+TICK_EVERY = 5
+UNLANDED_CACHED_FOR = 30  # seconds api/state answers with the unlanded branches it last read from git
+TICK_FAILS = 3  # the same error this many passes in a row: the queue loop is stuck, not unlucky
+RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
+# a worker's commit is being judged: `checking` while its checks run, `landing` once its work goes into the checkout.
+# Both are saved before they start and run on a thread of their own, so a restart picks them up and runs no worker
+CHECKING = ("checking", "landing")
+BUSY = ("running",) + CHECKING  # at work on its repo: a worker, or the hub checking or landing what it made
+# the queue holds the ticket: `run-ticket` refuses it rather than start a second worker on it (ticket 141)
+QUEUE_HOLDS = BUSY + ("asks", "review", "landed", "recheck", "handed")
+RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
+REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 minutes plus 5 per ticket, then it is killed
+
+
+def review_limit(n: int) -> int:
+    """Seconds a second pass over `n` tickets may run before it is killed (the review could not run)."""
+    return REVIEW_BASE + REVIEW_EACH * max(1, n)
+
+
+REVIEW_MODEL = "opus"  # the second pass runs on Opus, whichever model did the work
+# A ticket's tries, each with its own counter on its queue item, none of which spends another's:
+#   tries     failed tries so far (`fails` holds each one's model, reason and commit): a failed try is queued again
+#             at the front from its kept work, up to TRIES_MAX tries, from OPUS_FROM on Opus (`retry`); then, or after
+#             SAME_MAX alike failures with no new commit, it fails for the owner. A ticket its map waits on goes again
+#             before anything else of its repo starts.
+#   stops     runs cut off by a usage limit or a logout, queued again at the front (STOPS_MAX)
+#   rechecks  a check that exited 75, or a review that could not run, run again alone (RECHECKS_MAX)
+#   redo      the one more try the Opus review asks for: its first verdict was partly or not met. The field holds the
+#             first try's commit and findings; once it is set there is no other, and a second verdict that is not
+#             finished leaves the ticket open, waiting for the owner. A verdict never reverts a commit.
+LOG_TAIL = 65536  # the end of a worker's log that is searched for a limit message
+
+
+# The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
+# turn. Loading them here, after everything above is defined, lets any hub module be imported first.
+import hub_agents  # noqa: E402

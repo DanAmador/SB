@@ -30,7 +30,7 @@ class UnityStageTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")
         self.sb("mapset", "repo/one", "checks=")  # the repo's .sb/checks decides, as in sk4te
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
         (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
         (self.repo / "ProjectSettings").mkdir()
@@ -60,7 +60,7 @@ class UnityStageTest(RunnerCase):
         return [l for l in self.launched if not l["brief"].startswith("# Bring ")]
 
     def test_the_worker_is_fenced_off_unity_and_the_integrator_plays_it_on_main_holding_the_lock(self):
-        os.environ["FAKE_INTEGRATE_DIRTY"] = "Player.prefab"
+        os.environ["FAKE_INTEGRATE_DIRTY"] = "one/done.txt"  # Unity writes a file the landing brought
         before = git(self.repo, "rev-parse", "HEAD")
         self.only(1)
         self.until(lambda: self.state_of("repo/one#1") == "done")
@@ -78,7 +78,7 @@ class UnityStageTest(RunnerCase):
         self.assertEqual(git(self.repo, "log", "--format=%s", before + "..HEAD").splitlines(),
                          ["fix(integrate): it builds", "feat: work"])
         self.assertEqual(self.hub.state()["locks"], {})
-        self.assertEqual((self.repo / "Player.prefab").read_text(), "prefab\n")  # Unity's own write restored
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")  # Unity's write to the stage's file restored
         folder = Path(self.items()["repo/one#1"]["run"])
         self.assertIn("written by Unity during Play", (folder / "1-unity-leftovers.patch").read_text())
         self.assertNotIn("integrate", self.items()["repo/one#1"])
@@ -186,6 +186,44 @@ class UnityStageTest(RunnerCase):
         self.assertEqual(len(self.launched) - len(self.workers()), 2)  # a second integrator, to the end
         self.assertEqual(len(git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD").split()), 1)
         self.assertEqual(hub.state()["locks"], {})
+
+    def restart_mid_stage(self):
+        """The hub stops while ticket 1's integrator runs and a new hub (same home) starts: the integrator lives on."""
+        os.environ["FAKE_INTEGRATE_SLEEP"] = "3"
+        self.only(1)
+        self.until(lambda: self.items()["repo/one#1"].get("integrate"))
+        self.sup.procs.pop("repo/one#1")  # the old hub is gone; its integrator is not killed
+        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
+        sup = Supervisor(hub)
+        sup.close_off = False
+        self.addCleanup(sup.stop)
+        self.hub, self.sup = hub, sup
+
+    def test_a_running_stage_adopted_after_a_restart_lands_when_its_integrator_says_works(self):
+        # ticket 164, Done when 4: the new hub adopts the live integrator and lands it on the new code
+        os.environ["FAKE_INTEGRATE_DIRTY"] = "Player.prefab"  # not the stage's file: left as Unity wrote it
+        before = git(self.repo, "rev-parse", "HEAD")
+        self.restart_mid_stage()
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(len(self.stages()), 1)  # the adopted integrator, not a second one
+        self.assertEqual(git(self.repo, "log", "--format=%s", before + "..HEAD").splitlines(),
+                         ["fix(integrate): it builds", "feat: work"])
+        self.assertIn("written by Unity during Play", (self.repo / "Player.prefab").read_text())
+        self.assertEqual(self.hub.state()["locks"], {})
+
+    def test_a_running_stage_adopted_after_a_restart_backs_out_by_name_and_the_retry_carries_its_work(self):
+        os.environ["FAKE_INTEGRATE"] = "tried"  # it commits a fix, then says broken
+        before = git(self.repo, "rev-parse", "HEAD")
+        self.restart_mid_stage()
+        self.until(lambda: len(self.workers()) == 2)
+        self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # main's files as before the landing
+        revert = self.back_out()
+        item = self.items()["repo/one#1"]
+        branch = item.get("branch") or "sb/one-1"
+        on_branch = git(self.repo, "log", "--format=%s", revert + ".." + branch).splitlines()
+        self.assertIn("feat: work", on_branch)  # its own commit put back on its branch by id
+        self.assertNotIn("fix(integrate): it builds", on_branch)  # the integrator's fix is not carried
+        self.assertEqual(self.hub.state()["locks"], {})
 
 
     def failed_in_main(self):

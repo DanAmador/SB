@@ -1,0 +1,460 @@
+"""Usage and pacing: limit messages, readings of each account's windows, tiers, models and retry briefs."""
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+
+# what an agent prints when its plan's usage runs out (case-insensitive); any other failure is just `failed`
+LIMIT_PATTERNS = ("usage limit reached", "hit your session limit", "hit your weekly limit", "spend limit",
+                  "hit your usage limit",  # Codex
+                  "quota exceeded", "rate limit exceeded", "resource_exhausted", "resource exhausted",
+                  "exhausted your capacity", "capacity exhausted",  # Antigravity / Gemini
+                  # agy 1.5's 429 as its CLI prints it: `RESOURCE_EXHAUSTED (code 429): Individual quota reached.
+                  # Please upgrade your subscription to increase your limits. Resets in 95h53m12s.`
+                  "individual quota reached")
+RESET = re.compile(r"\b(?:resets|try again)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)?", re.I)
+RESET_IN = re.compile(r"\bresets in\s+(?=\d)(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?", re.I)  # agy, a Go duration
+RESET_ON = re.compile(r"\btry again at\s+([a-z]{3} \d{1,2})(?:st|nd|rd|th)?,\s+(\d{4} \d{1,2}:\d{2} [ap]m)", re.I)  # Codex, a later day
+
+
+def limited_until(text, now):
+    """When an agent whose output is `text` may run again: None when it hit no limit; the next time the
+    message's reset clock time (`resets 4:40am`, `resets 23:10`, Codex's `try again at 9:31 PM`) comes round; the
+    date and time Codex names for a later day (`try again at Nov 21st, 2026 3:04 AM`); now plus the time agy names
+    (`Resets in 95h53m12s`); else an hour from now."""
+    if not any(p in text.lower() for p in LIMIT_PATTERNS):
+        return None
+    m = RESET_IN.search(text)
+    if m:
+        secs = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3) or 0)
+        if secs > 0:
+            return now + secs
+    m = RESET_ON.search(text)
+    if m:
+        try:
+            return datetime.strptime(m.group(1) + " " + m.group(2), "%b %d %Y %I:%M %p").timestamp()
+        except ValueError:
+            pass
+    for m in RESET.finditer(text):
+        hour, minute, half = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()
+        if not (m.group(2) or half) or half and not 1 <= hour <= 12:
+            continue
+        hour = hour % 12 + (12 if half == "pm" else 0) if half else hour
+        if hour > 23 or minute > 59:
+            continue
+        at = datetime.fromtimestamp(now).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if at.timestamp() <= now:
+            at += timedelta(days=1)
+        return at.timestamp()
+    return now + 3600
+
+
+def ran_past(limit):
+    n, unit = (round(limit / 60), "minute") if limit >= 60 else (round(limit), "second")
+    return "ran past {} {}{}".format(n, unit, "" if n == 1 else "s")
+
+
+# ---- pacing: each Claude account's usage, read from its workers' stream-json and a one-line probe ----
+
+USAGE_STALE = 600  # a reading older than this is refreshed by a probe; at most one probe per agent this often
+IDLE_USAGE = 1800  # with nothing to start, each pool account is probed this often, so the board shows its use
+GATE_5H = 0.90  # nothing starts that would take an account's 5-hour window past this
+GATE_7D = 0.97  # nothing starts on an account whose week is used past this...
+GATE_7D_LAST = 0.98  # ...or past this in its week's last WEEK_LAST seconds: what is left would expire unused
+WEEK_LAST = 48 * 3600
+BRAKE_5H = 0.95  # a running worker whose account passes this is told, once, to wrap up
+MAX_PER_AGENT = 4  # workers at once on one account (one while it has no learned cost)
+TICKET_SECONDS = 4500  # about how long a ticket runs: a window resetting sooner refills before it needs it all
+DEFAULT_COST = {"haiku": 0.05, "sonnet": 0.15, "opus": 0.30}  # share of a 5-hour window per ticket until one is learned
+WINDOW = 5 * 3600
+SAME_WINDOW = 600  # two readings whose reset times are this close belong to one window
+PROBE_TIMEOUT = 90
+BRAKE_TEXT = "Usage is at 95%: commit what passes now with the ticket's trailer, write your report, and stop."
+BRAKE_JOB_TEXT = "Usage is at 95%: commit what passes now, write your result, and stop."
+NEED_CAP = 0.60  # no item is judged to need more of a window than this: a big learned cost never blocks for good
+IDLE_FLOOR = 0.10  # an account running nothing and under this much 5-hour use always takes an eligible item
+READING_OLD = 1800  # a reading older than this counts as none (one worker; the probe is due long before)
+STOPS_MAX = 3  # an item cut off by a limit or a logout this many times ends failed
+TRIES_MAX = 5  # a ticket whose try failed is queued again, from its kept work, up to this many tries in all
+OPUS_FROM = 3  # ...the first tries on the ticket's own tier, this one and later on its agent's Opus-tier model
+NO_SESSION = ("codex",)  # agents that keep no resumable session: never resumed, never the integrator
+TIERS = ("haiku", "sonnet", "opus")  # what a ticket and a queue item ask for; each agent runs its own model for each
+# the model each kind of agent runs for a tier; an installed entry keeps its own copy in `models` (`agents --model`)
+MODELS = {"claude": {"haiku": "haiku", "sonnet": "sonnet", "opus": "opus"},
+          "agy": {"haiku": "gemini-4-hydrogen-medium", "sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"},
+          "codex": {"haiku": "gpt-5.6-terra", "sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}}
+
+
+def models_of(agent):
+    """The {tier: model} an installed agent runs: its own `models` over its kind's MODELS."""
+    return {**MODELS.get(agent.get("kind") or "claude", MODELS["claude"]), **(agent.get("models") or {})}
+
+
+def model_for(agent, tier):
+    """The model `agent` runs for `tier` ("sonnet" or "opus"; None is sonnet). Any other value is a model id
+    already and is passed as is."""
+    tier = tier or "sonnet"
+    return models_of(agent)[tier] if tier in TIERS else tier
+SAME_MAX = 3  # the same failure this many tries in a row with no new commit: it waits for the owner sooner
+AUTH_PATTERNS = ("authentication_failed", "failed to authenticate", "oauth session expired",
+                 "access token could not be refreshed", "401 unauthorized",  # Codex
+                 "unauthenticated", "not logged in", "login required",  # Antigravity
+                 "authentication required")  # agy's, run headless with no saved sign-in
+RESUME = ("\n## An earlier try stopped\n\nAn earlier try on {agent} stopped {why}. Its changes may already be in "
+          "the tree, committed or not: read `git log {base}..HEAD` and {diff} first, continue from there, do not "
+          "redo finished work.{notes}\n")
+# what every later try reads before it touches anything: the earlier try's progress file and report, never its raw log
+EARLIER = (" Read first {progress} (what it finished, what is left, what it learned){report}: do not redo or "
+           "reread what the progress file lists as done. Keep that same progress file up to date as you go.")
+
+
+def earlier_notes(folder, num):
+    """(progress file, earlier report) of a ticket's earlier try, for the next try's brief. The report the earlier try
+    left ({num}.md) is renamed {num}-try<k>.md, the next free k, so this try writes its own and the hub's checks of
+    each stay with their own; with none left to rename, the latest renamed one. The report is None when no try left one."""
+    folder, num = Path(folder), int(num)
+    cur = folder / "{}.md".format(num)
+    try:
+        if cur.is_file() and cur.stat().st_size:
+            k = 1
+            while (folder / "{}-try{}.md".format(num, k)).exists():
+                k += 1
+            cur.rename(folder / "{}-try{}.md".format(num, k))
+    except OSError:
+        pass
+    tries = sorted(folder.glob("{}-try*.md".format(num)), key=lambda f: int(re.search(r"-try(\d+)\.md$", f.name).group(1)))  # pyright: ignore[reportOptionalMemberAccess]
+    return folder / "{}-progress.md".format(num), (tries[-1] if tries else None)
+
+
+def earlier_text(progress, report):
+    return EARLIER.format(progress=progress, report=(" and its report " + str(report)) if report else "")
+# what a resumed session is told (it keeps its first brief): what happened, then where to go on from
+# what a worker whose question the owner answered is told: its session goes on with the answer as its next message
+ANSWERED = ("The owner answered your question \"{q}\":\n\n{answer}\n\nGo on from where you stopped, in this same "
+            "worktree; finish as your brief said: verify, commit with this trailer, and write your report to "
+            "{report}.\n\n  Ticket: {ticket}\n")
+# a worker whose question was answered but whose session could not be resumed starts afresh, told this
+ANSWERED_FRESH = ("\n\n## You asked the owner, and they answered\n\nAn earlier run of this ticket asked: \"{q}\". "
+                  "The owner answered:\n\n{answer}\n\nIts work so far is in this tree, committed or not: read "
+                  "`git log {base}..HEAD` and `git status` and go on from there.\n")
+CONTINUE = ("{what}\nYour work so far is in this tree, committed or not: read `git log {base}..HEAD` and `git status`, "
+            "go on from there and do not redo finished work. Finish as your brief said: verify, commit with this "
+            "trailer, and write your report to {report}.\n\n  Ticket: {ticket}\n")
+REDO = ("\n## This is the ticket's second try\n\n{work} The Opus review judged that try {verdict} against the Done "
+        "when (its review: {review}). Fix what it found not met:\n{findings}\nThe next review judges both tries' "
+        "commits together; there is no third try.\n")
+
+
+def redo_brief(redo):
+    """What a review-driven second try's worker is told beyond its usual brief: the first try's commit, named as work
+    to build on, and the review's not-met lines."""
+    sha = redo.get("commit")
+    work = ("The first try made commit {}, which is already in this branch: build on it, do not redo or revert it."
+            .format(sha) if sha else "The first try made no commit (its report said no change was needed).")
+    findings = "\n".join(redo.get("findings") or []) or "(the review named no line not met: read it)"
+    return REDO.format(work=work, verdict=redo.get("verdict") or "not met", review=redo.get("review") or "none kept",
+                       findings=findings)
+
+
+def retry_brief(item, tree, branch, base, report=None, progress=None):
+    """What a ticket's later try (a new session) is told: which try it is, every earlier try's failure and commit,
+    the last one's whole reason and report, and where the work so far is, to go on from."""
+    fails = item.get("fails") or []
+    where = ("on branch {} in this worktree".format(branch) if tree else "in this checkout")
+    lines = "\n".join("- try {} ({}): {}{}".format(n, f.get("model"), f.get("why"),
+                                                   ", commit " + f["commit"][:9] if f.get("commit") else "")
+                      for n, f in enumerate(fails, 1))
+    return ("\n## This is try {n} of {most}\n\nEarlier tries failed:\n{lines}\nThe last one's reason in full:\n{why}\n"
+            "{report}Their work is kept {where}: read `git log {base}..HEAD` and `git status` first and go on from it; "
+            "do not start over and do not revert it. Fix what failed.{progress}\n").format(
+                progress=earlier_text(progress, None) if progress else "",
+                n=len(fails) + 1, most=TRIES_MAX, lines=lines, why=item["retry"], where=where, base=base[:12],
+                report="The first try's report: {}\n".format(report) if report and progress else
+                "The last try's report: {}\n".format(report) if report else "")
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def readings(text):
+    """The usage readings in a stream-json log, oldest first: (usage, rejected_until) per `rate_limit_event`
+    line, usage = {five_hour, five_hour_resets, seven_day, seven_day_resets}; rejected_until is the latest
+    reset of a window the event marks `rejected`, else None."""
+    out = []
+    for line in text.splitlines():
+        if '"rate_limit_event"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("type") != "rate_limit_event":
+            continue
+        info = d.get("rate_limit_info") if isinstance(d.get("rate_limit_info"), dict) else {}
+        wins = info.get("unifiedWindows") if isinstance(info.get("unifiedWindows"), dict) else {  # pyright: ignore[reportOptionalMemberAccess]
+            info.get("rateLimitType"): info}  # pyright: ignore[reportOptionalMemberAccess]
+        five, week = (w if isinstance(w, dict) else {} for w in (wins.get("five_hour"), wins.get("seven_day")))  # pyright: ignore[reportOptionalMemberAccess]
+        if _num(five.get("utilization")) is None:
+            continue
+        u = {"five_hour": _num(five["utilization"]), "five_hour_resets": _num(five.get("resetsAt")),
+             "seven_day": _num(week.get("utilization")), "seven_day_resets": _num(week.get("resetsAt"))}
+        rejected = [_num(w.get("resetsAt")) for w in (five, week, info)  # pyright: ignore[reportOptionalMemberAccess]
+                    if w.get("status") == "rejected" and _num(w.get("resetsAt")) is not None]  # pyright: ignore[reportOptionalMemberAccess]
+        out.append((u, max(rejected) if rejected else None))  # pyright: ignore[reportArgumentType]
+    return out
+
+
+CODEX_TAIL = 262144  # the end of a Codex session file searched for its newest rate limits
+CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}  # a Codex rate limit's window_minutes: our window
+SANDBOX_CHECK = 3600  # a Codex or agy account's sandbox is tried this often (no model call)
+CODEX_COST = "codex"  # a Codex account's learned cost per ticket is kept under this key, apart from Claude's tiers
+
+
+def _codex_reading(line):
+    """The usage reading in one line of a Codex session file ({five_hour, five_hour_resets, seven_day,
+    seven_day_resets}, as `readings` gives it), or None when it holds no rate limits."""
+    if '"rate_limits"' not in line:
+        return None
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    payload = d.get("payload") if isinstance(d, dict) and isinstance(d.get("payload"), dict) else {}
+    rl = payload.get("rate_limits")  # pyright: ignore[reportOptionalMemberAccess]
+    if not isinstance(rl, dict):
+        return None
+    u = {}
+    for w in (rl.get("primary"), rl.get("secondary")):
+        key = CODEX_WINDOWS.get(w.get("window_minutes")) if isinstance(w, dict) else None  # pyright: ignore[reportArgumentType]
+        if key and _num(w.get("used_percent")) is not None:  # pyright: ignore[reportOptionalMemberAccess]
+            u[key], u[key + "_resets"] = _num(w["used_percent"]) / 100, _num(w.get("resets_at"))  # pyright: ignore[reportOptionalMemberAccess, reportOptionalOperand, reportOptionalSubscript]
+    if "five_hour" not in u:
+        return None
+    return {"five_hour": u["five_hour"], "five_hour_resets": u.get("five_hour_resets"),
+            "seven_day": u.get("seven_day"), "seven_day_resets": u.get("seven_day_resets")}
+
+
+def _codex_files(home):
+    """The session files of a Codex account's two newest days, newest first."""
+    root = Path(home or Path.home() / ".codex") / "sessions"
+    days = sorted(root.glob("[0-9]*/[0-9]*/[0-9]*"), reverse=True)[:2]
+    try:
+        return sorted((f for d in days for f in d.glob("rollout-*.jsonl")), key=lambda f: f.stat().st_mtime,
+                      reverse=True)
+    except OSError:
+        return []
+
+
+def _codex_lines(f, tail=None):
+    try:
+        with open(f, "rb") as fh:
+            if tail:
+                fh.seek(max(0, f.stat().st_size - tail))
+            return fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+
+
+def codex_usage(home):
+    """A Codex account's newest usage, {five_hour, five_hour_resets, seven_day, seven_day_resets} as `readings`
+    gives it, or None. `codex exec --json` prints no rate limits; each session's file under
+    `<home>/sessions/YYYY/MM/DD/` (home: CODEX_HOME, default ~/.codex) records them in its `token_count` events.
+    Only the two newest days and each file's last CODEX_TAIL bytes are read: the folder grows without end."""
+    for f in _codex_files(home)[:3]:  # the newest may have just started, with no limits yet
+        for line in reversed(_codex_lines(f, CODEX_TAIL)):
+            u = _codex_reading(line)
+            if u:
+                return u
+    return None
+
+
+def codex_run_cost(home, log_text):
+    """What one Codex run took of its account's 5-hour window: the rise from the first reading to the last in the
+    session file its `thread.started` event names, when both are in one window; else None. The first reading comes
+    with the first answer, so the cost of that first request is missed; Codex counts in whole percents."""
+    thread = None
+    for line in log_text.splitlines():
+        if '"thread.started"' in line:
+            try:
+                thread = json.loads(line).get("thread_id")
+            except (ValueError, AttributeError):
+                continue
+            break
+    if not isinstance(thread, str) or not re.fullmatch(r"[\w-]+", thread):
+        return None
+    f = next((f for f in _codex_files(home) if f.name.endswith("-{}.jsonl".format(thread))), None)
+    got = [u for u in map(_codex_reading, _codex_lines(f)) if u] if f else []
+    if not got or not _same_window(got[0], got[-1]):
+        return None
+    return max(0.0, got[-1]["five_hour"] - got[0]["five_hour"])
+
+
+def codex_sandbox_ok(agent):
+    """(ok, why): whether `codex sandbox -- true` runs under the account's CODEX_HOME. On Linux Codex sandboxes with
+    bubblewrap, which Ubuntu 24.04 and later refuse user namespaces unless an AppArmor profile allows it: every
+    command a worker ran would fail, so an account whose sandbox cannot start takes nothing."""
+    env = dict(os.environ)
+    if agent.get("dir"):
+        env["CODEX_HOME"] = agent["dir"]
+    try:  # ponytail: run on the tick, once per SANDBOX_CHECK; it takes well under a second when it works
+        r = subprocess.run([_exe("codex", env), "sandbox", "--", "true"], cwd=str(Path.home()), env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    return r.returncode == 0, hub_base.firstline((r.stderr or r.stdout or "exit {}".format(r.returncode)).strip())
+
+
+def agy_sandbox_ok(agent):
+    """(ok, why): whether the bwrap an agy worker runs in starts (`bwrap ... true`, no model call). It needs user
+    namespaces, which Ubuntu 24.04 and later refuse without an AppArmor profile for /usr/bin/bwrap."""
+    env = dict(os.environ)
+    try:
+        r = subprocess.run([_exe("bwrap", env), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                            "--unshare-pid", "--", "true"], cwd=str(Path.home()), env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    return r.returncode == 0, hub_base.firstline((r.stderr or r.stdout or "exit {}".format(r.returncode)).strip())
+
+
+def _sandboxed(e):
+    """Whether an installed entry's workers run in a sandbox the hub tries: Codex unless its entry bypasses it, agy
+    on Linux unless its entry says off."""
+    if e.get("kind") == "codex":
+        return e.get("sandbox") not in ("bypass", "danger-full-access")
+    return e.get("kind") == "agy" and sys.platform.startswith("linux") and e.get("sandbox") != "off"
+
+
+def _codex_auth_mtime(agent):
+    try:
+        return (Path(agent.get("dir") or Path.home() / ".codex") / "auth.json").stat().st_mtime
+    except OSError:
+        return None
+
+
+def _said(text):
+    """What the agent itself printed: each driver's JSON error/failure fields, and every line that is not JSON
+    (stderr). Tool output inside the stream is left out: a worker that read a file naming a usage limit has not
+    hit one."""
+    out = []
+    for line in text.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            out.append(line)
+            continue
+        if not isinstance(d, dict):
+            out.append(line)
+            continue
+        for drv in hub_agents.DRIVERS.values():
+            out.extend(drv.parse_said(d))
+    return "\n".join(out)
+
+
+def _agy_conversation_id(text):
+    """The conversation_id from an `agy --output-format stream-json` log slice, or None."""
+    for line in text.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        su = d.get("step_update") if isinstance(d.get("step_update"), dict) else {}
+        res = d.get("result") if isinstance(d.get("result"), dict) else {}
+        cid = d.get("conversation_id") or su.get("conversation_id") or res.get("conversation_id")  # pyright: ignore[reportOptionalMemberAccess]
+        if isinstance(cid, str) and cid:
+            return cid
+    return None
+
+
+AGY_TOKENS = ("tokens_in", "tokens_out", "cache_read")
+
+
+def agy_usage(text):
+    """What the agy runs in a stream-json log slice used: {tokens_in, tokens_out, cache_read, runs} summed over their
+    `result` events (one per `agy -p` run, read by AgyDriver.parse_spend), or None with none. That is all agy 1.5
+    exposes: it prints no quota share and no reset time (its quota is fetched inside the CLI and never written out,
+    and `agy models` lists names only); its 429 names the reset alone (limited_until)."""
+    out, runs, drv = dict.fromkeys(AGY_TOKENS, 0), 0, hub_agents.DRIVERS["agy"]
+    for line in text.splitlines():
+        if '"result"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        got = drv.parse_spend(d) if isinstance(d, dict) else None
+        if got:
+            runs += 1
+            for k, v in zip(AGY_TOKENS, got):
+                out[k] += v  # pyright: ignore[reportArgumentType]
+    return {**out, "runs": runs} if runs else None
+
+
+def logged_out(said):
+    """The agent's own output (see _said) says its login expired."""
+    return any(p in said.lower() for p in AUTH_PATTERNS)
+
+
+def _tier_rank(tier):
+    return TIERS.index(tier) if tier in TIERS else TIERS.index("sonnet")
+
+
+def _tier(model):
+    m = str(model or "")
+    return "opus" if "opus" in m else ("haiku" if "haiku" in m or "hydrogen" in m else "sonnet")
+
+
+def _same_window(a, b):
+    return abs((a.get("five_hour_resets") or 0) - (b.get("five_hour_resets") or 0)) <= SAME_WINDOW
+
+
+def _cost(inst, tier):
+    """(share of a 5-hour window one item of `tier` costs on this agent, whether it is learned): its own
+    average, else scaled from another learned tier (by DEFAULT_COST ratio), never under a third of DEFAULT_COST;
+    else DEFAULT_COST."""
+    costs, floor = inst.get("costs") or {}, round(DEFAULT_COST[tier] / 3, 4)  # one cheap run never makes a ticket free
+    if tier in costs:
+        return max(floor, costs[tier]["avg"]), True
+    for other in ("sonnet", "opus", "haiku"):
+        if other != tier and other in costs:
+            return max(floor, costs[other]["avg"] * (DEFAULT_COST[tier] / DEFAULT_COST[other])), True
+    return DEFAULT_COST[tier], False
+
+
+def _hm(ts, fmt="%H:%M"):
+    return datetime.fromtimestamp(ts).strftime(fmt) if ts else "unknown"
+
+
+def _pct(x):
+    return "{}%".format(round(100 * x))
+
+
+def pool(q):
+    """The night's agents in order: `agents`, or a state from before pools, its one `agent`."""
+    return list(q.get("agents") or ([q["agent"]] if q.get("agent") else []))
+
+
+def probe_usage(agent, cwd):
+    """Run the agent driver's usage or auth probe; '' when it could not run."""
+    return hub_agents.driver_for(agent).probe(agent, cwd)
+
+
+def _exe(name, env):
+    found = shutil.which(name, path=env.get("PATH"))
+    local = Path.home() / ".local" / "bin" / name  # where the Claude installer puts it
+    return found or (str(local) if local.exists() else name)
+
+
+# The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
+# turn. Loading them here, after everything above is defined, lets any hub module be imported first.
+import hub_agents  # noqa: E402
+import hub_base  # noqa: E402

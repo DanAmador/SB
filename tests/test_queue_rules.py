@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
-from sbqueue import (brief, chains, classify, current_maps, key, map_list, map_queueable, move, order, stuck_on,  # noqa: E402
-                     verdict)
+from sbqueue import (brief, chains, classify, current_maps, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
+                     stuck_on, verdict)
 
 
 def T(num, **kw):
@@ -35,13 +35,14 @@ class MapsTest(unittest.TestCase):
 
     def test_the_first_map_with_work_or_a_start_is_current_per_repo(self):
         items = [item("r/a#1", "running"), item("r/a#2"), item("r/a#3"), item("r/b#1"), item("r/c#1")]
-        live = {i["key"] for i in items}
+        live = live_keys(items)  # the queue's own live set, never a hand-built one
         self.assertEqual(current_maps(items, self.by, ["r/a", "r/b", "r/c"], live),
                          ({"/x": "r/a", "/y": "r/c"}, {}))
 
     def test_a_map_with_nothing_to_start_and_nothing_at_work_is_stuck(self):
         items = [item("r/a#1", "failed"), item("r/a#2"), item("r/a#3"), item("r/b#1")]
-        live = {"r/a#2", "r/a#3", "r/b#1"}
+        live = live_keys(items)
+        self.assertEqual(live, {"r/a#2", "r/a#3", "r/b#1"})  # a failed ticket is not live
         current, stuck = current_maps(items, self.by, ["r/a", "r/b"], live)
         self.assertEqual((current, stuck), ({"/x": "r/b"}, {"r/a": ["r/a#2", "r/a#3"]}))
         self.assertEqual(stuck_on("r/a#3", self.by, live, items), ("r/a#1", "failed"))
@@ -50,8 +51,22 @@ class MapsTest(unittest.TestCase):
     def test_a_recheck_or_review_holds_its_map(self):
         for state in ("landed", "review", "recheck"):
             items = [item("r/a#1", state), item("r/a#2"), item("r/b#1")]
-            self.assertEqual(current_maps(items, self.by, ["r/a", "r/b"], {"r/a#1", "r/a#2", "r/b#1"})[0],
-                             {"/x": "r/a"})
+            live = live_keys(items)
+            self.assertEqual(live, {"r/a#1", "r/a#2", "r/b#1"}, state)
+            self.assertEqual(current_maps(items, self.by, ["r/a", "r/b"], live), ({"/x": "r/a"}, {}), state)
+            # what waits on it is not stuck: it waits its turn (ticket 103: it was skipped while its blocker rechecked)
+            self.assertEqual(classify(self.by["r/a#2"], live, self.ts)[0], "ready", state)
+
+    def test_a_recheck_that_failed_frees_its_map_and_the_next_map_is_current(self):
+        items = [item("r/a#1", "failed"), item("r/a#2"), item("r/a#3"), item("r/b#1")]
+        live = live_keys(items)
+        self.assertEqual(current_maps(items, self.by, ["r/a", "r/b"], live),
+                         ({"/x": "r/b"}, {"r/a": ["r/a#2", "r/a#3"]}))
+
+    def test_a_bundles_members_each_count_as_live(self):
+        bundle = {**item("r/a#1", "recheck"), "bundle": {"name": "x", "keys": ["r/a#1", "r/a#2"]}}
+        self.assertEqual(live_keys([bundle, item("r/b#1", "done"), {"key": "job", "kind": "job", "state": "queued"}]),
+                         {"r/a#1", "r/a#2"})
 
     def test_queueing_a_map_takes_what_waits_inside_it_and_leaves_out_the_rest_with_a_reason(self):
         ts = self.ts + [T(4, map="r/a", type="grilling"), T(5, map="r/a", blocked_by_open=[4]),

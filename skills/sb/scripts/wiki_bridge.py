@@ -56,7 +56,7 @@ def ticket_refs(arg, sb):
         t = m and ticket(sb, m.group(1), m.group(2))
         if t:
             if t.status != "resolved":
-                sys.exit(f"sbmap: {m.group(0).strip()} is a ticket that is not resolved ({t.status})")
+                sys.exit(f"sbmap: {m.group(0).strip()} is a ticket that is not resolved ({t.status})")  # pyright: ignore[reportOptionalMemberAccess]
             ref, found = sb.rel(t.path)[:-3], True
         out.append(ref)
     return head + eq + ",".join(out) if found else arg
@@ -141,7 +141,7 @@ def map_repos(sb):
 
 def vault_only(args, sb):
     """`dump` args whose vault-only properties include `tickets`, keeping what the clone remembers."""
-    import wikisync  # beside wikibrain, on the path wiki_module set
+    import wikisync  # beside wikibrain, on the path wiki_module set  # pyright: ignore[reportMissingImports]
     given = sb.opt(args, "--vault-only")
     have = given if given is not None else wikisync.setting(Path(args[1]).expanduser(), "vaultOnly", None, "")
     keys = [k for k in have.split(",") if k.strip()]

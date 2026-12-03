@@ -708,6 +708,23 @@ test.describe("The live run and its history", () => {
     await expect(head(page).getByTestId("run-name")).toHaveText("The big night");
   });
 
+  test("Fresh run asks once, ends the run into History and carries what is unfinished into a new live run", async ({ page, request }) => {
+    await page.goto("/next/");
+    const before = await head(page).getByTestId("head-counts").textContent();
+    await head(page).getByRole("button", { name: "Fresh run" }).click();
+    const ask = head(page).getByRole("group", { name: "Start a fresh run?" });
+    await expect(ask).toContainText("End this run now and open a fresh one.");
+    await ask.getByRole("button", { name: "Keep this run" }).click();
+    await expect(ask).toHaveCount(0);
+    await head(page).getByRole("button", { name: "Fresh run" }).click();
+    await head(page).getByRole("button", { name: "Start fresh run" }).click();
+    await expect(head(page)).toHaveAttribute("data-live", "true");
+    await expect(head(page).getByTestId("head-counts")).not.toHaveText(before ?? "");
+    const nights = (await (await request.get("/api/nights")).json()) as { nights: { state: string; how: string | null }[] };
+    expect(nights.nights.filter((n) => n.how === "fresh").map((n) => n.state)).toEqual(["ended"]);
+    await request.post("/api/__restore");
+  });
+
   test("Stop run asks once, posts mode after, and the head reads stopping and names what still runs", async ({ page, request }) => {
     await page.goto("/next/");
     await head(page).getByRole("button", { name: "Stop run" }).click();
@@ -1423,7 +1440,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
     await page.goto("/next/?rt=maps");
     const row = page.locator("li[data-key='demo/board#3']");
     await expect(row.getByTestId("wait-reason")).toHaveText("waits for Run the board against the real hub: both change src/");
-    await page.getByRole("button", { name: /^At once and accounts/ }).click();
+    await page.getByTestId("status-button").click();
     const line = page.getByTestId("repo-line").first();
     await expect(line.getByTestId("repo-words")).toHaveText("2 running of 2 at once · 0 more could run side by side");
     await line.getByRole("button", { name: /one more at once/ }).click();
@@ -1436,17 +1453,18 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
   test("the toolbar shows when the run should finish, with no time input; final review lives in the Run settings", async ({ page }) => {
     await page.goto("/next/");
     await expect(page.locator("input[type=time]")).toHaveCount(0);
-    const chip = page.getByTestId("eta-chip");
+    const chip = page.getByTestId("status-button");
     await expect(chip).toContainText(/Done ~\d/);
     await chip.click();
     await expect(page.locator("input[type=time]")).toHaveCount(0);
+    // the Status fold-out: what runs, then at once and accounts, then the finish times folded away
+    await expect(page.getByTestId("status").getByRole("list", { name: "Running now" })).toBeVisible();
+    await page.getByTestId("eta-fold").locator(":scope > summary").click();
     // earlier tests may have queued more; the demo board's queued ticket is always listed
     await expect(page.getByTestId("eta-map").first()).toBeVisible();
     await expect(page.getByTestId("eta-maps")).toContainText("The demo board");
     await expect(page.getByTestId("eta-maps")).toContainText("queued at 90 min each");
     await page.screenshot({ path: "/Users/danamador/Documents/Second Brain/wayfinder/sb-workflow/runs/2026-11-19-hub-typed/183-media/eta-popover.png" });
-    await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: /^At once and accounts/ }).click();
     const box = page.getByRole("checkbox", { name: "Final review after the last ticket" });
     await expect(box).not.toBeChecked();
     await box.click();
@@ -1457,7 +1475,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
 
   test("an account's two bars, and its switch calls the agents route", async ({ page }) => {
     await page.goto("/next/");
-    await page.getByRole("button", { name: /^At once and accounts/ }).click();
+    await page.getByTestId("status-button").click();
     const spare = page.locator("[data-testid=account-line][data-account='spare']");
     await expect(spare.getByRole("progressbar", { name: "5 hours use" })).toHaveAttribute("aria-valuenow", "90");
     await expect(spare.getByRole("progressbar", { name: "week use" })).toHaveAttribute("aria-valuenow", "70");

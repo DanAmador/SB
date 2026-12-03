@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node packages/server/src/index.ts",
     "typecheck": "(test -d node_modules || pnpm install --offline --frozen-lockfile) && pnpm -r typecheck",
+    "typecheck:py": "(test -x node_modules/.bin/pyright || pnpm install --offline --frozen-lockfile) && pyright -p ../../..",
     "lint": "eslint .",
     "test": "pnpm -r test",
     "build": "pnpm -r build"
@@ -16,6 +17,7 @@
     "eslint": "^10.14.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.14.0",
+    "pyright": "^1.1.414",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.2",
     "vitest": "^5.1.0"

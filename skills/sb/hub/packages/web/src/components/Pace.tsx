@@ -1,10 +1,7 @@
-/** Usage pace: one toolbar button; per account, what is used, held by running work and free, and whether the week lasts. */
-import { IconGauge } from "@tabler/icons-react";
+/** Usage pace, inside the toolbar's Status: per account, what is used, held by running work and free, and whether the week lasts. */
 import type * as React from "react";
-import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { hm } from "@/lib/board.ts";
-import { GATE_5H, GATE_7D, poolPace, type AccountPace, type PoolPace, type WeekPace } from "@/lib/pace.ts";
+import { count, GATE_5H, GATE_7D, poolPace, type AccountPace, type AgyPace, type PoolPace, type WeekPace } from "@/lib/pace.ts";
 import { cn } from "@/lib/utils";
 import { useBoard } from "./context.tsx";
 
@@ -15,42 +12,32 @@ const days = (seconds: number): string => {
   return d >= 1 ? `${d.toFixed(d >= 10 ? 0 : 1)} days` : `${String(Math.max(1, Math.round(seconds / 3600)))} h`;
 };
 
-export function Pace(): React.JSX.Element {
+/** Per account: what is used, held by running work and free, and whether the week lasts; then the hub's stops. */
+export function UsageDetail(): React.JSX.Element {
   const { state } = useBoard();
   const p = poolPace(state);
-  const label = p.top === null ? "Usage" : pct(p.top);
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" aria-label={`Usage: ${p.top === null ? "no reading yet" : `${pct(p.top)} of five hours used`}`} className={cn(p.tight && "border-warn/60 text-warn")}>
-          <IconGauge aria-hidden />
-          <span className="hidden sm:inline">{label}</span>
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="max-h-[80vh] w-[min(22rem,calc(100vw-1rem))] overflow-y-auto">
-        <p className="text-sm font-medium">Usage</p>
-        <p className="mt-1 text-xs text-muted-foreground">{poolWords(p)}</p>
-        {p.accounts.length === 0 ? (
-          <p className="mt-3 text-sm text-muted-foreground">No agents found yet.</p>
-        ) : (
-          <ul className="mt-3 flex flex-col gap-4">
-            {p.accounts.map((a) => (
-              <li key={a.name}>
-                <Account a={a} now={state.now} />
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="mt-3 border-t pt-2 text-xs text-muted-foreground">
-          The hub starts nothing that would pass {pct(GATE_5H)} of five hours or {pct(GATE_7D)} of the week.
-        </p>
-      </PopoverContent>
-    </Popover>
+    <div className="flex flex-col gap-3">
+      {p.accounts.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No agents found yet.</p>
+      ) : (
+        <ul className="flex flex-col gap-4">
+          {p.accounts.map((a) => (
+            <li key={a.name}>
+              <Account a={a} now={state.now} />
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-xs text-muted-foreground">
+        The hub starts nothing that would pass {pct(GATE_5H)} of five hours or {pct(GATE_7D)} of the week.
+      </p>
+    </div>
   );
 }
 
 /** One line for the run's accounts together: what the line needs against what is free. */
-function poolWords(p: PoolPace): string {
+export function poolWords(p: PoolPace): string {
   if (p.top === null) return "No usage reading for the accounts in use yet.";
   const until = `${p.inUse > 1 ? ` across ${String(p.inUse)} accounts` : ""}${p.resets !== null ? ` until ${hm(p.resets)}` : ""}`;
   if (p.queued === 0) return `Nothing in line. ${pct(p.free)} of five hours is free${until}.`;
@@ -78,7 +65,9 @@ function Account({ a, now }: { a: AccountPace; now: number }): React.JSX.Element
         <span className="text-xs text-muted-foreground">{a.inPool ? "in the run" : a.running > 0 ? "not one of the run's, but running" : "not in the run's accounts"}</span>
         {a.running > 0 && <span className="ml-auto text-xs text-brand">{String(a.running)} running</span>}
       </div>
-      {f === null ? (
+      {a.tokens !== null ? (
+        <Tokens t={a.tokens} />
+      ) : f === null ? (
         <p className="text-xs text-muted-foreground">No usage reading.</p>
       ) : (
         <>
@@ -102,6 +91,26 @@ function Account({ a, now }: { a: AccountPace; now: number }): React.JSX.Element
         </>
       )}
     </div>
+  );
+}
+
+
+function Tokens({ t }: { t: AgyPace }): React.JSX.Element {
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        {t.runs === 0 ? (
+          "No run today."
+        ) : (
+          <>
+            <span className="text-foreground">Today: {count(t.tokensIn + t.tokensOut)} tokens</span> over {String(t.runs)} run{t.runs === 1 ? "" : "s"} ({count(t.tokensIn)} in, {count(t.tokensOut)} out)
+            {t.at !== null && <>, last {hm(t.at)}</>}.
+          </>
+        )}{" "}
+        {t.perTicket === null ? "No ticket estimate yet." : `About ${count(t.perTicket)} tokens a ticket.`}
+      </p>
+      <p className="text-xs text-muted-foreground">Antigravity shows no quota share, so it is not paced: a quota stop parks it until the reset its message names.</p>
+    </>
   );
 }
 

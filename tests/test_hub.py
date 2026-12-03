@@ -201,6 +201,18 @@ class HubTest(unittest.TestCase):
         h.report({"agent": "a", "state": "working"})
         self.assertEqual(h.state()["agents"]["a"]["since"], 1065.0)
 
+    def test_a_state_the_board_does_not_know_is_stored_as_waiting_with_the_word_in_the_note(self):
+        h = self.h
+        h.report({"agent": "a", "state": "queued", "note": "next after the planner"})
+        h.report({"agent": "b", "state": "queued"})
+        got = h.state()["agents"]
+        self.assertEqual((got["a"]["state"], got["a"]["note"]), ("waiting", "queued: next after the planner"))
+        self.assertEqual((got["b"]["state"], got["b"]["note"]), ("waiting", "queued"))
+        with h._lock:
+            h._data["agents"]["c"] = {"state": "parked", "at": self.t}  # a row saved before this rule
+            h._save()
+        self.assertEqual(Hub(self.home, now=lambda: self.t).state()["agents"]["c"]["state"], "waiting")
+
     def test_an_agent_reported_without_a_state_has_no_since(self):
         self.h.report({"agent": "a", "note": "hello"})
         self.assertNotIn("since", self.h.state()["agents"]["a"])

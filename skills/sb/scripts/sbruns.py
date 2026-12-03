@@ -139,7 +139,7 @@ def _run(vault, key, item, vr):
     folder = item.get("run") or vr.get("folder")
     log = item.get("log") or vr.get("log")
     state = item.get("state")
-    outcome = OUTCOMES.get(state) or vr.get("outcome") or "unknown"
+    outcome = OUTCOMES.get(state) or vr.get("outcome") or "unknown"  # pyright: ignore[reportArgumentType]
     note = item.get("note") if item else vr.get("reason", "")
     started, ended = item.get("started"), item.get("ended") or vr.get("ended")
     return {"key": key, "title": item.get("title") or vr.get("title") or "{} ticket {}".format(map_, num),

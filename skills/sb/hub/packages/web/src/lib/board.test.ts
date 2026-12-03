@@ -6,6 +6,7 @@ import { State, addLinks, type AgentRow, type Question, type QueueItem, type Tic
 import {
   SILENT,
   brokenBuilds,
+  hubLines,
   WEEK,
   addable,
   canTickAgain,
@@ -500,6 +501,22 @@ describe("a hub a field ahead of the page", () => {
     expect(s.queue).not.toHaveProperty("mystery");
     expect(splitAgents(s).sessions).toBeDefined();
     expect(() => parse("GET /api/state", 200, { ...ahead, now: undefined })).toThrow(/does not match the contract/);
+  });
+});
+
+describe("hubLines", () => {
+  it("says how many hub changes wait and what they wait for", () => {
+    expect(hubLines({ hub_update: { changes: 2, waits: "the worker on sb-workflow/engine#140", since: 1 } })).toEqual([
+      { text: "hub update waiting: 2 changes, switches on when the worker on sb-workflow/engine#140 ends", bad: false },
+    ]);
+    expect(hubLines({ hub_update: { changes: 1, waits: null, since: 1 } })[0]?.text).toBe("hub update waiting: 1 change, switches on now");
+  });
+  it("names a switch that went back to the previous build", () => {
+    const [l] = hubLines({ hub_pinned: { sha: "abc123456", to: "def456789", why: "its page did not answer (HTTP 502)", at: 1 } });
+    expect(l).toEqual({ text: "hub update did not switch on (def456789): its page did not answer (HTTP 502). The hub runs the previous build abc123456; the next hub change tries again", bad: true });
+  });
+  it("says nothing when no hub change waits", () => {
+    expect(hubLines({})).toEqual([]);
   });
 });
 

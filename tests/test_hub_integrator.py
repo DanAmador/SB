@@ -72,6 +72,37 @@ class IntegratorTest(RunnerCase):
         to = sorted(self.items()["repo/one#{}".format(n)]["handed"]["to"] for n in (1, 2))
         self.assertEqual(to, ["int-1", "int-2"])
 
+    def at_work_in(self, chat, folder):
+        with self.hub._lock:
+            self.hub._data["agents"].setdefault(chat, {})["project"] = str(folder)
+
+    def test_an_integrator_of_another_project_is_passed_over_and_the_hub_lands_it(self):
+        self.queue(1)
+        go(self.hub)
+        self.hub.join("int-game", "integrator")
+        self.at_work_in("int-game", "/somewhere/else/game")
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
+        self.assertTrue((self.repo / "one" / "done.txt").exists())
+
+    def test_a_ticket_held_by_a_chat_of_another_project_goes_back_to_the_hub(self):
+        self.queue(1)
+        go(self.hub)
+        self.hub.join("int-1", "integrator")  # its folder is not known yet: it serves any repo
+        self.until(lambda: self.handed("repo/one#1"))
+        self.at_work_in("int-1", "/somewhere/else/game")
+        self.assertEqual(self.hub.orphans(), ["repo/one#1"])
+        item = self.items()["repo/one#1"]
+        self.assertNotEqual(item["state"], "handed")
+        self.assertIn("works on another project", item["note"])
+
+    def test_a_chat_serves_its_own_repo_a_folder_inside_it_and_what_it_queued(self):
+        with self.hub._lock:
+            self.hub._data["agents"].update({"in": {"project": "/r/game/sub"}, "same": {"project": "/r/game"},
+                                             "out": {"project": "/r/gamer"}})
+            serves = lambda who, **item: self.hub._serves(who, {"repo": "/r/game", **item})
+            self.assertEqual([serves("in"), serves("same"), serves("out"), serves("out", by="out"), serves("new")],
+                             [True, True, False, True, True])
+
     def test_with_no_chat_joined_the_hub_lands_it_as_before(self):
         self.queue(1, by="chat-a")  # it queued it, but never joined
         go(self.hub)
@@ -144,12 +175,9 @@ class TwoMapsTest(RunnerCase):
     def test_the_map_note_names_a_sessions_id_short_and_counts_what_it_does_not_show(self):
         items = [{"key": "r/a#{}".format(n), "kind": "ticket", "state": s, "handed": {"to": to}}
                  for n, s, to in ((1, "queued", None), (2, "handed", "25108735-1a2b-4c3d-8e9f-001122334455"),
-                                  (3, "running", None), (4, "unclean", None), (5, "queued", None), (6, "done", None))]
-        items[3]["blocking"] = ["web/src/SteerBlock.tsx", "web/src/TicketSheet.tsx"]
+                                  (3, "running", None), (4, "recheck", None), (5, "queued", None), (6, "done", None))]
         self.assertEqual(sbhub.map_wait_note(items, "/r", "r/a", lambda i: "/r"),
-                         "waits: a first (2 handed to 25108735…, 4 waiting for a clean checkout (SteerBlock.tsx, TicketSheet.tsx), "
-                         "3 running, "
-                         "1 queued, 1 more)")
+                         "waits: a first (2 handed to 25108735…, 3 running, 4 checking again, 1 queued, 1 more)")
 
 
     def test_a_chat_that_ended_lets_go_at_once_and_the_hub_lands_it_so_the_next_map_starts(self):
@@ -184,6 +212,18 @@ class TwoMapsTest(RunnerCase):
         self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
         self.assertTrue((self.repo / "one" / "done.txt").exists())
 
+
+    def test_a_chat_already_quiet_30_minutes_is_passed_over_at_the_hand_off(self):
+        self.queue("repo/one#1", "repo/two#2", by="chat-a")
+        go(self.hub)
+        self.hub.join("chat-a", "integrator")
+        self.hub.join("chat-b", "integrator")
+        self.clock.t += 31 * 60  # both joined, neither has spoken since
+        self.hub.report({"agent": "chat-b", "state": "working"})
+        item = self.items()["repo/one#1"]
+        self.assertEqual(self.hub.integrator_for(item), "chat-b")  # not chat-a, which queued it
+        self.clock.t += 31 * 60
+        self.assertIsNone(self.hub.integrator_for(item))  # the hub lands it itself
 
     def test_a_joined_integrator_or_the_owner_lands_what_a_gone_chat_held_and_a_quiet_one_is_waited_for(self):
         self.one_handed()
@@ -256,19 +296,16 @@ class TwoMapsTest(RunnerCase):
         self.assertNotIn("stall", self.hub.state()["queue"])
 
 
-    def test_a_ticket_waiting_for_a_clean_checkout_holds_its_maps_turn_and_the_next_map_names_its_files(self):
+    def test_a_ticket_refused_over_unsaved_files_holds_its_maps_turn_as_a_recheck(self):
         (self.repo / "one").mkdir(exist_ok=True)
         (self.repo / "one" / "done.txt").write_text("the owner's unsaved line\n")  # the file ticket 1's commit adds
         self.queue("repo/one#1", "repo/two#2")
         go(self.hub)
-        self.until(lambda: self.state_of("repo/one#1") == "unclean")
-        for _ in range(3):  # its files are not saved: the later map waits, whatever its paths (three/ here)
+        self.until(lambda: self.state_of("repo/one#1") == "recheck")
+        for _ in range(3):  # the later map waits for it, whatever its paths (three/ here)
             self.sup.tick()
         self.assertEqual(self.state_of("repo/two#2"), "queued")
-        self.assertEqual(self.items()["repo/two#2"]["note"],
-                         "waits: one first (1 waiting for a clean checkout (done.txt))")
-        (self.repo / "one" / "done.txt").unlink()  # saved elsewhere: ticket 1 lands and the next map goes on
-        self.until(lambda: self.state_of("repo/two#2") != "queued")
+        self.assertEqual(self.items()["repo/two#2"]["note"], "waits: one first (1 checking again)")
 
 
 if __name__ == "__main__":

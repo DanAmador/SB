@@ -80,7 +80,7 @@ class UnityDownTest(RunnerCase):
         self.repo = self.repos["repo/one"]
         git(self.repo, "config", "sb.parallel", "2")
         self.sb("mapset", "repo/one", "checks=")
-        (self.repo / ".sb").mkdir()
+        (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
         (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
         (self.repo / "ProjectSettings").mkdir()
@@ -202,13 +202,33 @@ class UnityDownTest(RunnerCase):
         self.clock.t += sbhub.UNITY_DOWN_POLL
         self.until(lambda: len(self.stages()) == stages + 1, timeout=120)
 
+    def test_a_research_ticket_is_judged_while_unity_is_down_and_a_task_ticket_still_waits(self):
+        self.sb("new", "repo/one", "--title", "Sales figures", "--why", "Because.", "--done-when", "A note.",
+                "--type", "research", "--paths", "three/", "--no-sync")
+        with self.hub._lock:
+            self.hub._data["queue"]["unity_down"] = {str(self.repo): {"since": self.clock(), "at": self.clock(),
+                                                                      "why": "no answer"}}
+        self.modes["repo/one#3"] = "no-change"
+        self.only(3)  # a map's second pass judges its run when it ends: the research ticket alone is that run
+        self.until(lambda: self.state_of("repo/one#3") == "done", timeout=180)
+        self.only(1)
+        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
+        research, task = self.items()["repo/one#3"], self.items()["repo/one#1"]
+        self.assertNotIn("unity_down", research)
+        self.assertEqual(task["state"], "recheck")
+        self.assertIn("waits for Unity", task["note"])
+        self.assertLessEqual(task.get("tries") or 0, 1)  # waiting spent no try
+        self.assertFalse(task.get("rechecks"))
+        self.assertNotIn(3, self.open_tickets())  # the research ticket was resolved
+        self.assertIsNotNone(self.down())
+
     def test_a_landing_unity_could_not_reach_gives_the_lock_back_once_main_is_backed_out(self):
-        # 2026-11-22, sk4te/build-mode#1390: the revert landed, replaying the work in its worktree failed, and the
+        # 2026-11-22, sk4te/build-mode#1390: the revert landed, putting the work back on its branch failed, and the
         # Unity lock stayed held until a person freed it
         os.environ["FAKE_INTEGRATE"] = "no unity"
         before = git(self.repo, "rev-parse", "HEAD")
-        with mock.patch.object(sbhub, "replay_tree", lambda *a: "git rebase of its worktree onto the revert failed: "
-                                                                 "Rebasing (1/1)"):
+        with mock.patch.object(sbhub, "put_back", lambda *a: "git cherry-pick of its commits onto the revert failed: "
+                                                              "CONFLICT"):
             self.only(1)
             self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=120)
         self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # the main folder is backed out
@@ -218,14 +238,16 @@ class UnityDownTest(RunnerCase):
         self.assertIn("The {} lock was given back".format(sbhub.unity_lock(self.repo)), note)
         self.assertNotIn(sbhub.UNDO_FAILED, note)
 
-    def test_a_landing_whose_revert_itself_failed_still_keeps_the_lock(self):
+    def test_a_landing_whose_revert_itself_failed_holds_its_map_not_the_unity_lock(self):
+        # ticket 192: the lock is free and only the map waits (test_hub_undo has the whole story)
         os.environ["FAKE_INTEGRATE"] = "no unity"
         with mock.patch.object(sbhub, "revert_landing", lambda *a, **k: ("git merge --ff-only of the revert failed: "
                                                                          "boom", None)):
             self.only(1)
             self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=120)
-        self.assertIn(sbhub.unity_lock(self.repo), self.hub.state()["locks"])  # main still holds it: nothing lands on top
+        self.assertNotIn(sbhub.unity_lock(self.repo), self.hub.state()["locks"])
         self.assertIn(sbhub.UNDO_FAILED, self.items()["repo/one#1"]["note"])
+        self.assertEqual(self.hub.state()["queue"]["undo_failed"]["repo/one#1"]["map"], "repo/one")
 
 
 class ScenesClosedTest(unittest.TestCase):
@@ -289,7 +311,10 @@ class ScenesClosedTest(unittest.TestCase):
         self.assertEqual((at_close, at_restore), (self.sha, new))
         self.ulog.unlink()
         (self.repo / "Assets" / "Main.unity").write_text("Unity wrote this in Play\n")
-        self.assertEqual(sbhub.tidy_stage(self.repo, [], self.root / "left.patch"), ["Assets/Main.unity"])
+        (self.repo / "ProjectSettings" / "ProjectVersion.txt").write_text("not the stage's file\n")
+        stage = {"key": "repo/one#1", "before": self.before, "sha": self.sha, "dirty": []}
+        self.assertEqual(sbhub.tidy_stage(self.repo, stage, self.root / "left.patch"), ["Assets/Main.unity"])
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "M ProjectSettings/ProjectVersion.txt")  # kept
         self.assertEqual([("close scenes" in c, "restore scenes" in c) for c, _ in self.evals()],
                          [(True, False), (False, True)])
 

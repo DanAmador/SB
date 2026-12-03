@@ -27,10 +27,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from mcp.server.apps import Apps, client_supports_apps
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.context import Context
-from mcp.types import CallToolResult, TextContent
+from mcp.server.apps import Apps, client_supports_apps  # pyright: ignore[reportMissingImports]
+from mcp.server.mcpserver import MCPServer  # pyright: ignore[reportMissingImports]
+from mcp.server.mcpserver.context import Context  # pyright: ignore[reportMissingImports]
+from mcp.types import CallToolResult, TextContent  # pyright: ignore[reportMissingImports]
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -39,7 +39,7 @@ import sbhub  # noqa: E402
 BOARD_URI = "ui://sbhub/board.html"
 DIST = HERE.parent / "hub" / "packages" / "web" / "dist"  # the new board's build: pnpm --dir skills/sb/hub build
 BRIDGE = HERE / "sbhub_widget_bridge.js"
-PORT = sbhub.default_port()
+PORT = sbhub.default_port()  # pyright: ignore[reportAttributeAccessIssue]
 # The hub's state is near 1 MB; a host refuses or cuts a tool result that size, so sb_api sends it in parts.
 API_PART = 150_000
 API_CACHE = {}
@@ -68,9 +68,9 @@ def board_html():
 
 def hub(path, data=None, timeout=2):
     """sbhub.call, starting the hub once if it cannot be reached."""
-    code, out = sbhub.call(PORT, path, data, timeout)
+    code, out = sbhub.call(PORT, path, data, timeout)  # pyright: ignore[reportAttributeAccessIssue]
     if code == 0 and start_hub():
-        code, out = sbhub.call(PORT, path, data, timeout)
+        code, out = sbhub.call(PORT, path, data, timeout)  # pyright: ignore[reportAttributeAccessIssue]
     return code, out
 
 
@@ -94,7 +94,7 @@ def start_hub():
         return False
     for _ in range(40):
         time.sleep(0.1)
-        if sbhub.call(PORT, "/api/state", timeout=0.5)[0] == 200:
+        if sbhub.call(PORT, "/api/state", timeout=0.5)[0] == 200:  # pyright: ignore[reportAttributeAccessIssue]
             return True
     return False
 
@@ -114,7 +114,7 @@ def summary(s):
     need += ["{} {}: {}".format(a.get("name") or a.get("agent"), a["state"], a.get("note", ""))
              for a in agents.values() if a.get("state") in ALERT]
     lines = ["Needs you: " + "; ".join(need) if need else "Nothing needs you."]
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     for i in run[:3]:
         mins = int((now - i["started"]) // 60) if i.get("started") else 0
         lines.append("Running: {} on {}, {} min".format((i.get("name") or i["key"])[:50], i.get("agent") or "default", mins))
@@ -148,7 +148,7 @@ def ends(s):
     """HH:MM the queue should finish ('' when it holds nothing to run)."""
     q, now = s.get("queue") or {}, s.get("now") or time.time()
     items = q.get("items", [])
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     wait = [i for i in items if i["state"] == "queued"]
     if not run and not wait:
         return ""
@@ -160,7 +160,7 @@ def queue_line(s):
     """One line on tonight's queue ('' when it holds nothing to run), the numbers the hub page shows."""
     q, now = s.get("queue") or {}, s.get("now") or time.time()
     items = q.get("items", [])
-    run = [i for i in items if i["state"] == "running"]
+    run = [i for i in items if i["state"] in ("running", "checking", "landing")]
     wait = [i for i in items if i["state"] == "queued"]
     if not run and not wait:
         return ""
@@ -172,7 +172,7 @@ def queue_text(q, s=None):
     """The queue as a few text lines: the summary, then each live item."""
     lines = [queue_line({"queue": q, "now": (s or {}).get("now")}) or "queue: empty"]
     for i in q.get("items", []):
-        if i["state"] in ("queued", "running"):
+        if i["state"] in ("queued", "running", "checking", "landing"):
             lines.append("- {} [{}]{}".format(i["key"], i["state"], " " + i["name"] if i.get("name") else ""))
     return "\n".join(lines[:9] + (["..."] if len(lines) > 9 else []))
 
@@ -275,19 +275,24 @@ def build_server():
                            "turn, and the owner's click arrives as their next message (if their next message is about "
                            "something else, sb_board's text lists what was decided). For subagents or unattended "
                            "runs, pass block_seconds > 0 (e.g. 600) so it waits and returns the answer. "
-                           "Unanswered after default_after seconds, the default applies and is recorded as decided by default.")
+                           "Unanswered after default_after seconds, the default applies and is recorded as decided by default. "
+                           "A worker the hub started for a queued ticket never waits: its run pauses, it ends its "
+                           "turn, and the answer resumes its session, with no time limit.")
     def sb_ask(question: str, options: list[str], default: str, agent: str = "chat",
                default_after: float = 600, block_seconds: float = 0) -> CallToolResult:
+        agent, worker = sbhub.asker(agent)  # a queue worker asks as its ticket, and its run pauses (ticket 134)  # pyright: ignore[reportAttributeAccessIssue]
         code, out = hub("/api/ask", {"agent": agent, "q": question, "options": options,
-                                     "default": default, "wait": default_after})
+                                     "default": default, "wait": default_after, "worker": worker})
         if code != 200:
             if code == 0:
                 return result("The hub is down; take the default: {}".format(default), {"answer": default})
             return result(out.get("error") or "the hub refused the question", error=True)
         qid = out["id"]
+        if out.get("pause"):
+            return result(sbhub.WORKER_PAUSE.format(qid=qid), snapshot(qid))  # pyright: ignore[reportAttributeAccessIssue]
         deadline = time.time() + max(0.0, min(block_seconds, 3600))
         while time.time() < deadline:
-            c, q = sbhub.call(PORT, "/api/question/" + qid)
+            c, q = sbhub.call(PORT, "/api/question/" + qid)  # pyright: ignore[reportAttributeAccessIssue]
             if c == 200 and q.get("answer") is not None:
                 return result("The owner chose: {} ({}).".format(q["answer"], "by default" if q["by"] == "default" else "by them"),
                               snapshot(qid, answer=q["answer"]))

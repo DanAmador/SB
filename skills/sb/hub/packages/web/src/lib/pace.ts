@@ -83,13 +83,55 @@ export interface AccountPace {
     at: number;
   } | null;
   week: WeekPace | null;
+  /** An Antigravity agent's tokens: agy prints no quota share, so it is shown, never paced. null for others. */
+  tokens: AgyPace | null;
+}
+
+export interface AgyPace {
+  /** Today's totals (0 once a new local day has started with no run yet). */
+  tokensIn: number;
+  tokensOut: number;
+  runs: number;
+  /** Tokens (in + out) one finished ticket takes, averaged; null until one finished. */
+  perTicket: number | null;
+  /** When a worker's use was last added; null when none was. */
+  at: number | null;
+}
+
+const localDay = (ts: number): string => {
+  const d = new Date(ts * 1000);
+  return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+/** A count as people say it: 25k, 1.2M. */
+export const count = (n: number): string =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${String(Math.round(n / 1e3))}k` : String(n);
+
+/** An agy agent's row in the account list, in place of the two bars it has no reading for. */
+export function agyLine(t: AgyPace): string {
+  const today = t.runs === 0 ? "No run today" : `Today ${count(t.tokensIn + t.tokensOut)} tokens over ${String(t.runs)} run${t.runs === 1 ? "" : "s"}`;
+  return `${today} · no quota share, not paced`;
+}
+
+/** An agy agent's tokens for the board: today's totals and what a ticket takes (sbhub.py _agy_tokens). */
+export function agyPace(e: Installed, now: number): AgyPace | null {
+  if (e.kind !== "agy") return null;
+  const t = e.tokens ?? {};
+  const today = t.day === localDay(now);
+  return {
+    tokensIn: today ? (t.tokens_in ?? 0) : 0,
+    tokensOut: today ? (t.tokens_out ?? 0) : 0,
+    runs: today ? (t.runs ?? 0) : 0,
+    perTicket: t.per_ticket ? t.per_ticket.avg : null,
+    at: t.at ?? null,
+  };
 }
 
 export function accountPace(name: string, e: Installed, state: State): AccountPace {
   const now = state.now;
   const mine = state.queue.items.filter((i) => i.state === "running" && i.runner === name);
   const codex = e.kind === "codex";
-  const base = { name, inPool: poolOf(state).includes(name), running: mine.length, codex };
+  const base = { name, inPool: poolOf(state).includes(name), running: mine.length, codex, tokens: agyPace(e, now) };
   const u = e.kind === "agy" ? undefined : e.usage; // Claude streams it; Codex is read from its session files
   if (!u) return { ...base, five: null, week: null };
   const live = (u.five_hour_resets ?? 0) > now;

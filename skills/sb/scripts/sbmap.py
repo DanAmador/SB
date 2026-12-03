@@ -60,6 +60,11 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         full ticket creation with properties, wikilinks & auto-sync; with
                                         Semantra on PATH, refused while an open ticket of the repo reads the
                                         same (add to it with comment, or pass --not-a-duplicate)
+    sbmap.py reviews  <map> [--dry-run] [--json] [--no-sync]
+                                        a stack map's open review comments (CodeRabbit, other bots, people)
+                                        on every open PR of its stack, less resolved, outdated and already
+                                        filed ones, as one ticket per owning layer (the lowest branch whose
+                                        diff adds the flagged line), `layer` set; reads GitHub, posts nothing
     sbmap.py summary  <map> --text "<why, in the owner's words; where it stands; what they decide next>"
                                         writes the map's ## In plain words (in place, or first);
                                         an owner quote (--said) already there stays
@@ -332,7 +337,7 @@ def link_target(ref):
 class Ticket:
     def __init__(self, path):
         self.path = path
-        self.num = int(re.match(r"(\d+)", path.name).group(1))
+        self.num = int(re.match(r"(\d+)", path.name).group(1))  # pyright: ignore[reportOptionalMemberAccess]
         self.text = path.read_text(encoding="utf-8")
         self.props, self.body, self.has_fm = split_fm(self.text)
         fields = dict(self.props) if self.has_fm else legacy_fields(self.body)
@@ -376,7 +381,7 @@ class Map:
         self.md = self.md_path.read_text(encoding="utf-8") if self.md_path.exists() else ""
         self.props, self.body, self.has_fm = split_fm(self.md)
         fields = self.props if self.has_fm else legacy_fields(self.body)
-        self.title = (re.search(r"^# (.+)$", self.body, re.M) or [None, folder.name])[1].strip()
+        self.title = (re.search(r"^# (.+)$", self.body, re.M) or [None, folder.name])[1].strip()  # pyright: ignore[reportOptionalMemberAccess]
         raw_status = str(fields.get("status") or "open").lower()
         self.raw_status = fields.get("status") or "open"
         self.status = OPERON_TO_WF_STATUS.get(raw_status, raw_status)
@@ -808,7 +813,7 @@ def cmd_lanes(args):
 
 
 def next_number(m):
-    nums = [int(re.match(r"\d+", f.name).group()) for f in repo_tickets(m.repo)
+    nums = [int(re.match(r"\d+", f.name).group()) for f in repo_tickets(m.repo)  # pyright: ignore[reportOptionalMemberAccess]
             if re.match(r"\d+", f.name)]
     return (max(nums) if nums else 0) + 1
 
@@ -1480,7 +1485,8 @@ def cmd_rule(args):
     before = str(t.props.get("ruling") or "").strip()
     if t.status == "resolved" and "--replace" not in args:
         # a ruled ticket is closed: a second answer would silently undo the first, so it has to be asked for
-        if sys.stdin.isatty():
+        # a hub worker has nobody at its keyboard, even when its tool runs commands in a real terminal (agy does)
+        if sys.stdin.isatty() and not (os.environ.get("SB_HUB_AGENT") or os.environ.get("SB_HUB_RUN")):
             if input(f"{t.id} is already ruled: {before or 'resolved'}. Replace it with: {ruling}? [y/N] ").strip().lower() != "y":
                 sys.exit("sbmap: kept the first ruling")
         else:
@@ -1574,9 +1580,9 @@ def cmd_set(args):
             body = replace_section(body if body is not None else t.body, name, text)
             if k == "options" and "## Options" not in t.body and "## Done when" in body:  # keep Options above Done when
                 sec = re.search(r"^## Options[ \t]*\n.*?(?=^## |\Z)", body, re.M | re.S)
-                body = body[:sec.start()] + body[sec.end():]
-                at = re.search(r"^## Done when", body, re.M).start()
-                body = body[:at] + sec.group(0).rstrip() + "\n\n" + body[at:]
+                body = body[:sec.start()] + body[sec.end():]  # pyright: ignore[reportOptionalMemberAccess]
+                at = re.search(r"^## Done when", body, re.M).start()  # pyright: ignore[reportOptionalMemberAccess]
+                body = body[:at] + sec.group(0).rstrip() + "\n\n" + body[at:]  # pyright: ignore[reportOptionalMemberAccess]
             continue
         if k == "status":
             wf_stat = OPERON_TO_WF_STATUS.get(v.lower(), v.lower())
@@ -1603,7 +1609,7 @@ def cmd_set(args):
         if k == "checks":
             v = split_checks(v)
         if k == "layer":
-            v = v.strip()
+            v = v.strip()  # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]
             stack = stack_of(m)
             if v and stack and v not in stack:
                 sys.exit(f"sbmap: layer {v} is not in the map's stack ({', '.join(stack)})")
@@ -1662,7 +1668,7 @@ def try_lock(fd):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         else:  # msvcrt: untested, no Windows machine
             os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]
         return True
     except OSError:
         return False
@@ -1748,7 +1754,7 @@ def cmd_move(args):
     rewrites, _ = move_files([(t.path, new)])
     t = Ticket(new)
     props = dict(t.props, map=dst.link())
-    props["tags"] = [f"wayfinder/map/{dst.effort_slug}" if str(x) == f"wayfinder/map/{m.effort_slug}" else x
+    props["tags"] = [f"wayfinder/map/{dst.effort_slug}" if str(x) == f"wayfinder/map/{m.effort_slug}" else x  # pyright: ignore[reportArgumentType]
                      for x in props.get("tags", [])]
     t.save(props)
     cmd_comment([dst.rel_name, str(t.num), "--text", f"Moved from {m.link()} to {dst.link()}."])
@@ -2399,7 +2405,7 @@ def run_project(texts, frontmatter, maps):
             for p in owners & score.keys():
                 score[p] += n
     total = sum(score.values())
-    best = max(score, key=score.get) if total else None
+    best = max(score, key=score.get) if total else None  # pyright: ignore[reportArgumentType, reportCallIssue]
     return best if best and score[best] * 4 >= total * 3 else None
 
 
@@ -2417,9 +2423,9 @@ def migrate_runs(write):
             maps.setdefault(m.folder.name, set()).add(m.repo)
     texts = {s: p.read_text(encoding="utf-8") for s, p in loose.items()}
     elsewhere = []  # (path, text) of every note outside runs/: who links to a run says whose it is
-    for root, dirs, names in os.walk(VAULT):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and Path(root, d) != RUNS]
-        elsewhere += [(rel(Path(root, n)), Path(root, n).read_text(encoding="utf-8", errors="replace"))
+    for root, dirs, names in os.walk(VAULT):  # pyright: ignore[reportAssignmentType]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and Path(root, d) != RUNS]  # pyright: ignore[reportArgumentType]
+        elsewhere += [(rel(Path(root, n)), Path(root, n).read_text(encoding="utf-8", errors="replace"))  # pyright: ignore[reportArgumentType]
                       for n in names if n.endswith(".md")]
 
     def parent(s):
@@ -2490,7 +2496,7 @@ def rewrite_run_paths(renames, write):
         s, tail = mm.group(1), mm.group(2) or ""
         if tail == ".md" and s in board:
             return board[s] + ".md"
-        return folder.get(s, board.get(s)) + tail
+        return folder.get(s, board.get(s)) + tail  # pyright: ignore[reportOperatorIssue]
 
     count, changed = 0, set()
     for root, dirs, names in os.walk(VAULT):
@@ -2580,7 +2586,7 @@ def wiki_module():
             sources = [f for f in os.environ.get("WIKIBRAIN_SOURCES", "").split(",") if f.strip()]
             os.environ["WIKIBRAIN_SOURCES"] = ",".join(dict.fromkeys(sources + ["wayfinder"]))  # tickets are cited
             sys.path.insert(0, str(d))
-            import wikibrain
+            import wikibrain  # pyright: ignore[reportMissingImports]
             return wikibrain
     sys.exit("sbmap: the wikibrain skill is missing: run install.sh (it is pinned in skills-lock.json)")
 
@@ -2867,6 +2873,246 @@ def cmd_tickets(args):
                 "bundle": t.bundle, "position": t.position})
     print(json.dumps(rows, indent=1))
 
+# ---- review comments on a stack's PRs -> one ticket per owning layer (ticket 201) ----
+
+REVIEW_QUERY = ("query($owner:String!,$name:String!,$num:Int!,$after:String){repository(owner:$owner,name:$name){"
+                "pullRequest(number:$num){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} "
+                "nodes{isResolved isOutdated path line startLine diffSide subjectType "
+                "comments(first:30){nodes{author{login} url body diffHunk}}}}}}}")
+# CodeRabbit's header line: `**Minor** · **Functional Correctness** · **Quick win**` (2026-12, severity
+# first), earlier `_⚠️ Potential issue_ | _🟠 Major_ | _⚡ Quick win_` (severity second)
+CR_HEADER = re.compile(r"^\*\*[^*]+\*\*(\s*·\s*\*\*[^*]+\*\*)+\s*$")
+CR_HEADER_OLD = re.compile(r"^_[^_]+_(\s*\|\s*_[^_]+_)+\s*$")
+
+
+def gh_json(repo, *args):
+    """gh's JSON output, run in the repo; reads only (pr list, a GraphQL query)."""
+    try:
+        r = subprocess.run(["gh", *args], cwd=repo, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        sys.exit(f"sbmap: gh {args[0]} failed: {e}")
+    if r.returncode:
+        sys.exit(f"sbmap: gh {' '.join(args[:2])} failed: {r.stderr.strip() or r.stdout.strip()}")
+    return json.loads(r.stdout or "null")
+
+
+def review_threads(repo, slug, num):
+    """Every review thread of a PR (inline comments by people and bots alike), page by page."""
+    owner, name = slug.split("/", 1)
+    threads, after = [], None
+    while True:
+        args = ["api", "graphql", "-f", f"query={REVIEW_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"num={num}"] + (["-f", f"after={after}"] if after else [])
+        page = gh_json(repo, *args)["data"]["repository"]["pullRequest"]["reviewThreads"]
+        threads += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            return threads
+        after = page["pageInfo"]["endCursor"]
+
+
+def git_out(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def branch_ref(repo, branch):
+    """The local branch the hub lands on, else its remote-tracking copy, else None."""
+    for ref in (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"):
+        if git_out(repo, "rev-parse", "--verify", "-q", ref):
+            return ref
+    return None
+
+
+def flag_summary(body):
+    """(severity, one line) of a review comment: CodeRabbit's header and bold title, else its first line."""
+    text = re.sub(r"<!--.*?-->", "", body or "", flags=re.S)
+    while True:  # CodeRabbit nests <details> (prompt for agents, suggestion, learnings): drop the innermost first
+        less = re.sub(r"<details>(?:(?!<details>).)*?</details>", "", text, flags=re.S)
+        if less == text:
+            break
+        text = less
+    text = re.sub(r"<picture>.*?</picture>|<[^>]+>", "", text, flags=re.S)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("```")]
+    header = next((ln for ln in lines if CR_HEADER.match(ln) or CR_HEADER_OLD.match(ln)), "")
+    parts = [p.strip(" _*") for p in re.split(r"\s[·|]\s", header)] if header else []
+    severity = (parts[0] if CR_HEADER.match(header) else parts[1] if len(parts) > 1 else "") if parts else ""
+    severity = re.sub(r"^[^\w]+", "", severity)
+    rest = [ln for ln in lines if ln != header]
+    title = next((ln for ln in rest if ln.startswith("**")), rest[0] if rest else "")
+    return severity, short(re.sub(r"\*\*|`", "", title), 160)
+
+
+def flagged_text(thread):
+    """(side sign, text) of the line a thread points at: the last line of its diff hunk on the thread's side,
+    stepping back over lines too bare to place (`}`, blanks); (None, None) for a file-level comment."""
+    c = thread["comments"]["nodes"][0]
+    hunk = (c.get("diffHunk") or "").rstrip("\n").splitlines()
+    if thread.get("subjectType") == "FILE" or not hunk or hunk[-1][:1] not in "+- ":
+        return None, None
+    sign = "-" if thread.get("diffSide") == "LEFT" else "+"
+    for ln in reversed(hunk[1:] if hunk[0].startswith("@@") else hunk):
+        if ln[:1] in (sign, " ") and re.search(r"\w{3}", ln[1:]):
+            return sign, ln[1:].strip()
+    return sign, None
+
+
+def layer_lines(repo, base, ref, path, sign, cache):
+    """The lines a layer's own diff (base...layer) adds (sign +) or removes (sign -) in one file, stripped."""
+    key = (base, ref, path, sign)
+    if key not in cache:
+        out = git_out(repo, "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...{ref}", "--", path) or ""
+        cache[key] = {ln[1:].strip() for ln in out.splitlines() if ln[:1] == sign and not ln.startswith(sign * 3)}
+    return cache[key]
+
+
+def is_ancestor(repo, commit, ref, cache):
+    key = (commit, ref)
+    if key not in cache:
+        cache[key] = subprocess.run(["git", "merge-base", "--is-ancestor", commit, ref], cwd=repo,
+                                    capture_output=True).returncode == 0
+    return cache[key]
+
+
+def blamed(repo, ref, path, line):
+    """(commit, text) that last wrote one line of a file at a ref, or (None, None)."""
+    out = git_out(repo, "blame", "--porcelain", "-L", f"{line},{line}", ref, "--", path)
+    rows = (out or "").splitlines()
+    if not rows:
+        return None, None
+    return rows[0].split()[0], next((r[1:] for r in rows if r.startswith("\t")), None)
+
+
+def owning_layer(repo, stack, refs, bases, heads, pr_layer, thread, cache):
+    """(layer, how): the lowest stack branch, up to the PR's own, whose diff adds the flagged line; the PR's
+    layer when none does (a context line, a file comment, a branch missing here). `git blame` on the PR's head
+    names the commit that wrote the exact line, so a line repeated in the file (`}`, `<Item`) is placed by its
+    own commit: the lowest layer holding it that its base does not. Text matching on each layer's own diff is
+    the fallback, when blame cannot be had or reads another line (the PR head not fetched here)."""
+    top = stack.index(pr_layer)
+    sign, text = flagged_text(thread)
+    hunk = ((thread["comments"]["nodes"][0].get("diffHunk") or "").rstrip("\n").splitlines() or [""])[-1]
+    head = heads.get(pr_layer)
+    if sign == "+" and thread.get("line") and head:
+        sha, at = blamed(repo, head, thread["path"], thread["line"])
+        if sha and at is not None and at.strip() == hunk[1:].strip():
+            for b in stack[:top + 1]:
+                if refs.get(b) and bases.get(b) and is_ancestor(repo, sha, refs[b], cache) \
+                        and not is_ancestor(repo, sha, bases[b], cache):
+                    return b, "adds"
+    if text:
+        for b in stack[:top + 1]:
+            if refs.get(b) and bases.get(b) and text in layer_lines(repo, bases[b], refs[b], thread["path"], sign, cache):
+                return b, "adds" if sign == "+" else "removes"
+    return pr_layer, "pr"
+
+
+def review_flags(m):
+    """The open review comments of every PR of a stack map, each with the layer that owns its line."""
+    stack, repo = stack_of(m), str(m.props.get("repo") or "")
+    if not Path(repo).is_dir():
+        sys.exit(f"sbmap: the map's repo {repo or '(none)'} is no folder here")
+    slug = gh_json(repo, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+    prs = {}
+    for b in stack:
+        rows = gh_json(repo, "pr", "list", "--head", b, "--state", "open", "--json", "number,url,baseRefName")
+        if rows:
+            prs[b] = max(rows, key=lambda r: r["number"])
+    refs = {b: branch_ref(repo, b) for b in stack}
+    # the PR's head as GitHub has it, where its comments' line numbers hold; the local branch when not fetched
+    heads = {b: (f"refs/remotes/origin/{b}" if git_out(repo, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{b}")
+                 else refs[b]) for b in stack}
+    default = git_out(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD") or "main"
+    bottom = prs.get(stack[0], {}).get("baseRefName")
+    bases = {b: (refs[stack[i - 1]] if i else (branch_ref(repo, bottom) if bottom else None) or default)
+             for i, b in enumerate(stack)}
+    filed = "\n".join(t.text for t in m.tickets.values())
+    flags, dropped, cache = [], Counter(), {}
+    for b, pr in prs.items():
+        for th in review_threads(repo, slug, pr["number"]):
+            first = (th.get("comments") or {}).get("nodes") or []
+            if not first:
+                continue
+            why_not = ("resolved" if th.get("isResolved") else "outdated" if th.get("isOutdated")
+                       else "filed" if first[0]["url"] in filed else None)
+            if why_not:
+                dropped[why_not] += 1
+                continue
+            layer, how = owning_layer(repo, stack, refs, bases, heads, b, th, cache)
+            severity, title = flag_summary(first[0].get("body"))
+            flags.append({"layer": layer, "how": how, "pr": pr["number"], "pr_layer": b, "url": first[0]["url"],
+                          "path": th["path"], "line": th.get("line"), "start_line": th.get("startLine"),
+                          "author": (first[0].get("author") or {}).get("login") or "ghost",
+                          "replies": len(first) - 1, "severity": severity, "title": title})
+    return flags, dropped, prs
+
+
+def review_ticket_body(layer, items):
+    def where(f):
+        span = f"{f['start_line']}-{f['line']}" if f["start_line"] and f["start_line"] != f["line"] else f["line"]
+        return f"{f['path']}:{span}" if span else f["path"]
+
+    rows = []
+    for f in items:
+        sev = f" ({f['severity']})" if f["severity"] else ""
+        note = ("" if f["how"] == "adds" else
+                f"; placed on the PR's layer: no layer's diff adds this line" if f["how"] == "pr" else
+                f"; this layer's diff removes the line")
+        more = f"; {f['replies']} repl{'y' if f['replies'] == 1 else 'ies'}" if f["replies"] else ""
+        rows.append(f"- [`{where(f)}`]({f['url']}) on #{f['pr']}, by {f['author']}{sev}: {f['title']}{note}{more}")
+    question = (f"Fix each open review comment below on `{layer}`, or say in the report why it should not change. "
+                f"`sbmap reviews` placed each one on the lowest branch of the stack whose own diff adds its line "
+                f"(a line saying otherwise was kept on its PR's layer). Line numbers are the PR's, on its own "
+                f"branch: on `{layer}` find the line by its text. Read the whole thread at its link first.\n\n"
+                + "\n".join(rows))
+    done = (f"Each comment above is fixed on `{layer}` or answered in the report with why not; the map's checks "
+            f"pass on `{layer}`; the hub lands it there and merges it up the stack.")
+    out = ("Replies on GitHub, resolving threads and pushing: the owner does those once the fixes are in. "
+           "Comments placed on another layer are that layer's ticket.")
+    return (f"## Not this ticket\n\n{out}\n\n## Question\n\n{question}\n\n## Done when\n\n{done}\n\n## Comments\n")
+
+
+def cmd_reviews(args):
+    """sbmap reviews <map> [--dry-run] [--json] [--no-sync]: the open review comments (CodeRabbit, other bots,
+    people) of every open PR of a stack map, less resolved and outdated threads and those a ticket already lists,
+    filed as one ticket per owning layer with its `layer` set, so the hub queues them like any layer ticket.
+    Reads GitHub only: posts and pushes nothing."""
+    m = load(args[0])
+    if not stack_of(m):
+        print(f"sbmap: {m.rel_name} has no stack (sbmap mapset {m.rel_name} stack=\"a,b,c\"): nothing to do")
+        return
+    flags, dropped, prs = review_flags(m)
+    by_layer = {b: [f for f in flags if f["layer"] == b] for b in stack_of(m)}
+    by_layer = {b: fs for b, fs in by_layer.items() if fs}
+    filed = []
+    if "--dry-run" not in args:
+        for b, items in by_layer.items():
+            n = next_number(m)
+            title = f"The open review comments on layer {b.rsplit('/', 1)[-1]} are fixed on that layer"
+            why = (f"{len(items)} open review comment{'s' if len(items) > 1 else ''} on the stack's PRs point at "
+                   f"lines {b} adds; fixed there, the merge up carries them to every PR above")
+            props = ticket_props(m, n, extra={
+                "title": title, "why": why, "tier": "sonnet", "check": "tests", "filed_during": live_night(),
+                "paths": sorted({f["path"] for f in items}), "layer": b})
+            path = m.folder / "issues" / f"{n:03d} {file_title(title)}.md"
+            path.parent.mkdir(exist_ok=True)
+            write_atomic(path, dump_fm(props, TICKET_KEYS) + review_ticket_body(b, items))
+            filed.append({"num": n, "layer": b, "file": str(path), "comments": len(items)})
+        if filed and "--no-sync" not in args:
+            cmd_diagram([args[0], "--write"])
+    if "--json" in args:
+        print(json.dumps({"prs": {b: p["number"] for b, p in prs.items()}, "dropped": dict(dropped),
+                          "flags": flags, "filed": filed}, indent=1))
+        return
+    print(f"{len(prs)} open PRs, {len(flags)} open comments; dropped: "
+          + (", ".join(f"{n} {k}" for k, n in sorted(dropped.items())) or "none"))
+    for b, items in by_layer.items():
+        t = next((x for x in filed if x["layer"] == b), None)
+        print(f"{b}: {len(items)}" + (f" -> ticket {t['num']:03d}" if t else " (dry run)"))
+        for f in items:
+            print(f"  #{f['pr']} {f['path']}" + (f":{f['line']}" if f["line"] else "")
+                  + f" {f['author']} [{f['how']}] {f['title']}")
+
+
 MAX_BUNDLE = 4
 
 def blocker_nums(m, t):
@@ -2964,7 +3210,7 @@ COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier"
             "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "set": cmd_set, "claim": cmd_claim,
             "comment": cmd_comment, "rule": cmd_rule, "settle": cmd_settle, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
             "resolve": cmd_resolve, "diagram": cmd_diagram, "board": cmd_board, "migrate": cmd_migrate,
-            "fixrepos": cmd_fixrepos, "close": cmd_close, "run": cmd_run, "wiki": cmd_wiki}
+            "fixrepos": cmd_fixrepos, "close": cmd_close, "run": cmd_run, "wiki": cmd_wiki, "reviews": cmd_reviews}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or (sys.argv[1] not in ("maps", "info", "wiki", "tickets", "check", "fixrepos", "settle") and len(sys.argv) < 3):
