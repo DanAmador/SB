@@ -2592,6 +2592,42 @@ class Hub:
             self._save()
             return json.loads(json.dumps(inst))
 
+    def _active_landings_locked(self) -> list[str]:
+        out: list[str] = []
+        for k, held in self._data["locks"].items():
+            landing = held.get("landing")
+            if isinstance(landing, Mapping) and landing.get("key"):
+                label = str(landing["key"])
+                if label not in out:
+                    out.append(label)
+            elif k.startswith("land:") and k not in out:
+                out.append(k)
+        for k in (self._data["queue"].get("checking") or {}):
+            if k not in out:
+                out.append(k)
+        for item in self._data["queue"]["items"]:
+            if item.get("state") == "landing" and item["key"] not in out:
+                out.append(item["key"])
+        return out
+
+    def active_landings(self) -> list[str]:
+        """Tickets or repo locks currently in a landing: a lock with `landing` set, a `land:` repo lock,
+        an entry in `queue["checking"]`, or an item in state `landing`."""
+        with self._lock:
+            return self._active_landings_locked()
+
+    def restart_prepare(self, force: bool = False) -> tuple[int, dict[str, Any]]:
+        """Check whether the hub may restart now: returns (409, {ok: False, error: 'landing in progress', landings})
+        while a landing holds a repo's lock unless `force`, else saves state and returns (200, {ok: True, items, running})."""
+        with self._lock:
+            landings = self._active_landings_locked()
+            if landings and not force:
+                return 409, {"ok": False, "error": "landing in progress", "landings": landings}
+            items = self._data["queue"]["items"]
+            running = sum(1 for i in items if i.get("state") == "running")
+            self._save()
+            return 200, {"ok": True, "items": len(items), "running": running}
+
     def trusted(self) -> set[str]:
         return hub_providers.read_trusted(self.home)
 

@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """The queue's loop (class Supervisor): starts, checks, reviews, landings, nights and waits."""
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -11,10 +14,96 @@ import uuid
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, Callable, Collection, Iterable, Literal, Mapping, NotRequired, Sequence, TypedDict, cast
 
 import sbhub_snapshot
 import sbqueue
 import hub_base
+
+# Shapes other modules own, read here as plain dicts until their own tickets type them:
+Item = dict[str, Any]  # a queue item (hub_state.Hub._item, sbqueue): changed in place under the hub's lock
+Row = Mapping[str, Any]  # a ticket row as sbmap lists it (sbqueue, Hub._fresh_tickets)
+Run = dict[str, Any]  # a worker's run (hub_run.TicketRun.start builds it; this file adds to it): {p, t, agent, inst, log, ...}
+Review = dict[str, Any]  # a map's running second pass (hub_run.TicketRun.review_start builds it)
+Result = Mapping[str, Any]  # a TicketRun verdict: {state, commit, note, checks, ...} (hub_run)
+
+
+class Spend(TypedDict):
+    """An item's `spend` so far, as _spend_of adds this try to it; _note_spend puts it on the ticket's note."""
+    run_minutes: float
+    check_minutes: float
+    tries: int
+    model: str
+    account: str | None
+    tokens_in: NotRequired[int]
+    tokens_out: NotRequired[int]
+    cache_read: NotRequired[int]
+    cost_usd: NotRequired[float]
+
+
+# An item's `check` (_check): the try of its checks under way, so a stale write from an older one is refused (_update)
+CheckMark = TypedDict("CheckMark", {
+    "id": str,
+    "at": float,
+    "over": bool,
+    "recheck": bool,
+    "from": str | None,  # the state it was in before its checks: a resumed check starts from it
+    "sha": NotRequired[str],  # set once it lands (_landing_begun)
+})
+
+
+class PlayLock(TypedDict):
+    """The Unity lock of a review that plays In Play lines (_play_lock): held, or given up on after REVIEW_LOCK_WAIT."""
+    lock: str
+    held: bool
+    by: NotRequired[str]  # the holder's name, when held
+    who: NotRequired[str]  # who held it, when given up on
+
+
+class PopupRecord(TypedDict, total=False):
+    """A repo's popup-watchdog record on the live night (night["unity_restarts"][repo], _popup_record)."""
+    n: int  # restarts tonight
+    stopped: bool  # it gave up for the night and asked the owner
+    asked: str | None  # that question's id
+
+
+class ReviewFailure(TypedDict):
+    """The result a review that could not run puts on its item (_review_failed): a recheck."""
+    state: str
+    commit: str | None
+    checked: str
+    review: None
+    note: str
+
+
+class BundleStep(TypedDict):
+    """One ticket of a bundle as _finish_bundle judged it, kept in bundle["done"] so a restart goes on from it."""
+    key: str
+    gone: NotRequired[str]  # it is no longer open: why
+    note: NotRequired[str]  # it goes back to the queue alone: why
+    res: NotRequired[Result]  # its TicketRun verdict, when it was checked
+
+
+class StallRecord(TypedDict):
+    """queue["stall"] (_stall): the queue started and ended nothing for STALL_AFTER; kept for the board until it moves."""
+    since: float  # the last start or end
+    at: float
+    key: str  # what holds it
+    text: str
+    queued: int
+    asked: NotRequired[str]  # the owner's question
+    paused: NotRequired[bool]  # the owner's answer paused the queue
+
+
+# item["waits"] (_set_waits): what a queued item waits for
+Waits = TypedDict("Waits", {"kind": str, "with": str | None, "text": str})
+
+
+class RepoRoom(TypedDict):
+    """queue["repos"][repo] (_set_waits): how many run at once there, run now, and could run side by side."""
+    at_once: int
+    running: int
+    side_by_side: int
 
 
 class Supervisor:
@@ -25,10 +114,11 @@ class Supervisor:
     run outside it. The workers' Popen handles live here, in memory: a `running` item with none (the hub
     restarted) has its leftover process group killed, its claim released, and is queued again."""
 
-    def __init__(self, hub, port=None, limit=hub_base.WORKER_LIMIT, probe=None):
+    def __init__(self, hub: Any, port: int | None = None, limit: int = hub_base.WORKER_LIMIT,  # hub: hub_state.Hub (untyped until its ticket)
+                 probe: Callable[[Mapping[str, Any], str], str] | None = None) -> None:
         self.hub, self.port = hub, port or hub_http.default_port()
         self.runner = hub_run.TicketRun(hub, self.port, limit, stopping=lambda: self.stopped)  # every ticket's try runs here
-        self.runner.backed_out = self._backed_out  # pyright: ignore[reportAttributeAccessIssue]
+        self.runner.backed_out = self._backed_out  # pyright: ignore[reportAttributeAccessIssue]  # TicketRun (hub_run, untyped) declares no backed_out hook: it is set here
         self.probe = probe or hub_usage.probe_usage  # (agent entry, cwd) -> its output; tests hand in their own
         self.probe_async, self.probing = True, []  # probes run in their own thread (tests may run them inline)
         self.codex_usage = os.environ.get("SB_HUB_CODEX_USAGE") != "0"  # read Codex accounts' session files
@@ -38,9 +128,9 @@ class Supervisor:
         self.close_off = True  # the daily morning close-off job (tests of other things turn it off)
         # item key -> {p, t (the ticket row it started from), agent, inst, base, log, start, pos (log read up to),
         # u0/u1 (its first and newest usage reading), alone (no other worker on its agent overlapped it), braked}
-        self.procs = {}
+        self.procs: dict[str, Run] = {}
         self.judging = set()  # item keys the tick lands or hands now, inline (a hub restart waits for them, ticket 135)
-        self.reviews = {}  # map -> its second pass's {p, agent, inst, log, start, files, keys, limit, at}, while it runs
+        self.reviews: dict[str, Review] = {}  # map -> its second pass's {p, agent, inst, log, start, files, keys, limit, at}, while it runs
         self.review_lock = threading.Lock()  # the tick's reviews and POST /api/review/now never start one map twice
         hub.supervisor = self  # POST /api/review/now reaches the reviews through it
         self.streak = (None, 0)  # the failure class of the last failed items in a row, and how many
@@ -67,7 +157,7 @@ class Supervisor:
         self.note_seen = (None, 0, "")  # (the queue's shape at the last write, when, the text written)
         self._hub_fields()
 
-    def _hub_fields(self):
+    def _hub_fields(self) -> None:
         """A new hub's board: no hub update waits (an earlier process's line goes), and a failed switch that left this
         hub on the previous build is named (queue["hub_pinned"], ticket 135)."""
         pin = hub_rebuild.pinned(self.hub.home)
@@ -88,7 +178,7 @@ class Supervisor:
             q["version"] += 1
             self.hub._save()
 
-    def restart_hold(self, root):
+    def restart_hold(self, root: str | Path) -> str | None:
         """What a hub restart would cut now, in words (Rebuild.held), or None: a ticket checking or landing in any repo
         (rechecks too), one the tick lands or hands now, a worker of the hub's own repo, a Unity stage or a review in
         any repo. Chats that build a ticket are their own processes and are not cut."""
@@ -114,15 +204,15 @@ class Supervisor:
         return None
 
     @property
-    def limit(self):
+    def limit(self) -> float:
         """How long a worker may run before its process group is killed (the runner's, so both agree)."""
         return self.runner.limit
 
     @limit.setter
-    def limit(self, value):
+    def limit(self, value: float) -> None:
         self.runner.limit = value
 
-    def run(self, every=hub_base.TICK_EVERY):
+    def run(self, every: float = hub_base.TICK_EVERY) -> None:
         """The daemon thread `serve` starts: find the agents once if none are known, then tick forever."""
         with self.hub._lock:
             scan = not self.hub._data["installed"]
@@ -138,7 +228,7 @@ class Supervisor:
             self.hub.queue_kick.wait(every)  # or sooner, when the owner changes the queue (a resume)
             self.hub.queue_kick.clear()
 
-    def _tick_failed(self, e):
+    def _tick_failed(self, e: Exception) -> None:
         """A pass of the queue ended in an error. A new error is printed once, with where it came from. The same one
         TICK_FAILS passes in a row means nothing starts, ends or lands until something changes (the night of
         2026-12-02: 5,755 passes, 14 hours): when the checkout holds newer hub code than this process runs, the hub
@@ -165,7 +255,7 @@ class Supervisor:
                  "lands until it is fixed.{}".format(n, time.strftime("%H:%M", time.localtime(since)), sig,
                  " A restart onto the hub's newer code did not clear it." if stale else ""))
 
-    def _dialog_loop(self):
+    def _dialog_loop(self) -> None:
         """Look for Unity dialogs on a thread of its own: the tick is held for as long as a check runs (a Unity compile
         is the case a dialog freezes), and a look in it would wait the whole check."""
         while not self.stopped:
@@ -175,7 +265,7 @@ class Supervisor:
                 print("sb hub: Unity dialog watch: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
             time.sleep(hub_unity.DIALOG_TICK)
 
-    def stop(self):
+    def stop(self) -> None:
         """Kill every worker's process group; their items are queued again when the hub next starts."""
         self.stopped = True
         for th in self.probing:
@@ -190,7 +280,7 @@ class Supervisor:
             hub_git.drop_review_tree(rv)
         self.reviews.clear()
 
-    def sbmap(self, *args):
+    def sbmap(self, *args: str) -> tuple[int, str, str]:
         try:
             r = subprocess.run([sys.executable, str(hub_base.SBMAP), *args], capture_output=True, text=True,
                                errors="replace", timeout=120)
@@ -198,7 +288,7 @@ class Supervisor:
             return 1, "", str(e)
         return r.returncode, r.stdout.strip(), r.stderr.strip()
 
-    def tick(self):
+    def tick(self) -> None:
         if not self.unlanded:
             self._unland()
         self.hub.tickets()  # keeps the page's ticket cache fresh and seeds the queue (both cached)
@@ -229,7 +319,7 @@ class Supervisor:
         self._settle_night()
         self._night_note()
 
-    def _settle_night(self, ending=True):
+    def _settle_night(self, ending: bool = True) -> None:
         """A stopping night drops what is queued; with `ending`, a night whose items are all judged ends. The tick
         ends it only after the board and the digest have read its items. A night that ends closes every map whose
         tickets have all ended (`sbmap close --finished`), with the morning close-off's housekeeping."""
@@ -243,7 +333,7 @@ class Supervisor:
             print("sb hub queue: closed the finished maps: {}".format(out or "none") if rc == 0 else
                   "sb hub queue: closing the finished maps failed: {}".format(err or out), file=sys.stderr, flush=True)
 
-    def _night_note(self):
+    def _night_note(self) -> None:
         """Keep the vault's hub-now.md current: on a start or an end, and every NOTE_EVERY s while something
         runs; written only when its text (not its time) changed. Never breaks a tick."""
         if self.note_path is None:
@@ -296,15 +386,15 @@ class Supervisor:
                 self.note_err = err
                 print("sbhub: hub-now.md not written: " + err, file=sys.stderr)
 
-    def _note_on_disk(self):
+    def _note_on_disk(self) -> str | None:
         try:
-            return Path(self.note_path).read_text(encoding="utf-8")  # pyright: ignore[reportArgumentType]
+            return Path(self.note_path).read_text(encoding="utf-8")  # pyright: ignore[reportArgumentType]  # _night_note returns first while note_path is None
         except OSError:
             return None
 
     # ---- usage: each account's readings, its learned costs, the brake, the login ----
 
-    def _consume(self, run, final=False):
+    def _consume(self, run: Run | Review, final: bool = False) -> None:
         """Read what the worker printed since the last look: its usage readings and a login failure."""
         pos = run.get("pos", run.get("start", 0))
         try:
@@ -330,7 +420,7 @@ class Supervisor:
             run["u1"] = u
         self._usage(run["agent"], got)
 
-    def _usage(self, name, got):
+    def _usage(self, name: str, got: Sequence[tuple[hub_usage.UsageReading, float | None]]) -> None:
         """Store an agent's newest reading; a window marked rejected limits it until its exact reset; a cost
         waiting for the reading after its ticket (see _learn) is learned from it."""
         if not got:
@@ -350,13 +440,13 @@ class Supervisor:
             self.hub._save()
 
     @staticmethod
-    def _add_cost(inst, tier, cost):
+    def _add_cost(inst: dict[str, Any], tier: str, cost: float) -> None:
         """One more measured cost into the agent's running average for `tier` (under the hub's lock)."""
         c = inst.setdefault("costs", {}).get(tier) or {"avg": 0.0, "n": 0}
         n = c["n"] + 1
         inst["costs"][tier] = {"avg": round((c["avg"] * c["n"] + max(0.0, cost)) / n, 4), "n": n}
 
-    def _learn(self, run, model):
+    def _learn(self, run: Run, model: str) -> None:
         """A finished worker's cost: the rise of its agent's 5-hour use from its first reading to its last, when
         both are in one window and no other worker of that agent overlapped it. With one reading only, the
         next reading of the agent (the probe that follows) closes it."""
@@ -392,11 +482,11 @@ class Supervisor:
                 return
             if u1 is u0:
                 inst["pending"] = {"tier": hub_usage._tier(model), "u0": u0}
-            elif hub_usage._same_window(u0, u1):
-                self._add_cost(inst, hub_usage._tier(model), u1["five_hour"] - u0["five_hour"])
+            elif hub_usage._same_window(u0, u1):  # pyright: ignore[reportArgumentType]  # u1 is set with u0 (_consume)
+                self._add_cost(inst, hub_usage._tier(model), u1["five_hour"] - u0["five_hour"])  # pyright: ignore[reportOptionalSubscript]  # u1 is set with u0 (_consume)
             self.hub._save()
 
-    def _watch(self):
+    def _watch(self) -> None:
         """Each running worker's new readings, and the brake: past BRAKE_5H its worker is told once to wrap up.
         The message reaches it only through its own hooks; without them it is never delivered."""
         now = self.hub.now()
@@ -415,7 +505,7 @@ class Supervisor:
             except ValueError:
                 pass  # its session has not reported yet: tried again next tick
 
-    def _probe(self):
+    def _probe(self) -> None:
         """A one-line Haiku call for each Claude agent of the pool (or named by an item) that could take a queued
         item, runs nothing, and has no reading newer than USAGE_STALE; at most one per agent per USAGE_STALE.
         With nothing to start (paused, or nothing queued) each pool agent is probed every IDLE_USAGE instead, so
@@ -461,7 +551,7 @@ class Supervisor:
         self.probing = [x for x in self.probing if x.is_alive()] + [th]
         th.start()
 
-    def _codex_usage(self):
+    def _codex_usage(self) -> None:
         """Each installed Codex account's usage, read from its session files (codex_usage) at most once per
         USAGE_STALE, whatever the queue holds: no model call. For the board only: a Codex account is not paced.
         SB_HUB_CODEX_USAGE=0 turns it off."""
@@ -478,7 +568,7 @@ class Supervisor:
             if u:
                 self._usage(n, [(u, None)])
 
-    def _agy_tokens(self, name, used):
+    def _agy_tokens(self, name: str, used: hub_usage.AgyUsage) -> None:
         """Add what an agy worker's run used ({tokens_in, tokens_out, cache_read, runs}, agy_usage) to its agent's
         `tokens`: today's totals (a new local day starts them at 0) and the last run's. For the board only: agy
         exposes no quota share, so it is not paced; its 429 parks it (stop_of). SB_HUB_AGY_USAGE=0 turns it off."""
@@ -497,7 +587,7 @@ class Supervisor:
             t["at"] = now
             self.hub._save()
 
-    def _codex_checks(self):
+    def _codex_checks(self) -> None:
         """Each installed Codex account: its sandbox is tried every CODEX_SANDBOX_CHECK (unless its entry runs
         unsandboxed); one that cannot start takes nothing and the owner is asked once, until it starts again. A
         signed-out one is signed in again once its auth.json changed (`codex login` rewrote it)."""
@@ -528,7 +618,7 @@ class Supervisor:
                                  "state": "needs you", "note": text})
                 hub_http.notify("sb hub: needs you", text)
 
-    def _probe_run(self, todo):
+    def _probe_run(self, todo: Sequence[tuple[str, dict[str, Any]]]) -> None:
         for n, inst in todo:
             try:
                 drv = hub_agents.driver_for(inst)
@@ -543,7 +633,7 @@ class Supervisor:
                 if not self.stopped:
                     print("sb hub probe {}: {}: {}".format(n, type(e).__name__, e), file=sys.stderr, flush=True)
 
-    def _signed_out(self, name):
+    def _signed_out(self, name: str) -> None:
         """Mark the agent signed out and, once per expiry, ask the owner to sign it in."""
         with self.hub._lock:
             inst = self.hub._data["installed"].get(name)
@@ -558,7 +648,7 @@ class Supervisor:
                          "state": "needs you", "note": text})
         hub_http.notify("sb hub: needs you", text)
 
-    def _signed_in(self, name):
+    def _signed_in(self, name: str) -> None:
         with self.hub._lock:
             inst = self.hub._data["installed"].get(name)
             if inst is None or inst.get("login") != "expired":
@@ -569,7 +659,7 @@ class Supervisor:
 
     # ---- state, always under the hub's lock ----
 
-    def _update(self, key, front=False, drop=(), **fields):
+    def _update(self, key: str, front: bool = False, drop: Iterable[str] = (), **fields: Any) -> bool:
         """Change one item; `front` puts it first among the queued ones; the fields in `drop` are removed. A check's
         thread writes its own item only while that item is still in the same check (its `check` id, the version the
         write carries): a stale write fails (False) instead of overwriting what changed meanwhile."""
@@ -596,7 +686,7 @@ class Supervisor:
             self.hub._save()
             return True
 
-    def _add_spend(self, item, run, res=None, over=False):
+    def _add_spend(self, item: Item, run: Run, res: Result | None = None, over: bool = False) -> None:
         """Add this try's cost (worker minutes, check minutes, tokens from its part of the log) to the item's
         `spend`; it goes on the ticket's note when the item ends (_note_spend)."""
         with self.hub._lock:
@@ -604,22 +694,22 @@ class Supervisor:
             prev = dict((cur or {}).get("spend") or {})
         self._update(item["key"], spend=self._spend_of(item, run, res, prev))
 
-    def _spend_of(self, item, run, res=None, prev=None):
+    def _spend_of(self, item: Item, run: Run, res: Result | None = None, prev: Mapping[str, Any] | None = None) -> Spend:
         """This try's cost added to `prev` (an item's `spend` so far): see _add_spend."""
         now = self.hub.now()
         began = item.get("started")
         got = hub_agents.log_spend(run.get("log"), run.get("start") or 0) if run.get("log") else None
         prev = prev or {}
-        spend = {"run_minutes": prev.get("run_minutes", 0) + (max(0, now - began) / 60 if began else 0),
+        spend: Spend = {"run_minutes": prev.get("run_minutes", 0) + (max(0, now - began) / 60 if began else 0),
                  "check_minutes": prev.get("check_minutes", 0) + sum(c.get("secs") or 0 for c in (res or {}).get("checks") or []) / 60,
                  "tries": prev.get("tries", 0) + 1, "model": item.get("model") or (run.get("t") or {}).get("tier") or "sonnet",
                  "account": run.get("agent") or item.get("runner")}
         for k in ("tokens_in", "tokens_out", "cache_read", "cost_usd"):
             if prev.get(k) is not None or got:
-                spend[k] = (prev.get(k) or 0) + (got[k] if got else 0)
+                spend[k] = (prev.get(k) or 0) + (got[k] if got else 0)  # pyright: ignore[reportGeneralTypeIssues]  # the token keys are ints, cost_usd a float: the loop joins them
         return spend
 
-    def _note_spend(self, key, state):
+    def _note_spend(self, key: str, state: str) -> None:
         """The item's `spend` on its ticket's note (sbmap spend adds to what the note has), then cleared."""
         with self.hub._lock:
             item = next((dict(i) for i in self.hub._data["queue"]["items"] if i["key"] == key), None)
@@ -642,22 +732,22 @@ class Supervisor:
             return
         self._update(key, drop=("spend",))
 
-    def _end(self, key, state, **fields):
+    def _end(self, key: str, state: str, **fields: Any) -> None:
         if state in ("done", "failed"):
             fields.setdefault("media", self.hub.media_of(key))
         self._note_spend(key, state)
         self._update(key, state=state, ended=self.hub.now(), pid=None, pid_start=None, **fields)
 
-    def _row(self, key):
+    def _row(self, key: str) -> tuple[bool, Row | None]:
         return self.runner.row(key)
 
-    def _release(self, key):
+    def _release(self, key: str) -> None:
         self.runner.release(key)
 
     # ---- workers that ended, ran too long, or were lost with a restart ----
 
     @staticmethod
-    def _silent(run):
+    def _silent(run: Run) -> bool:
         """Whether a running worker's log has not grown for WORKER_SILENT, by the real clock, counted from when this
         hub first watched the run (so a restart, or an old log from an earlier try, never ends one at once)."""
         seen = run.setdefault("seen", time.time())
@@ -667,7 +757,7 @@ class Supervisor:
             wrote = None
         return wrote is not None and time.time() - max(wrote, seen) > hub_base.WORKER_SILENT
 
-    def _reap(self):
+    def _reap(self) -> None:
         with self.hub._lock:
             running = [dict(i) for i in self.hub._data["queue"]["items"]
                        if i["state"] == "running"]
@@ -716,7 +806,7 @@ class Supervisor:
                 continue
             self._check(item, run, over)  # saved as `checking` first: a restart from here runs no worker again
 
-    def _stopped_in_checks(self, key):
+    def _stopped_in_checks(self, key: str) -> None:
         """Stop ended a ticket's checks (hub_base.StopAsked): it ends as stopped by you, its work where it is; its worker
         ended already, so only its checks ran."""
         with self.hub._lock:
@@ -728,14 +818,14 @@ class Supervisor:
 
     # ---- checking and landing: saved states, on a thread of their own ----
 
-    def _check(self, item, run, over, recheck=False, resumed=False):
+    def _check(self, item: Item, run: Run, over: bool, recheck: bool = False, resumed: bool = False) -> threading.Thread | None:
         """Judge a worker's commit (its checks, its landing): the item is saved `checking`, with a new check id
         and what the check needs to start again, before anything runs; then the checks run on a thread of their
         own (inline when `check_async` is off). A hub that stops meanwhile finds it `checking` or `landing` at
         its start and goes on from there (_resume_checks): never with a worker. `recheck`: only the checks run
         again (Supervisor._recheck)."""
         key = item["key"]
-        check = {"id": uuid.uuid4().hex[:12], "at": self.hub.now(), "over": bool(over), "recheck": bool(recheck),
+        check: CheckMark = {"id": uuid.uuid4().hex[:12], "at": self.hub.now(), "over": bool(over), "recheck": bool(recheck),
                  "from": item["state"] if item["state"] not in hub_base.CHECKING else (item.get("check") or {}).get("from")}
         note = ("its checks run again: the hub restarted while they ran" if resumed else
                 "its checks run again" if recheck else "its worker ended; its checks run")
@@ -750,7 +840,7 @@ class Supervisor:
             th.run()
         return th
 
-    def _checked(self, item, run, over, recheck, cid):
+    def _checked(self, item: Item, run: Run, over: bool, recheck: bool, cid: str) -> None:
         """The check's thread: one repo's checks and landings one at a time; every write to its own item carries
         the check id (_update), so an item the owner or a restart changed meanwhile is never overwritten. Stop
         (Hub.queue_stop) ends its check processes at once (stop_checks), wherever they are: it ends as stopped."""
@@ -796,7 +886,7 @@ class Supervisor:
                 self.checkers.pop(key, None)
             self.hub.queue_kick.set()  # what waited on it may start now
 
-    def _landing_begun(self, key, sha):
+    def _landing_begun(self, key: str, sha: str) -> None:
         """TicketRun.on_landing: its checks passed and its work goes into the checkout now. Saved as `landing` with
         the commit, so a hub that stops from here knows whether that landing happened (_resume_checks)."""
         mine = getattr(self._mine, "check", None)
@@ -807,7 +897,7 @@ class Supervisor:
             check = dict((item or {}).get("check") or {})
         self._update(key, state="landing", check={**check, "sha": sha}, note="its checks passed; it lands")
 
-    def _resume_checks(self):
+    def _resume_checks(self) -> None:
         """Each item left `checking` or `landing` with no check of this hub on it (the hub restarted mid-check):
         its checks run again from its worker's commit; a landing that already reached the checkout (or its layer)
         is landed as it is. No worker starts for any of them. Half-done landings that held a lock were backed out
@@ -822,7 +912,7 @@ class Supervisor:
                 print("sb hub queue: resume the check of {}: {}: {}".format(item["key"], type(e).__name__, e),
                       file=sys.stderr, flush=True)
 
-    def _resume_check(self, item):
+    def _resume_check(self, item: Item) -> None:
         key, check = item["key"], dict(item.get("check") or {})
         if item.get("integrate"):  # its Unity stage could not be backed out (_unland): the owner looks
             self._end(key, "failed", note="the hub stopped during its Unity stage and could not back it out: "
@@ -864,7 +954,7 @@ class Supervisor:
         was = {**item, "state": check.get("from") or "running"}  # a recheck's count goes on from where it was
         self._check(was, run, bool(check.get("over")), recheck=bool(check.get("recheck")), resumed=True)
 
-    def _wrapping_up(self, item):
+    def _wrapping_up(self, item: Item) -> bool:
         """True while a stopped worker still has its minute: the first tick sends it STOP_MESSAGE through its hook
         (the same way the owner's messages reach it) and notes the time; the kill comes once STOP_WRAPUP seconds
         passed or the worker ended by itself. A worker the hub cannot message is killed at once."""
@@ -886,7 +976,7 @@ class Supervisor:
             return False
         return self.hub.now() - asked["wrap_up"] < hub_agents.STOP_WRAPUP
 
-    def _stop_asked(self, item):
+    def _stop_asked(self, item: Item) -> None:
         """The owner's Stop (Hub.queue_stop): kill the worker's whole process group, its helpers included (one an
         earlier hub started too, known by the pid and start time on the item), then end the item as stopped by you:
         never tried again, never sent to Opus, not a usage stop and not a failure. A ticket's claim is released and
@@ -921,7 +1011,7 @@ class Supervisor:
         note = "stopped by you: " + asked["reason"]
         if left:
             note += "; its process {} could not be confirmed as the worker, so it was left alone".format(
-                run["p"].pid)  # pyright: ignore[reportOptionalSubscript]
+                run["p"].pid)  # pyright: ignore[reportOptionalSubscript]  # `left` is True only when run was set
         if item["kind"] == "ticket":
             num = "{:03d}".format(int(key.rsplit("#", 1)[1]))
             self.sbmap("comment", sbqueue.map_of(key), num, "--text",
@@ -930,7 +1020,7 @@ class Supervisor:
         self._end(key, "skipped", note=note + ". " + where)
         hub_base._STOP_ASKED.discard(key)
 
-    def _work_left(self, item):
+    def _work_left(self, item: Item) -> str:
         """Where a stopped worker's work is, in words: its branch and worktree, else the checkout's changed files."""
         if item.get("tree"):
             return "Its work stays on branch {} in the worktree {}.".format(item.get("branch"), item["tree"])
@@ -950,7 +1040,7 @@ class Supervisor:
                  "No file is left changed in the checkout {}.".format(repo))
         return files + made
 
-    def _job_stopped(self, item, run):
+    def _job_stopped(self, item: Item, run: Run) -> bool:
         """True when a job's own output shows a logout or a usage limit: its agent waits and the job goes back to
         the front (after STOPS_MAX stops it fails)."""
         stop = hub_run.stop_of(run, self.hub.now())
@@ -969,7 +1059,7 @@ class Supervisor:
                                "" if stop["kind"] == "auth" else " (until {})".format(hub_usage._hm(stop["until"])))})
         return True
 
-    def _agent_stopped(self, stop):
+    def _agent_stopped(self, stop: Mapping[str, Any]) -> None:
         """The agent a worker stopped on waits: limited until the reset, or signed out until the owner signs in."""
         if stop.get("until") is not None:
             with self.hub._lock:
@@ -980,7 +1070,7 @@ class Supervisor:
         if stop["kind"] == "auth":
             self._signed_out(stop["agent"])
 
-    def _apply(self, item, res, judged=True):
+    def _apply(self, item: Item, res: Result, judged: bool = True) -> None:
         """Put a TicketRun result (or a job's stop) on the queue: the item ends, or goes back to the front of the
         queue (a retry on another model, or a stop at a limit or a logout); three failures of one class in a row
         pause the queue."""
@@ -1089,7 +1179,7 @@ class Supervisor:
         elif state == "failed" and judged:
             self._count_failure(res["note"])
 
-    def _count_failure(self, reason):
+    def _count_failure(self, reason: str) -> None:
         cls = hub_run._fail_class(reason)
         n = self.streak[1] + 1 if cls is not None and self.streak[0] == cls else 1
         self.streak = (cls, n if cls is not None else 0)
@@ -1102,7 +1192,7 @@ class Supervisor:
                 self.hub._save()
             self.streak = (None, 0)
 
-    def _backed_out(self, c):
+    def _backed_out(self, c: Mapping[str, Any]) -> None:
         """A landed ticket whose files broke the build once a later ticket landed on top: its landing was reverted
         (TicketRun._blame_earlier). It goes back to the front of the queue as its next try, its commits put back on
         its branch on top of the revert and its worker told why; one that was no longer waiting for its review is left
@@ -1127,7 +1217,7 @@ class Supervisor:
         tree, branch = item.get("tree"), item.get("branch")
         if not tree or not branch:
             m = re.fullmatch(r"(.+)#(\d+)", key)
-            tree, branch = hub_git.tree_of(self.hub.home, repo, m.group(1), m.group(2))  # pyright: ignore[reportOptionalMemberAccess]
+            tree, branch = hub_git.tree_of(self.hub.home, repo, m.group(1), m.group(2))  # pyright: ignore[reportOptionalMemberAccess]  # a ticket's queue key is always map#num
         err = hub_undo.put_back(repo, tree, branch, c["revert"], hub_undo.undone(repo, c["revert"], c.get("own") or ()))
         self._update(key, front=True, state="queued", tries=len(fails), fails=fails, retry=why, commit=c["sha"],
                      tree=None if err else tree, branch=None if err else branch, first_base=c["revert"],
@@ -1135,7 +1225,7 @@ class Supervisor:
                      started=None, ended=None, note=note + ("" if not err else "; its work could not be put back on "
                                                              "its branch: " + hub_base.firstline(err)))
 
-    def _unland(self):
+    def _unland(self) -> None:
         """A hub that stopped while a landing held a repo's Unity lock (its work fast-forwarded into the checkout,
         its after-landing checks not yet passed) left it half landed: the landing is backed out by a revert, its
         commits put back on its branch, the lock let go, and the ticket lands again at once as a recheck (its worker
@@ -1182,7 +1272,7 @@ class Supervisor:
                 self._update(item["key"], state="recheck", recheck_at=self.hub.now(), pid=None, pid_start=None,
                              note="the hub stopped while it landed: backed out, it lands again")
 
-    def _integrate(self, item, res):
+    def _integrate(self, item: Item, res: Result) -> None:
         """A Unity project's ticket landed in the main folder and holds the repo's Unity lock: its integrator starts
         there (templates/integrate.md) and the item runs until it ends; _finish judges it (TicketRun.integrated).
         One whose integrator cannot start (or whose agent is not Claude) is judged at once, on its checks alone."""
@@ -1226,7 +1316,7 @@ class Supervisor:
                      pid=run["p"].pid, pid_start=hub_agents._proc_start(run["p"].pid),
                      note="in its Unity stage: the integrator builds and plays it on the main folder")
 
-    def _pass(self, item, t, name):
+    def _pass(self, item: Item, t: Row, name: str) -> None:
         """A Unity pass (Hub.queue_integrate): no worker. The integrator takes the repo's Unity lock on the checkout
         as it stands and plays what the ticket's review found short; it is judged as any Unity stage
         (TicketRun.integrated), except that a pass that fails goes back to the owner. With the Editor busy it
@@ -1253,7 +1343,7 @@ class Supervisor:
                                "base": head, "commit": item.get("commit") or head, "review": item.get("review"),
                                "report": str(report) if report.is_file() else None})
 
-    def _unstage(self, item, why, tree=None, requeue=True):
+    def _unstage(self, item: Item, why: str, tree: str | None = None, requeue: bool = True) -> None:
         """Back a Unity stage out whole (the landing and the integrator's commits after it) and let go of the Unity
         lock; with `requeue`, it lands again as a recheck (its worker does not run again)."""
         stage = item["integrate"]
@@ -1277,7 +1367,7 @@ class Supervisor:
             self._update(item["key"], state="recheck", recheck_at=self.hub.now(), pid=None, pid_start=None,
                          note=why + ": backed out, it lands again")
 
-    def _paused(self, item, run, asks):
+    def _paused(self, item: Item, run: Run, asks: Mapping[str, Any]) -> None:
         """A worker that asked the owner (sb_ask, ticket 134) ended its turn: it is not judged and spends no try. Its
         item goes to `asks`, which holds no worker slot, its claim, worktree and session kept, until the answer
         queues it again (Hub._answered); an answer that came while it still ran queues it at once."""
@@ -1290,7 +1380,7 @@ class Supervisor:
         self._update(item["key"], state="asks", pid=None, pid_start=None, started=None,
                      note="waits for you: " + hub_base.firstline(asks.get("q") or "its question"), **sess)
 
-    def _recover(self, item):
+    def _recover(self, item: Item) -> None:
         """A `running` item this hub did not start (it restarted). When its worker still runs, it is waited for
         and judged when it ends, never started twice; otherwise its claim is released and it is queued again.
         The same worker is known by its pid and start time; when ps cannot tell, a live pid is waited for too,
@@ -1322,7 +1412,8 @@ class Supervisor:
 
     # ---- bundles (ticket 117): one worker builds 2 to 4 tickets in order, one commit each ----
 
-    def _single(self, bundled, k, state, note, name=None, **fields):
+    def _single(self, bundled: Mapping[str, Any], k: str, state: str, note: str, name: str | None = None,
+                **fields: Any) -> Item:
         """A queue item of its own for ticket `k` of the bundle item `bundled` (its bundle `name`): it runs alone
         from now on."""
         it = {**hub_state.Hub._item(k), "state": state, "note": note,
@@ -1333,7 +1424,8 @@ class Supervisor:
         it.update(fields)
         return it
 
-    def _bundle_ready(self, item, by, mine, live, landed, rows):
+    def _bundle_ready(self, item: Item, by: Mapping[str, Row], mine: Mapping[str, Row], live: Collection[str],
+                      landed: Collection[str], rows: Sequence[Row]) -> tuple[list[Row], list[tuple[str, str]]]:
         """(rows, apart) of a bundle about to start: the rows of the members that run in it, in order, and (key, why)
         for each that goes alone instead: not open, not ready, or waiting on what is neither in the bundle before it
         nor landed."""
@@ -1358,7 +1450,7 @@ class Supervisor:
                 ok.append(t)
         return ok, apart
 
-    def _unbundle(self, item, why):
+    def _unbundle(self, item: Item, why: str) -> None:
         """A bundle that could not start: every ticket of it back in the queue as a single item, no try spent."""
         for k in sbqueue.item_keys(item):
             self._release(k)
@@ -1377,7 +1469,7 @@ class Supervisor:
             q["version"] += 1
             self.hub._save()
 
-    def _bundle_run(self, item, run=None):
+    def _bundle_run(self, item: Item, run: Run | None = None) -> Run:
         """The run of a bundle's worker, from what its item recorded, with what `run` still knows on top."""
         rec = {"t": None, "agent": item.get("runner"), "inst": {}, "base": item.get("base_sha"),
                "first_base": item.get("first_base") or item.get("base_sha"), "log": item.get("log"),
@@ -1385,7 +1477,7 @@ class Supervisor:
                "folder": item.get("run")}
         return {**rec, **{k: v for k, v in (run or {}).items() if v is not None}}
 
-    def _member_item(self, item, run, t, tree, branch):
+    def _member_item(self, item: Item, run: Run, t: Row, tree: str | None, branch: str | None) -> Item:
         """The queue item a bundle's ticket ends up as: what it ran in and on, as a single run would record it."""
         return self._single(item, sbqueue.key(t), "running", "", repo=t["repo"], map=t["map"], title=t["title"],
                             model=item.get("model"), runner=item.get("runner"), started=item.get("started"),
@@ -1393,7 +1485,7 @@ class Supervisor:
                             base_sha=run.get("base"), first_base=run.get("base"), log=run.get("log"),
                             log_start=run.get("start") or 0, run=run.get("folder"), **hub_run.frozen_of(t))
 
-    def _finish_bundle(self, item, run, over, cut=None, broke=False):
+    def _finish_bundle(self, item: Item, run: Run, over: bool, cut: str | None = None, broke: bool = False) -> None:
         """A bundle's worker ended (or was stopped, or the hub restarted without it, `cut` saying why): its commits
         are matched to its tickets by their `Ticket:` lines and each is checked and landed in bundle order from a
         worktree of its own, as a single run's would be. The first that does not land, and every one after it, go
@@ -1428,7 +1520,7 @@ class Supervisor:
         for k, t in zip(b["keys"], tickets):
             if k in done:
                 continue
-            d = {"key": k}
+            d: BundleStep = {"key": k}
             if t is None:
                 d["gone"] = hub_run.closed_note(k)[1] or "resolved or out of scope since it was queued"
             elif broken or broke:
@@ -1449,7 +1541,7 @@ class Supervisor:
             self._update(key, bundle=b)  # saved before the next one lands
         self._fan_out(item, run, b, tickets, commits)
 
-    def _bundle_land(self, item, run, t, sha):
+    def _bundle_land(self, item: Item, run: Run, t: Row, sha: str | None) -> Result:
         """One bundle ticket's result (TicketRun.finish): its own worktree cut at its commit (at the checkout's head
         when it made none), rebased onto the checkout, checked, and landed or tried again from there."""
         repo = t["repo"]
@@ -1462,7 +1554,8 @@ class Supervisor:
             return self.runner.fail(it, sub, "could not make its worktree: " + hub_base.firstline(why), sha)
         return self.runner.finish(it, sub, False, recheck=True)
 
-    def _fan_out(self, item, run, b, tickets, commits):
+    def _fan_out(self, item: Item, run: Run, b: dict[str, Any], tickets: Sequence[Row | None],
+                commits: Mapping[str, str | None]) -> None:
         """Every ticket of a judged bundle as a queue item of its own, in bundle order where the bundle stood, each
         with its share of the run's spend (sbqueue.turn_shares: by the worker's turns between its commits); then
         each judged one's result is applied as a single run's is."""
@@ -1491,7 +1584,7 @@ class Supervisor:
                     if sha else ""), title=t["title"])
             if part:
                 res = d.get("res") or {}
-                part["check_minutes"] = round(part.get("check_minutes", 0) + sum(  # pyright: ignore[reportArgumentType]
+                part["check_minutes"] = round(part.get("check_minutes", 0) + sum(  # pyright: ignore[reportArgumentType]  # split_spend (sbqueue, untyped) reads as ints; check_minutes is a float
                     c.get("secs") or 0 for c in res.get("checks") or []) / 60, 4)
                 it["spend"] = part
             made.append(it)
@@ -1525,7 +1618,7 @@ class Supervisor:
         if run.get("tree") and not kept:
             hub_git.drop_tree(item.get("repo") or rows[0].get("repo"), run["tree"], run.get("branch") or "")  # pyright: ignore[reportArgumentType]  # bundle rows always carry repo
 
-    def _finish(self, item, run, over):
+    def _finish(self, item: Item, run: Run, over: bool) -> None:
         key = item["key"]
         with self.hub._lock:
             asks = next((dict(i.get("asks") or {}) for i in self.hub._data["queue"]["items"] if i["key"] == key), {})
@@ -1555,7 +1648,7 @@ class Supervisor:
         if res["state"] in hub_rebuild.ON_DISK and res["commit"] and run.get("t"):
             self.runner.rebuild_after(run["t"]["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
-    def _rechecks(self):
+    def _rechecks(self) -> None:
         """Each `recheck` item that is due: only its checks run again, on the commit its worker made."""
         now = self.hub.now()
         with self.hub._lock:
@@ -1569,7 +1662,7 @@ class Supervisor:
                 self._update(item["key"], recheck_at=self.hub.now() + hub_base.RECHECK_EVERY,
                              note="the recheck did not run: {}: {}".format(type(e).__name__, e))
 
-    def _handoffs(self):
+    def _handoffs(self) -> None:
         """Each handed ticket its chat asked to land or send back (Hub.integrate), one at a time."""
         with self.hub._lock:
             asks = [dict(i) for i in self.hub._data["queue"]["items"]
@@ -1584,7 +1677,7 @@ class Supervisor:
             finally:
                 self.judging.discard(item["key"])
 
-    def _chat_dones(self):
+    def _chat_dones(self) -> None:
         """Each ticket a chat built and said is done (Hub.ticket_done), one at a time."""
         with self.hub._lock:
             asks = [dict(i) for i in self.hub._data["queue"]["items"] if i["kind"] == "ticket" and i["state"] == "running"
@@ -1600,7 +1693,7 @@ class Supervisor:
             finally:
                 self.judging.discard(item["key"])
 
-    def _chat_done(self, item):
+    def _chat_done(self, item: Item) -> None:
         key, chat = item["key"], item.get("agent")
         found, row = self._row(key)
         if not found:  # the tickets could not be read: at the next tick
@@ -1624,7 +1717,7 @@ class Supervisor:
         if res["state"] in hub_rebuild.ON_DISK and res["commit"]:
             self.runner.rebuild_after(row["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
-    def _handoff(self, item):
+    def _handoff(self, item: Item) -> None:
         key, ask = item["key"], item["integrate_ask"]
         found, row = self._row(key)
         if not found:  # the tickets could not be read: at the next tick
@@ -1650,7 +1743,7 @@ class Supervisor:
         if res["state"] in hub_rebuild.ON_DISK and res["commit"]:
             self.runner.rebuild_after(row["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
-    def _held_builds(self):
+    def _held_builds(self) -> None:
         """A repo whose build is broken outside any ticket's files holds its tickets. It gets one fix run (a job in
         its main folder, templates/fix-build.md) per break. The check that failed runs again on the checkout's newest
         commit when that moved, when the fix run ended, or every HELD_EVERY; once it passes the build is green and
@@ -1682,7 +1775,7 @@ class Supervisor:
         for key in free:
             self._update(key, held=None, recheck_at=now, note="the build is green again: it lands now")
 
-    def _unity_ask(self, repo):
+    def _unity_ask(self, repo: str | Path) -> None:
         """After Unity was not reached: ask editor_status now. No answer marks the repo down (queue["unity_down"]),
         and the owner is told once; a repo already down is only noted as asked again."""
         why = hub_unity.editor_answers(repo)
@@ -1710,7 +1803,7 @@ class Supervisor:
                              "Nothing lands there until it does; the hub carries on by itself once it answers.".format(
                                  Path(repo).name, why[:120]))).start()
 
-    def _unity_dialogs(self):
+    def _unity_dialogs(self) -> None:
         """Once a minute per Unity repo with anything running (a worker, check or review, the integrator), list Unity's
         windows in a thread of its own; a dialog among them is a "needs you" row on the board and one phone message,
         gone once the dialog is. Only finds and names it."""
@@ -1731,7 +1824,7 @@ class Supervisor:
             self.dialog_at[repo] = now
             self.dialog_busy.add(repo)
 
-            def look(repo=repo):
+            def look(repo: str = repo) -> None:
                 try:
                     titles = hub_unity.unity_dialogs(self.windows()) or self.editor_dialogs(repo)
                     self._dialog_row(repo, titles)
@@ -1742,7 +1835,7 @@ class Supervisor:
                     self.dialog_busy.discard(repo)
             threading.Thread(target=look, daemon=True).start()
 
-    def _dialog_row(self, repo, titles):
+    def _dialog_row(self, repo: str, titles: Sequence[str]) -> None:
         agent = "unity-dialog:" + repo
         with self.hub._lock:
             row = self.hub._data["agents"].get(agent)
@@ -1759,7 +1852,7 @@ class Supervisor:
         if row is None:
             hub_http.notify("sb hub: needs you", "{}: {}".format(Path(repo).name, text))
 
-    def _popup_why_not(self, repo):
+    def _popup_why_not(self, repo: str) -> str:
         """Why the popup watchdog may not restart this repo's Editor now, else '' (a night runs, no chat holds its
         Unity lock, the owner is away)."""
         with self.hub._lock:
@@ -1774,7 +1867,7 @@ class Supervisor:
             return "the owner is at the keyboard"
         return ""
 
-    def _popup_record(self, repo, **change):
+    def _popup_record(self, repo: str, **change: Any) -> tuple[str | None, PopupRecord]:
         """(the night's id, this repo's watchdog record on the live night: {n, stopped, asked}), changed by `change`
         and saved when given; (None, {}) with no night."""
         with self.hub._lock:
@@ -1785,9 +1878,9 @@ class Supervisor:
             if change:
                 rec.update(change)
                 self.hub._save()
-            return night["id"], dict(rec)
+            return night["id"], cast(PopupRecord, dict(rec))  # the record _popup_record keeps, read back off the untyped night
 
-    def _popup_say(self, repo, text):
+    def _popup_say(self, repo: str, text: str) -> None:
         """Say what the watchdog did, once: a row on the board, a line in the night's log (the night record's `log`,
         kept with it once it ends) and in the hub's log."""
         with self.hub._lock:
@@ -1799,7 +1892,7 @@ class Supervisor:
         self.hub.report({"agent": "unity-restart:" + repo, "name": "Unity restarted in " + Path(repo).name,
                          "role": "orchestrator", "state": "idle", "note": text})
 
-    def _popup_watch(self, repo, titles):
+    def _popup_watch(self, repo: str, titles: Sequence[str]) -> None:
         """The popup watchdog, after each look: a dialog seen for POPUP_RESTART_AFTER in a row, with the Editor not
         answering editor_status (a modal holds its main thread), gets its Editor restarted (restart_unity), at most POPUP_RESTARTS times a night per repo, then what waited on Unity is
         checked again at once. A restarted Editor that shows a dialog again asks the owner once (default: leave it),
@@ -1862,7 +1955,7 @@ class Supervisor:
                             shown, hub_unity.POPUP_RESTART_AFTER // 60, n, hub_unity.POPUP_RESTARTS, version))
         self._unity_back(repo)
 
-    def _unity_back(self, repo):
+    def _unity_back(self, repo: str) -> None:
         """The repo's Editor answers again (the watchdog restarted it): it is no longer down, and each of its items
         that waited on Unity (held while it was down, or waiting to land again) goes on at once, with no try spent."""
         now = self.hub.now()
@@ -1881,7 +1974,7 @@ class Supervisor:
             self._update(key, drop=("unity_down",), recheck_at=now, note="Unity was restarted: it lands now")
         self.hub.queue_kick.set()
 
-    def _undo_watch(self):
+    def _undo_watch(self) -> None:
         """A landing whose undo failed (hold_undo) stops holding its map and files once the main folder no longer
         holds it (backed out by hand), once the owner answers UNDO_GO_ON, or once the owner queues its ticket again.
         A night that ends lifts nothing: the main folder still holds the work."""
@@ -1911,7 +2004,7 @@ class Supervisor:
             self.hub._save()
         self.hub.queue_kick.set()
 
-    def _unity_watch(self):
+    def _unity_watch(self) -> None:
         """Each repo whose Unity does not answer is asked editor_status again every UNITY_DOWN_POLL, in its own
         thread so the tick never waits on a frozen Editor; once a repo is no longer down, each ticket it held goes
         on at once (a recheck, its worker not run), with no try spent."""
@@ -1927,14 +2020,14 @@ class Supervisor:
                 continue
             self.unity_asking.add(repo)
 
-            def ask(repo=repo):
+            def ask(repo: str = repo) -> None:
                 try:
                     self._unity_ask(repo)
                 finally:
                     self.unity_asking.discard(repo)
             threading.Thread(target=ask, daemon=True).start()
 
-    def _start_fix(self, repo, b):
+    def _start_fix(self, repo: str, b: Mapping[str, Any]) -> None:
         """Queue the one fix run of this break, first in the queue, briefed with the check and its errors."""
         h = b["held"]
         name = Path(repo).name
@@ -1962,7 +2055,7 @@ class Supervisor:
         if key:
             self._update(key, front=True, fix_build=repo, title="mend {}'s build".format(name))
 
-    def _fix_ended(self, item, run, result, ok):
+    def _fix_ended(self, item: Item, run: Run, result: Path, ok: bool) -> None:
         """A fix run ended: its cost goes on its run board, and the check runs again at the next pass."""
         repo = item["fix_build"]
         spend = hub_agents.log_spend(run.get("log"), run.get("start") or 0) or {}
@@ -1986,7 +2079,7 @@ class Supervisor:
                 self.hub._data["queue"]["version"] += 1
                 self.hub._save()
 
-    def _ask_fix(self, repo, b):
+    def _ask_fix(self, repo: str, b: Mapping[str, Any]) -> None:
         """The fix run could not mend it: the owner is asked once, and the tickets keep waiting."""
         name, h = Path(repo).name, b["held"]
         q = ("{}'s build is broken in {} and the fix run could not mend it. Its tickets wait, with no try spent, "
@@ -2004,7 +2097,7 @@ class Supervisor:
                          "fix run could not mend it".format(name))).start()
 
     @staticmethod
-    def _stall_blocker(items, queued):
+    def _stall_blocker(items: Sequence[Item], queued: Sequence[Item]) -> tuple[str, str]:
         """(key, why) of what holds the first queued item back: an earlier map's first unfinished ticket (a hand-off
         first), the ticket it comes after, or the item itself; `why` is its note or what it waits for."""
         first = queued[0]
@@ -2021,7 +2114,7 @@ class Supervisor:
             key = held
         return key, "{} {}".format(first["key"], why)
 
-    def _stall(self):
+    def _stall(self) -> None:
         """A stall is loud: the queue is not paused, items are queued for the live run, and nothing started or ended
         for STALL_AFTER. The owner is asked once per stall (default: carry on), naming what holds it, and
         queue["stall"] keeps it for the board until something moves; answering "pause the queue" pauses it."""
@@ -2033,7 +2126,7 @@ class Supervisor:
                       and (i.get("not_before") or 0) <= now]
             last = max([(night or {}).get("started") or 0] +
                        [i.get(f) or 0 for i in q["items"] for f in ("started", "ended")])
-            s = q.get("stall")
+            s: StallRecord | None = q.get("stall")
             if q["paused"] or not queued or night is None or night.get("state") != "live" or now - last < hub_state.STALL_AFTER:
                 if s is not None:
                     q.pop("stall")
@@ -2049,7 +2142,7 @@ class Supervisor:
                     return
             else:
                 key, why = self._stall_blocker(q["items"], queued)
-                s = q["stall"] = {"since": last, "at": now, "key": key, "text": why, "queued": len(queued)}
+                s = q["stall"] = StallRecord(since=last, at=now, key=key, text=why, queued=len(queued))
                 q["version"] += 1
                 self.hub._save()
         if pause:
@@ -2068,7 +2161,7 @@ class Supervisor:
         threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: the queue has stalled",
                          "nothing started for {} min: {}".format(int((now - last) // 60), s["key"]))).start()
 
-    def _recheck(self, item):
+    def _recheck(self, item: Item) -> None:
         key = item["key"]
         found, row = self._row(key)
         if not found:  # the tickets could not be read: not a try
@@ -2088,7 +2181,7 @@ class Supervisor:
             return
         self._check(item, run, False, recheck=True)
 
-    def _recheck_run(self, item, run):
+    def _recheck_run(self, item: Item, run: Run) -> None:
         """A recheck's checks and landing, on its check's thread (_check)."""
         res = self.runner.finish(item, run, False, recheck=True, to=self.hub.integrator_for(item))
         self._update(item["key"], checks=res["checks"])
@@ -2096,7 +2189,7 @@ class Supervisor:
         if res["state"] in hub_rebuild.ON_DISK and res["commit"]:
             self.runner.rebuild_after(run["t"]["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
-    def _reviews(self):
+    def _reviews(self) -> None:
         """A map's second pass: one per map at a time, started when the map's run has ended or on the owner's Review
         now (ticket 096: once per map, no timer), judging the landed tickets no review holds
         (`_start_reviews`); once it ended or ran past its limit, each ticket is judged: resolved, left open with
@@ -2131,13 +2224,13 @@ class Supervisor:
             except Exception as e:  # tried again at the next look
                 print("sb hub queue: reviews: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
 
-    def _play_free(self, rv):
+    def _play_free(self, rv: Mapping[str, Any]) -> None:
         """Let go of the Unity lock a review held to play its In Play lines."""
         unity = rv.get("unity") or {}
         if unity.get("held"):
             self.hub.unlock(unity["lock"], unity["by"])
 
-    def _play_lock(self, m, entries):
+    def _play_lock(self, m: str, entries: Sequence[tuple[Item, Run, str | None]]) -> PlayLock | Literal[False] | None:
         """The Unity lock for a map's review whose tickets have In Play lines: None when none has (no lock is taken);
         {lock, by, held: True} once the hub holds it for the review; {lock, held: False, who} once it was busy for
         REVIEW_LOCK_WAIT; False while it is busy and the review waits (tried again at the next look)."""
@@ -2156,7 +2249,7 @@ class Supervisor:
         self.play_wait.pop(m, None)
         return {"lock": key, "held": False, "who": str(got.get("held_by") or "someone else")}
 
-    def _play_locks_left(self):
+    def _play_locks_left(self) -> None:
         """Free the Unity locks of reviews that no longer run (a restarted hub, a review that could not start)."""
         with self.hub._lock:
             left = [(k, v["by"]) for k, v in self.hub._data["locks"].items()
@@ -2165,18 +2258,18 @@ class Supervisor:
             self.hub.unlock(k, by)
 
     @staticmethod
-    def _review_failed(item, why):
+    def _review_failed(item: Item, why: str) -> ReviewFailure:
         return {"state": "recheck", "commit": item.get("commit"), "checked": item.get("checked") or "",
                 "review": None, "note": "review could not run: " + why}
 
-    def review_now(self):
+    def review_now(self) -> list[str]:
         """POST /api/review/now and `sbhub review-now`: start, at once, the review a map's end would start for every
         map with landed tickets no review holds, busy or not. The maps started, sorted."""
         if self.stopped:
             return []
         return self._start_reviews(now=True)
 
-    def _start_reviews(self, now=False):
+    def _start_reviews(self, now: bool = False) -> list[str]:
         """Start ONE second pass per map over its landed tickets: those in state `landed`, and any in state `review`
         that no running second pass holds (a hub that restarted, or one that saved the old state). A map gets it when
         its run has ended (no item of it queued, running or in checks; a paused queue's queued items do not count),
@@ -2188,7 +2281,7 @@ class Supervisor:
         with self.review_lock:
             return self._start_reviews_locked(now)
 
-    def _adopt_reviews(self):
+    def _adopt_reviews(self) -> None:
         """A review an earlier hub started that still runs (its pid and start time are on its items, ticket 141) is
         held again as this hub's, like an adopted worker: waited for and judged when it ends, never started twice.
         One whose process is gone is started afresh by _start_reviews."""
@@ -2219,7 +2312,7 @@ class Supervisor:
                 self._update(i["key"], note="the Opus review runs on {}, started before the hub restarted".format(
                     r.get("agent")))
 
-    def _start_reviews_locked(self, now):
+    def _start_reviews_locked(self, now: bool) -> list[str]:
         self._adopt_reviews()
         self._play_locks_left()
         with self.hub._lock:
@@ -2290,7 +2383,7 @@ class Supervisor:
                              note="the Opus review runs on {}".format(rv["agent"]))
         return sorted(started)
 
-    def _restart_once(self, repo, error):
+    def _restart_once(self, repo: str, error: str) -> bool:
         """True the first time `error` (a template naming a field the hub cannot fill) is seen for `repo`, and noted
         in the hub's home so the restarted hub, meeting the same error, falls back to the recheck instead of looping."""
         path = self.hub.home / "restart-asked.json"
@@ -2308,12 +2401,12 @@ class Supervisor:
             return False  # it could not be noted: no restart that might repeat
         return True
 
-    def _review_run(self, item, row):
+    def _review_run(self, item: Item, row: Row) -> Run:
         return {"t": row, "agent": item.get("runner"), "inst": {}, "base": item.get("base_sha"),
                 "first_base": item.get("first_base"), "log": item.get("log"), "folder": item.get("run"),
                 "tree": item.get("tree"), "branch": item.get("branch")}
 
-    def _review_end(self, rv, over):
+    def _review_end(self, rv: Review, over: bool) -> None:
         """Each ticket the ended second pass held is judged from its own review file; then how they fit together
         goes on the run board and on each ticket it names (`_fit_end`)."""
         try:
@@ -2322,7 +2415,7 @@ class Supervisor:
             if not over:
                 self._fit_end(rv)
 
-    def _fit_end(self, rv):
+    def _fit_end(self, rv: Review) -> None:
         """A map review's fit file (sbqueue.FIT): its lines go on the map's run board under one heading, and each
         line naming a ticket the review held goes on that ticket as one comment. Changes no ticket's status."""
         try:
@@ -2350,7 +2443,7 @@ class Supervisor:
                            "The Opus review of the map's tickets together found:\n  {}\n  Review: {}".format(
                                "\n  ".join(lines), rv["fit"]))
 
-    def _judge_reviewed(self, rv, over):
+    def _judge_reviewed(self, rv: Review, over: bool) -> None:
         for key in rv["keys"]:
             with self.hub._lock:
                 item = next((dict(i) for i in self.hub._data["queue"]["items"]
@@ -2371,7 +2464,7 @@ class Supervisor:
                 self.runner.rebuild_after(row["repo"], (item.get("redo") or {}).get("base") or item.get("base_sha"),
                                           res["commit"])
 
-    def _finish_job(self, item, run, over):
+    def _finish_job(self, item: Item, run: Run, over: bool) -> None:
         """A job has no claim, verdict or retry: exit 0 is done, anything else failed, except a usage limit,
         which queues it again for the agent's reset. Its result text is saved in its run folder."""
         key, code = item["key"], run["p"].returncode
@@ -2391,7 +2484,7 @@ class Supervisor:
         if item.get("fix_build"):
             self._fix_ended(item, run, result, code == 0 and not over)
 
-    def _close_off(self):
+    def _close_off(self) -> None:
         """Once a day, while the queue holds anything besides close-off jobs, queue the morning close-off for
         the next CLOSE_OFF_AT: a job (the pool's agent, sonnet) that writes the morning note into the shared
         run folder <date>-close-off, checks and summarises each map that had items, then clears finished
@@ -2425,7 +2518,7 @@ class Supervisor:
         except ValueError:
             pass  # already queued
 
-    def _final_review(self):
+    def _final_review(self) -> None:
         """When the last ticket item has ended: with `final_review` on, one review job per touched repo."""
         with self.hub._lock:
             q = self.hub._data["queue"]
@@ -2450,7 +2543,7 @@ class Supervisor:
 
     # ---- starting the next tickets ----
 
-    def _load(self, running):
+    def _load(self, running: Iterable[Item]) -> dict[str, list[float]]:
         """agent -> [its running workers, the share of its 5-hour window they still need]: a worker's cost
         less the rise its agent's use has already shown since it started (only when it runs alone), never below 0."""
         load = {}
@@ -2468,7 +2561,8 @@ class Supervisor:
         return load
 
     @staticmethod
-    def _fit(name, inst, tier, load, now):
+    def _fit(name: str, inst: Mapping[str, Any] | None, tier: str, load: Mapping[str, Sequence[float]],
+             now: float) -> tuple[tuple[float, ...] | None, float, str]:
         """(score, need, why) for one more item of `tier` on agent `name`: score is None when it does not fit,
         why then a plain reason (empty when the agent is only busy). Delegates pacing to `driver_for(inst).fit`."""
         if inst is None:
@@ -2481,7 +2575,8 @@ class Supervisor:
             return None, 0.0, "{} is at its usage limit until {}".format(name, hub_usage._hm(inst["limited_until"]))
         return hub_agents.driver_for(inst).fit(name, inst, tier, load, now)
 
-    def _pick(self, q, item, t, load, now):
+    def _pick(self, q: Mapping[str, Any], item: Item, t: Row | None, load: Mapping[str, Sequence[float]],
+              now: float) -> tuple[str | None, dict[str, Any] | None, Any]:  # Any: the need (float) with an agent, else why (str)
         """(agent, its entry, need) for the agent the item fits on with the most 5-hour usage remaining (ties:
         soonest 5-hour reset, then soonest weekly reset, then pool order),
         or (None, None, why): why is a note naming each agent's use and reset when usage alone stops it,
@@ -2504,7 +2599,7 @@ class Supervisor:
         return None, None, "waits: " + " · ".join(whys) if whys and not busy else ""
 
     @staticmethod
-    def _layer_hold(t, items, by):
+    def _layer_hold(t: Row, items: Sequence[Item], by: Mapping[str, Row]) -> tuple[str, str | None, str] | None:
         """(kind, with, text) of what keeps a layer ticket from starting now (ticket 194), or None: a ticket of a lower
         layer of its stack that has not landed yet; a ticket outside the stack or of another layer running in its
         repo; a running ticket of its layer whose named paths meet its own; or its layer's limit at once
@@ -2525,23 +2620,23 @@ class Supervisor:
             if r.get("paths") and t.get("paths") and hub_git.paths_overlap(r["paths"], t["paths"]):
                 return "files", r["key"], "shares {} with {}, which is running".format(
                     hub_git.shared_path(r["paths"], t["paths"]), r["key"])
-        if len(here) >= hub_git.layer_parallel(repo):
+        if len(here) >= hub_git.layer_parallel(repo):  # pyright: ignore[reportArgumentType]  # every ticket row names its repo
             return "limit", None, "{} tickets of the layer {} already run at once".format(len(here), layer)
         return None
 
     @staticmethod
-    def _retry_first(items, by):
+    def _retry_first(items: Sequence[Item], by: Mapping[str, Row]) -> dict[str | None, str]:
         """{repo: key} of the first queued ticket on a later try that a queued ticket of its map waits on: nothing
         else of its repo starts before it goes again."""
         waited = {sbqueue._blocker_key(by[i["key"]], b, list(by.values())) for i in items if i["state"] == "queued" and i["key"] in by
                   for b in by[i["key"]]["blocked_by_open"]}
-        out = {}
+        out: dict[str | None, str] = {}
         for i in items:
             if i["kind"] == "ticket" and i["state"] == "queued" and i.get("tries") and i["key"] in waited:
-                out.setdefault((by.get(i["key"]) or {}).get("repo") or i.get("repo"), i["key"])
+                out.setdefault((by.get(i["key"]) or {}).get("repo") or i.get("repo"), i["key"])  # pyright: ignore[reportArgumentType]  # pyright infers the `{}` fallback from setdefault; both are plain lookups
         return out
 
-    def _start(self):
+    def _start(self) -> None:
         now = self.hub.now()
         with self.hub._lock:
             q = self.hub._data["queue"]
@@ -2619,7 +2714,7 @@ class Supervisor:
             current, stuck = sbqueue.current_maps(hub_undo.undo_free(q, q["items"]), mine, q["maps"], live)
             downs = q.get("unity_down") or {}
 
-            def unity_held(k, repo):  # its repo's Unity does not answer and the ticket it waits on did not really fail
+            def unity_held(k: str, repo: str | None) -> bool:  # its repo's Unity does not answer and the ticket it waits on did not really fail
                 if str(repo) not in downs:
                     return False
                 root, why = sbqueue.stuck_on(k, mine, live, q["items"])
@@ -2648,18 +2743,18 @@ class Supervisor:
                 busy.setdefault(i.get("repo"), []).append(
                     list(i.get("paths") or []) if i.get("tree") and not i.get("layer") else None)
 
-            def parallel(repo):
+            def parallel(repo: str | None) -> int:
                 if repo not in par:
                     par[repo] = known[repo] if repo in known else (
                         hub_git.parallel_of(repo) if repo and hub_providers.usable_project(repo) else 1)
                 return par[repo]
 
-            def room(repo, paths):  # a repo is free, or runs worktree tickets none of whose paths meet these
+            def room(repo: str | None, paths: Iterable[str] | None) -> bool:  # a repo is free, or runs worktree tickets none of whose paths meet these
                 b = busy.get(repo) or []
                 return not b or (parallel(repo) > len(b) and None not in b
                                  and not any(hub_git.paths_overlap(paths, x) for x in b))
 
-            def take(name, need):  # what this pass started counts against its agent at once
+            def take(name: str, need: float) -> None:  # what this pass started counts against its agent at once
                 l = load.setdefault(name, [0, 0.0])
                 l[0] += 1
                 l[1] += need
@@ -2678,7 +2773,7 @@ class Supervisor:
                     item.update(state="running", runner=name, started=now, ended=None, note="starting")
                     take(name, need)
                     busy.setdefault(item.get("repo"), []).append(None)
-                    picks.append((dict(item), None, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue]
+                    picks.append((dict(item), None, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue]  # _pick returns an entry whenever it returns a name
                     changed = True
                     continue
                 t = by.get(item["key"])
@@ -2719,7 +2814,7 @@ class Supervisor:
                     item.update(state="skipped", note=skip, ended=now, **({"title": t["title"] if t else gone} if t or gone else {}))
                     changed = True
                     continue
-                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):  # pyright: ignore[reportOptionalSubscript]
+                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                     continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
                 members = None
                 if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
@@ -2731,26 +2826,26 @@ class Supervisor:
                     else:
                         item["bundle"] = {"name": item["bundle"]["name"], "keys": [sbqueue.key(m) for m in members]}
                 model = item.get("model") or (max((m.get("tier") or "sonnet" for m in members), key=hub_usage._tier_rank)
-                                              if members else t.get("tier")) or "sonnet"  # pyright: ignore[reportOptionalMemberAccess]
+                                              if members else t.get("tier")) or "sonnet"  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
                 layer = sbqueue.layer_of(t)
                 if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
                     tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
                     paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
-                elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]
+                elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                         item.get("from_bundle") and item.get("tree") and item.get("branch")):  # its own worktree; a later
                     # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
                     # ticket that failed, which goes on from its commit
                     tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
-                                    else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]
-                    paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]
+                                    else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                    paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
                 else:
                     tree, branch, paths = None, None, None
-                item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]
+                item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                             model=model, started=now, ended=None, note="starting", tree=tree, branch=branch,
                             paths=paths, layer=layer, **hub_run.frozen_of(t))
                 take(name, need)
-                busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]
-                picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportGeneralTypeIssues]
+                busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportGeneralTypeIssues]  # t is set (skipped above when None); _pick returns an entry with a name
                 changed = True
             for bundled, name, k, why in split:  # after its bundle, each as a single item, judged at the next pass
                 q["items"].insert(q["items"].index(bundled) + 1, self._single(bundled, k, "queued", why, name=name))
@@ -2764,14 +2859,14 @@ class Supervisor:
             else:
                 self._launch(item, t, name, inst)
 
-    def _parallel_now(self, repos):
+    def _parallel_now(self, repos: Iterable[str | None]) -> dict[str, int]:
         """{repo: parallel_of} for these repos and the queue's, read before the hub's lock is taken: git config is a
         git command, and none runs under the lock api/state needs (ticket 241)."""
         with self.hub._lock:
-            repos = set(repos) | {i.get("repo") for i in self.hub._data["queue"]["items"]}
-        return {r: hub_git.parallel_of(r) if hub_providers.usable_project(r) else 1 for r in repos if r}
+            wanted = set(repos) | {i.get("repo") for i in self.hub._data["queue"]["items"]}
+        return {r: hub_git.parallel_of(r) if hub_providers.usable_project(r) else 1 for r in wanted if r}
 
-    def _set_waits(self):
+    def _set_waits(self) -> None:
         """Say on each queued item what it waits for (item["waits"] = {kind, with, text}, gone once it does not) and
         keep queue["repos"]: per repo with anything queued or running, how many run at once, run now, and the most
         queued tickets that could run side by side. Read from the cached ticket list; never starts anything."""
@@ -2786,7 +2881,7 @@ class Supervisor:
             landed = {i["key"] for i in items if i["state"] == "landed"}
             load, par, repos = self._load(running), {}, {}
 
-            def at_once(repo):
+            def at_once(repo: str | None) -> int:
                 if repo not in par:
                     par[repo] = known[repo] if repo in known else (
                         hub_git.parallel_of(repo) if repo and hub_providers.usable_project(repo) else 1)
@@ -2801,7 +2896,7 @@ class Supervisor:
 
             first = self._retry_first(items, by)
 
-            def ahead(t):  # a blocker still in the queue that has not landed
+            def ahead(t: Row) -> str | None:  # a blocker still in the queue that has not landed
                 return next((k for k in (sbqueue._blocker_key(t, b, list(by.values())) for b in t["blocked_by_open"])
                              if k in keys and k not in landed), None)
             for i in items:
@@ -2826,7 +2921,7 @@ class Supervisor:
                     w = ("build", None, "{}'s build is broken in {}: nothing new starts until it builds again".format(
                         Path(repo or "").name, ", ".join(Path(f).name for f in h.get("files") or []) or "files"))
                 elif i["kind"] == "ticket" and hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None):
-                    w = ("build", None, hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None)[1])  # pyright: ignore[reportOptionalSubscript]
+                    w = ("build", None, hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None)[1])  # pyright: ignore[reportOptionalSubscript]  # undo_hold is truthy on the test just above
                 elif i.get("integrate_only") and str(repo) in (q.get("unity_down") or {}):
                     w = ("unity", None, hub_unity.unity_down_note(q["unity_down"][str(repo)]))
                 elif t is not None and ahead(t):
@@ -2854,9 +2949,9 @@ class Supervisor:
                 if w is None:
                     name, _, why = self._pick(q, i, t, load, now)
                     if name is None:
-                        w = ("account", None, why[len("waits: "):] if why.startswith("waits: ") else  # pyright: ignore[reportAttributeAccessIssue, reportIndexIssue]
+                        w = ("account", None, why[len("waits: "):] if why.startswith("waits: ") else
                              "no account has room right now")
-                new = {"kind": w[0], "with": w[1], "text": w[2]} if w else None
+                new: Waits | None = {"kind": w[0], "with": w[1], "text": w[2]} if w else None
                 if i.get("waits") != new:
                     if new:
                         i["waits"] = new
@@ -2868,7 +2963,7 @@ class Supervisor:
                     repos.setdefault(i["repo"], 0)
             for repo in queued_paths:
                 repos.setdefault(repo, 0)
-            out = {}
+            out: dict[str, RepoRoom] = {}
             for repo in repos:
                 out[repo] = {"at_once": at_once(repo),
                              "running": sum(1 for r in held if r.get("repo") == repo),
@@ -2878,7 +2973,7 @@ class Supervisor:
             if changed:
                 self.hub._save()
 
-    def _board(self, map_name, remember=True):
+    def _board(self, map_name: str, remember: bool = True) -> str | None:
         """The map's run board for tonight (`sbmap run <map>` once a night), or None when sbmap failed."""
         with self.hub._lock:
             board = self.hub._data["queue"].get("runs", {}).get(map_name)
@@ -2894,7 +2989,7 @@ class Supervisor:
                 self.hub._save()
         return board
 
-    def _track(self, key, run):
+    def _track(self, key: str, run: Run) -> None:
         """Hold a started worker; a cost is learned only from a worker no other one of its agent overlapped."""
         others = [r for r in self.procs.values() if r["agent"] == run["agent"]]
         for r in others:
@@ -2902,7 +2997,7 @@ class Supervisor:
         run["alone"] = not others
         self.procs[key] = run
 
-    def _launch(self, item, t, name, inst):
+    def _launch(self, item: Item, t: Row, name: str, inst: dict[str, Any]) -> None:
         if item.get("integrate_only"):
             self._pass(item, t, name)
             return
@@ -2928,7 +3023,7 @@ class Supervisor:
                      pid=p.pid, pid_start=hub_agents._proc_start(p.pid), note="running on {} ({})".format(name, hub_usage.model_for(inst, item["model"])),
                      **sess)
 
-    def _launch_job(self, item, name, inst):
+    def _launch_job(self, item: Item, name: str, inst: dict[str, Any]) -> None:
         key = item["key"]
         folder = item.get("run")
         if not folder:  # a job queued again after a limit keeps its folder
@@ -2964,7 +3059,7 @@ class Supervisor:
 
     # ---- the night's digest ----
 
-    def _digest(self):
+    def _digest(self) -> None:
         """When the last ticket item has ended, append what happened to each touched map's run board."""
         with self.hub._lock:
             q = self.hub._data["queue"]

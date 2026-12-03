@@ -1,4 +1,7 @@
+# pyright: basic, reportMissingParameterType=error, reportUnknownParameterType=error, reportMissingTypeArgument=error
 """One ticket from its claim to its end (class TicketRun) and what its notes and results say."""
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -6,11 +9,160 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypedDict, TypeVar, cast
 
 import sbqueue
 import hub_base
+
+if TYPE_CHECKING:
+    from typing import NotRequired
+
+    from hub_base import CheckRecord
+    from hub_state import Hub
+
+    Landed = tuple[bool | None, str, str | None, list[CheckRecord]]  # (passed, reason, sha, checks) of a landing
+
+_Item = TypeVar("_Item", bound=Mapping[str, Any])
+
+
+class FrozenRow(TypedDict):
+    """What a started ticket keeps of its row so History draws it as it ran (frozen_of)."""
+    map_title: str
+    after: list[str]  # the tickets it comes after, as map#num
+
+
+class BlamedLanding(TypedDict):
+    """A ticket landing found on the checkout's branch by the files it touched (landing_of)."""
+    key: str  # map#num
+    ticket: str  # the `Ticket:` trailer as written
+    before: str  # the commit before its first one
+    sha: str  # its newest commit
+
+
+class Landing(TypedDict):
+    """A worktree ticket's work fast-forwarded into the checkout (_land), or the same rebuilt from its Unity stage
+    (integrated): what after_landing checks and, when they fail, backs out."""
+    key: str
+    repo: str
+    before: str  # the checkout's commit it landed on
+    sha: str
+    tree: str
+    branch: str
+    own: NotRequired[list[str]]  # the integrator's own commits of its Unity stage
+
+
+class StopRecord(TypedDict):
+    """A try cut off by a logout (`auth`) or a usage limit (`limit`), as stop_of reads it from the try's output."""
+    kind: str
+    agent: str
+    until: float | None  # the limit's reset; None for a logout
+
+
+class FailRecord(TypedDict):
+    """One failed try, as again keeps them on the item."""
+    model: str
+    why: str  # its reason's first line, at most 300 characters
+    commit: str | None
+
+
+class RetryAsk(TypedDict):
+    """A `retry` result's next try: the model, every reason so far and the tries' records."""
+    model: str
+    reason: str
+    fails: list[FailRecord]
+
+
+class RedoAsk(TypedDict):
+    """The review-driven second try (review_end): the first try's commit, verdict and findings."""
+    commit: str | None
+    verdict: str
+    findings: list[str]
+    review: str | None
+    base: str | None
+    unity_pass: NotRequired[bool]  # the integrator plays it on main, no worker codes it again
+
+
+class LookNote(TypedDict):
+    """The In Play lines a resolved ticket left for the owner, and the night's checklist note they went on."""
+    lines: list[str]
+    note: str | None
+
+
+class RunResult(TypedDict):
+    """The one answer of a ticket's run (TicketRun.result, the contract's RunTicketResult; see RESULT_STATES)."""
+    key: str
+    state: str
+    note: str
+    commit: str | None
+    checks: list[CheckRecord]
+    media: list[str]
+    retry: RetryAsk | None
+    stop: StopRecord | None
+    agent: str | None
+    model: str | None
+    tries: int
+    stops: int
+    base: str | None
+    log: str | None
+    report: str | None
+    run: str | None
+    tree: str | None
+    branch: str | None
+    verdict: str | None
+    review: str | None
+    redo: RedoAsk | None
+    checked: NotRequired[str]  # landed or handed: the hub's reason its checks passed
+    to: NotRequired[str]  # handed: the chat it waits for
+    integrate: NotRequired[dict[str, Any]]  # its Unity stage starts: the Landing and the files dirty before it
+    t: NotRequired[Mapping[str, Any]]  # with `integrate`: the ticket row
+    fails: NotRequired[list[FailRecord]]  # failed after tries: every try's record
+    fresh: NotRequired[bool]  # its session could not be resumed: it starts afresh
+    look: NotRequired[LookNote]
+
+
+class Judged(TypedDict, total=False):
+    """The second pass's verdict a resolve passes on to its result, when a review judged it."""
+    verdict: str
+    review: str
+
+
+class ChatTake(TypedDict):
+    """The queue item's fields once a chat took a ticket (TicketRun.taken)."""
+    repo: str
+    map: str
+    title: str
+    tree: str
+    branch: str
+    paths: list[str]
+    base_sha: str
+    first_base: str
+    run: str
+    log: str
+    map_title: str
+    after: list[str]
+
+
+class HeldBuild(TypedDict):
+    """A build broken outside any ticket's files: the check that failed and where it last ran (build_mark)."""
+    cmd: str
+    after: bool  # an after-landing check (runs in the checkout) or a before-landing one (a clean copy)
+    files: NotRequired[list[str]]
+    head: NotRequired[str]
+    at: NotRequired[float]
+
+
+class BuildRecord(TypedDict, total=False):
+    """What the hub knows of a repo's build (build_mark), kept in the queue's `builds` by repo."""
+    green: str  # the newest commit whose after-landing checks passed
+    errors: list[str]  # the last compile errors seen, at most 10
+    errors_by: str | None
+    errors_at: float
+    broken: bool
+    held: HeldBuild
+
 
 
 # ---- the review plays the In Play lines: a map's second pass whose tickets have Done-when items starting `In Play`
@@ -21,7 +173,7 @@ REVIEW_LOCK_WAIT = 600  # how long a review with In Play lines waits for the rep
 LOOK = "landed, waits for your look"
 
 
-def checklist_path(run_folder, now):
+def checklist_path(run_folder: str | Path, now: float) -> Path:
     """The night's one note of checks to play for the run folder's repo: wayfinder/<repo>/runs/<date>-validate.md,
     the date the run folder's (the night it began), else today's."""
     folder = Path(run_folder)
@@ -30,7 +182,7 @@ def checklist_path(run_folder, now):
     return folder.parent / "{}-validate.md".format(day)
 
 
-def add_to_checklist(path, t, lines):
+def add_to_checklist(path: str | Path, t: Mapping[str, Any], lines: Iterable[str]) -> str:
     """Add one ticket to the night's checklist note (made on first use): a checkbox with its title, what to do in Play
     in one line and a wikilink to the ticket. A ticket already on it is not added again. The note's path."""
     path = Path(path)
@@ -69,27 +221,27 @@ def add_to_checklist(path, t, lines):
 ERROR_LINE = re.compile(r"^\s*([^\s(:][^(:]*?\.\w+)\(\d+,\d+\): error\b.*$", re.M)
 
 
-def compile_errors(text):
+def compile_errors(text: str | None) -> tuple[list[str], list[str]]:
     """(files, lines) a check's output names in its compile errors, each once, in order."""
     found = list(ERROR_LINE.finditer(text or ""))
     return (list(dict.fromkeys(m.group(1).strip() for m in found)),
             list(dict.fromkeys(m.group(0).strip() for m in found)))
 
 
-def broken_elsewhere(failed, changed):
+def broken_elsewhere(failed: str | None, changed: Iterable[str]) -> list[str]:
     """The files a failed check's compile errors name when none of them is one the ticket changed (`changed`): the
     build is broken by something else. [] when they name a file of its own, or no file at all."""
     files, _ = compile_errors(failed)
     return files if files and not set(files) & set(changed) else []
 
 
-def _failed_cmd(failed):
+def _failed_cmd(failed: str | None) -> str:
     """The command of a check failure in words ("check failed: <cmd>")."""
     first = (failed or "").splitlines()[0] if failed else ""
     return first.split(": ", 1)[1] if ": " in first else first
 
 
-def landing_of(repo, files, upto, since=None):
+def landing_of(repo: str | Path, files: Sequence[str], upto: str, since: str | None = None) -> BlamedLanding | None:
     """The ticket landing that last touched `files` on the checkout's branch, after `since` (tonight's first base;
     None: no lower bound) up to `upto`: {key, ticket, before, sha}, its commits being
     the run of first-parent commits that carry its `Ticket:` trailer. None when no landing in that range touched
@@ -125,7 +277,7 @@ def landing_of(repo, files, upto, since=None):
             "before": before, "sha": sha}
 
 
-def _head(path, start=0, size=hub_base.LOG_TAIL):
+def _head(path: str | Path, start: int = 0, size: int = hub_base.LOG_TAIL) -> str:
     """The first `size` bytes of a log from byte `start` on: the opening lines of one try."""
     try:
         with open(path, "rb") as f:
@@ -135,7 +287,7 @@ def _head(path, start=0, size=hub_base.LOG_TAIL):
         return ""
 
 
-def _tail(path, start=0, size=hub_base.LOG_TAIL):
+def _tail(path: str | Path, start: int = 0, size: int = hub_base.LOG_TAIL) -> str:
     """The end of a log from byte `start` on (whole lines only): one try's output, as tries of an item share its log."""
     try:
         with open(path, "rb") as f:
@@ -150,11 +302,11 @@ def _tail(path, start=0, size=hub_base.LOG_TAIL):
     return data.decode("utf-8", "replace")
 
 
-def _vault():
+def _vault() -> Path:
     return Path(os.environ.get("SB_VAULT") or Path.home() / "Documents" / "Second Brain")
 
 
-def short_chat(chat):
+def short_chat(chat: object) -> str:
     """A chat's id as a note names it: a session's uuid cut to its first eight characters."""
     chat = str(chat or "?")
     return chat[:8] + "…" if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{20,}", chat) else chat
@@ -163,7 +315,8 @@ def short_chat(chat):
 MAP_WAIT_SHOWN = 4  # a map-order note names at most this many of the blocking map's items
 
 
-def map_wait_note(items, repo, mp, repo_of):
+def map_wait_note(items: Iterable[Mapping[str, Any]], repo: object, mp: str,
+                  repo_of: Callable[[Mapping[str, Any]], object]) -> str:
     """The note of a queued ticket that waits for an earlier map of its repo: the map and what of it is unfinished,
     each with its state, e.g. `waits: build-mode first (1390 handed to qt-1308, 1401 queued)`."""
     order = {"handed": 0, "running": 2, "asks": 2, "checking": 2, "landing": 2, "recheck": 3,
@@ -171,7 +324,7 @@ def map_wait_note(items, repo, mp, repo_of):
     left = sorted((i for i in items if i["kind"] == "ticket" and sbqueue.map_of(i["key"]) == mp
                    and repo_of(i) == repo and i["state"] in order), key=lambda i: order[i["state"]])
 
-    def says(i):
+    def says(i: Mapping[str, Any]) -> str:
         num, st = i["key"].rsplit("#", 1)[-1], i["state"]
         return num + " " + {"handed": "handed to " + short_chat((i.get("handed") or {}).get("to")),
                             "running": "running", "checking": "being checked",
@@ -184,7 +337,7 @@ def map_wait_note(items, repo, mp, repo_of):
     return "waits: {} first{}".format(mp.rsplit("/", 1)[-1], " ({})".format(", ".join(shown)) if shown else "")
 
 
-def closed_note(key):
+def closed_note(key: object) -> tuple[str | None, str]:
     """(title, words) of a ticket that left the open list: how it closed and its last comment, so a run skipped for
     it says why (dropped and merged into another, resolved elsewhere) and not only that it closed. (None, "") when
     its note cannot be found."""
@@ -206,7 +359,7 @@ def closed_note(key):
     return (title.group(1) if title else None), (how + ": " + last if last else how) if text else ""
 
 
-def project_repo(project):
+def project_repo(project: str) -> str | None:
     """The repo folder a wayfinder project's maps name (`repo:` in a map.md), or None."""
     if not re.fullmatch(r"[\w.-]+", str(project)):
         return None
@@ -224,13 +377,13 @@ REVIEW_PROMPT = ("Review the commits of tonight's tickets on this branch (`git l
                  "against each ticket's Done when; write findings to the run folder; change no code.")
 
 
-def _project_of(map_name):
+def _project_of(map_name: str) -> str:
     """A map's wayfinder project folder, as sbmap names it: the folder prefix, else the name before a dash."""
     parts = map_name.split("/")
     return parts[0] if len(parts) > 1 else map_name.split("-", 1)[0]
 
 
-def _job_result(text):
+def _job_result(text: str) -> str:
     """A headless run's final text: the `result` of the last JSON line that has one (Codex: its last agent
     message), else the log's end."""
     for line in reversed(text.splitlines()):
@@ -250,7 +403,7 @@ def _job_result(text):
     return text[-4000:]
 
 
-def _plain_words(t):
+def _plain_words(t: Mapping[str, Any]) -> str:
     """The map's `## In plain words`, read from the map.md beside the ticket's issues/ folder."""
     try:
         body = (Path(t["file"]).parents[1] / "map.md").read_text(encoding="utf-8")
@@ -260,10 +413,10 @@ def _plain_words(t):
     return (m.group(1).strip() if m else "") or t.get("map_title") or t["map"]
 
 
-def frozen_of(t):
+def frozen_of(t: Any) -> FrozenRow:  # a ticket row; Any: hub_supervisor holds it as optional where its code knows it is set
     """What a started ticket keeps of its row so History can draw it as it ran (ticket 169): its map's title and
     the tickets it comes after, as map#num (a number is of its own map; another map's is 'project/map#num')."""
-    after = []
+    after: list[str] = []
     for b in t.get("blocked_by") or []:
         if isinstance(b, int):
             after.append("{}#{}".format(t["map"], b))
@@ -272,7 +425,7 @@ def frozen_of(t):
     return {"map_title": t.get("map_title") or "", "after": after}
 
 
-def _hub_holds(t, queue=None):
+def _hub_holds(t: Mapping[str, Any] | None, queue: Iterable[Mapping[str, Any]] | None = None) -> bool:
     """The hub's own claim (`hub <agent>, <time>`) is on this ticket row. With `queue` (the queue's items), only
     when that claim is not the queue's: a ticket the queue holds (hub_base.QUEUE_HOLDS) is the queue's own item, so a run
     outside the queue (`run-ticket`) never takes its claim as one it may reopen."""
@@ -281,12 +434,12 @@ def _hub_holds(t, queue=None):
     return queue is None or _queue_item(queue, sbqueue.key(t)) is None
 
 
-def _queue_item(items, key):
+def _queue_item(items: Iterable[_Item] | None, key: str) -> _Item | None:
     """The queue's item for this ticket while the queue holds it (hub_base.QUEUE_HOLDS), else None."""
     return next((i for i in items or () if i.get("key") == key and i.get("state") in hub_base.QUEUE_HOLDS), None)
 
 
-def _ticket_now(t):
+def _ticket_now(t: Mapping[str, Any]) -> str:
     """Where a ticket stands now, in words: `claimed by <who>` only when someone does hold it."""
     who = str(t.get("claimed_by") or "").strip()
     if t.get("status") == "claimed":
@@ -294,7 +447,7 @@ def _ticket_now(t):
     return "now {}".format(t.get("status") or "changed")
 
 
-def _fail_class(reason):
+def _fail_class(reason: str | None) -> str | None:
     """`no commit`, or the failing check command: three in a row of one class pause the queue."""
     first = reason.splitlines()[0] if reason else ""
     if first.startswith("no commit"):
@@ -305,7 +458,7 @@ def _fail_class(reason):
     return None
 
 
-def media_in(run_folder, num):
+def media_in(run_folder: str | Path | None, num: int | str) -> list[str]:
     """The sorted names of the pictures and clips a worker left in <run folder>/<num>-media: known kinds, at most
     MEDIA_MAX, none over MEDIA_BYTES (the phone page forwards a file whole)."""
     d = Path(run_folder) / "{}-media".format(int(num)) if run_folder else None
@@ -323,7 +476,7 @@ RESULT_STATES = ("done", "failed", "skipped", "retry", "stopped", "recheck", "re
 STOP_WHY = {"auth": "when its login expired", "limit": "at its usage limit"}
 
 
-def stop_of(run, now):
+def stop_of(run: Mapping[str, Any], now: float) -> StopRecord | None:
     """{kind, agent, until} when this try's own output shows a logout (kind `auth`, until None) or a usage limit
     (kind `limit`: a rejected window's exact reset, else the reset its message names); None otherwise."""
     text = _tail(run["log"], run.get("start", 0))
@@ -344,21 +497,24 @@ class TicketRun:
     fields from earlier tries (tries, stops, retry, resume, base_sha, tree, branch); `run` is the dict a started
     worker lives in: p, t, agent, inst, base, log, start, folder, tree, branch."""
 
-    def __init__(self, hub, port, limit=hub_base.WORKER_LIMIT, stopping=lambda: False):
+    def __init__(self, hub: Hub, port: int, limit: float = hub_base.WORKER_LIMIT,
+                 stopping: Callable[[], bool] = lambda: False) -> None:
         self.hub, self.port, self.limit, self.stopping = hub, port, limit, stopping
         self.rebuild = hub_rebuild.Rebuild(hub)
-        self.backed_out = None  # the Supervisor's: an earlier landing was backed out for a later one's compile
+        self.backed_out: Callable[[dict[str, Any]], object] | None = None  # the Supervisor's: an earlier landing was backed out for a later one's compile
         # (key, sha): its checks passed and its work goes into the checkout or its layer now. The Supervisor saves
         # the item as `landing` with the commit, so a restart knows a landing that already happened
-        self.on_landing = lambda key, sha: None
+        self.on_landing: Callable[[str, str], object] = lambda key, sha: None
 
     @staticmethod
-    def sbmap(*args):
+    def sbmap(*args: str) -> tuple[int, str, str]:
         return hub_base.sbmap_call(*args)
 
     @staticmethod
-    def result(item, state, note, run=None, commit=None, checks=None, retry=None, stop=None, model=None, verdict=None,
-               review=None, redo=None):
+    def result(item: Mapping[str, Any], state: str, note: str, run: Mapping[str, Any] | None = None,
+               commit: str | None = None, checks: Iterable[CheckRecord] | None = None, retry: RetryAsk | None = None,
+               stop: StopRecord | None = None, model: str | None = None, verdict: str | None = None,
+               review: str | None = None, redo: RedoAsk | None = None) -> RunResult:
         """The one answer of a ticket's run (see RESULT_STATES). `verdict` is the second pass's (finished, partly or
         not met; None when none ran or it printed none) and `review` its file in the run folder. `redo`: the
         review-driven try, {commit, verdict, findings, review, base} of the first try; on a `redo` result it is the
@@ -378,7 +534,7 @@ class TicketRun:
                 "review": review if review and os.path.isfile(review) else None,
                 "redo": redo if redo is not None else item.get("redo")}
 
-    def rebuild_after(self, repo, base, sha):
+    def rebuild_after(self, repo: str | Path, base: str | None, sha: str) -> Any:  # hub_rebuild's Rebuild.after: its thread or None, untyped until its ticket
         """A landed or resolved ticket's commit: rebuild (and restart) when it touched the hub's own code. It is asked
         at the landing, not at the review: the code is on disk from then on, and a hub that keeps the old code in
         memory cannot fill a changed template, so no worker starts (the night of 2026-12-02). A commit this process
@@ -390,21 +546,21 @@ class TicketRun:
 
     # ---- the ticket's row and its claim ----
 
-    def row(self, key):
+    def row(self, key: str) -> tuple[bool, dict[str, Any] | None]:
         """(found, row): the ticket read now; found is False when sbmap could not be read."""
         rows = self.hub._fresh_tickets()
         if rows is None:
             return False, None
         return True, next((t for t in rows if sbqueue.key(t) == key), None)
 
-    def release(self, key):
+    def release(self, key: str) -> None:
         """Reopen the ticket when the hub holds its claim (`hub <agent>`); a session's claim, or a ticket
         resolved meanwhile, is left alone."""
         found, t = self.row(key)
         if _hub_holds(t):
             self.sbmap("set", t["map"], "{:03d}".format(int(t["num"])), "status=open")  # pyright: ignore[reportOptionalSubscript]
 
-    def board(self, map_name):
+    def board(self, map_name: str) -> str | None:
         """The map's run board for today (`sbmap run <map>`), or None when sbmap failed."""
         rc, out, err = self.sbmap("run", map_name)
         if rc != 0 or not out:
@@ -413,7 +569,8 @@ class TicketRun:
 
     # ---- starting ----
 
-    def start(self, item, t, name, inst, board=None):
+    def start(self, item: Mapping[str, Any], t: Mapping[str, Any], name: str, inst: Mapping[str, Any],
+              board: str | None = None) -> tuple[Any, RunResult | None]:  # (run dict, None) or (None, result); the run is Any: its callers test the result, and pyright cannot tie the pair's halves once unpacked
         """(run, None) once the worker runs, or (None, result) when it could not start: the board, the base
         commit, the worktree, the claim or the launch failed. `item["model"]` is the model it runs on."""
         key, nnn = item["key"], "{:03d}".format(int(t["num"]))
@@ -422,7 +579,7 @@ class TicketRun:
         tree, branch = item.get("tree"), item.get("branch")
         if layer and not tree:  # a layer ticket always gets its own worktree (`run-ticket` too)
             tree, branch = hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"])
-        bare = {"t": t, "agent": name, "inst": inst, "tree": tree, "branch": branch}
+        bare: dict[str, Any] = {"t": t, "agent": name, "inst": inst, "tree": tree, "branch": branch}
         if layer and (sbqueue.layer_problem(t) or not hub_git.layer_tip(t["repo"], layer)):
             return None, self.result(item, "failed", "could not start: " + (
                 sbqueue.layer_problem(t) or "its layer branch {} does not exist".format(layer)), bare)
@@ -435,7 +592,7 @@ class TicketRun:
         # a try after one cut off by a limit or a logout keeps its base: the verdict sees all of the ticket's commits;
         # a layer ticket's first try starts from its layer's tip, never the checkout's
         base = (item.get("resume") or asked) and item.get("base_sha") or (
-            hub_git._git(tree, "rev-parse", "HEAD") if reuse else hub_git.layer_tip(t["repo"], layer) if layer else
+            hub_git._git(tree, "rev-parse", "HEAD") if reuse else hub_git.layer_tip(t["repo"], layer) if layer else  # pyright: ignore[reportArgumentType]  # reuse is True only when tree is set
             hub_git._git(t["repo"], "rev-parse", "HEAD"))
         if board is None or not base:
             return None, self.result(item, "failed", "could not start: " + (
@@ -460,7 +617,7 @@ class TicketRun:
                 self.sbmap("set", m["map"], mn, "status=open")
             rc, out, err = self.sbmap("claim", m["map"], mn, "--by", "hub " + name)
             if rc != 0:
-                for k in [key] + [sbqueue.key(x) for x in members[1:n]]:
+                for k in [key] + [sbqueue.key(x) for x in members[1:n]]:  # pyright: ignore[reportOptionalSubscript]  # inside the loop over members, so they are set
                     self.release(k)
                 return None, self.result(item, "skipped", "could not claim {} of its bundle: {}".format(
                     sbqueue.key(m), err or out), bare)
@@ -515,7 +672,7 @@ class TicketRun:
         if hub_unity.is_unity(t["repo"]):  # the guard refuses the Editor to the worker; the integrator has it after landing
             env["SB_HUB_UNITY"] = "off"
             brief += hub_unity.UNITY_WORKER
-        run = {**bare, "base": base, "first_base": item.get("first_base") or base, "log": log, "start": start,
+        run: dict[str, Any] = {**bare, "base": base, "first_base": item.get("first_base") or base, "log": log, "start": start,
                "folder": str(folder), "resumed": bool(sid)}
         try:
             if self.stopping():
@@ -532,7 +689,8 @@ class TicketRun:
 
     # ---- judging ----
 
-    def finish(self, item, run, over, recheck=False, to=None):
+    def finish(self, item: Mapping[str, Any], run: dict[str, Any], over: bool, recheck: bool = False,
+               to: str | None = None) -> RunResult:
         """The result of a worker that ended (`over`: it ran past the limit and was killed): checked in code,
         then `landed` (its commit and checks passed and its work landed: its map's second pass judges it when the
         map's run ends, see review_start and review_end; `checked` is the hub's reason), retried, stopped for a limit or a logout, or failed with a
@@ -548,7 +706,7 @@ class TicketRun:
             if cid:
                 run["session"], run["session_dir"] = cid, drv.session_dir(inst, cid)
         tree, branch = run.get("tree"), run.get("branch")
-        checks = []
+        checks: list[CheckRecord] = []
         # a research ticket has no Unity stage: it is judged while the Editor is down (ticket 193)
         down = None if over or t.get("type") == "research" else self.unity_down(t["repo"])
         if down:  # nothing is checked or landed while the repo's Unity does not answer: no try, it waits (ticket 189)
@@ -594,13 +752,14 @@ class TicketRun:
                         "fresh": True}
         return self.again(item, run, reason, sha, checks)
 
-    def again(self, item, run, reason, sha, checks=()):
+    def again(self, item: Mapping[str, Any], run: Mapping[str, Any], reason: str, sha: str | None,
+              checks: Sequence[CheckRecord] = ()) -> RunResult:
         """A try that failed (its check, its landing, its time, no commit): `retry`, queued again at the front from
         its kept work with every try's reason, up to TRIES_MAX tries, from OPUS_FROM on Opus; `failed` for the owner
         after the last, or once the same failure came SAME_MAX tries in a row with no new commit. A stop at a limit
         or a logout never gets here: it is no try."""
         t = run["t"]
-        fails = list(item.get("fails") or []) + [{"model": item.get("model") or t.get("tier") or "sonnet",
+        fails: list[FailRecord] = list(item.get("fails") or []) + [{"model": item.get("model") or t.get("tier") or "sonnet",
                                                    "why": hub_base.firstline(reason)[:300], "commit": sha}]
         last = [(_fail_class(f["why"]) or f["why"], f["commit"]) for f in fails[-hub_usage.SAME_MAX:]]
         same = len(last) == hub_usage.SAME_MAX and len(set(last)) == 1
@@ -616,12 +775,12 @@ class TicketRun:
                "its check is set up wrong, so another try cannot pass" if setup else
                "the same failure {} tries in a row with no new commit".format(hub_usage.SAME_MAX) if same else
                "{} tries, the most it gets".format(len(fails)))
-        every = "\n".join("try {} ({}): {}{}".format(n, f["model"], f["why"], ", commit " + f["commit"][:9]
+        every = "\n".join("try {} ({}): {}{}".format(n, f["model"], f["why"], ", commit " + f["commit"][:9]  # pyright: ignore[reportOptionalSubscript]  # guarded by f.get("commit") below
                                                     if f.get("commit") else "") for n, f in enumerate(fails, 1))
         out = self.fail(item, run, "{}\nIt waits for you after {}. Every try:\n{}".format(reason, why, every), sha, checks)
         return {**out, "fails": fails}
 
-    def stopped(self, item, run, checks=()):
+    def stopped(self, item: Mapping[str, Any], run: dict[str, Any], checks: Sequence[CheckRecord] = ()) -> RunResult | None:
         """A `stopped` result when this try's own output shows a logout or a usage limit (a rejected window's
         exact reset, else the reset its message names), else None. The claim is released and the item goes back
         to the queue's front for any agent that fits; after STOPS_MAX stops it fails instead."""
@@ -641,11 +800,11 @@ class TicketRun:
             run["agent"], why, "" if auth else " (until {})".format(hub_usage._hm(until)))
         return {**self.result(item, "stopped", note, run, checks=checks, stop=stop), "stops": stops}
 
-    def hand(self, t, run, tree):
+    def hand(self, t: Mapping[str, Any], run: Mapping[str, Any], tree: str) -> Landed:
         """(passed, reason, sha, checks) of a worktree ticket handed to a chat: its commits rebased onto the
         checkout's newest commit and its checks run there, in its worktree; nothing lands."""
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
-        checks = []
+        checks: list[CheckRecord] = []
         layer = sbqueue.layer_of(t)
         head = hub_git.layer_tip(t["repo"], layer) if layer else hub_git._git(t["repo"], "rev-parse", "HEAD")
         why = (hub_git.rebase_tree(tree, head, "its layer " + layer if layer else "the checkout's branch") if head else
@@ -656,11 +815,11 @@ class TicketRun:
                                               run=hub_base._recording(checks), report=report, first_base=run.get("first_base"))
         return passed, reason, sha, checks
 
-    def landed_by(self, item, run, ask):
+    def landed_by(self, item: Mapping[str, Any], run: dict[str, Any], ask: Mapping[str, Any]) -> RunResult:
         """The result of landing a handed ticket its chat reviewed (ticket 172): landed like any worktree ticket, then
         resolved as the chat's review (no Opus review follows); one that could not land yet waits for the chat again."""
         t, tree = run["t"], run.get("tree")
-        passed, reason, sha, checks = self.land(t, run, tree)
+        passed, reason, sha, checks = self.land(t, run, tree)  # pyright: ignore[reportArgumentType]  # a handed ticket always has its worktree
         self.report_checks(t, run, passed, reason, sha, checks)
         if run.get("integrate"):  # its Unity stage starts, as for any landing
             return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
@@ -676,7 +835,7 @@ class TicketRun:
         said = "{} reviewed it and landed it{}".format(ask["by"], ": " + ask["note"] if ask.get("note") else "")
         return self.resolve(item, run, sha, "{}; {}".format(reason, said), checks)
 
-    def taken(self, item, t, chat):
+    def taken(self, item: Mapping[str, Any], t: Mapping[str, Any], chat: str) -> tuple[ChatTake | None, str | None, str | None]:
         """(fields, brief, None) once chat `chat` took a queued ticket (ticket 173): its own worktree and branch made
         (a later take, or one after a chat left, goes on in the one it had), the ticket claimed as the hub's, a run
         folder for its report; `brief` is what a worker would be told. (None, None, why) when it could not."""
@@ -708,13 +867,13 @@ class TicketRun:
         if note:
             self.sbmap("comment", t["map"], nnn, "--text", note)
         folder = Path(board).parent
-        fields = {"repo": t["repo"], "map": t["map"], "title": t["title"], "tree": tree, "branch": branch,
+        fields: ChatTake = {"repo": t["repo"], "map": t["map"], "title": t["title"], "tree": tree, "branch": branch,
                   "paths": list(t.get("paths") or []), "base_sha": base, "first_base": item.get("first_base") or base,
                   "run": str(folder), "log": str(folder / "{}.log".format(int(t["num"]))), **frozen_of(t)}
         brief = sbqueue.brief(t, _plain_words(t), str(folder), tree, branch)
         return fields, brief + (hub_unity.LAYER_BRIEF.format(layer=layer, branch=branch) if layer else ""), None
 
-    def chat_done(self, item, run, to):
+    def chat_done(self, item: Mapping[str, Any], run: dict[str, Any], to: str | None) -> Mapping[str, Any]:  # a RunResult; Mapping because hub_supervisor reads a `chat` result's `checked` unchecked
         """The result of a ticket a chat built and said is done (ticket 173), judged as a worker's would be: `handed`
         to `to`, or, with no chat to hand it to, landed the hub's way (its map's Opus review judges it). One whose
         checks fail or could not run is `chat`: back to the chat that builds it, its work kept, no try spent."""
@@ -734,14 +893,14 @@ class TicketRun:
                                   "map's run ends".format(chat), run, sha, checks), "checked": reason}
         return {**self.result(item, "chat", hub_base.firstline(reason), run, sha, checks), "checked": reason}
 
-    def land(self, t, run, tree):
+    def land(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> Landed:
         self.rebuild.landing_in(t["repo"], 1)
         try:
             return (self._land_layer if sbqueue.layer_of(t) else self._land)(t, run, tree)
         finally:
             self.rebuild.landing_in(t["repo"], -1)
 
-    def _land_layer(self, t, run, tree):
+    def _land_layer(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> Landed:
         """(passed, reason, sha, checks) of a layer ticket (ticket 194), under its layer's lock: its commits rebased
         onto the layer's tip and judged there by its checks, then the layer branch moved to them (move_layer) and
         merged up the stack (merge_up). The main folder never changes; after-landing and Unity check lines, which
@@ -752,7 +911,8 @@ class TicketRun:
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
         first = {**t, "checks": sbqueue.before_landing(t["checks"])}
         skipped = sbqueue.after_landing(t["checks"])
-        checks, sha = [], None
+        checks: list[CheckRecord] = []
+        sha: str | None = None
         with hub_git.layer_lock(repo, layer) as held:  # pyright: ignore[reportArgumentType]  # _land_layer is only called when layer is set
             if not held:
                 return None, "could not land yet: another landing holds the lock of the layer {}".format(layer), \
@@ -779,7 +939,7 @@ class TicketRun:
                 if sha:
                     run["landed_on"] = tip
                 above = sbqueue.layers_above(t)
-                fixed = []
+                fixed: list[tuple[str, Path]] = []
                 merged, why = (hub_git.merge_up(repo, [layer] + above, fix=self._merge_fixer(t, run, checks, fixed))  # pyright: ignore[reportArgumentType]  # _land_layer is only called when layer is set
                                if sha else ([], None))
                 note = "landed on its layer {}".format(layer) + (
@@ -796,7 +956,8 @@ class TicketRun:
                 return passed, "{}\n{}".format(reason, note), sha, checks
         return False, "could not land: the layer {} kept gaining commits ({} tries)".format(layer, hub_git.LAND_TRIES), sha, checks
 
-    def _merge_fixer(self, t, run, checks, fixed):
+    def _merge_fixer(self, t: Mapping[str, Any], run: Mapping[str, Any], checks: list[CheckRecord],
+                     fixed: list[tuple[str, Path]]) -> Callable[[str, str, str, str, list[str]], str | None]:
         """merge_up's `fix` for a layer ticket (ticket 200): each merge goes through merge_fixed in its own hub
         worktree, its conflict to the merge fixer (templates/merge-up.md, Opus, MERGE_FIX_MINUTES at most, waited
         for here, under the layer's lock), its checks the ticket's before-landing lines, recorded in `checks`.
@@ -805,13 +966,13 @@ class TicketRun:
         folder = Path(run["log"]).parent if run.get("log") else Path(self.hub.home)
         lines = sbqueue.before_landing(t["checks"])
 
-        def fix(low, up, lt, ut, files):
+        def fix(low: str, up: str, lt: str, ut: str, files: list[str]) -> str | None:
             safe = re.sub(r"[^A-Za-z0-9._-]+", "-", up).strip("-")
             report = folder / "{}-merge-{}.md".format(num, safe)
             tree = str(Path(hub_git.tree_of(self.hub.home, repo, t["map"], num)[0]).parent / "merge-{}-{:03d}".format(safe, num))
-            ran = []
+            ran: list[bool] = []
 
-            def fixer(where, clash):
+            def fixer(where: str | Path, clash: list[str]) -> str | None:
                 ran.append(True)
                 return self._run_merge_fixer(t, run, low, up, lt, ut, clash, where, report, lines)
             why = hub_git.merge_fixed(repo, low, up, lt, ut, files, tree, lines, fixer, report, run=hub_base._recording(checks))
@@ -820,7 +981,8 @@ class TicketRun:
             return why
         return fix
 
-    def _run_merge_fixer(self, t, run, low, up, lt, ut, files, tree, report, lines):
+    def _run_merge_fixer(self, t: Mapping[str, Any], run: Mapping[str, Any], low: str, up: str, lt: str, ut: str,
+                         files: Sequence[str], tree: str | Path, report: str | Path, lines: Sequence[str]) -> str | None:
         """Start the merge fixer in `tree` and wait for it: None when it ended by itself, else why not."""
         inst = dict(run.get("inst") or {})
         if not inst and run.get("agent"):  # a recheck's run names its agent only
@@ -852,7 +1014,7 @@ class TicketRun:
             return "ran past {} minutes and was stopped".format(hub_git.MERGE_FIX_MINUTES)
         return None
 
-    def _land(self, t, run, tree):
+    def _land(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> Landed:
         """(passed, reason, sha, checks) of a worktree ticket: its commits rebased onto the checkout's newest commit,
         judged there, then fast-forwarded into the checkout; the worktree and branch go once it landed.
         Check lines marked `after-landing: ` (sbqueue.AFTER_LANDING) run in the checkout itself after the
@@ -861,7 +1023,8 @@ class TicketRun:
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
         after = sbqueue.after_landing(t["checks"])
         first = {**t, "checks": sbqueue.before_landing(t["checks"])}
-        checks, sha = [], None
+        checks: list[CheckRecord] = []
+        sha: str | None = None
         for _ in range(hub_git.LAND_TRIES):
             checks = []
             nothing = t.get("type") == "research" and hub_git._git(tree, "rev-parse", "HEAD") == run.get("base")
@@ -905,7 +1068,7 @@ class TicketRun:
             # Unity lines alone take no lock here: `unity-session:` takes it for its one command (unity_line)
             locked = landing if landing and (stage or not all(map(sbqueue.is_unity_line, after))) else None
             if locked:
-                held = self.take_unity(locked)
+                held = self.take_unity(locked)  # pyright: ignore[reportArgumentType]  # locked is the landing dict here; pyright widens `landing` with list
                 if held:
                     return None, "could not land yet: {}".format(held), sha, checks
             why = hub_git.land(t["repo"], sha) if sha else None
@@ -915,7 +1078,7 @@ class TicketRun:
                 run["integrate"] = {**locked, "dirty": hub_undo.dirty_files(t["repo"])}  # pyright: ignore[reportGeneralTypeIssues]
                 return True, reason, sha, checks
             if landing and why is None:
-                failed = self.after_landing(landing, after, checks)
+                failed = self.after_landing(landing, after, checks)  # pyright: ignore[reportArgumentType]  # landing is the dict here; pyright widens it with list
                 if failed:
                     return failed + (sha, checks)
             elif locked:
@@ -932,24 +1095,24 @@ class TicketRun:
             return passed, reason, sha, checks
         return False, "could not land: the checkout kept gaining commits ({} tries)".format(hub_git.LAND_TRIES), sha, checks
 
-    def integrated(self, item, run, over):
+    def integrated(self, item: Mapping[str, Any], run: dict[str, Any], over: bool) -> RunResult:
         """The result of a ticket whose Unity stage ended: the integrator's run in the main folder, the repo's Unity
         lock held since the landing. The stage's own files left changed are saved to a patch and restored, then:
         `works` (or no verdict): the after-landing checks run on the main folder with the integrator's fixes in
         (after_landing, which lets go of the lock), and it is `landed` when they pass;
         `broken`, or a run past its limit: the whole stage is backed out, and the ticket is tried again, told the
         integrator's report; `no unity`: backed out, not a try, it lands again at its recheck."""
-        t, stage = run["t"], dict(item.get("integrate") or run.get("integrate"))
+        t, stage = run["t"], dict(cast("Mapping[str, Any]", item.get("integrate") or run.get("integrate")))  # cast: integrated runs only once one of them holds the stage
         repo, num = stage["repo"], int(t["num"])
         folder = Path(stage.get("folder") or run.get("folder") or Path(run["log"]).parent)
         report = folder / "{}-integrate.md".format(num)
         hub_undo.tidy_stage(repo, stage, folder / "{}-unity-leftovers.patch".format(num))
         head = hub_git._git(repo, "rev-parse", "HEAD") or stage["sha"]
-        landing = {**{k: stage.get(k) for k in ("key", "repo", "before", "tree", "branch", "sha")},
-                   "own": hub_undo.stage_commits(repo, stage["sha"], stage["key"])}
+        landing = cast(Landing, {**{k: stage.get(k) for k in ("key", "repo", "before", "tree", "branch", "sha")},  # cast: the stage is _land's Landing
+                                 "own": hub_undo.stage_commits(repo, stage["sha"], stage["key"])})
         verdict = "broken" if over else hub_undo.stage_verdict(report)
         tell = "\nThe integrator's report: {}".format(report) if report.is_file() else ""
-        checks = []
+        checks: list[CheckRecord] = []
         if verdict in ("broken", "no unity"):
             why = ("the integrator ran past {} minutes".format(int(self.limit // 60)) if over else
                    "the integrator could not make it work in Unity" if verdict == "broken" else hub_unity.NO_UNITY)
@@ -970,7 +1133,7 @@ class TicketRun:
                                  stage["sha"], checks)
             if verdict == "no unity":
                 return self.result(item, "recheck", why + "; backed out, it lands again", run, stage["sha"], checks)
-            return hub_unity.unity_failed(self.again(item, run, "{}; its landing was backed out.{}".format(why, tell),
+            return hub_unity.unity_failed(self.again(item, run, "{}; its landing was backed out.{}".format(why, tell),  # pyright: ignore[reportArgumentType, reportReturnType]  # hub_unity.unity_failed takes and returns the result as dict[str, Any]
                                            stage["sha"], checks))
         failed = self.after_landing(landing, sbqueue.after_landing(t["checks"]), checks)
         if failed:
@@ -979,7 +1142,7 @@ class TicketRun:
                 return self.fail(item, run, "the Unity pass: " + reason + tell, stage["sha"], checks)
             if passed is None:
                 return self.result(item, "recheck", reason.splitlines()[0], run, stage["sha"], checks)
-            return hub_unity.unity_failed(self.again(item, run, reason + tell, stage["sha"], checks))
+            return hub_unity.unity_failed(self.again(item, run, reason + tell, stage["sha"], checks))  # pyright: ignore[reportArgumentType, reportReturnType]  # hub_unity.unity_failed takes and returns the result as dict[str, Any]
         if stage.get("tree"):
             hub_git.drop_tree(repo, stage["tree"], stage.get("branch") or "")
         run["landed_on"] = stage["before"]
@@ -988,7 +1151,7 @@ class TicketRun:
         return {**self.result(item, "landed", note, run, head, checks),
                 "checked": "the integrator's verdict: {}".format(verdict or "none")}
 
-    def unity_down(self, repo):
+    def unity_down(self, repo: str | Path | None) -> dict[str, Any] | None:  # the Supervisor's record: {since, at, why}
         """The repo's not-answering record ({since, at, why}) while its Unity does not answer, else None."""
         if not repo:
             return None
@@ -996,12 +1159,12 @@ class TicketRun:
             down = (self.hub._data["queue"].get("unity_down") or {}).get(str(repo))
             return dict(down) if down else None
 
-    def in_stage(self, key):
+    def in_stage(self, key: str) -> bool:
         """True while the queue item `key` is in its Unity stage (its integrator runs)."""
         with self.hub._lock:
             return any(i["key"] == key and i.get("integrate") for i in self.hub._data["queue"]["items"])
 
-    def take_unity(self, landing):
+    def take_unity(self, landing: Landing) -> str | None:
         """Take the repo's Unity lock for this landing, waiting up to LAND_LOCK_WAIT while someone else holds it:
         None once held, else who holds it."""
         key, by = hub_unity.unity_lock(landing["repo"]), hub_git._landing_by(landing)
@@ -1017,7 +1180,7 @@ class TicketRun:
                 return "{} is held by {}".format(key, got.get("held_by"))
             time.sleep(hub_git.LAND_LOCK_POLL)
 
-    def after_landing(self, landing, cmds, checks):
+    def after_landing(self, landing: Landing, cmds: Sequence[str], checks: list[CheckRecord]) -> tuple[bool | None, str] | None:
         """Run the after-landing checks in the checkout, which holds the ticket's work now; then let go of the Unity
         lock. None when they pass, else (passed, reason): False when one failed (the landing is reverted, the ticket
         tried again or failed as any failed check), None when one could not run (reverted too: it lands again at
@@ -1075,7 +1238,7 @@ class TicketRun:
             self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
             self.checking(landing, False)
 
-    def checking(self, landing, on):
+    def checking(self, landing: Landing, on: bool) -> None:
         """Keep (on) or drop the landing whose after-landing checks run now in the queue's `checking`, so a hub that
         stops mid-check backs it out even when it holds no lock (only `unity:` lines run)."""
         with self.hub._lock:
@@ -1090,12 +1253,13 @@ class TicketRun:
                 return
             self.hub._save()
 
-    def run_checks(self, cmds, repo, run, changed, landing=None):
+    def run_checks(self, cmds: Sequence[str], repo: str | Path, run: hub_unity.RunFn, changed: str,
+                   landing: Landing | None = None) -> str | None:
         """sbqueue._run_checks, with the Unity lines run by unity_line."""
         return sbqueue._run_checks(cmds, repo, run, changed,
                                    unity=lambda line, cwd, r: self.unity_line(line, cwd, r, landing))
 
-    def unity_line(self, line, cwd, run, landing=None):
+    def unity_line(self, line: str, cwd: str | Path, run: hub_unity.RunFn, landing: Landing | None = None) -> str | None:
         """One `unity:` line (no lock: the Editor's own queue orders it) or `unity-session:` line: the repo's Unity
         lock for that one command, waited for up to LAND_LOCK_WAIT and let go right after, whatever it answered.
         Held by the landing (kept with the lock, so a restarted hub backs it out as any after-landing lock); one
@@ -1120,7 +1284,8 @@ class TicketRun:
             if not mine:
                 self.hub.unlock(key, by)
 
-    def _blame_earlier(self, landing, failed, mine, cmds, checks):
+    def _blame_earlier(self, landing: Landing, failed: str, mine: set[str], cmds: Sequence[str],
+                       checks: list[CheckRecord]) -> str | None:
         """`failed` when this landing's own files are among the errors' or no earlier landing of tonight is to
         blame; else the earlier landing that last touched the error files is backed out and the checks run again.
         The blame sticks only when that makes them pass (None); when they still fail, the back-out is undone and
@@ -1149,11 +1314,12 @@ class TicketRun:
                              "after": landing["key"]})
         return None
 
-    def build_of(self, repo):
+    def build_of(self, repo: str | Path) -> BuildRecord:
         with self.hub._lock:
-            return dict((self.hub._data["queue"].get("builds") or {}).get(str(repo)) or {})
+            return cast(BuildRecord, dict((self.hub._data["queue"].get("builds") or {}).get(str(repo)) or {}))  # cast: only build_mark writes the queue's builds
 
-    def build_mark(self, repo, green=None, broken=None, errors=None, by=None, held=None):
+    def build_mark(self, repo: str | Path, green: str | None = None, broken: bool | None = None,
+                   errors: Iterable[str] | None = None, by: str | None = None, held: HeldBuild | None = None) -> None:
         """What the hub knows of a repo's build: `green`, the newest commit whose after-landing checks passed (it
         clears the rest); `errors`, the last compile errors it saw, with the ticket and time; `broken` while the
         checkout keeps a build that does not compile (the board says so); `held` while the build is broken outside
@@ -1173,7 +1339,7 @@ class TicketRun:
             q["version"] += 1
             self.hub._save()
 
-    def check_main(self, repo, held, head):
+    def check_main(self, repo: str | Path, held: HeldBuild, head: str) -> bool | None:
         """Whether the check that held `repo` passes on its newest commit `head` now: True, False, or None when it
         could not run (the Unity lock is busy, or the tool did not answer). An after-landing check runs in the
         checkout under the Unity lock; any other in a clean copy of `head`."""
@@ -1200,21 +1366,22 @@ class TicketRun:
             return None
         if failed and self.build_of(repo).get("held"):
             self.build_mark(repo, errors=compile_errors(failed)[1], by=self.build_of(repo).get("errors_by"),
-                            held={**self.build_of(repo)["held"], "head": head, "at": self.hub.now()})
+                            held={**self.build_of(repo)["held"], "head": head, "at": self.hub.now()})  # pyright: ignore[reportTypedDictNotRequiredAccess]  # guarded by .get("held") above
         return not failed
 
-    def last_errors(self, repo):
+    def last_errors(self, repo: str | Path) -> str:
         """For a check that could not run, one line: not judged, and the last compile errors the hub saw in this repo
         (their files, the landing and the time), or that it saw none since its last green build; the errors follow."""
         b = self.build_of(repo)
         if not b.get("errors"):
             return "not judged; the hub has seen no compile error in {} since its last green build".format(
                 Path(str(repo)).name)
-        files = list(dict.fromkeys((e.split("(")[0] or e).rsplit("/", 1)[-1] for e in b["errors"]))
+        files = list(dict.fromkeys((e.split("(")[0] or e).rsplit("/", 1)[-1] for e in b["errors"]))  # pyright: ignore[reportTypedDictNotRequiredAccess]  # guarded by b.get("errors") above
         return "not judged; the last compile errors the hub saw were in {} (after {}, {}):\n{}".format(
-            ", ".join(files), b.get("errors_by"), hub_usage._hm(b["errors_at"]), "\n".join(b["errors"]))
+            ", ".join(files), b.get("errors_by"), hub_usage._hm(b["errors_at"]), "\n".join(b["errors"]))  # pyright: ignore[reportTypedDictNotRequiredAccess]  # build_mark sets errors_at with errors
 
-    def report_checks(self, t, run, passed, reason, sha, checks):
+    def report_checks(self, t: Mapping[str, Any], run: Mapping[str, Any], passed: bool | None, reason: str,
+                      sha: str | None, checks: Sequence[CheckRecord]) -> None:
         """Append the hub's verdict and every check to the worker's report in the run folder (a run file, not a
         ticket: written directly), so the run itself shows what was tested."""
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"]))
@@ -1227,14 +1394,16 @@ class TicketRun:
         except OSError as e:
             print("sb hub queue: report for {}: {}".format(t["map"], e), file=sys.stderr, flush=True)
 
-    def resolve(self, item, run, sha, reason="", checks=(), review=None, look=None):
+    def resolve(self, item: Mapping[str, Any], run: Mapping[str, Any], sha: str | None, reason: str = "",
+                checks: Sequence[CheckRecord] = (), review: str | None = None,
+                look: Sequence[str] | None = None) -> RunResult:
         """Resolve the ticket with its commit. `look`: the review's item lines it could not play: it resolves as
         landed, waiting for the owner's look, and goes on the night's checklist note (result field `look`)."""
         key, t = item["key"], run["t"]
-        judged = dict(verdict="finished", review=review) if review else {}
+        judged: Judged = {"verdict": "finished", "review": review} if review else {}
         note = checklist_path(run["folder"], self.hub.now()) if look and run.get("folder") else None
 
-        def looked(res):  # resolved: a ticket left to play goes on the night's checklist, and says so on its item
+        def looked(res: RunResult) -> RunResult:  # resolved: a ticket left to play goes on the night's checklist, and says so on its item
             if not look:
                 return res
             nonlocal note
@@ -1290,10 +1459,10 @@ class TicketRun:
     # ---- the second pass: an Opus session judges the landed work against the ticket's Done when ----
 
     @staticmethod
-    def review_file(run, t):
+    def review_file(run: Mapping[str, Any], t: Mapping[str, Any]) -> str | None:
         return str(Path(run["folder"]) / "{}-review.md".format(int(t["num"]))) if run.get("folder") else None
 
-    def _review_agent(self, run):
+    def _review_agent(self, run: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         """(name, entry) of the agent the review runs on: the worker's own when its driver can review and it is
         healthy, else the first healthy review-capable agent in the pool, else the first installed one, else plain
         `claude`."""
@@ -1315,7 +1484,8 @@ class TicketRun:
             return name, dict(inst)
         return "claude", {"kind": "claude", "dir": None, "model": None}
 
-    def review_start(self, entries, unity=None):
+    def review_start(self, entries: Sequence[tuple[Mapping[str, Any], Mapping[str, Any], str | None]],
+                     unity: Mapping[str, Any] | None = None) -> dict[str, Any]:  # dict, not a TypedDict: hub_git.drop_review_tree takes it whole as dict[str, Any]
         """Start ONE second pass on REVIEW_MODEL in the map's repo over `entries`, a list of (item, run, sha): each
         landed ticket. It is briefed from templates/review-brief.md with every ticket (`sbmap show`), its commits'
         diff and its worker's report, and writes <run>/<num>-review.md for each (any earlier one is removed first,
@@ -1328,7 +1498,8 @@ class TicketRun:
         if not run0.get("folder"):
             raise ValueError("the run folder is not recorded")
         cap = max(6000, sbqueue.DIFF_MAX // len(entries))
-        sections, files = [], {}
+        sections: list[str] = []
+        files: dict[str, str] = {}
         for item, run, sha in entries:
             t = run["t"]
             rc, shown, err = self.sbmap("show", t["map"], "{:03d}".format(int(t["num"])))
@@ -1399,7 +1570,8 @@ class TicketRun:
                 "keys": [i["key"] for i, _, _ in entries], "limit": hub_base.review_limit(len(entries)),
                 "fit": str(fit) if fit else None}
 
-    def review_end(self, item, run, sha, checked, checks, rv, over=False):
+    def review_end(self, item: Mapping[str, Any], run: Mapping[str, Any], sha: str | None, checked: str,
+                   checks: Sequence[CheckRecord], rv: Mapping[str, Any] | None, over: bool = False) -> RunResult:
         """The result once the second pass ended: `finished` resolves the ticket with its commit; `partly` and `not
         met` leave it open and claimed by nobody, with the findings as a comment and the commit where it landed
         (result `failed`, naming the verdict); a review that crashed, ran past its limit or wrote no verdict
@@ -1454,7 +1626,7 @@ class TicketRun:
         self.sbmap("set", t["map"], "{:03d}".format(int(t["num"])), "review=" + verdict, "--no-sync")
         self.release(item["key"])
         if first:
-            redo = {"commit": sha, "verdict": verdict, "findings": not_met or findings,
+            redo: RedoAsk = {"commit": sha, "verdict": verdict, "findings": not_met or findings,
                     "review": path, "base": item.get("base_sha") or run.get("base")}
             if unity_pass:
                 redo["unity_pass"] = True
@@ -1466,7 +1638,8 @@ class TicketRun:
             verdict, ": " + not_met[0][2:] if not_met else "")
         return self.result(item, "failed", note[:2000], run, sha, checks, verdict=verdict, review=path)
 
-    def fail(self, item, run, reason, sha, checks=()):
+    def fail(self, item: Mapping[str, Any], run: Mapping[str, Any], reason: str, sha: str | None,
+             checks: Sequence[CheckRecord] = ()) -> RunResult:
         """Leave the ticket open with the reason as a comment and release the claim."""
         t = run["t"]
         text = "The sb hub's run of this ticket failed ({} on agent {}): {}{}".format(
