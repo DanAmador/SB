@@ -264,6 +264,8 @@ const itemFields = {
   checks: z.array(CheckRun).optional(),
   /** The second pass's verdict once it gave one (null while none). */
   verdict: Verdict.nullable().optional(),
+  /** Set when it landed but its review could not start: why. The commit stays; Recheck runs the review again. */
+  unreviewed: z.string().nullable().optional(),
   /** Its review file, <run>/<num>-review.md, once the review started. */
   review: z.string().nullable().optional(),
   /** The one more try its first review asked for (partly or not met): set once, there is no other. Dropped when
@@ -547,6 +549,8 @@ export const NightCounts = z.strictObject({
   failed: z.number().int(),
   skipped: z.number().int(),
   not_reached: z.number().int(),
+  /** Landed (its commit is in the code) but its review could not start: counted apart so a night cannot end quietly. */
+  unreviewed: z.number().int(),
 });
 
 export const Night = z.strictObject({

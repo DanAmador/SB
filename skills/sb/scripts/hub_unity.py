@@ -270,6 +270,7 @@ INTEGRATE = Path(__file__).resolve().parents[1] / "templates" / "integrate.md"
 INTEGRATE_MODEL = "sonnet"  # a ticket's first Unity stage (ticket 196)...
 INTEGRATE_RETRY_MODEL = "opus"  # ...and every stage after one of its stages failed (`unity` on its fails)
 INTEGRATE_MINUTES = 45
+UNREVIEWED = "UNREVIEWED:"  # the note of a landed ticket whose review could not start (item field `unreviewed`)
 UNITY_WAIT = "waits for Unity"  # a recheck note: another ticket is in its Unity stage; not a try, not counted
 UNITY_POLL = 2 * 60
 # ---- Unity not answering (ticket 189): an integrator that ended `no unity`, or a Unity check line that was not judged,

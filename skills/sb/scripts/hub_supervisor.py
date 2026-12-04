@@ -1296,6 +1296,8 @@ class Supervisor:
             fields.update(fails=res["fails"], tries=len(res["fails"]))
         if res.get("verdict") or res.get("review"):
             fields.update(verdict=res.get("verdict"), review=res.get("review"), checked=None)
+        if res.get("unreviewed"):  # landed, its review never started: named on the item and counted on the night
+            fields["unreviewed"] = res["unreviewed"]
         if res.get("look"):  # landed, waits for the owner's look: its unplayed lines and the night's checklist note
             fields["look"] = res["look"]
         self._end(key, state, note=res["note"], **fields)
@@ -2387,6 +2389,20 @@ class Supervisor:
         return {"state": "recheck", "commit": item.get("commit"), "checked": item.get("checked") or "",
                 "review": None, "note": "review could not run: " + why}
 
+    def _review_unstarted(self, item: Item, why: str) -> Result:
+        """A review that could not even start (the same fault would meet every retry): the ticket's commit stays
+        where it landed, nothing reverts it, but it ends as `failed` and `unreviewed`, never as a routine recheck:
+        the night counts it, the ticket says so and reopens, and Recheck (recheck_now) starts the review again."""
+        note = hub_unity.UNREVIEWED + " review could not start: " + why
+        name, _, num = item["key"].rpartition("#")
+        self.runner.sbmap("comment", name, "{:03d}".format(int(num)), "--text",
+                          "The sb hub landed commit {} for this ticket but its Opus review could not start ({}). "
+                          "The commit stays on the landing branch, unreviewed; Recheck in the hub runs the review "
+                          "again.".format((item.get("commit") or "none")[:9], why))
+        self._release(item["key"])
+        return {"state": "failed", "commit": item.get("commit"), "review": None, "verdict": None, "note": note,
+                "unreviewed": note, "checked": item.get("checked") or ""}
+
     def review_now(self) -> list[str]:
         """POST /api/review/now and `sbhub review-now`: start, at once, the review a map's end would start for every
         map with landed tickets no review holds, busy or not. The maps started, sorted."""
@@ -2495,7 +2511,7 @@ class Supervisor:
                     self.runner.rebuild.ask(repo, "restart")
                     continue
                 for item, _, _ in entries:
-                    self._apply(item, self._review_failed(item, "could not start it: {}".format(e)))
+                    self._apply(item, self._review_unstarted(item, "{}: {}".format(type(e).__name__, e)))
                 continue
             rv["at"] = self.hub.now()
             rv["unity"] = unity

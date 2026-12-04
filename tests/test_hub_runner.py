@@ -156,6 +156,7 @@ class RunnerCase(unittest.TestCase):
         # item key -> what its fake second pass does (FAKE_REVIEW), default finished; a list: one per review, in turn
         # (its last is kept for any later one)
         self.verdicts = {}
+        self.review_error = None  # an OSError the launch of any second pass raises (it could not start)
         self.hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
         with self.hub._lock:
             self.hub._data["installed"] = {n: {"kind": "claude", "dir": str(self.root / (".claude-" + n)), "model": None,
@@ -176,6 +177,8 @@ class RunnerCase(unittest.TestCase):
         tickets it was handed."""
         key = env["SB_HUB_AGENT"]
         review = "\nWrite your review to: " in brief
+        if review and self.review_error:
+            raise self.review_error
         nums = re.findall(r"^Write your review to: .*?(\d+)-review\.md$", brief, re.M)
         keys = [sbqueue.map_of(key) + "#" + n for n in nums]
         (self.reviewed if review else self.launched).append(
@@ -1047,6 +1050,26 @@ class ReviewTest(RunnerCase):
         self.assertEqual([x["key"] for x in self.reviewed], ["repo/one#1"] * 3)
         self.assertEqual(int((self.root / "calls").read_text()), 1)
         self.assertNotIn(1, self.open_tickets())
+
+    def test_a_review_that_cannot_start_is_unreviewed_not_a_recheck_and_the_night_counts_it(self):
+        self.review_error = OSError(7, "Argument list too long")
+        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        self.hub.night_start(drain=False)  # a run you started stays open until you stop it: Recheck is still there
+        self.until(lambda: self.state_of("repo/one#1") == "failed")
+        item, sha = self.items()["repo/one#1"], self.sha(1)
+        self.assertTrue(item["note"].startswith("UNREVIEWED: review could not start: "), item["note"])
+        self.assertTrue(item["unreviewed"])
+        self.assertEqual((item["commit"], item["rechecks"] if "rechecks" in item else None), (sha, None))  # kept, no retry
+        self.assertEqual(self.open_tickets()[1]["status"], "open")  # the claim is let go
+        self.assertIn("could not start", self.ticket_text(1))
+        counts = [n["counts"] for n in self.hub.nights()["nights"]][0]
+        self.assertEqual((counts["unreviewed"], counts["failed"]), (1, 1))
+        # Recheck starts the review alone: the commit is judged, the worker never runs again
+        self.review_error = None
+        self.assertEqual(self.hub.recheck_now("repo/one#1"), {"ok": True})
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(self.items()["repo/one#1"]["verdict"], "finished")
+        self.assertEqual([x["key"] for x in self.launched].count("repo/one#1"), 1)
 
     def own_rebuild(self):
         """This repo is the one the hub runs from; its build and restart are fakes that note their calls."""
@@ -2732,13 +2755,26 @@ class LaunchAndHookTest(RunnerCase):
         self.assertIsNone(sbhub.resumable({"session": "s", "session_dir": "/d"}, {"kind": "codex"}, self.root))
 
     def test_a_codex_brief_states_the_git_rule_without_a_hook_it_does_not_have(self):
-        with mock.patch.object(sbhub.subprocess, "Popen") as popen, mock.patch.object(sbhub, "_exe", return_value="codex"):
-            sbhub.launch({"kind": "codex", "dir": "/cx", "sandbox": "bypass"}, "b", str(self.root), None, {}, str(self.root / "l"))
-            sbhub.launch({"kind": "claude", "dir": "/cfg"}, "b", str(self.root), "sonnet", {}, str(self.root / "l"))
-        codex_brief = popen.call_args_list[0].args[0][2]
-        self.assertIn("these are not allowed, and neither are sbmap resolve", codex_brief)
-        self.assertNotIn("hook", codex_brief)
-        self.assertIn("a hook refuses them", popen.call_args_list[1].args[0][popen.call_args_list[1].args[0].index("-p") + 1])
+        briefs = []
+        with mock.patch.object(sbhub.subprocess, "Popen"), mock.patch.object(sbhub, "_exe", return_value="codex"):
+            for kind in ({"kind": "codex", "dir": "/cx", "sandbox": "bypass"}, {"kind": "claude", "dir": "/cfg"}):
+                sbhub.launch(kind, "b", str(self.root), "sonnet", {}, str(self.root / "l"))
+                briefs.append((self.root / "l.brief").read_text(encoding="utf-8"))
+        self.assertIn("these are not allowed, and neither are sbmap resolve", briefs[0])
+        self.assertNotIn("hook", briefs[0])
+        self.assertIn("a hook refuses them", briefs[1])
+
+    def test_a_brief_over_the_one_argv_string_limit_still_starts_on_claude_and_codex(self):
+        # Linux refuses a single argv string over 131072 bytes (E2BIG): the brief goes in on stdin
+        for kind, extra in (("claude", {}), ("codex", {"sandbox": "bypass"})):
+            seen = self.root / (kind + ".len")
+            log = self.root / (kind + ".log")
+            p = sbhub.launch({"kind": kind, "dir": None, "model": None, **extra}, "x" * 200000 + "\n",
+                             str(self.repos["repo/one"]), "sonnet", {"SB_HUB_AGENT": "m#1", "SB_HUB_PARENT": "queue",
+                                                                      "SB_HUB_PORT": "1", "FAKE_WORKER_MODE": "nothing",
+                                                                      "FAKE_BRIEF_LOG": str(seen)}, str(log))
+            self.assertEqual(p.wait(timeout=20), 1)  # the fake worker's mode `nothing` exits 1 once it has read it
+            self.assertGreater(int(seen.read_text()), 200000)
 
     def test_launch_starts_agy_in_its_own_group_with_its_model(self):
         log = self.root / "agy.log"
