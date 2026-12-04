@@ -41,6 +41,11 @@ class Case(unittest.TestCase):
         patcher = mock.patch.object(hub_bwrap, "BOXES", str(self.boxes))  # only this test's boxes
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.wayfinder = self.root / "vault" / "wayfinder"  # writable too: a worker's `sbmap comment` writes there
+        self.wayfinder.mkdir(parents=True)
+        patcher = mock.patch.dict(os.environ, {"SB_VAULT": str(self.root / "vault")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.home = self.root / "home"
         cli = self.home / ".gemini" / "antigravity-cli"
         (cli / "conversations").mkdir(parents=True)
@@ -88,8 +93,8 @@ class WrapArgsTest(Case):
         self.assertEqual(bw[:3], ["--ro-bind", "/", "/"])
         self.assertIn("--unshare-pid", bw)
         common, own = str(self.common), str(self.own)
-        # writable: the repo and run folder, then what a commit writes; the common dir itself stays read-only
-        self.assertEqual(triples(bw, "--bind-try"), [str(self.tree), str(self.root / "run"),
+        # writable: the repo, run and wayfinder folders, then what a commit writes; the common dir stays read-only
+        self.assertEqual(triples(bw, "--bind-try"), [str(self.tree), str(self.root / "run"), str(self.wayfinder),
                                                      common + "/objects", common + "/refs", common + "/logs", own])
         self.assertTrue((self.common / "logs").is_dir())  # made: the common dir is read-only in there
         ro = triples(bw, "--ro-bind")
@@ -123,7 +128,7 @@ class WrapArgsTest(Case):
     def test_a_checkout_run_holds_its_whole_git_folder_read_only(self):
         argv, _ = self.wrap(self.main)
         bw = argv[4:argv.index("--")]
-        self.assertEqual(triples(bw, "--bind-try"), [str(self.main)])
+        self.assertEqual(triples(bw, "--bind-try"), [str(self.main), str(self.wayfinder)])
         self.assertEqual(triples(bw, "--ro-bind")[1:], [str(self.common)])
         self.assertLess(bw.index(str(self.main)), bw.index(str(self.common)))
 

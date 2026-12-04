@@ -526,7 +526,9 @@ def _codex_sandbox(mode: str, repo: str | os.PathLike[str], env: Mapping[str, st
                              capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         git = ""
-    roots = [r for r in (git, env.get("SB_HUB_RUN")) if r]
+    # the vault's wayfinder folder too: a worker's `sbmap comment` and its map's research/ notes are written there
+    wf = hub_run._vault() / "wayfinder"
+    roots = [r for r in (git, env.get("SB_HUB_RUN"), str(wf) if wf.is_dir() else None) if r]
     return ["-s", mode, "-c", "sandbox_workspace_write.network_access=true"] + [a for r in roots for a in ("--add-dir", r)]
 
 
