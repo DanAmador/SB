@@ -2512,6 +2512,7 @@ class JobsTest(RunnerCase):
         self.assertEqual((row["state"], row["at"], row["since"]), ("done", item["ended"], item["ended"]))
         out = self.hub.queue_job("repo", "Audit the thing", "main", "sonnet", "audit")
         self.seed(out["key"])
+        go(self.hub)  # the ticket's night may have ended already: what is queued after it waits for Start
         self.until(lambda: self.state_of(out["key"]) == "done")
         row = self.hub.state()["agents"][out["key"]]
         self.assertEqual((row["state"], row["at"]), ("done", self.items()[out["key"]]["ended"]))
@@ -2541,6 +2542,23 @@ class JobsTest(RunnerCase):
         self.assertEqual((item["kind"], self.launched[0]["repo"], self.launched[0]["model"]),
                          ("job", str(self.repos["repo/one"]), "sonnet"))
         self.assertIn(str(folder), self.launched[0]["brief"])
+
+    def test_a_night_whose_last_ticket_is_judged_late_in_a_tick_keeps_its_final_review_jobs(self):
+        # the tick's second _reviews call judges the last ticket, after this tick's _final_review ran: the night
+        # must not end before its final review joined it
+        real, calls = self.sup._reviews, {}
+
+        def late():
+            calls[self.sup.passes] = calls.get(self.sup.passes, 0) + 1
+            if calls[self.sup.passes] == 2:
+                real()
+        self.sup._reviews = late
+        self.tick_all()
+        self.assertTrue(self.hub.queue_options(None, True, self.hub.state()["queue"]["version"])["ok"])
+        self.resume()
+        jobs = self.until(lambda: [i for i in self.hub.state()["queue"]["items"] if i["kind"] == "job"])
+        self.assertEqual(len(jobs), 2)
+        self.assertTrue(all(j.get("night") for j in jobs), jobs)
 
     def test_a_queue_with_final_review_gets_one_review_job_per_touched_repo_after_its_last_ticket(self):
         bases = {r: git(self.repos[r], "rev-parse", "HEAD") for r in self.repos}

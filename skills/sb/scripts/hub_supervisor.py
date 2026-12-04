@@ -347,6 +347,7 @@ class Supervisor:
         # the night ends only after the board and the digest have read its items. Skipped the ending settle when the
         # digest failed: a night ended now would clear the run boards the digest has not written yet
         if step(self._digest):
+            step(self._final_review)  # a last ticket the late _reviews judged: its final review joins the night first
             step(self._settle_night)
         step(self._night_note)
         self._steps_settled()
