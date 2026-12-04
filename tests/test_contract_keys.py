@@ -470,6 +470,8 @@ SAMPLES = {
     "fails": [{"model": "sonnet", "why": "check failed: pnpm test", "commit": None}],  # hub_run again()
     "resume": None,  # hub_run: queued again with nothing to go on with
     "retry": "partly",
+    "fell": "its pinned account was at its limit",  # hub_supervisor: started off its pinned account
+    "unreviewed": "the review could not start: no agent",  # hub_cli: landed, review could not start
     "result": "failed",
     "stops": 1,
     "digested": True,  # hub_supervisor: its report was read
