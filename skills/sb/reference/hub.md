@@ -136,7 +136,34 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   none is named) and the ticket goes back to the front for another pool account; `You are not logged into
   Antigravity` signs it out, Waits for you asks the owner to run `agy` and sign in, and the usage probe runs
   `agy models` (no model call; at most every 10 minutes while work waits for it, every 30 when idle) until
-  it lists models again. An
+  it lists models again. An agy worker runs `agy -p --dangerously-skip-permissions` (headless it cannot ask)
+  with the worker guard (an agy plugin under `~/.gemini/config`). It approves every tool call itself, so on Linux
+  the hub runs agy inside bwrap (`hub_bwrap.py`, behind `agy_wrap.sh`), the repo its only workspace (agy runs its
+  commands in the first of its workspaces by name, so an added folder would take the repo's place). `/` is
+  read-only; writable: the repo and the run folder. Its ticket always gets a worktree of its own, even in a repo
+  that runs one ticket at a time: there a commit writes the common dir's `objects/`, `refs/` and `logs/` and the
+  worktree's own git folder, and the rest stays read-only (the common dir's `hooks/` and `config`, the worktree's
+  `commondir`, `gitdir`, `config.worktree` and `.git` file, `objects/info`), so a worker cannot point the hub's git
+  at a folder it controls or add a hook it runs. Cost: in there a worker cannot delete a ref (git locks the common
+  dir's `packed-refs`: `branch -D`, `tag -d`, `fetch --prune` fail), run `gc`, `worktree add` or `git config`. Run
+  in a checkout (a job, the Unity integrator), the whole `.git` is read-only: the worker edits files and commits
+  nothing. Refused at the start: a `.git` symlink, a `.git` file naming a folder that is not a linked worktree's
+  (a separate git dir, a submodule), a checkout `.git` with a `commondir`, a symlinked worktree `commondir`,
+  `gitdir`, `config.worktree` or `objects/info`, and a `.git` git cannot read. Still writable, as for Codex: refs
+  and objects, so a worker can move a branch or replace an object and change what lands outside the reviewed
+  diff. `/tmp` is the run's own, `~/.gemini` a copy made for the run (but agy's `antigravity-cli/conversations/`
+  and `brain/`, bound writable so a stopped ticket's next try resumes its conversation) and `~/.cache` an empty
+  folder, all dropped after it (a box a SIGKILL left under `/tmp/sb-agy-*` is swept when the hub starts, once it
+  is 3 h old and its wrapper is gone); the runtime folder an empty tmpfs holding one socket, a D-Bus proxy
+  (`xdg-dbus-proxy`) that talks to the keyring only, where agy keeps its sign-in; its own pid namespace. **Not
+  contained:** a worker can read files under HOME and the login keyring's secrets, use the network, and reach
+  abstract sockets, X11's among them (there is no network namespace), so on a machine with an X session the
+  sandbox does not contain a worker; and the hub runs the repo's code, the worker's included, unsandboxed, for
+  every kind of worker: its checks after every run, and a trusted project's dashboard providers (`.sb/providers/`).
+  Every hour the hub tries `bwrap ... true` (no model call), as it tries Codex's sandbox; an agy account whose
+  bwrap cannot start takes nothing. Sign agy in once interactively (`agy`); a run with no sign-in fails with
+  `authentication required` and the agent waits for you. An agy entry's `sandbox: off` runs the plain `agy -p`
+  (`--add-dir` the run folder) in the checkout as before; on macOS it always does, as no bwrap contains it there. An
   item starts on the pool agent where it fits whose week resets soonest (then whose five hours reset
   soonest, then the most room), so what is about to expire is spent first: the account's use, plus what its
   running items still need, plus this item's cost (learned per account and tier from finished

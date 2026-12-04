@@ -9,6 +9,7 @@ import {
   hubLines,
   WEEK,
   addable,
+  blockerTitles,
   canTickAgain,
   dayStart,
   endedToday,
@@ -397,6 +398,13 @@ describe("open tickets", () => {
     expect(addable(two, ix)).toBe(true);
     expect(addable(three, ix)).toBe(false);
     expect(withBlockers("sb/one#2", ix)).toEqual(["sb/one#1", "sb/one#2"]);
+  });
+
+  it("reads a blocker of another map by its key", () => {
+    const seven = ticket("sb/one", 7, { state: "blocked", blocked_by_open: ["sk4te/two#1"] });
+    const at = ticketIndex([...tickets, seven], s);
+    expect(blockerTitles(seven, at)).toEqual(["Ropes you reel"]);
+    expect(withBlockers("sb/one#7", at)).toEqual(["sk4te/two#1", "sb/one#7"]);
   });
 
   const find = (more: Partial<Find>): Find => ({ q: "", p: "", m: "", s: "ready", ...more });

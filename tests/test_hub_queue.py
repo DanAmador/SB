@@ -164,6 +164,25 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.keys(), ["repo/one#4", "repo/one#1", "repo/one#2"])
         self.assertEqual(out["queue"]["version"], v + 1)
 
+    def test_a_ticket_whose_blocker_is_neither_queued_nor_at_work_stays_queued(self):
+        fresh = Hub(self.home / "fresh", run=lambda: json.dumps(TICKETS))
+        fresh.tickets()
+        out = fresh.queue_set(["repo/one#2"], fresh.state()["queue"]["version"])
+        self.assertEqual((out["ok"], self.keys(fresh)), (True, ["repo/one#2"]))  # never dropped without a word
+
+    def test_a_blocker_in_another_repo_that_runs_or_failed_keeps_its_dependants_queued_after_it(self):
+        rows = [tk(35, map="m/port", repo="/a"), tk(80, map="m/worker", repo="/b", blocked=["m/port#35"]),
+                tk(81, map="m/worker", repo="/b", blocked=[80])]
+        for state in ("running", "failed"):
+            h = Hub(self.home / state, run=lambda: json.dumps(rows))
+            h.tickets()
+            h.queue_set(["m/port#35"], h.state()["queue"]["version"])
+            with h._lock:
+                h._data["queue"]["items"][0]["state"] = state
+            h.queue_set(["m/worker#81", "m/worker#80"], h.state()["queue"]["version"])
+            mine = [(i["key"], i["state"]) for i in h.state()["queue"]["items"] if i["key"].startswith("m/worker")]
+            self.assertEqual(mine, [("m/worker#80", "queued"), ("m/worker#81", "queued")], state)
+
     def test_a_stale_version_is_refused_with_the_current_queue(self):
         v = self.h.state()["queue"]["version"]
         self.h.queue_set(["repo/one#1"], v)
@@ -820,6 +839,9 @@ class QueueHttpTest(HubCase):
         self.assertEqual([i["key"] for i in self.get("/api/state")["queue"]["items"]], ["repo/one#2"])
         self.assertEqual(self.hub("queue", "add", "repo/one", "1").returncode, 0)
         self.assertEqual({i["key"] for i in self.get("/api/state")["queue"]["items"]}, {"repo/one#1", "repo/one#2"})
+        r = self.hub("queue", "add", "repo/one", "9")  # what the hub did not keep is named, never printed as queued
+        self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+        self.assertIn("not queued: repo/one#9 (not an open ticket)", r.stderr)
         self.assertEqual(self.hub("queue", "pause").returncode, 0)
         self.assertTrue(self.get("/api/state")["queue"]["paused"])
         self.hub("queue", "resume")
@@ -964,7 +986,8 @@ class WaitsTest(unittest.TestCase):
                 return 200, []
             if path == "/api/queue/set":
                 sent.append(data)
-                return (409, {"ok": False, "stale": True, "queue": fresh}) if data["version"] == 1 else (200, {"ok": True})
+                done = {**fresh, "items": [{"key": k, "kind": "ticket", "state": "queued"} for k in data["keys"]]}
+                return (409, {"ok": False, "stale": True, "queue": fresh}) if data["version"] == 1 else (200, {"ok": True, "queue": done})
             return 200, {"queue": q}
         args = mock.Mock(port=1, action="add", rest=["r/a", "3"], by=None)
         out = mock.Mock()

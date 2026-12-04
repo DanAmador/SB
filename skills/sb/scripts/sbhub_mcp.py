@@ -275,7 +275,8 @@ def build_server():
                            "turn, and the owner's click arrives as their next message (if their next message is about "
                            "something else, sb_board's text lists what was decided). For subagents or unattended "
                            "runs, pass block_seconds > 0 (e.g. 600) so it waits and returns the answer. "
-                           "Unanswered after default_after seconds, the default applies and is recorded as decided by default. "
+                           "Unanswered after default_after seconds, the default applies and is recorded as decided by default "
+                           "(default_after 0: never; the question stays open until the owner answers). "
                            "A worker the hub started for a queued ticket never waits: its run pauses, it ends its "
                            "turn, and the answer resumes its session, with no time limit.")
     def sb_ask(question: str, options: list[str], default: str, agent: str = "chat",

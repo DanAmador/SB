@@ -78,7 +78,9 @@
           "haiku": "gemini-4-hydrogen-medium",
           "opus": "claude-opus-5-5-high",
           "sonnet": "gemini-4-neon-medium"
-        }
+        },
+        "no_sandbox": null,
+        "sandbox_tried": 1794528000.0
       },
       "codex": {
         "dir": "/fixture/home/.codex",

@@ -393,8 +393,11 @@ def _job_result(text: str) -> str:
             continue
         if not isinstance(got, dict):
             continue
-        if isinstance(got.get("result"), str):
-            return got["result"]
+        res = got.get("result")
+        if isinstance(res, dict):  # agy's stream-json `result` event
+            res = res.get("response")
+        if isinstance(res, str):
+            return res
         item = got.get("item") if isinstance(got.get("item"), dict) else got.get("msg")  # Codex, new and old
         if isinstance(item, dict) and item.get("type") == "agent_message":
             said = item.get("text") or item.get("message")
@@ -663,8 +666,10 @@ class TicketRun:
             r, paths = item["resume"], " ".join(t.get("paths") or [])
             brief += hub_usage.RESUME.format(agent=r["agent"], why=r["why"], base=base, notes=hub_usage.earlier_text(progress, prev),
                                    diff="`git diff -- {}`".format(paths) if paths else "`git diff`")
+        issues = Path(t["file"]).parent  # <map>/issues, or <map>/issues/done
         env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
-               "SB_HUB_RUN": str(folder)}
+               "SB_HUB_RUN": str(folder),
+               "SB_HUB_RESEARCH": str((issues.parent if issues.name == "done" else issues).parent / "research")}
         try:
             start = os.path.getsize(log)  # launch appends: this try's output begins here
         except OSError:

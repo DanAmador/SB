@@ -71,6 +71,12 @@ class ContractFixturesTest(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # the same recording on every system: agy's sandbox is on and starts, as on Linux, with no bwrap run
+        for name, value in (("on", lambda agent: agent.get("sandbox") != "off"), ("ok", lambda: (True, "")),
+                            ("wrap", lambda cmd, repo, run, full: cmd)):
+            patcher = mock.patch.object(sbhub.hub_bwrap, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         for k in ("SB_HUB_PORT", "SB_HUB_AGENT", "SB_HUB_PARENT", "CLAUDE_CONFIG_DIR"):
             os.environ.pop(k, None)
         self.repo.mkdir()

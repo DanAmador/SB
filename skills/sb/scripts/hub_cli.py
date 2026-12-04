@@ -151,6 +151,9 @@ def cmd_ask(a: argparse.Namespace) -> int:
         print(WORKER_PAUSE.format(qid=out["id"]))
         return 0
     qid, deadline = out["id"], time.time() + a.wait
+    if not a.wait:  # not waiting: the question stays open for the owner, and nothing here reads as their answer
+        print("asked {}: open on the board until the owner answers (default {})".format(qid, a.default))
+        return 0
     while time.time() < deadline:
         code, q = call(a.port, "/api/question/" + qid)
         if code == 200 and q.get("answer") is not None:
@@ -472,9 +475,22 @@ def cmd_queue(a: argparse.Namespace) -> int:
             if not out.get("stale"):
                 break
             q = out.get("queue") or call(port, "/api/state")[1]["queue"]
-        if out.get("ok"):
-            moved = sorted(set(want) - set(have)) if act == "add" else sorted(set(have) - set(want))
-            print("{} {}".format("queued" if act == "add" else "unqueued", ", ".join(moved) or "nothing new (already so)"))
+        if out.get("ok") and act == "add":  # what the hub kept, not what was asked: a key it left out is named
+            got = out.get("queue") or call(port, "/api/state")[1]["queue"]
+            items = [i for i in got["items"] if i["kind"] == "ticket"]
+            now = {k for i in items if i["state"] == "queued" for k in sbqueue.item_keys(i)}
+            held = {k for i in items if i["state"] in sbqueue.LIVE for k in sbqueue.item_keys(i)}
+            moved, lost = sorted(k for k in keys if k in now and k not in have), sorted(keys - held)
+            if moved or not lost:
+                print("queued {}".format(", ".join(moved) or "nothing new (already so)"))
+            why = {sbqueue.key(t): t.get("reason") for t in rows if isinstance(t, dict)} if isinstance(rows, list) else {}
+            for k in lost:
+                print("sbhub: not queued: {} ({})".format(k, why.get(k) or "not an open ticket"), file=sys.stderr)
+            if lost:
+                return 1
+        elif out.get("ok"):
+            moved = sorted(set(have) - set(want))
+            print("unqueued {}".format(", ".join(moved) or "nothing new (already so)"))
     elif act == "integrate":
         if len(rest) < 2:
             print("usage: queue integrate <map> <NNN>...", file=sys.stderr)
