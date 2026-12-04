@@ -41,7 +41,7 @@ export const ROUTES = {
   "POST /api/send": post(s.SendBody, { 200: s.IdAnswer }),
   "POST /api/unsend": post(s.UnsendBody, { 200: s.Ok, 404: s.ApiError }),
   "POST /api/take": post(s.TakeBody, { 200: s.TakeAnswer }),
-  "POST /api/queue/set": post(s.QueueSetBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/set": post(s.QueueSetBody, { 200: s.QueueSetAnswer, 409: s.QueueStale }),
   "POST /api/queue/move": post(s.QueueMoveBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/map": post(s.QueueMapBody, { 200: s.QueueMapAnswer, 409: s.QueueStale }),
   "POST /api/queue/move_map": post(s.QueueMoveMapBody, { 200: s.QueueAnswer, 409: s.QueueStale }),

@@ -485,6 +485,7 @@ def cmd_queue(a: argparse.Namespace) -> int:
             if moved or not lost:
                 print("queued {}".format(", ".join(moved) or "nothing new (already so)"))
             why = {sbqueue.key(t): t.get("reason") for t in rows if isinstance(t, dict)} if isinstance(rows, list) else {}
+            why.update({x["key"]: x["reason"] for x in out.get("left_out") or ()})  # the hub's reasons, at the write (ticket 246)
             for k in lost:
                 print("sbhub: not queued: {} ({})".format(k, why.get(k) or "not an open ticket"), file=sys.stderr)
             if lost:

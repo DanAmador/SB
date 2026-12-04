@@ -767,9 +767,13 @@ export const TicketRow = z.strictObject({
   options: z.array(z.strictObject({ text: z.string(), recommended: z.boolean() })).optional(),
   /** The owner's answer to a decision ticket (sbmap rule); null until they answer. */
   ruling: z.string().nullable().optional(),
-  /** Why it cannot run alone tonight, one plain reason each (sbmap's not_ready, ticket 245); [] when ready.
-   * Optional while an older sbmap runs. */
+  /** Why it cannot run alone tonight, one plain reason each; [] when ready. sbmap's not_ready (ticket 245) as the
+   * hub judges it (ticket 246): only the light reasons for a ticket filed before the rules, or the not-ready ticket in
+   * front of it. A ticket new to the queue with reasons is not queued. Optional while an older sbmap runs. */
   not_ready: z.array(z.string()).optional(),
+  /** The day it was filed (YYYY-MM-DD), null when its file has none. The queue holds a ticket filed on or before
+   * sbqueue.READY_SINCE only to the light ready rules (ticket 246). Optional while an older sbmap runs. */
+  created: z.string().nullable().optional(),
   out: z.string(),
   checks: z.array(z.string()),
   /** Where its checks came from: its own, its map's, the repo's .sb/checks, or "" when it has none. */
@@ -1038,6 +1042,11 @@ export const QueueIntegrateAnswer = z.strictObject({ ok: z.literal(true), queued
  * on a map that is not queued. */
 export const QueueMapAnswer = QueueAnswer.extend({
   left_out: z.array(z.strictObject({ key: z.string(), reason: z.string() })),
+});
+/** POST /api/queue/set: the queue, and each ticket new to it that was not queued because it is not ready (its
+ * reasons as `<first reason>; N more`, ticket 246); absent when none was left out. */
+export const QueueSetAnswer = QueueAnswer.extend({
+  left_out: z.array(z.strictObject({ key: z.string(), reason: z.string() })).optional(),
 });
 export const ClearQuietAnswer = z.strictObject({ ok: z.literal(true), cleared: z.number().int() });
 /** POST /api/review/now: the maps whose review it started (none while each already runs one). */

@@ -338,8 +338,12 @@ def build_server():
             live = {i["key"] for i in q["items"] if i["state"] in ("queued", "running")}
             missed = [k for k in add if k not in live]
             text = queue_text(q, s)
-            if missed:
-                text += "\nnot queued (not a ready open ticket, or already finished): " + ", ".join(missed)
+            why = {x["key"]: x["reason"] for x in out.get("left_out") or ()}  # a ticket not ready (ticket 246)
+            for k in [k for k in missed if k in why]:
+                text += "\nnot queued: {} ({})".format(k, why[k])
+            if [k for k in missed if k not in why]:
+                text += "\nnot queued (not a ready open ticket, or already finished): " + ", ".join(
+                    k for k in missed if k not in why)
             return result(text, {"ok": True})
         return result(queue_text(q, s), {"ok": True})
 

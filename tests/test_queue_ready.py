@@ -1,0 +1,187 @@
+"""The queue takes only ready tickets, and says why it left one out (ticket 246).
+
+Every ticket here is made with sbmap in a throwaway vault and read back as the hub reads it, `sbmap tickets --json`:
+no row is written by hand. `ServedQueueTest` runs a real hub (it calls sbmap itself) and `sbhub queue add`, the
+command the owner and a session type; `HubQueueTest` drives the Hub in-process on the rows sbmap printed, for the
+board's tick and a whole map, a blocker chain, and a hub restarted with old tickets already queued and running.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+from helpers import SBMAP, HubCase  # noqa: E402
+import sbqueue  # noqa: E402
+from sbhub import Hub  # noqa: E402
+
+MAP = "repo/ready"
+GOOD = "1. Command: `python3 -m unittest tests.test_x` passes.\n2. Owner: it feels right."
+UNLABELLED = "1. Command: it passes.\n2. Real data: it reads the real file."
+OLD_DAY, NEW_DAY = "2026-11-20", "2026-12-05"  # before and after sbqueue.READY_SINCE
+
+
+def make_vault(vault):
+    """A map of five tickets, made through sbmap: 1 ready, 2 with an open Not decided entry, 3 an old ticket with an
+    unlabelled item, 4 a new one with the same item, 5 ready itself but behind 2. Returns the sbmap runner."""
+    (vault / "wayfinder").mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "SB_VAULT": str(vault), "PATH": "/usr/bin:/bin", "SB_HUB_HOME": str(vault.parent / "no-hub")}
+
+    def sb(*a):
+        r = subprocess.run([sys.executable, str(SBMAP), *a], env=env, capture_output=True, text=True, cwd=vault,
+                           stdin=subprocess.DEVNULL)
+        assert r.returncode == 0, "sbmap {}\n{}{}".format(" ".join(a), r.stdout, r.stderr)
+        return r.stdout
+    sb("init", MAP, "--title", "Ready", "--why", "Why.", "--destination", "Somewhere.", "--repo", str(vault.parent))
+    sb("mapset", MAP, "checks=true")
+    for title, done, extra in (("Ready one", GOOD, []),
+                               ("Undecided", GOOD, ["--not-decided", "Which port does it use?"]),
+                               ("Old unlabelled", UNLABELLED, []),
+                               ("New unlabelled", UNLABELLED, []),
+                               ("Behind undecided", GOOD, ["--blocked-by", "2"])):
+        sb("new", MAP, "--title", title, "--why", "Because.", "--done-when", done, "--no-sync", *extra)
+    for num, day in (("001", NEW_DAY), ("002", NEW_DAY), ("003", OLD_DAY), ("004", NEW_DAY), ("005", NEW_DAY)):
+        sb("set", MAP, num, "created=" + day, "--no-sync")
+    return sb
+
+
+def rows_of(sb):
+    return json.loads(sb("tickets", "--json"))
+
+
+class ServedQueueTest(HubCase):
+    """`sbhub queue add` against a running hub that reads the fixture vault with sbmap itself."""
+
+    def setUp(self):
+        self._vt = tempfile.TemporaryDirectory()
+        self.addCleanup(self._vt.cleanup)
+        self.vault = Path(self._vt.name) / "Vault"
+        make_vault(self.vault)
+        patcher = mock.patch.dict(os.environ, {"SB_VAULT": str(self.vault), "PATH": "/usr/bin:/bin"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        super().setUp()
+
+    def queued(self):
+        return [i["key"] for i in self.get("/api/state")["queue"]["items"] if i["state"] == "queued"]
+
+    def test_a_ready_ticket_is_queued(self):
+        r = self.hub("queue", "add", MAP, "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "queued {}#1".format(MAP))
+        self.assertEqual(self.queued(), [MAP + "#1"])
+
+    def test_an_unruled_not_decided_entry_leaves_it_out_with_its_reason(self):
+        r = self.hub("queue", "add", MAP, "2")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(r.stderr.strip(), 'sbhub: not queued: {}#2 (Not decided 1 has no ruling yet: '
+                                           '"Which port does it use?")'.format(MAP))
+        self.assertEqual(self.queued(), [])
+
+    def test_old_unlabelled_is_queued_and_new_unlabelled_is_left_out(self):
+        r = self.hub("queue", "add", MAP, "3", "4")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.strip(), "queued {}#3".format(MAP))
+        self.assertEqual(r.stderr.strip(), "sbhub: not queued: {}#4 (Done when 2 does not start with who proves it: "
+                                           "Command:, In Play: or Owner:)".format(MAP))
+        self.assertEqual(self.queued(), [MAP + "#3"])
+
+    def test_the_rows_the_hub_serves_carry_not_ready_as_it_judges_them(self):
+        rows = {r["num"]: r for r in self.get("/api/tickets")}
+        self.assertEqual(rows[1]["not_ready"], [])
+        self.assertEqual(rows[3]["not_ready"], [])  # old: its unlabelled item is judged as before
+        self.assertEqual(rows[4]["not_ready"], ["Done when 2 does not start with who proves it: Command:, In Play: or Owner:"])
+        self.assertEqual((rows[2]["state"], rows[5]["state"]), ("not ready", "not ready"))
+        self.assertTrue(rows[5]["reason"].startswith("behind {}#2 (Undecided), which is not ready".format(MAP)),
+                        rows[5]["reason"])
+
+
+class HubQueueTest(unittest.TestCase):
+    """The Hub in-process on the rows `sbmap tickets --json` printed for the fixture vault."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.sb = make_vault(self.root / "Vault")
+        self.rows = rows_of(self.sb)
+        self.home = self.root / "hub"
+        self.h = self.fresh_hub()
+
+    def fresh_hub(self):
+        h = Hub(self.home, run=lambda: json.dumps(self.rows))
+        h.tickets()
+        return h
+
+    def queued(self, h=None):
+        return [i["key"] for i in (h or self.h).state()["queue"]["items"] if i["state"] == "queued"]
+
+    def tick(self, *nums):
+        return self.h.queue_set(["{}#{}".format(MAP, n) for n in nums], self.h.state()["queue"]["version"])
+
+    def test_the_rows_are_sbmaps_own(self):
+        self.assertEqual([(r["num"], r["created"]) for r in self.rows],
+                         [(1, NEW_DAY), (2, NEW_DAY), (3, OLD_DAY), (4, NEW_DAY), (5, NEW_DAY)])
+        self.assertEqual(self.rows[2]["not_ready"],  # sbmap reports the unlabelled item; the hub forgives an old ticket
+                         ["Done when 2 does not start with who proves it: Command:, In Play: or Owner:"])
+        self.assertTrue(sbqueue.is_old(self.rows[2]) and not sbqueue.is_old(self.rows[3]))
+        self.assertTrue(sbqueue.is_old({"created": sbqueue.READY_SINCE}))  # the landing day itself counts as before
+        self.assertTrue(sbqueue.is_old({}))  # a file with no created property was made before too
+
+    def test_the_boards_tick_queues_the_ready_and_names_each_left_out(self):
+        out = self.tick(1, 2, 3, 4)
+        self.assertEqual(self.queued(), [MAP + "#1", MAP + "#3"])
+        self.assertEqual({x["key"]: x["reason"] for x in out["left_out"]}, {
+            MAP + "#2": 'Not decided 1 has no ruling yet: "Which port does it use?"',
+            MAP + "#4": "Done when 2 does not start with who proves it: Command:, In Play: or Owner:"})
+        self.assertNotIn("left_out", self.tick(1, 3))  # nothing left out: the answer is as before
+
+    def test_a_ticket_behind_a_not_ready_one_is_left_out_naming_the_ticket_in_front(self):
+        out = self.tick(5)
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(out["left_out"], [{"key": MAP + "#5", "reason": 'behind {}#2 (Undecided), which is not ready: '
+                                            'Not decided 1 has no ruling yet: "Which port does it use?"'.format(MAP)}])
+        out = self.tick(2, 5)  # both in one write: the one in front is left out, so the one behind it is too
+        self.assertEqual(self.queued(), [])
+        self.assertEqual([x["key"] for x in out["left_out"]], [MAP + "#2", MAP + "#5"])
+        self.assertIn("behind {}#2".format(MAP), out["left_out"][1]["reason"])
+
+    def test_a_whole_map_leaves_out_the_not_ready_and_what_waits_on_them(self):
+        out = self.h.queue_map(MAP, self.h.state()["queue"]["version"])
+        self.assertEqual(self.queued(), [MAP + "#1", MAP + "#3"])
+        left = {x["key"]: x["reason"] for x in out["left_out"]}
+        self.assertEqual(set(left), {MAP + "#2", MAP + "#4", MAP + "#5"})
+        self.assertTrue(left[MAP + "#5"].startswith("not ready: behind {}#2".format(MAP)), left)
+
+    def test_several_reasons_read_first_reason_and_how_many_more(self):
+        self.assertEqual(sbqueue.not_ready_words(["a", "b", "c"]), "a; 2 more")
+        self.assertEqual(sbqueue.not_ready_words(["a"]), "a")
+
+    def test_a_restarted_hub_keeps_old_tickets_already_queued_and_running(self):
+        # tickets queued and running on the old code: prose Done when and an open Not decided, made before the rules
+        self.sb("set", MAP, "001", "done_when=It works.", "created=" + OLD_DAY, "--no-sync")
+        self.sb("set", MAP, "002", "created=" + OLD_DAY, "--no-sync")
+        self.rows = rows_of(self.sb)
+        self.assertTrue(sbqueue.not_ready(self.rows[0]) and sbqueue.not_ready(self.rows[1]))  # neither is queueable now
+        with self.h._lock:
+            self.h._data["queue"]["items"] += [Hub._item(MAP + "#1"),
+                                                {**Hub._item(MAP + "#2"), "state": "running", "started": 1.0}]
+            self.h._save()
+        h = self.fresh_hub()  # the hub starts on the new code
+        states = lambda: [(i["key"], i["state"]) for i in h.state()["queue"]["items"]]
+        self.assertEqual(states(), [(MAP + "#1", "queued"), (MAP + "#2", "running")])
+        out = h.queue_set([MAP + "#1", MAP + "#3"], h.state()["queue"]["version"])  # the next write keeps them too
+        self.assertNotIn("left_out", out)
+        self.assertEqual(states(), [(MAP + "#2", "running"), (MAP + "#1", "queued"), (MAP + "#3", "queued")])
+        rows = {r["num"]: r for r in h.tickets()}
+        self.assertTrue(rows[1]["queued"])
+        self.assertNotEqual(rows[1]["state"], "not ready")  # a queued ticket keeps its own state on the board
+
+
+if __name__ == "__main__":
+    unittest.main()

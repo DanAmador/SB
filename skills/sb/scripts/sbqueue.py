@@ -96,6 +96,58 @@ def _title(t, b, tickets):
     return f"ticket {b}" if isinstance(b, int) else str(b)
 
 
+# ---- only a ready ticket is queued (ticket 246) -------------------------------
+# The day the queue began refusing a ticket that is not ready. A ticket `created` on or before it was written before
+# the rules existed: it is held only to the light check (LIGHT), its unlabelled Done when items judged as before.
+# Its own day counts as before: tickets filed that day were filed before the gate landed (the owner's "keep them").
+READY_SINCE = "2026-12-04"
+# the reasons of sbmap's not_ready an old ticket is still held to: a numbered Done when, every Not decided ruled
+LIGHT = re.compile(r"^(?:it has no Done when|its Done when is not a numbered list|Not decided \d+ has no ruling)")
+
+
+def is_old(t):
+    """True when ticket row `t` was made before the ready rules (`created` on or before READY_SINCE, or none)."""
+    made = str(t.get("created") or "")[:10]
+    return not re.fullmatch(r"\d{4}-\d{2}-\d{2}", made) or made <= READY_SINCE
+
+
+def own_reasons(t):
+    """Why ticket row `t` itself cannot run alone: sbmap's `not_ready`, only its LIGHT reasons for an old ticket. A
+    row without `not_ready` (an older sbmap, a hand-built row) has none."""
+    reasons = [r for r in t.get("not_ready") or () if isinstance(r, str)]
+    return [r for r in reasons if LIGHT.match(r)] if is_old(t) else reasons
+
+
+def not_ready(t, rows=(), live=()):
+    """Why ticket row `t` is not queued, one plain reason each; [] when it can be. Its own reasons (own_reasons), else
+    the first open blocker in its chain that is neither queued nor at work (`live`) and is not ready itself, named:
+    a ticket behind one that cannot run never runs either."""
+    by = {key(o): o for o in rows if isinstance(o, dict) and "num" in o}
+    seen = set()
+
+    def walk(x):
+        if key(x) in seen:
+            return []
+        seen.add(key(x))
+        mine = own_reasons(x)
+        if mine:
+            return mine
+        for b in x.get("blocked_by_open") or ():
+            bk = _blocker_key(x, b, rows)
+            if bk is None or bk in live or bk not in by:
+                continue
+            front = walk(by[bk])
+            if front:
+                return ["behind {} ({}), which is not ready: {}".format(bk, by[bk].get("title") or "", front[0])]
+        return []
+    return walk(t)
+
+
+def not_ready_words(reasons):
+    """`<first reason>; N more`, or the one reason alone: how a left-out ticket is named in one line."""
+    return reasons[0] + ("; {} more".format(len(reasons) - 1) if len(reasons) > 1 else "")
+
+
 def map_of(k):
     """The map of a queue key (`<map>#<num>`); a job's key is its own map."""
     return k.rsplit("#", 1)[0] if "#" in k else k
@@ -240,19 +292,25 @@ def lower_layer_first(t, items, by, repo_of=None):
 def map_queueable(tickets, name, live):
     """(keys, left_out) for queueing every open ticket of map `name`: what waits on an earlier ticket of the map
     comes too and starts when that one lands. Left out, each as (key, reason): claimed tickets, ones that need the
-    owner or have no done-when or checks, and ones waiting on what is neither resolved nor queued (another map
-    that is not queued, or a ticket left out)."""
+    owner or have no done-when or checks, ones not ready (not_ready: their own reasons or a not-ready ticket in
+    front), and ones waiting on what is neither resolved nor queued (another map that is not queued, or a ticket
+    left out)."""
     rows = [t for t in tickets if t["map"] == name and key(t) not in live]
     take = {key(t): t for t in rows}
     changed = True
     while changed:
         changed = False
         for k, t in list(take.items()):
-            if classify(t, set(live) | set(take), tickets)[0] != "ready":
+            if classify(t, set(live) | set(take), tickets)[0] != "ready" \
+                    or not_ready(t, tickets, set(live) | set(take)):  # only a ready ticket is queued (ticket 246)
                 del take[k]
                 changed = True
-    left = [(key(t), "{}: {}".format(*classify(t, set(live) | set(take), tickets))) for t in rows
-            if key(t) not in take]
+
+    def why(t):
+        state, reason = classify(t, set(live) | set(take), tickets)
+        reasons = not_ready(t, tickets, set(live) | set(take)) if state in ("ready", "blocked") else []
+        return "not ready: " + not_ready_words(reasons) if reasons else "{}: {}".format(state, reason)
+    left = [(key(t), why(t)) for t in rows if key(t) not in take]
     return [key(t) for t in rows if key(t) in take], left
 
 

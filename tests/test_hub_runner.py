@@ -128,7 +128,7 @@ class RunnerCase(unittest.TestCase):
             sb("init", folder, "--title", folder, "--why", "Why.", "--destination", "Somewhere.", "--repo", str(t / repo))
             sb("mapset", folder, "checks=true")
             for title, path in tickets:
-                sb("new", folder, "--title", title, "--why", "Because.", "--done-when", "It works.", "--paths", path,
+                sb("new", folder, "--title", title, "--why", "Because.", "--done-when", "1. Command: It works.", "--paths", path,
                    "--no-sync")
 
     def setUp(self):
@@ -1650,7 +1650,7 @@ class PlayReviewTest(RunnerCase):
 
     def setUp(self):
         super().setUp()
-        self.sb("set", "repo/one", "001", "done_when=1. It works.\\n2. " + self.PLAY, "--no-sync")
+        self.sb("set", "repo/one", "001", "done_when=1. Command: It works.\\n2. " + self.PLAY, "--no-sync")
         self.takes = []
         real = self.hub.lock
 
@@ -1666,7 +1666,7 @@ class PlayReviewTest(RunnerCase):
         self.takes.clear()
 
     def test_the_worker_brief_lists_the_in_play_line_as_played_by_the_review(self):
-        self.assertEqual(self.open_tickets()[1]["done_when"], "1. It works.\n2. " + self.PLAY)  # what sbmap wrote
+        self.assertEqual(self.open_tickets()[1]["done_when"], "1. Command: It works.\n2. " + self.PLAY)  # what sbmap wrote
         self.only(1)
         self.until(lambda: self.launched)
         brief = self.launched[0]["brief"]
@@ -1921,7 +1921,7 @@ class StopsTest(RunnerCase):
         self.assertEqual(self.open_tickets()[1]["status"], "open")
 
     def test_three_failures_with_no_commit_pause_the_queue(self):
-        self.sb("new", "repo/one", "--title", "C", "--why", "Because.", "--done-when", "It works.", "--no-sync")
+        self.sb("new", "repo/one", "--title", "C", "--why", "Because.", "--done-when", "1. Command: It works.", "--no-sync")
         for n in ("001", "002", "003"):
             self.sb("set", "repo/one", n, "tier=opus", "--no-sync")
         self.mode = "nothing"

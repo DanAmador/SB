@@ -3075,7 +3075,8 @@ def cmd_tickets(args):
                 "checks": checks, "checks_from": checks_from if checks else "",
                 "repo": str(m.props.get("repo", "")), "file": str(t.path),
                 "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
-                "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body)})
+                "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),
+                "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
     print(json.dumps(rows, indent=1))
 
 # ---- review comments on a stack's PRs -> one ticket per owning layer (ticket 201) ----

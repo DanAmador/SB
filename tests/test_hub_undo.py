@@ -126,9 +126,9 @@ class UndoFailsTest(RunnerCase):
         self.sb("init", "repo/two", "--title", "repo/two", "--why", "Why.", "--destination", "Somewhere.",
                 "--repo", str(self.repo))
         self.sb("mapset", "repo/two", "checks=")
-        self.sb("new", "repo/two", "--title", "C", "--why", "Because.", "--done-when", "It works.", "--paths",
+        self.sb("new", "repo/two", "--title", "C", "--why", "Because.", "--done-when", "1. Command: It works.", "--paths",
                 "three/", "--no-sync")
-        self.sb("new", "repo/two", "--title", "D", "--why", "Because.", "--done-when", "It works.", "--paths",
+        self.sb("new", "repo/two", "--title", "D", "--why", "Because.", "--done-when", "1. Command: It works.", "--paths",
                 "one/", "--no-sync")
         (self.repo / ".sb").mkdir(exist_ok=True)  # the harness writes .sb/branch (session branch landing)
         (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)

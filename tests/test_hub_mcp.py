@@ -150,7 +150,7 @@ class HubMcpQueueTest(McpBase):
         sb("init", "repo/one", "--title", "One", "--why", "Why.", "--destination", "Somewhere.")
         sb("mapset", "repo/one", "checks=true")
         for t in ("A", "B"):
-            sb("new", "repo/one", "--title", t, "--why", "Because.", "--done-when", "It works.", "--no-sync")
+            sb("new", "repo/one", "--title", t, "--why", "Because.", "--done-when", "1. Command: It works.", "--no-sync")
         patcher = mock.patch.dict(os.environ, {"SB_VAULT": str(vault), "PATH": "/usr/bin:/bin"})
         patcher.start()
         self.addCleanup(patcher.stop)

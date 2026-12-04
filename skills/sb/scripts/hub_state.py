@@ -1667,8 +1667,20 @@ class Hub:
         with self._lock:
             live = self._live_keys()
         queued = {sbqueue.key(t) for t in rows} & live
-        return [{**t, "queued": sbqueue.key(t) in queued,
-                 **dict(zip(("state", "reason"), sbqueue.classify(t, live, rows)))} for t in rows]
+        return [self._judged(t, live, rows, sbqueue.key(t) in queued) for t in rows]
+
+    @staticmethod
+    def _judged(t: TicketRow, live: set[str], rows: Sequence[TicketRow], queued: bool) -> dict[str, Any]:
+        """One row as the hub serves it: `queued`, `state`/`reason` (sbqueue.classify), and `not_ready`, the hub's
+        own list (ticket 246): only the light reasons for a ticket made before the rules, or the not-ready ticket in
+        front of it. A ticket classify calls ready or blocked that has reasons reads `not ready` with them, the
+        words `sbhub queue add` prints when it leaves the ticket out."""
+        state, reason = sbqueue.classify(t, live, rows)
+        reasons = sbqueue.not_ready(t, rows, live)
+        if reasons and state in ("ready", "blocked") and not queued:
+            state, reason = "not ready", sbqueue.not_ready_words(reasons)
+        return {**t, "queued": queued, "state": state, "reason": reason,
+                **({"not_ready": reasons} if "not_ready" in t else {})}
 
     MAP_NAME = re.compile(r"[\w.\- ]+(?:/[\w.\- ]+)*")
 
@@ -1721,7 +1733,30 @@ class Hub:
         return {"key": key, "kind": "ticket", "agent": None, "state": "queued", "note": "", "commit": None,
                 "tries": 0, "started": None, "ended": None}
 
-    def _apply_selection(self, q: Queue, keys: list[str], rows: Sequence[TicketRow]) -> None:
+    @staticmethod
+    def _only_ready(keys: list[str], held: set[str], rows: Sequence[TicketRow],
+                    left_out: list[dict[str, str]] | None = None) -> list[str]:
+        """`keys` without each ticket new to the queue that is not ready (sbqueue.not_ready: its own reasons, or a
+        not-ready ticket in front of it), each named in `left_out` as {key, reason}. A ticket already queued or at
+        work (`held`) stays where it is, whatever it reads now (ticket 246); a key with no row is judged as before."""
+        by = {sbqueue.key(t): t for t in rows}
+        left = [] if left_out is None else left_out
+        out: set[str] = set()
+        changed = True
+        while changed:  # a ticket behind one left out in this same write is left out too, on the next pass
+            changed = False
+            for k in keys:
+                if k in held or k not in by or k in out:
+                    continue
+                reasons = sbqueue.not_ready(by[k], rows, held | (set(keys) - out - {k}))
+                if reasons:
+                    out.add(k)
+                    left.append({"key": k, "reason": sbqueue.not_ready_words(reasons)})
+                    changed = True
+        return [k for k in keys if k not in out]
+
+    def _apply_selection(self, q: Queue, keys: list[str], rows: Sequence[TicketRow],
+                         left_out: list[dict[str, str]] | None = None) -> None:
         """Queued tickets become `keys`; every other item stays where it was, in front. What was queued keeps its
         place (the owner's drops are not re-sorted); a new ticket goes last in its map, after its blockers and
         before what waits on it, and a new map after the queued ones (sbqueue.order). A failed or skipped ticket
@@ -1735,9 +1770,10 @@ class Hub:
         at_work = {k for i in q["items"] if i["kind"] == "ticket" and i["state"] in sbqueue.HOLDING
                    for k in sbqueue.item_keys(i)}
         keys = sbqueue.bundle_mates(rows, keys, at_work, alone)
-        want = set(keys)
         have = {i["key"]: i for i in q["items"] if i["kind"] == "ticket"}
         before = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]
+        keys = self._only_ready(keys, set(before) | at_work, rows, left_out)
+        want = set(keys)
         again = lambda i: i["kind"] == "ticket" and (
             i["state"] == "queued" or i["state"] in ("failed", "skipped") and i["key"] in want)
         keep = [i for i in q["items"] if not again(i)]
@@ -2121,21 +2157,27 @@ class Hub:
                 charge[m] = agent
 
     def queue_set(self, keys: Iterable[str], version: int | None, agent: str | None = None,
-                  account: str | None = None) -> QueueReply:
+                  account: str | None = None) -> QueueMapReply | QueueReply:
         """Replace the ticket selection (jobs, running and finished items untouched). A live session `agent`
         that adds tickets is in charge of their maps, unless another live session already is. An installed
-        `account` pins the tickets this adds to it, over their front matter's agent."""
+        `account` pins the tickets this adds to it, over their front matter's agent. A ticket new to the queue that
+        is not ready is not queued: the answer's `left_out` names each with its reasons (ticket 246)."""
+        left: list[dict[str, str]] = []
+
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
             if account and account not in self._data["installed"]:
                 raise ValueError("unknown agent: {}".format(account))
             queued = {i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"}
-            self._apply_selection(q, list(keys), rows)
+            del left[:]  # a stale write runs `change` again
+            self._apply_selection(q, list(keys), rows, left)
             for i in q["items"]:
                 if account and i["kind"] == "ticket" and i["state"] == "queued" and i["key"] not in queued:
                     i["agent"] = account
             q["seeded"] = True
-            self._take_charge(agent, {sbqueue.map_of(k) for k in keys if k not in queued})
-        return self._queue_write(version, change, needs_tickets=True, by=agent)
+            self._take_charge(agent, {sbqueue.map_of(k) for k in keys if k not in queued and k not in
+                                      {x["key"] for x in left}})
+        out = self._queue_write(version, change, needs_tickets=True, by=agent)
+        return {**out, "left_out": left} if out["ok"] and left else out
 
     def queue_move(self, key: str, to_index: int | str, version: int | None) -> QueueReply:
         """Move a queued ticket among the queued tickets, clamped by its blockers and dependents."""
@@ -2161,9 +2203,12 @@ class Hub:
                 raise ValueError("no open ticket in map {}".format(name))
             queued = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]
             keys, out = sbqueue.map_queueable(rows, name, self._live_keys())
+            del left[:]  # a stale write runs `change` again
             left.extend({"key": k, "reason": r} for k, r in out)
             q["maps"] = sbqueue.map_list(q.get("maps"), queued + keys)  # pyright: ignore[reportGeneralTypeIssues]  # untyped sbqueue: pyright reads its list as list[Never]
-            self._apply_selection(q, queued + keys, rows)
+            later: list[dict[str, str]] = []  # a bundle mate it pulled in that is not ready
+            self._apply_selection(q, queued + keys, rows, later)
+            left.extend({"key": x["key"], "reason": "not ready: " + x["reason"]} for x in later)
             q["seeded"] = True
             if keys:
                 self._take_charge(agent, {name})

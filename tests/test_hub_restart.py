@@ -97,8 +97,8 @@ class HubRestartTest(unittest.TestCase):
 
         self._sb("init", "repo/one", "--title", "One", "--why", "Why.", "--destination", "Dest.", "--repo", str(self.repo))
         self._sb("mapset", "repo/one", "checks=true")
-        self._sb("new", "repo/one", "--title", "First", "--why", "Because.", "--done-when", "It works.", "--paths", "a.txt", "--no-sync")
-        self._sb("new", "repo/one", "--title", "Second", "--why", "Because.", "--done-when", "It works.", "--paths", "b.txt", "--no-sync")
+        self._sb("new", "repo/one", "--title", "First", "--why", "Because.", "--done-when", "1. Command: It works.", "--paths", "a.txt", "--no-sync")
+        self._sb("new", "repo/one", "--title", "Second", "--why", "Because.", "--done-when", "1. Command: It works.", "--paths", "b.txt", "--no-sync")
 
         self.port = free_port()
 
