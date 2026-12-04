@@ -290,8 +290,13 @@ class OldStateTest(unittest.TestCase):
             self.assertEqual(counts["cleared"], len((old.get("queue") or {}).get("cleared") or []))
             self.assertEqual(counts["questions"], due[2])
             self.assertFalse(any(n.get("state") == "ended" for n in h._data["nights"]))
-            # what stays is live work (the live night's items): on 2026-12-03, 3.0 MB became 0.31 MB
-            self.assertLess((home / "state.json").stat().st_size, REAL_STATE.stat().st_size / 4)
+            # what stays is live work (the live night's items): on 2026-12-03, 3.0 MB became 0.31 MB. A hub that
+            # already moved its history holds no ended night, and its state.json only must not grow
+            size, real = (home / "state.json").stat().st_size, REAL_STATE.stat().st_size
+            if ended:
+                self.assertLess(size, real / 4)
+            else:
+                self.assertLessEqual(size, real)
 
 
 if __name__ == "__main__":
