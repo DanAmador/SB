@@ -2097,19 +2097,14 @@ class RetryTest(RunnerCase):
         go(self.hub)
         self.sup.tick()
         self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])
-        self.limit("spare", START + 3600)  # its next try cannot start yet: main is free for the others
-        self.until(lambda: self.items()["repo/one#1"].get("tries") == 1)
-        for _ in range(3):
-            self.sup.tick()
-        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])  # C waits though main is free
-        self.assertEqual(self.state_of("repo/one#3"), "queued")
-        self.assertIn("next try of repo/one#1", self.items()["repo/one#3"]["waits"]["text"])
-        self.limit("spare", None)
+        self.limit("spare", START + 3600)  # the pinned account is at its limit: its next try goes to main
+        self.until(lambda: len(self.launched) >= 2)
         self.modes = {}
         self.until(lambda: {self.state_of("repo/one#2"), self.state_of("repo/one#3")} <= {"landed", "review", "done"})
-        keys = [x["key"] for x in self.launched]
-        self.assertEqual(keys[:2], ["repo/one#1", "repo/one#1"])  # its next try first, then the rest of its repo
-        self.assertEqual(sorted(keys[2:]), ["repo/one#2", "repo/one#3"])
+        keys = [(x["key"], Path(x["agent"]["dir"]).name[len(".claude-"):]) for x in self.launched]
+        self.assertEqual(keys[:3], [("repo/one#1", "spare")] + [("repo/one#1", "main")] * 2)  # its next tries first
+        self.assertEqual(sorted(k for k, _ in keys[3:]), ["repo/one#2", "repo/one#3"])  # then the rest of its repo
+        self.assertEqual(self.items()["repo/one#1"]["agent"], "spare")  # the pin is kept
 
     def test_the_same_failure_three_times_with_no_new_commit_waits_for_you_and_the_map_goes_on(self):
         self.modes = {"repo/one#1": "nothing"}

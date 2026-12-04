@@ -109,7 +109,18 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   TERM, TMPDIR, CLAUDE_CONFIG_DIR, `SB_HUB_*`. Not the owner's connectors, skills, hooks or keys. A repo adds a
   variable by naming it, one per line, in `.sb/env`.
 - **Pool and pacing**: the night's agents are a pool (`sbhub queue agents assembio personal`); a
-  ticket's own `agent` override pins it. Each Claude worker streams its account's usage (5-hour and
+  pin is a strong preference: the pinned account is tried first, always, and the item waits while
+  that account is only busy or short of room for it; the item falls back to the rest of the pool (its note
+  says why, "on personal: codex is at its usage limit ... (pinned)") only when that account is at a limit or
+  past a usage gate, logged out, or gone, and one cut off there by a limit or a logout goes to another
+  account. An item pinned to a Claude account falls back to another Claude account only, never to Codex or agy
+  (its brief may need Claude's tools); and a Codex or agy worker is never handed a Claude tier, whatever an
+  earlier try ran on. The pin stays on the item, so a later try prefers its account again. A pin comes from, in order,
+  `sbhub queue add --agent <account>` (it pins the tickets that add queues), the ticket's `agent:` front
+  matter (read when the ticket is queued), else none (the pool); the board's account picker, or
+  `/api/queue/item_agent`, changes it afterwards. Queueing with an account that is not installed is refused with an
+  error naming it, never dropped. A pin survives a stop, a queue again and a hub restart. The `sb_queue` MCP
+  tool's `agent` is not an account: it is the session in charge of the map (like the CLI's `--by`). Each Claude worker streams its account's usage (5-hour and
   weekly window, reset times); with nothing running the hub reads it with a one-line Haiku call, every
   10 minutes while items wait, else every 30 minutes for each pool account so the board's Usage panel has
   a reading (`SB_HUB_IDLE_USAGE=0` in the hub's environment turns the idle reads off). A Codex

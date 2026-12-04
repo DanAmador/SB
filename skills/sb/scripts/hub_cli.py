@@ -471,7 +471,8 @@ def cmd_queue(a: argparse.Namespace) -> int:
             want = (have + [k for k in sorted(keys) if k not in have] if act == "add"
                     else [k for k in have if k not in keys])
             code, out = call(port, "/api/queue/set", {"keys": want, "version": q["version"],
-                                                      **({"agent": a.by} if act == "add" and a.by else {})})
+                                                      **({"agent": a.by} if act == "add" and a.by else {}),
+                                                      **({"account": a.agent} if act == "add" and a.agent else {})})
             if not out.get("stale"):
                 break
             q = out.get("queue") or call(port, "/api/state")[1]["queue"]

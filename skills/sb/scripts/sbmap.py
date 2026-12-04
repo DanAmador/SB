@@ -2881,6 +2881,7 @@ def cmd_tickets(args):
                 "paths": t.paths, "tier": str(t.props.get("tier") or "sonnet"),
                 "layer": str(t.props.get("layer") or "").strip() or None, "stack": stack_of(m),
                 "check": str(t.props.get("check") or "tests"),
+                "agent": str(t.props.get("agent") or "") or None,
                 "has_done_when": bool(sec.get("Done when")), "done_when": sec.get("Done when", ""),
                 "question": sec.get("Question", ""), "out": sec.get("Not this ticket", ""),
                 "options": options_of(t.body), "ruling": str(t.props.get("ruling") or "") or None,

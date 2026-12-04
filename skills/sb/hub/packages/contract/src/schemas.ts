@@ -279,6 +279,8 @@ const itemFields = {
   /** The owner's Stop, with the reason and when: set while its worker is being ended, kept on the item it ended
    * (skipped, "stopped by you"). Dropped when the owner queues it again. */
   stop_asked: z.strictObject({ reason: z.string(), at: Seconds, wrap_up: z.union([Seconds, z.literal(false)]).optional() }).optional(),
+  /** Why it started off its pinned account (that account was at a limit, signed out or gone). */
+  fell: z.string().optional(),
   /** How many actions the worker's hook refused so far, and the last few; absent until the first refusal. */
   refused: z.number().int().optional(),
   refused_lines: z.array(z.string()).optional(),
@@ -770,6 +772,8 @@ export const TicketRow = z.strictObject({
   map_title: z.string(),
   map_order: z.number().int(),
   claimed_by: z.string().nullable(),
+  /** The account its front matter pins it to; null when none. */
+  agent: z.string().nullable().optional(),
   /** The bundle (2 to 4 tickets one worker runs together) this ticket is in and its 1-based place; null when none. */
   bundle: z.string().nullable().optional(),
   position: z.number().int().nullable().optional(),
@@ -938,7 +942,11 @@ export const SendBody = z.strictObject({ to: z.string().min(1), text: z.string()
 export const UnsendBody = z.strictObject({ id: z.string() });
 export const TakeBody = z.strictObject({ agent: z.string(), how: z.string().nullable().optional() });
 /** `agent`: the session adding the tickets; it is put in charge of their maps unless another live session is. */
-export const QueueSetBody = z.strictObject({ keys: z.array(z.string()), version: z.number().int().nullable(), agent: z.string().optional() });
+export const QueueSetBody = z.strictObject({ keys: z.array(z.string()), version: z.number().int().nullable(),
+  agent: z.string().optional(),
+  /** Pins the tickets this adds to this installed account (over their front matter's agent); `agent` is the session. */
+  account: z.string().optional(),
+});
 export const QueueMoveBody = z.strictObject({ key: z.string(), to: z.number().int(), version: z.number().int().nullable() });
 /** Queue every open ticket of a map that can run, in order, at the map's place (last when it is new). */
 export const QueueMapBody = z.strictObject({ map: z.string().min(1), version: z.number().int().nullable(), agent: z.string().optional() });
