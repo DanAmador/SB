@@ -2763,6 +2763,34 @@ class Hub:
             self._save()
             return 200, {"ok": True, "items": len(items), "running": running}
 
+    def service_run(self) -> bool:
+        """True for the hub the service runs (launchd's com.sb.hub, or the systemd unit of that name) on the default
+        home ~/.sb-hub. Only that hub restarts through Rebuild, whose restart is the service's: a hub a test starts
+        has a home of its own, and its Restart must never build the checkout or restart the owner's hub."""
+        if os.path.realpath(self.home) != os.path.realpath(Path.home() / ".sb-hub"):
+            return False
+        if os.environ.get("XPC_SERVICE_NAME") == "com.sb.hub":
+            return True
+        try:
+            return "com.sb.hub.service" in Path("/proc/self/cgroup").read_text(encoding="utf-8")
+        except OSError:
+            return False
+
+    def restart_safely(self, rb: Any) -> dict[str, Any]:
+        """The board's Restart (POST /api/restart without force), when a queue runs: the restart goes through the
+        hub's own Rebuild, as a landed hub change does. It waits for anything a restart would cut (a landing, checks,
+        a Unity stage, a review: Supervisor.restart_hold), builds the page, restarts through the service and checks
+        the new hub, going back to the previous build when the check fails. Workers keep running. `waits` says what
+        it waits for now (None: it builds and restarts now). A second ask while one waits adds nothing."""
+        root = os.path.realpath(str(rb.root))
+        if not rb.busy(root):
+            rb.ask(root, "restart", change="restart asked on the board")
+        waits = rb.held(root, "restart")
+        with self._lock:
+            items = self._data["queue"]["items"]
+            running = sum(1 for i in items if i.get("state") == "running")
+            return {"ok": True, "items": len(items), "running": running, "waits": waits}
+
     def trusted(self) -> set[str]:
         return hub_providers.read_trusted(self.home)
 

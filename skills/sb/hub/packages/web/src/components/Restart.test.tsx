@@ -175,4 +175,52 @@ describe("the toolbar Restart button", () => {
       ]);
     });
   });
+
+  it("on the service's hub, says what the restart waits for and reports the restart once a new hub holds the queue", async () => {
+    const withHolder = (holder: string, waits: string | null): State => {
+      const s = stateWith({ running: 1 });
+      return {
+        ...s,
+        queue_lock: { mine: true, holder },
+        queue: { ...s.queue, ...(waits === null ? {} : { hub_update: { changes: 1, waits, since: 1794528000 } }) },
+      };
+    };
+    const safe = fixture("restart-safe.json").body as { ok: true; items: number; running: number; waits: string };
+    let restarted = false;
+    const posts: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string, init?: RequestInit) => {
+        if (init?.method === "POST" && input === "/api/restart") {
+          posts.push(JSON.parse(typeof init.body === "string" ? init.body : "{}"));
+          return Promise.resolve(json({ ...safe, waits: "the Unity stage of r/m#7" }));
+        }
+        if (input.startsWith("/api/state")) {
+          return Promise.resolve(json(restarted ? withHolder("pid 2", null) : withHolder("pid 1", "the Unity stage of r/m#7")));
+        }
+        return Promise.resolve(json({ ok: false }, 404));
+      }),
+    );
+
+    renderBoard();
+    fireEvent.click(await screen.findByRole("button", { name: "Restart" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart hub" }));
+    await screen.findByText("Restart asked: the hub restarts once the Unity stage of r/m#7 ends. Workers keep running.");
+    expect(posts).toEqual([{}]);
+
+    // The button stays open to a forced restart while it waits, and names the wait.
+    fireEvent.click(await screen.findByRole("button", { name: "Restart asked" }));
+    expect(await screen.findByText("It waits for the Unity stage of r/m#7 to end, so nothing is cut. Workers keep running.")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Restart now" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    restarted = true; // a new hub process holds the queue lock
+    const n = stateWith().queue.items.length; // an earlier test's notice may still be up: match this one's numbers
+    await screen.findByText(
+      `Hub restarted: ${String(n)} queue items, 1 running (was ${String(safe.items)} items, ${String(safe.running)} running).`,
+      undefined,
+      { timeout: 8000 },
+    );
+    expect(await screen.findByRole("button", { name: "Restart" })).not.toBeNull();
+  }, 20000);
 });

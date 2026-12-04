@@ -1028,5 +1028,12 @@ export const ClearQuietAnswer = z.strictObject({ ok: z.literal(true), cleared: z
 /** POST /api/review/now: the maps whose review it started (none while each already runs one). */
 export const ReviewNowAnswer = z.strictObject({ ok: z.literal(true), started: z.array(z.string()) });
 export const ScanAnswer = z.strictObject({ ok: z.literal(true), installed: z.record(z.string(), Installed) });
-export const RestartAnswer = z.strictObject({ ok: z.literal(true), items: z.number().int(), running: z.number().int() });
+/** `waits` is there when the restart went to the hub's own safe restart (a queue runs, no force): what it waits for
+ * now, or null when it builds the page and restarts now. Without it the hub ends at once. */
+export const RestartAnswer = z.strictObject({
+  ok: z.literal(true),
+  items: z.number().int(),
+  running: z.number().int(),
+  waits: z.string().nullable().optional(),
+});
 export const RestartLanding = z.strictObject({ ok: z.literal(false), error: z.string(), landings: z.array(z.string()) });
