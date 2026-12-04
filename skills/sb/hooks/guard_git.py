@@ -83,6 +83,9 @@ UNITY_WAY_OUT = ("Unity is the ticket's last stage, not yours: after you commit,
                  "folder and an integrator compiles and plays it in the one Unity Editor, one ticket at a time. Write "
                  "what to play under `## Play checks` in your report, and check the APIs you call by reading their "
                  "source instead.")
+COMPILE_HERE = "tools/compile-here"  # a Unity repo's own compile for a worktree: Unity's compiler, no Editor, no lock
+COMPILE_HERE_WAY_OUT = (" To compile your work, run `tools/compile-here` in your folder: it compiles your own C# in "
+                        "seconds without the Editor. Run it before every commit.")
 UNITY_POLL_WAY_OUT = ("Do not poll Unity by hand: it keeps the Editor and its lock busy longer than the check needs. Run "
                       "the project's check in one command: `unity command sb_check`, or the repo's `tools/compile` when "
                       "it has one; when the repo has neither, write the check as a `[CliCommand]` tagged `sb/check`.")
@@ -388,15 +391,28 @@ def other_refusal(command, cwd="."):
     return None
 
 
-def unity_refusal(command, env=os.environ):
-    """A worker of a Unity project (SB_HUB_UNITY=off) never drives the Editor: any `unity` command is refused."""
+def unity_refusal(command, env=os.environ, cwd=None):
+    """A worker of a Unity project (SB_HUB_UNITY=off) never drives the Editor: any `unity` command is refused. In a
+    repo that has tools/compile-here (the worker's folder `cwd`, or its git top), the refusal names it as the way to
+    compile; the script itself is never refused."""
     if env.get("SB_HUB_UNITY") != "off":
         return None
     for toks in segments(command):
         toks = _bare(toks)
         if toks and (toks[0].rsplit("/", 1)[-1] == "unity" or "/Unity.app/" in toks[0]):
-            return "`{}` is refused for a ticket worker. {}".format(" ".join(toks[:3]), UNITY_WAY_OUT)
+            return "`{}` is refused for a ticket worker. {}{}".format(
+                " ".join(toks[:3]), UNITY_WAY_OUT, COMPILE_HERE_WAY_OUT if _has_compile_here(cwd) else "")
     return None
+
+
+def _has_compile_here(cwd):
+    d = os.path.abspath(cwd or os.getcwd())
+    while True:
+        if os.path.isfile(os.path.join(d, COMPILE_HERE)):
+            return True
+        if os.path.exists(os.path.join(d, ".git")) or os.path.dirname(d) == d:
+            return False
+        d = os.path.dirname(d)
 
 
 def _file_text(path, cwd):
@@ -577,7 +593,7 @@ def danger_refusal(command, cwd, env=os.environ):
 def refusal(command, cwd, main=in_main_checkout, env=os.environ, drop=drop_scenes):
     """The reason to refuse this command line, or None. A line that runs `unity command run_tests` and is not refused
     has the open scenes' unsaved changes dropped here, before it runs."""
-    other = (other_refusal(command, cwd) or unity_refusal(command, env) or unity_test_refusal(command, cwd)
+    other = (other_refusal(command, cwd) or unity_refusal(command, env, cwd) or unity_test_refusal(command, cwd)
              or unity_poll_refusal(command, env) or danger_refusal(command, cwd, env))
     if other:
         return other

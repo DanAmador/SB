@@ -193,6 +193,45 @@ class IntegratorPollTest(RefusedTest):
             self.assertEqual(r.stdout, "", c)
 
 
+class WorkerCompilesItsOwnFolder(unittest.TestCase):
+    """A Unity worker may not drive the Editor; in a repo with tools/compile-here the refusal names it, and the
+    script itself goes through."""
+
+    WORKER = {"SB_HUB_UNITY": "off"}
+
+    def repo(self, with_script):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        (d / ".git").mkdir()
+        (d / "Assets").mkdir()
+        if with_script:
+            (d / "tools").mkdir()
+            (d / "tools" / "compile-here").write_text("#!/bin/sh\n")
+        return d
+
+    def test_the_refusal_names_the_compile_when_the_repo_has_it(self):
+        d = self.repo(True)
+        for cwd in (d, d / "Assets"):
+            out = guard.unity_refusal("unity command recompile", self.WORKER, str(cwd))
+            self.assertIn("tools/compile-here", out)
+
+    def test_a_repo_without_it_gets_the_text_as_before(self):
+        out = guard.unity_refusal("unity command recompile", self.WORKER, str(self.repo(False)))
+        self.assertIn("refused for a ticket worker", out)
+        self.assertNotIn("compile-here", out)
+
+    def test_the_compile_itself_is_not_refused(self):
+        d = self.repo(True)
+        for cmd in ("tools/compile-here", "tools/compile-here --all | tail -3", "./tools/compile-here -v"):
+            self.assertIsNone(guard.unity_refusal(cmd, self.WORKER, str(d)), cmd)
+
+    def test_unity_s_own_compiler_called_by_hand_stays_refused_and_points_at_it(self):
+        d = self.repo(True)
+        out = guard.unity_refusal("/Applications/Unity/Hub/Editor/6000.7.0b10/Unity.app/Contents/Resources/Scripting/"
+                                  "DotNetSdk/dotnet exec csc.dll @a.rsp", self.WORKER, str(d))
+        self.assertIn("tools/compile-here", out)
+
+
 class RefusalReachesTheTrail(HubCase):
     def test_a_refusal_is_on_the_workers_trail_with_its_label(self):
         env = {"SB_HUB_AGENT": "repo/one#1", "SB_HUB_PORT": str(self.port)}
