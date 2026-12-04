@@ -108,8 +108,25 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   settings, skills and `.mcp.json`, and these variables only: PATH, HOME, USER, LOGNAME, SHELL, LANG, `LC_*`,
   TERM, TMPDIR, CLAUDE_CONFIG_DIR, `SB_HUB_*`. Not the owner's connectors, skills, hooks or keys. A repo adds a
   variable by naming it, one per line, in `.sb/env`.
+  The brief goes in on stdin (a copy is kept as `<log>.brief`), never as an argument: Linux refuses one argument
+  over 131072 bytes. agy takes its prompt only as an argument: a brief over 100000 bytes reaches it as one line
+  naming that copy.
+- **Review that cannot start**: the landed commit stays on its branch, unreviewed, and the ticket ends `failed` with
+  the note `UNREVIEWED: ...`, a comment on the ticket, its claim let go, and `unreviewed` on the night's counts
+  (History reads "N landed UNREVIEWED"). It is not a recheck. Recheck, in a live run, starts only its review.
 - **Pool and pacing**: the night's agents are a pool (`sbhub queue agents assembio personal`); a
-  ticket's own `agent` override pins it. Each Claude worker streams its account's usage (5-hour and
+  pin is a strong preference: the pinned account is tried first, always, and the item waits while
+  that account is only busy or short of room for it; the item falls back to the rest of the pool (its note
+  says why, "on personal: codex is at its usage limit ... (pinned)") only when that account is at a limit or
+  past a usage gate, logged out, or gone, and one cut off there by a limit or a logout goes to another
+  account. An item pinned to a Claude account falls back to another Claude account only, never to Codex or agy
+  (its brief may need Claude's tools); and a Codex or agy worker is never handed a Claude tier, whatever an
+  earlier try ran on. The pin stays on the item, so a later try prefers its account again. A pin comes from, in order,
+  `sbhub queue add --agent <account>` (it pins the tickets that add queues), the ticket's `agent:` front
+  matter (read when the ticket is queued), else none (the pool); the board's account picker, or
+  `/api/queue/item_agent`, changes it afterwards. Queueing with an account that is not installed is refused with an
+  error naming it, never dropped. A pin survives a stop, a queue again and a hub restart. The `sb_queue` MCP
+  tool's `agent` is not an account: it is the session in charge of the map (like the CLI's `--by`). Each Claude worker streams its account's usage (5-hour and
   weekly window, reset times); with nothing running the hub reads it with a one-line Haiku call, every
   10 minutes while items wait, else every 30 minutes for each pool account so the board's Usage panel has
   a reading (`SB_HUB_IDLE_USAGE=0` in the hub's environment turns the idle reads off). A Codex
@@ -118,7 +135,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   ticket's own session file gives its cost (the rise in 5-hour use), averaged per account apart from Claude's,
   so the panel can say how many more Codex tickets fit; before the first it says there is no estimate yet.
   Every hour the hub tries each Codex account's sandbox (`codex sandbox -- true`, no model call); one that
-  cannot start takes nothing and Waits for you says so. On Linux the sandbox is bubblewrap, which Ubuntu
+  cannot start takes nothing and Waits for you says so. In `workspace-write` (the default) a Codex worker writes
+  its repo, the repo's git folder, the run folder and the vault's `wayfinder/` (`sbmap comment`, research notes). On Linux the sandbox is bubblewrap, which Ubuntu
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
   /etc/apparmor.d/bwrap && apparmor_parser -r /etc/apparmor.d/bwrap`. A signed-out Codex account is back once
@@ -140,7 +158,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   with the worker guard (an agy plugin under `~/.gemini/config`). It approves every tool call itself, so on Linux
   the hub runs agy inside bwrap (`hub_bwrap.py`, behind `agy_wrap.sh`), the repo its only workspace (agy runs its
   commands in the first of its workspaces by name, so an added folder would take the repo's place). `/` is
-  read-only; writable: the repo and the run folder. Its ticket always gets a worktree of its own, even in a repo
+  read-only; writable: the repo, the run folder and the vault's `wayfinder/`. Its ticket always gets a worktree of its own, even in a repo
   that runs one ticket at a time: there a commit writes the common dir's `objects/`, `refs/` and `logs/` and the
   worktree's own git folder, and the rest stays read-only (the common dir's `hooks/` and `config`, the worktree's
   `commondir`, `gitdir`, `config.worktree` and `.git` file, `objects/info`), so a worker cannot point the hub's git

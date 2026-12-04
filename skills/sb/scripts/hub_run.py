@@ -121,6 +121,7 @@ class RunResult(TypedDict):
     fails: NotRequired[list[FailRecord]]  # failed after tries: every try's record
     fresh: NotRequired[bool]  # its session could not be resumed: it starts afresh
     look: NotRequired[LookNote]
+    unreviewed: NotRequired[str]  # failed: its commit landed but its review could not start (why)
 
 
 class Judged(TypedDict, total=False):

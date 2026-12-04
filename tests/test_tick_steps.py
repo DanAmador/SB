@@ -20,7 +20,7 @@ CONTRACT = Path(__file__).resolve().parents[1] / "skills" / "sb" / "hub" / "pack
 # the steps a pass runs after _reap, in the tick's order (hub.orphans is the hub's, not spied)
 PASS = ["_resume_checks", "_reviews", "_final_review", "_close_off", "_settle_night", "_held_builds", "_unity_watch",
         "_undo_watch", "_rechecks", "_handoffs", "_chat_dones", "_reviews", "_probe", "_codex_usage", "_sandbox_checks",
-        "_settle_night", "_start", "_set_waits", "_stall", "_digest", "_settle_night", "_night_note"]
+        "_settle_night", "_start", "_set_waits", "_stall", "_digest", "_final_review", "_settle_night", "_night_note"]
 AFTER_REAP = sorted(set(PASS))
 
 

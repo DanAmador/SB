@@ -123,6 +123,13 @@ class FailingStep(TypedDict):
     asked: str | None
 
 
+def _ran_on(name: str, model: str | None, item: Mapping[str, Any]) -> str:
+    """An item's note while it runs; one that fell back from its pinned account says why."""
+    if item.get("fell"):
+        return "on {} ({}): {} (pinned)".format(name, model, item["fell"])
+    return "running on {} ({})".format(name, model)
+
+
 class Supervisor:
     """Runs tonight's queue, one pass per `tick()` (every TICK_EVERY s from `serve`; tests call it).
 
@@ -136,6 +143,7 @@ class Supervisor:
         self.hub, self.port = hub, port or hub_http.default_port()
         self.runner = hub_run.TicketRun(hub, self.port, limit, stopping=lambda: self.stopped)  # every ticket's try runs here
         self.runner.backed_out = self._backed_out  # pyright: ignore[reportAttributeAccessIssue]  # TicketRun (hub_run, untyped) declares no backed_out hook: it is set here
+        self.fell: dict[str, str] = {}  # key -> why a pinned item starts off its account, in the pool (start note)
         self.probe = probe or hub_usage.probe_usage  # (agent entry, cwd) -> its output; tests hand in their own
         self.probe_async, self.probing = True, []  # probes run in their own thread (tests may run them inline)
         self.codex_usage = os.environ.get("SB_HUB_CODEX_USAGE") != "0"  # read Codex accounts' session files
@@ -347,6 +355,7 @@ class Supervisor:
         # the night ends only after the board and the digest have read its items. Skipped the ending settle when the
         # digest failed: a night ended now would clear the run boards the digest has not written yet
         if step(self._digest):
+            step(self._final_review)  # a last ticket the late _reviews judged: its final review joins the night first
             step(self._settle_night)
         step(self._night_note)
         self._steps_settled()
@@ -1296,6 +1305,8 @@ class Supervisor:
             fields.update(fails=res["fails"], tries=len(res["fails"]))
         if res.get("verdict") or res.get("review"):
             fields.update(verdict=res.get("verdict"), review=res.get("review"), checked=None)
+        if res.get("unreviewed"):  # landed, its review never started: named on the item and counted on the night
+            fields["unreviewed"] = res["unreviewed"]
         if res.get("look"):  # landed, waits for the owner's look: its unplayed lines and the night's checklist note
             fields["look"] = res["look"]
         self._end(key, state, note=res["note"], **fields)
@@ -2387,6 +2398,20 @@ class Supervisor:
         return {"state": "recheck", "commit": item.get("commit"), "checked": item.get("checked") or "",
                 "review": None, "note": "review could not run: " + why}
 
+    def _review_unstarted(self, item: Item, why: str) -> Result:
+        """A review that could not even start (the same fault would meet every retry): the ticket's commit stays
+        where it landed, nothing reverts it, but it ends as `failed` and `unreviewed`, never as a routine recheck:
+        the night counts it, the ticket says so and reopens, and Recheck (recheck_now) starts the review again."""
+        note = hub_unity.UNREVIEWED + " review could not start: " + why
+        name, _, num = item["key"].rpartition("#")
+        self.runner.sbmap("comment", name, "{:03d}".format(int(num)), "--text",
+                          "The sb hub landed commit {} for this ticket but its Opus review could not start ({}). "
+                          "The commit stays on the landing branch, unreviewed; Recheck in the hub runs the review "
+                          "again.".format((item.get("commit") or "none")[:9], why))
+        self._release(item["key"])
+        return {"state": "failed", "commit": item.get("commit"), "review": None, "verdict": None, "note": note,
+                "unreviewed": note, "checked": item.get("checked") or ""}
+
     def review_now(self) -> list[str]:
         """POST /api/review/now and `sbhub review-now`: start, at once, the review a map's end would start for every
         map with landed tickets no review holds, busy or not. The maps started, sorted."""
@@ -2495,7 +2520,7 @@ class Supervisor:
                     self.runner.rebuild.ask(repo, "restart")
                     continue
                 for item, _, _ in entries:
-                    self._apply(item, self._review_failed(item, "could not start it: {}".format(e)))
+                    self._apply(item, self._review_unstarted(item, "{}: {}".format(type(e).__name__, e)))
                 continue
             rv["at"] = self.hub.now()
             rv["unity"] = unity
@@ -2694,13 +2719,14 @@ class Supervisor:
         """(score, need, why) for one more item of `tier` on agent `name`: score is None when it does not fit,
         why then a plain reason (empty when the agent is only busy). Delegates pacing to `driver_for(inst).fit`."""
         if inst is None:
-            return None, 0.0, "{} is not an installed agent".format(name)
+            return None, 0.0, hub_usage._Hard("{} is not an installed agent".format(name))
         if inst.get("login") == "expired":
-            return None, 0.0, "{} is signed out until you sign in to it".format(name)
+            return None, 0.0, hub_usage._Hard("{} is signed out until you sign in to it".format(name))
         if inst.get("no_sandbox"):
-            return None, 0.0, "{} cannot start its sandbox: {}".format(name, inst["no_sandbox"])
+            return None, 0.0, hub_usage._Hard("{} cannot start its sandbox: {}".format(name, inst["no_sandbox"]))
         if (inst.get("limited_until") or 0) > now:
-            return None, 0.0, "{} is at its usage limit until {}".format(name, hub_usage._hm(inst["limited_until"]))
+            return None, 0.0, hub_usage._Hard("{} is at its usage limit until {}".format(
+                name, hub_usage._hm(inst["limited_until"])))
         return hub_agents.driver_for(inst).fit(name, inst, tier, load, now)
 
     def _pick(self, q: Mapping[str, Any], item: Item, t: Row | None, load: Mapping[str, Sequence[float]],
@@ -2708,10 +2734,25 @@ class Supervisor:
         """(agent, its entry, need) for the agent the item fits on with the most 5-hour usage remaining (ties:
         soonest 5-hour reset, then soonest weekly reset, then pool order),
         or (None, None, why): why is a note naming each agent's use and reset when usage alone stops it,
-        empty when an agent is only busy. An item's own agent wins and never falls back to the pool."""
-        names = [item["agent"]] if item.get("agent") else hub_usage.pool(q)
+        empty when an agent is only busy. An item's pinned account is tried first and always: it waits while that
+        account is only busy or short of room for the item, and falls back to the rest of the pool (the reason is
+        kept in self.fell for the start note) only when the account is gone, signed out, at a limit or past a usage gate."""
         model = item.get("model") if item.get("tries") or item["kind"] == "job" else item.get("model") or (t or {}).get("tier")
-        best, whys, busy = None, [], False
+        names, whys, busy = hub_usage.pool(q), [], False
+        pin = item.get("agent")
+        self.fell.pop(item["key"], None)
+        if pin:
+            inst = self.hub._data["installed"].get(pin)
+            score, need, why = self._fit(pin, inst, hub_usage._tier(model), load, now)
+            if score is not None:
+                return pin, inst, need
+            if not isinstance(why, hub_usage._Hard):  # busy, or short of room only by the item's own estimate: it waits
+                return None, None, "waits: " + why if why else ""
+            names, whys = [n for n in names if n != pin], [str(why)]
+            if (inst or {}).get("kind") not in ("agy", "codex"):  # a Claude pin falls back to Claude only: its
+                names = [n for n in names  # brief may need Claude's tools (a plugin, a skill)
+                         if (self.hub._data["installed"].get(n) or {}).get("kind") not in ("agy", "codex")]
+        best = None
         for name in names:
             inst = self.hub._data["installed"].get(name)
             score, need, why = self._fit(name, inst, hub_usage._tier(model), load, now)
@@ -2723,6 +2764,8 @@ class Supervisor:
             else:
                 busy = True
         if best:
+            if pin:
+                self.fell[item["key"]] = whys[0]
             return best[1], best[2], best[3]
         return None, None, "waits: " + " · ".join(whys) if whys and not busy else ""
 
@@ -2899,7 +2942,7 @@ class Supervisor:
                         if item.get("resume"):  # its last try's work is in the tree: nothing else goes first
                             busy.setdefault(item.get("repo"), []).append(None)
                         continue
-                    item.update(state="running", runner=name, started=now, ended=None, note="starting")
+                    item.update(state="running", runner=name, started=now, ended=None, note="starting", **self._fell_of(item))
                     take(name, need)
                     busy.setdefault(item.get("repo"), []).append(None)
                     picks.append((dict(item), None, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue]  # _pick returns an entry whenever it returns a name
@@ -2972,7 +3015,7 @@ class Supervisor:
                 else:
                     tree, branch, paths = None, None, None
                 item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                            model=model, started=now, ended=None, note="starting", tree=tree, branch=branch,
+                            model=model, started=now, ended=None, note="starting", **self._fell_of(item), tree=tree, branch=branch,
                             paths=paths, layer=layer, **hub_run.frozen_of(t))
                 take(name, need)
                 busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
@@ -3022,6 +3065,12 @@ class Supervisor:
         with self.hub._lock:
             wanted = set(repos) | {i.get("repo") for i in self.hub._data["queue"]["items"]}
         return {r: hub_git.parallel_of(r) if hub_providers.usable_project(r) else 1 for r in wanted if r}
+
+    def _fell_of(self, item: Item) -> dict[str, str]:
+        """{"fell": why} for an item that starts off its pinned account; the field is gone from one that does not."""
+        why = self.fell.pop(item["key"], None)
+        item.pop("fell", None)
+        return {"fell": why} if why else {}
 
     def _set_waits(self) -> None:
         """Say on each queued item what it waits for (item["waits"] = {kind, with, text}, gone once it does not) and
@@ -3177,7 +3226,7 @@ class Supervisor:
         self._update(key, drop=gone + (() if sess else ("session", "session_dir")), base_sha=base,
                      tree=run.get("tree"), branch=run.get("branch"),  # place_tree may have chosen another folder
                      first_base=run.get("first_base") or base, log=run["log"], log_start=run["start"], run=run["folder"],
-                     pid=p.pid, pid_start=hub_agents._proc_start(p.pid), note="running on {} ({})".format(name, hub_usage.model_for(inst, item["model"])),
+                     pid=p.pid, pid_start=hub_agents._proc_start(p.pid), note=_ran_on(name, hub_usage.model_for(inst, item["model"]), item),
                      **sess)
 
     def _launch_job(self, item: Item, name: str, inst: dict[str, Any]) -> None:
@@ -3212,7 +3261,7 @@ class Supervisor:
             return
         self._track(key, {"p": p, "agent": name, "inst": inst, "log": log, "start": start})
         self._update(key, log=log, log_start=start, run=folder, pid=p.pid, pid_start=hub_agents._proc_start(p.pid),
-                     note="running on {} ({})".format(name, model))
+                     note=_ran_on(name, model, item))
 
     # ---- the night's digest ----
 

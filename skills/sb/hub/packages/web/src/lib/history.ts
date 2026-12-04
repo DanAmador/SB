@@ -105,7 +105,7 @@ export const sortNights = (nights: readonly Night[]): Night[] => [...nights].sor
 
 /** A run's counts for its row: '5 done · 1 fell short · 2 not reached', no word for a zero. */
 export function nightWords(c: Night["counts"]): string {
-  const parts: [number, string][] = [[c.done, "done"], [c.failed, "fell short"], [c.skipped, "stopped"], [c.not_reached, "not reached"]];
+  const parts: [number, string][] = [[c.done, "done"], [c.failed, "fell short"], [c.skipped, "stopped"], [c.not_reached, "not reached"], [c.unreviewed, "landed UNREVIEWED"]];
   const said = parts.filter(([n]) => n > 0).map(([n, w]) => `${String(n)} ${w}`);
   return said.length > 0 ? said.join(" · ") : "nothing finished";
 }

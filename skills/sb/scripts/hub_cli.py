@@ -471,7 +471,8 @@ def cmd_queue(a: argparse.Namespace) -> int:
             want = (have + [k for k in sorted(keys) if k not in have] if act == "add"
                     else [k for k in have if k not in keys])
             code, out = call(port, "/api/queue/set", {"keys": want, "version": q["version"],
-                                                      **({"agent": a.by} if act == "add" and a.by else {})})
+                                                      **({"agent": a.by} if act == "add" and a.by else {}),
+                                                      **({"account": a.agent} if act == "add" and a.agent else {})})
             if not out.get("stale"):
                 break
             q = out.get("queue") or call(port, "/api/state")[1]["queue"]
@@ -843,8 +844,8 @@ def run_ticket(key: str, agent: str | None = None, model: str | None = None, ite
     try:
         rv = runner.review_start([(item, run, sha)])
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        return {**runner.result(item, "recheck", "review could not run: could not start it: {}".format(e), run, sha,
-                                res["checks"])}
+        return {**runner.result(item, "failed", "{} review could not start: {}".format(hub_unity.UNREVIEWED, e), run, sha,
+                                res["checks"]), "unreviewed": str(e)}
     over = False
     try:
         rv["p"].wait(timeout=rv["limit"])
@@ -1068,4 +1069,5 @@ import hub_http  # noqa: E402
 import hub_providers  # noqa: E402
 import hub_run  # noqa: E402
 import hub_state  # noqa: E402
+import hub_unity  # noqa: E402
 import hub_usage  # noqa: E402

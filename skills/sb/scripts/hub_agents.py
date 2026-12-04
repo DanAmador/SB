@@ -209,7 +209,7 @@ class ClaudeDriver(AgentDriver):
         if agent.get("dir"):
             full_env["CLAUDE_CONFIG_DIR"] = agent["dir"]
         session = resume or str(uuid.uuid4())
-        cmd = [hub_usage._exe("claude", full_env), "-p", brief, "--resume" if resume else "--session-id", session,
+        cmd = [hub_usage._exe("claude", full_env), "-p", "--resume" if resume else "--session-id", session,  # brief: stdin
                "--permission-mode", "auto", "--model", model, "--settings", json.dumps(GUARD_SETTINGS),
                "--output-format", "stream-json", "--verbose",  # stream-json carries the account's usage
                "--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", str(PLUGIN),
@@ -296,7 +296,8 @@ class ClaudeDriver(AgentDriver):
         week = (u.get("seven_day") or 0.0) if not week_resets or week_resets > now else 0.0
         gate = hub_usage.GATE_7D_LAST if week_resets and 0 < week_resets - now <= hub_usage.WEEK_LAST else hub_usage.GATE_7D
         if week >= gate:
-            return None, 0.0, "{} used {} of its week; resets {}".format(name, hub_usage._pct(week), hub_usage._hm(week_resets, "%a %H:%M"))
+            return None, 0.0, hub_usage._Hard("{} used {} of its week; resets {}".format(
+                name, hub_usage._pct(week), hub_usage._hm(week_resets, "%a %H:%M")))
         cost, learned = hub_usage._cost(inst, tier)
         if n >= (hub_usage.MAX_PER_AGENT if learned else 1):
             return None, 0.0, ""
@@ -313,9 +314,10 @@ class ClaudeDriver(AgentDriver):
         if n == 0 and five < hub_usage.IDLE_FLOOR:
             return order, need, ""  # an idle, nearly empty account is never left waiting
         if room < -1e-9:
-            return None, need, "{} {} used{}, needs about {}; resets {}".format(
-                name, hub_usage._pct(five), ", {} more held by its running work".format(hub_usage._pct(owed)) if owed >= 0.005 else "",
-                hub_usage._pct(need), hub_usage._hm(resets))
+            return None, need, (hub_usage._Hard if five + owed >= hub_usage.GATE_5H else str)(
+                "{} {} used{}, needs about {}; resets {}".format(
+                    name, hub_usage._pct(five), ", {} more held by its running work".format(hub_usage._pct(owed))
+                    if owed >= 0.005 else "", hub_usage._pct(need), hub_usage._hm(resets)))
         return order, need, ""
 
 
@@ -461,7 +463,7 @@ class CodexDriver(AgentDriver):
                 resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         if agent.get("dir"):
             full_env["CODEX_HOME"] = agent["dir"]
-        cmd = [hub_usage._exe("codex", full_env), "exec", brief, "--json", "-C", str(repo), "--skip-git-repo-check",
+        cmd = [hub_usage._exe("codex", full_env), "exec", "--json", "-C", str(repo), "--skip-git-repo-check",  # brief: stdin
                "-c", 'approval_policy="never"', "-m", model] + _codex_sandbox(
                    agent.get("sandbox") or "workspace-write", repo, env)
         return cmd, full_env, None
@@ -495,6 +497,9 @@ def driver_for(agent: Mapping[str, Any] | str | None) -> AgentDriver:
     return DRIVERS.get(kind or "claude", DRIVERS["claude"])
 
 
+AGY_ARGV_MAX = 100000  # an agy brief longer than this (bytes) is handed over as a file path: argv holds 131072 per string
+
+
 def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str | None,
            env: Mapping[str, str], log: str | os.PathLike[str],
            resume: str | None = None) -> subprocess.Popen[Any]:
@@ -504,11 +509,17 @@ def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], m
     full = worker_env(repo, env)
     model = hub_usage.model_for(agent, model)  # the tier the hub picked, in this agent's own model
     brief = brief + drv.git_rule + NARRATE
-    cmd, full, session = drv.command(agent, brief, repo, model, full, env, resume=resume)
     Path(log).parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "ab") as out:
-        p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL, stdout=out,
-                             stderr=subprocess.STDOUT, start_new_session=True)
+    # The brief goes in on stdin from a file beside the log (never argv: Linux refuses one argv string over
+    # MAX_ARG_STRLEN, 131072 bytes, E2BIG). The file is also kept as a record of what the worker was told.
+    brief_file = str(log) + ".brief"
+    Path(brief_file).write_text(brief, encoding="utf-8")
+    if drv.kind == "agy" and len(brief.encode()) > AGY_ARGV_MAX:  # agy takes its prompt as an argument only
+        brief = "Your full instructions are in the file {}. Read it, then do exactly what it says.".format(brief_file)
+    cmd, full, session = drv.command(agent, brief, repo, model, full, env, resume=resume)
+    with open(log, "ab") as out, open(brief_file, "rb") as stdin:
+        p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL if drv.kind == "agy" else stdin,
+                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     p.session = session  # pyright: ignore[reportAttributeAccessIssue]  # attach driver session id on Popen for callers
     return p
 
@@ -526,7 +537,9 @@ def _codex_sandbox(mode: str, repo: str | os.PathLike[str], env: Mapping[str, st
                              capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         git = ""
-    roots = [r for r in (git, env.get("SB_HUB_RUN")) if r]
+    # the vault's wayfinder folder too: a worker's `sbmap comment` and its map's research/ notes are written there
+    wf = hub_run._vault() / "wayfinder"
+    roots = [r for r in (git, env.get("SB_HUB_RUN"), str(wf) if wf.is_dir() else None) if r]
     return ["-s", mode, "-c", "sandbox_workspace_write.network_access=true"] + [a for r in roots for a in ("--add-dir", r)]
 
 

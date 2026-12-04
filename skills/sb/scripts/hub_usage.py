@@ -412,6 +412,11 @@ def logged_out(said: str) -> bool:
     return any(p in said.lower() for p in AUTH_PATTERNS)
 
 
+class _Hard(str):
+    """A reason an agent cannot take any work now (gone, signed out, at a limit or past a usage gate), as against
+    busy or short of room for one item: only this lets a pinned item fall back to the pool."""
+
+
 def _tier_rank(tier: str | None) -> int:
     return TIERS.index(tier) if tier in TIERS else TIERS.index("sonnet")
 

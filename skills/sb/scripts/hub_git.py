@@ -461,6 +461,12 @@ def commits_ahead(repo: str | Path, branch: str, onto: str) -> int | None:
     return sum(1 for line in out.splitlines() if line.startswith("+"))
 
 
+def unreviewed(item: Mapping[str, Any]) -> bool:
+    """A ticket whose commit landed but whose review could not start (`_review_unstarted`): Recheck reviews it."""
+    return (item.get("kind") == "ticket" and item.get("state") == "failed" and bool(item.get("unreviewed"))
+            and bool(item.get("commit")))
+
+
 def drop_tree(repo: str | Path | None, tree: str | Path, branch: str, onto: str = "HEAD") -> bool:
     """Remove a ticket's worktree and its branch, only once all its commits are on `onto` (the session branch: the
     checkout's, or a stack layer's), by id or by patch. Otherwise both stay. True when they went (ticket 162)."""

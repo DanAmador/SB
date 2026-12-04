@@ -131,6 +131,7 @@ class NightCounts(TypedDict):
     skipped: int
     running: int
     not_reached: int
+    unreviewed: int  # failed tickets whose commit landed but whose review could not start
 
 
 class NightView(TypedDict):
@@ -1749,6 +1750,10 @@ class Hub:
         ordered += [k for k in keys if k not in known and k in have]  # no longer listed: kept, not dropped
         # its blocker is neither queued nor at work (failed, not queued, just resolved): it waits, never dropped
         ordered += [k for k in keys if k in known and k not in ordered]
+        pin = {sbqueue.key(t): t.get("agent") or None for t in rows}  # a new ticket runs where its front matter says
+        for k in ordered:
+            if k not in have and pin.get(k) and pin[k] not in self._data["installed"]:
+                raise ValueError("unknown agent: {} (the agent of {})".format(pin[k], k))
         seq = [k for k in before if k in ordered]
         for k in ordered:
             if k not in seq:
@@ -1758,7 +1763,7 @@ class Hub:
         q["maps"] = sbqueue.map_list(maps, seq)  # pyright: ignore[reportGeneralTypeIssues]  # untyped sbqueue: pyright reads its list as list[Never]
         freed = sbqueue.chains(rows, seq + sorted(running))
         titles = {sbqueue.key(t): t.get("title") for t in rows if t.get("title")}
-        fresh = lambda k: {**self._item(k), "note": "frees %d" % freed[k] if freed.get(k) else "",
+        fresh = lambda k: {**self._item(k), "agent": pin.get(k), "note": "frees %d" % freed[k] if freed.get(k) else "",
                            **({"title": titles[k]} if k in titles else {})}  # the row reads its title, not "map ticket 354"
         groups = sbqueue.bundle_groups(rows, seq, alone, bundle_single)
         names = {sbqueue.key(t): t["bundle"] for t in rows if t.get("bundle")}
@@ -1819,7 +1824,7 @@ class Hub:
         hub_base._STOP_ASKED.discard(item["key"])
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
-                  "log_start", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look"):
+                  "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed"):
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -1941,7 +1946,7 @@ class Hub:
         return {"items": len(items), "queued": states.count("queued"), "done": states.count("done"),
                 "failed": states.count("failed"), "skipped": states.count("skipped"),
                 "running": sum(1 for s in states if s not in ("queued", "done", "failed", "skipped")),
-                "not_reached": len(not_reached)}
+                "not_reached": len(not_reached), "unreviewed": sum(1 for i in items if i.get("unreviewed"))}
 
     def _night_view(self, night: Night, with_items: bool = False) -> NightView:
         items = night.get("items")
@@ -2115,12 +2120,19 @@ class Hub:
             if charge.get(m) not in self._data["agents"]:
                 charge[m] = agent
 
-    def queue_set(self, keys: Iterable[str], version: int | None, agent: str | None = None) -> QueueReply:
+    def queue_set(self, keys: Iterable[str], version: int | None, agent: str | None = None,
+                  account: str | None = None) -> QueueReply:
         """Replace the ticket selection (jobs, running and finished items untouched). A live session `agent`
-        that adds tickets is in charge of their maps, unless another live session already is."""
+        that adds tickets is in charge of their maps, unless another live session already is. An installed
+        `account` pins the tickets this adds to it, over their front matter's agent."""
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            if account and account not in self._data["installed"]:
+                raise ValueError("unknown agent: {}".format(account))
             queued = {i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"}
             self._apply_selection(q, list(keys), rows)
+            for i in q["items"]:
+                if account and i["kind"] == "ticket" and i["state"] == "queued" and i["key"] not in queued:
+                    i["agent"] = account
             q["seeded"] = True
             self._take_charge(agent, {sbqueue.map_of(k) for k in keys if k not in queued})
         return self._queue_write(version, change, needs_tickets=True, by=agent)
@@ -2556,7 +2568,8 @@ class Hub:
         key = self._moved(key)
         with self._lock:
             item = next((dict(i) for i in self._data["queue"]["items"]
-                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i))), None)
+                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i)
+                                                  or hub_git.unreviewed(i))), None)
         if item is None:
             raise ValueError("its checks are not waiting to be run again")
         if item["state"] != "recheck":  # a failed run let go of its ticket: the hub holds it again, so the review can close it
@@ -2567,9 +2580,16 @@ class Hub:
             self.tickets(fresh=True)
         with self._lock:
             item = next((i for i in self._data["queue"]["items"]
-                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i))), None)
+                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i)
+                                                  or hub_git.unreviewed(i))), None)
             if item is None:
                 raise ValueError("its checks are not waiting to be run again")
+            if hub_git.unreviewed(item):  # landed, its review never started: only the review starts again, in its map's next
+                item.pop("unreviewed", None)
+                item.update(state="review", ended=None, note="the review runs again")
+                self._data["queue"]["version"] += 1
+                self._save()
+                return {"ok": True}
             if self._recheck_spent(item):  # its rechecks ran out: the same recheck goes on, its count afresh
                 item.update(state="recheck", ended=None, note="rechecked again: you pressed Recheck")
             elif item["state"] != "recheck":

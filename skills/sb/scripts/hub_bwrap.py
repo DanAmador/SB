@@ -4,8 +4,9 @@
 An agy worker runs `agy -p … --dangerously-skip-permissions`: headless, it approves every tool call itself. On Linux
 the hub runs it inside bwrap (`wrap`), so what it approves stays in the run's folders:
 
-- `/` read-only; writable: the repo and the run folder. /tmp is the run's own, ~/.gemini a copy made for the run
-  (but agy's `conversations/` and `brain/`, the real folders, so a later try can `--resume`), ~/.cache empty.
+- `/` read-only; writable: the repo, the run folder and the vault's `wayfinder/`. /tmp is the run's own, ~/.gemini a
+  copy made for the run (but agy's `conversations/` and `brain/`, the real folders, so a later try can `--resume`),
+  ~/.cache empty.
 - Git: in a linked worktree (a ticket's: the supervisor gives a sandboxed agy worker one) a commit writes the common
   dir's `objects/`, `refs/` and `logs/` and the worktree's own git folder; the rest of the common dir stays read-only,
   as do the worktree's `commondir`, `gitdir`, `config.worktree`, its `.git` file and `objects/info` (alternates). So
@@ -93,7 +94,10 @@ def _base(box: str, exe: str) -> list[str]:
 
 
 def _writable(repo: str | os.PathLike[str], run: str | None) -> list[str]:
-    return [a for p in dict.fromkeys(os.path.realpath(p) for p in (str(repo), run) if p) for a in ("--bind-try", p, p)]
+    # the vault's wayfinder folder too: a worker's `sbmap comment` and its map's research/ notes are written there
+    wf = hub_run._vault() / "wayfinder"
+    return [a for p in dict.fromkeys(os.path.realpath(p) for p in (str(repo), run, str(wf) if wf.is_dir() else None)
+                                     if p) for a in ("--bind-try", p, p)]
 
 
 def _git_binds(repo: str | os.PathLike[str]) -> list[str]:
@@ -206,3 +210,6 @@ def _rmtree_owned(path: str | os.PathLike[str]) -> None:
             if not os.path.islink(p):
                 os.chmod(p, 0o700)
     shutil.rmtree(path)
+
+
+import hub_run  # noqa: E402

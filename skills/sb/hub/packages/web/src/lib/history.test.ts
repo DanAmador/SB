@@ -99,7 +99,7 @@ describe("grouping and numbers", () => {
 });
 
 describe("History by run", () => {
-  const counts = (c: Partial<Night["counts"]>): Night["counts"] => ({ items: 0, queued: 0, running: 0, done: 0, failed: 0, skipped: 0, not_reached: 0, ...c });
+  const counts = (c: Partial<Night["counts"]>): Night["counts"] => ({ items: 0, queued: 0, running: 0, done: 0, failed: 0, skipped: 0, not_reached: 0, unreviewed: 0, ...c });
   const night = (id: string, started: number, more: Partial<Night> = {}): Night => ({ id, name: id, started, by: null, state: "ended", ended: started + 100, how: "finished", not_reached: [], drain: true, counts: counts({}), ...more });
   it("lists runs newest first, whatever order the hub gave", () => {
     const list = [night("a", 100), night("c", 300, { state: "live", ended: null, how: null }), night("b", 200)];
@@ -107,6 +107,7 @@ describe("History by run", () => {
   });
   it("says each run's counts: done, fell short, not reached, no word for a zero", () => {
     expect(nightWords(counts({ done: 5, failed: 1, not_reached: 2 }))).toBe("5 done · 1 fell short · 2 not reached");
+    expect(nightWords(counts({ done: 3, failed: 4, unreviewed: 4 }))).toBe("3 done · 4 fell short · 4 landed UNREVIEWED");
     expect(nightWords(counts({ done: 3 }))).toBe("3 done");
     expect(nightWords(counts({}))).toBe("nothing finished");
   });
