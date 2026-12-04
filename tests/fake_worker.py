@@ -54,6 +54,7 @@ says what it does with each, a mode for all or a JSON object {"<num>": mode} (de
   crash    write nothing, exit 1
   slow     sleep FAKE_REVIEW_SLEEP seconds (default 2), then as finished
   unity-pass  as partly, short only for live Unity evidence: `Needs: unity-pass` right before the verdict
+  file:<path>  write that file as it is (a real review copied, tests/fixtures/reviews), exit 0
 
 A ticket whose section lists In Play lines (`### Its In Play lines`) gets one item line for each, after the others:
 `met: played on main` when the brief says the hub took the Unity lock for it, else `not played yet`.
@@ -179,6 +180,10 @@ def reviewer(paths, brief=""):
         mode = pick(path)
         if mode == "crash":
             crashed = True
+            continue
+        if mode.startswith("file:"):  # a review file as written, a real one copied (tests/fixtures/reviews)
+            with open(mode[5:], encoding="utf-8") as src, open(path, "w", encoding="utf-8") as f:
+                f.write(src.read())
             continue
         mode = "finished" if mode == "slow" else mode
         needs_unity, mode = (True, "partly") if mode == "unity-pass" else (False, mode)

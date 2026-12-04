@@ -685,6 +685,8 @@ PLAY_BUSY = """## The In Play lines: not played yet
 Some tickets list In Play lines, but {why}, so the Editor is not yours: do not touch it. Write each In Play line as
 `{not_played}`, never `not met`, and judge every other item as usual."""
 
+PLAY_LABEL = "- `In Play:`: played as the In Play lines above say; one you could not play is `{}`.".format(NOT_PLAYED)
+
 PLAY_VERDICT = ("A line `{}` counts neither for nor against the ticket: when every other item is met, the verdict is "
                 "finished, and the hub puts the ticket on the owner's list of checks to play.").format(NOT_PLAYED)
 
@@ -708,11 +710,12 @@ UNITY_RULES = """This is a Unity project (its repo has `ProjectSettings/ProjectV
 person clicks it. Check EditMode tests with `unity command sb_tests --filter <name>` when the repo provides it. For
 PlayMode tests, or when `sb_tests` is absent, judge the test on its compiling, on reading its code, and on live Play
 or `eval` evidence, never `not met` only because the Test Runner did not run. An item that needs the live Editor and
-could not be played, or that only the owner can do (an owner playtest, a manual click, a build target not
-installed), is `not played yet`, never `not met`.
+could not be played is `not played yet`, one that only the owner can do (an owner playtest, a manual click, a build
+target not installed) is `yours`, and a screenshot, `ui_shot` or film that is missing while the code is right is
+`not shown`: never `not met`.
 
-When a Unity ticket is partly or not met ONLY because live Unity evidence is missing (a Play probe, a screenshot, a
-`ui_shot`, an `sb_tests` run) and the landed code needs no edits, write this line right before its `Verdict:` line:
+When a Unity ticket is partly or not met ONLY because live Unity evidence is missing (a Play probe, an `sb_tests`
+run) and the landed code needs no edits, write this line right before its `Verdict:` line:
 
 Needs: unity-pass
 
@@ -746,6 +749,7 @@ def review_brief(sections, repo, unity=None, fit=None):
             lock=unity.get("lock"), repo=repo, why=why, not_played=NOT_PLAYED)
     values = {"repo": str(repo), "count": str(len(sections)), "s": "" if len(sections) == 1 else "s",
               "tickets": "\n\n".join(sections), "play": play, "play_verdict": PLAY_VERDICT if unity else "",
+              "play_label": PLAY_LABEL if unity else "",
               "fit": FIT.format(count=len(sections), path=fit) if fit else "",
               "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else ""}
     return _fill(REVIEW_TEMPLATE, values)
@@ -754,6 +758,87 @@ def review_brief(sections, repo, unity=None, fit=None):
 def not_played(findings):
     """The review's item lines it could not play (`not played yet`, or an older review's `not played`)."""
     return [f for f in findings if re.search(r"\bnot played\b", f, re.I)]
+
+
+# Each Done-when item is judged by its label (ticket 248). `Command:` and an unlabelled item: met or not met. `In Play:`:
+# played by the review, else `not played yet`. `Owner:` (or an item only the owner can do: their playtest, their
+# ruling): never judged, it always goes on the checks-to-play note as yours. A `Command:` or unlabelled item that asks
+# for a picture, a film or a recording whose code is right and only the proof is missing is `not shown`: the ticket
+# lands and the line goes on the same note. A rerun is asked only for a `not met` that names code that is wrong.
+NOT_SHOWN = "not shown"  # the review's word for a picture, film or recording it could not see: neither met nor not met
+YOURS = "yours"  # the review's word for an Owner item: never judged
+OWNER = re.compile(r"^Owner\s*[:,]\s*", re.I)
+OWNER_ASK = re.compile(r"\b(?:the\s+)?owner(?:'s|s')?\s+(?:own\s+)?(?:playtest|play|ruling|look|approval|sign[- ]?off|"
+                       r"ok|okay|confirm\w*|decid\w*)\b", re.I)
+PROOF = re.compile(r"\b(?:screenshots?|screen\s?shots?|pictures?|photos?|images?|films?|filmed|filming|videos?|clips?|"
+                   r"gifs?|frames?|captures?|captured|ui_shot|(?:a|the|screen|video)\s+recording)\b", re.I)
+# a file of code the review names as wrong: a source or project file, never a picture or a film
+CODE_FILE = re.compile(r"[\w./-]+\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|cs|hlsl|shader|cginc|compute|uss|uxml|java|kt|go|rs|"
+                       r"c|cc|cpp|h|hpp|swift|rb|php|sh|json|ya?ml|toml|asset|prefab|unity|asmdef|css|scss|html|"
+                       r"vue|svelte|sql)\b", re.I)
+_STATUS = re.compile(r":\s*\**\s*(not met|not played(?: yet)?|not shown|yours|met)\b", re.I)
+_LABEL = re.compile(r"^[A-Z][\w ]{0,24}:\s*")  # `Command: `, `Real data: `: a label ahead of the item's words
+
+
+def finding_parts(line):
+    """(head, status, rest) of a review's item line `- <item in a few words>: <status>[. why]`: status is one of
+    met / not met / not played yet / not shown / yours (lowercase; an older `not played` reads as not played yet),
+    None when the line names none."""
+    text = re.sub(r"^\s*-\s*", "", line or "")
+    m = _STATUS.search(text)
+    if not m:
+        return text.strip(), None, ""
+    status = m.group(1).lower()
+    return text[:m.start()].strip(), NOT_PLAYED if status.startswith("not played") else status, text[m.end():].strip()
+
+
+def item_kind(item):
+    """`play`, `owner`, `proof` (asks for a picture, a film or a recording) or `command`, by a Done-when item's label
+    and words, or a review line's head when the item is not known."""
+    item = (item or "").strip()
+    if PLAY.match(item):
+        return "play"
+    if OWNER.match(item) or OWNER_ASK.search(item):
+        return "owner"
+    return "proof" if PROOF.search(item) else "command"
+
+
+def judge_findings(findings, done_when=None):
+    """Sort a review's item lines by what the hub does with them: {look, not_met, owner, not_shown, not_played}.
+    `look`: lines that land with the ticket and go on the owner's checks-to-play note (not played yet, not shown, and
+    every Owner item, met or not); `not_met`: lines that ask one more try. A proof item `not met` whose reason names no
+    code file is `not shown` (an older review wrote `not met. Capture only.`). Each line is matched with its Done-when
+    item when the review wrote one line per item, else read from its own head."""
+    items = done_items(done_when)
+    paired = items if len(items) == len(findings) else [None] * len(findings)
+    out = {"look": [], "not_met": [], "owner": [], "not_shown": [], "not_played": []}
+    for line, item in zip(findings, paired):
+        head, status, rest = finding_parts(line)
+        kinds = {item_kind(item), item_kind(head)} if item else {item_kind(head)}
+        if status == YOURS or "owner" in kinds and "play" not in kinds:
+            out["owner"].append(line)
+        elif status == NOT_PLAYED:
+            out["not_played"].append(line)
+        elif status == NOT_SHOWN or (status == "not met" and "proof" in kinds and "play" not in kinds
+                                     and not CODE_FILE.search(rest)):
+            out["not_shown"].append(line)
+        elif status == "not met":
+            out["not_met"].append(line)
+            continue
+        else:
+            continue
+        out["look"].append(line)
+    return out
+
+
+def look_lines(t, judged):
+    """The line a landed ticket puts on the checks-to-play note, as its parts: its In Play lines when the review could
+    not play them (as the ticket writes them), each not shown line `(not shown)` and each Owner item `(yours)`."""
+    lines = list(play_lines(t.get("done_when"))) if judged["not_played"] else []
+    for line, word in [(l, NOT_SHOWN) for l in judged["not_shown"]] + [(l, YOURS) for l in judged["owner"]]:
+        head = OWNER.sub("", finding_parts(line)[0]).rstrip(" .:")
+        lines.append("{} ({})".format(head, word))
+    return lines
 
 
 def review_verdict(text):

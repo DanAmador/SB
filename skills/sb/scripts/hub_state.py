@@ -2177,7 +2177,8 @@ class Hub:
             self._take_charge(agent, {sbqueue.map_of(k) for k in keys if k not in queued and k not in
                                       {x["key"] for x in left}})
         out = self._queue_write(version, change, needs_tickets=True, by=agent)
-        return {**out, "left_out": left} if out["ok"] and left else out
+        # each of `left` is a LeftOut ({key, reason}); _apply_selection fills it as plain dicts
+        return cast(QueueMapReply, {**out, "left_out": left}) if out["ok"] and left else out
 
     def queue_move(self, key: str, to_index: int | str, version: int | None) -> QueueReply:
         """Move a queued ticket among the queued tickets, clamped by its blockers and dependents."""

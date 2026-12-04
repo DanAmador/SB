@@ -23,6 +23,21 @@ One line per item of the ticket's Done when, in its order, each starting `- `: t
 show, not what the report says: a claim the report makes and the change does not bear out is not met. A report
 that says "No change needed" is met only when its evidence shows the Done when already holds.
 
+Judge each item by its label:
+
+- `Command:`, or no label: `met` or `not met`, as above.
+{play_label}
+- `Owner:`, or an item only the owner can do (their playtest, their ruling): never judged. Write it as `yours`,
+  with what the owner should do; it goes on the owner's list of checks, never `not met`.
+- A `Command:` or unlabelled item that asks for a picture, a film or a recording: when the code is right and only
+  the proof is missing or unclear (no screenshot, the wrong camera, no before film, nothing linked), write it as
+  `not shown`, with what is missing, never `not met`.
+
+`not met` asks the worker for one more try, so write it only for code that is wrong, and name the file and what is
+wrong in it (`src/x.py:40 still reads the old key`). A line `not shown`, `not played yet` or `yours` counts neither
+for nor against the ticket: when every other item is met, the verdict is finished, the ticket lands and the line
+goes on the owner's list of checks to play.
+
 Tests that pass on data the worker wrote (a fixture, a fake) show the code agrees with that data, not with the
 rest of the system. For each ticket, check at least one item against what the real code produces: call the part
 that makes the data, read the state the hub really writes, or compare the fixture with the code that serves it.

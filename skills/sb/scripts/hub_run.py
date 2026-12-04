@@ -86,7 +86,8 @@ class RedoAsk(TypedDict):
 
 
 class LookNote(TypedDict):
-    """The In Play lines a resolved ticket left for the owner, and the night's checklist note they went on."""
+    """The review lines a resolved ticket left for the owner (not played yet, not shown, an Owner item), and the
+    night's checklist note they went on."""
     lines: list[str]
     note: str | None
 
@@ -168,10 +169,21 @@ class BuildRecord(TypedDict, total=False):
 
 # ---- the review plays the In Play lines: a map's second pass whose tickets have Done-when items starting `In Play`
 # holds the repo's Unity lock while it runs and plays them on main; a lock busy past REVIEW_LOCK_WAIT starts it
-# without, and it marks them not played yet. A ticket whose only open items are those lands as "waits for your look"
+# without, and it marks them not played yet. A ticket whose only open items are those, pictures not shown or Owner
+# items (sbqueue.judge_findings) lands as "waits for your look"
 REVIEW_BY = "sb-hub review "  # + the map: the holder of the Unity lock the review plays under
 REVIEW_LOCK_WAIT = 600  # how long a review with In Play lines waits for the repo's Unity lock before it starts without
 LOOK = "landed, waits for your look"
+# a ticket queued again after it landed that way: its worker is told to leave the lines left for the owner (ticket 248)
+WAITS_BRIEF = """
+
+Left for the owner, not yours: this ticket landed before, and its review left these lines for the owner's look (a
+picture, film or recording not shown, a line no one could play, an item only the owner can judge). No worker is sent
+after them: do not make the picture, the film or the recording, do not play them, and do not hold back your commit
+for them. Build what the rest of the Done when needs; the review marks these `not shown` again unless it names code
+that is wrong.
+{lines}
+"""
 
 
 def checklist_path(run_folder: str | Path, now: float) -> Path:
@@ -209,7 +221,8 @@ def add_to_checklist(path: str | Path, t: Mapping[str, Any], lines: Iterable[str
                 "code already on `main` that nobody has looked at in Play yet. Tick it when it works; write a line "
                 "under it when it doesn't, and that ticket reopens. These tickets are out of the queue, so they no "
                 "longer block the night.\n\n## Landed: does it work in Play?\n\n").format(r=repo, d=day)
-    what = "; ".join(sbqueue.PLAY.sub("", re.sub(r"^-\s*", "", l)).strip() for l in lines) or "play it"
+    what = "; ".join(sbqueue.OWNER.sub("", sbqueue.PLAY.sub("", re.sub(r"^-\s*", "", l))).strip()
+                     for l in lines) or "play it"
     if not text.endswith("\n"):
         text += "\n"
     text += "- [ ] **{}**: {}. {}\n".format(t.get("title") or "", what.rstrip("."), link)
@@ -573,6 +586,21 @@ class TicketRun:
 
     # ---- starting ----
 
+    def earlier_look(self, key: str) -> list[str]:
+        """The review lines the ticket's newest earlier landing left for the owner's look (not shown, not played yet,
+        an Owner item; the item's `look`), from tonight's queue, the nights kept and the history; [] when its newest
+        landing left none, or it never landed."""
+        older = [i for i in (self.hub._data.get("queue") or {}).get("items") or [] if i.get("key") == key]
+        older += [i for n in reversed(self.hub._data.get("nights") or []) for i in reversed(n.get("items") or [])
+                  if i.get("key") == key]
+        history = getattr(self.hub, "history", None)
+        try:
+            older += history.items(key=key) if history is not None else []
+        except Exception as e:  # an unreadable history never stops a ticket from starting
+            print("sb hub queue: history of {}: {}".format(key, e), file=sys.stderr, flush=True)
+        done = next((i for i in older if i.get("state") == "done"), None)
+        return list(((done or {}).get("look") or {}).get("lines") or [])
+
     def start(self, item: Mapping[str, Any], t: Mapping[str, Any], name: str, inst: Mapping[str, Any],
               board: str | None = None) -> tuple[Any, RunResult | None]:  # (run dict, None) or (None, result); the run is Any: its callers test the result, and pyright cannot tie the pair's halves once unpacked
         """(run, None) once the worker runs, or (None, result) when it could not start: the board, the base
@@ -652,6 +680,9 @@ class TicketRun:
                                   hub_git._git(t["repo"], "rev-parse", "--abbrev-ref", "HEAD") or "the current branch")
             if layer:
                 brief += hub_unity.LAYER_BRIEF.format(layer=layer, branch=branch)
+        left = self.earlier_look(key) if not sid and not members else []
+        if left:  # landed before with lines only the owner can see: no worker is sent after them again
+            brief += WAITS_BRIEF.format(lines="\n".join("- " + re.sub(r"^\s*-\s*", "", l) for l in left))
         later = bool(item.get("retry") or item.get("redo") or item.get("resume"))
         progress, prev = hub_usage.earlier_notes(folder, t["num"]) if later else (None, None)  # renames the earlier report
         if later and sid:
@@ -1402,9 +1433,10 @@ class TicketRun:
 
     def resolve(self, item: Mapping[str, Any], run: Mapping[str, Any], sha: str | None, reason: str = "",
                 checks: Sequence[CheckRecord] = (), review: str | None = None,
-                look: Sequence[str] | None = None) -> RunResult:
-        """Resolve the ticket with its commit. `look`: the review's item lines it could not play: it resolves as
-        landed, waiting for the owner's look, and goes on the night's checklist note (result field `look`)."""
+                look: Sequence[str] | None = None, look_lines: Sequence[str] | None = None) -> RunResult:
+        """Resolve the ticket with its commit. `look`: the review's item lines only the owner can see (not played yet,
+        not shown, an Owner item): it resolves as landed, waiting for the owner's look, and goes on the night's
+        checklist note (result field `look`) with `look_lines` (sbqueue.look_lines; default: its In Play lines)."""
         key, t = item["key"], run["t"]
         judged: Judged = {"verdict": "finished", "review": review} if review else {}
         note = checklist_path(run["folder"], self.hub.now()) if look and run.get("folder") else None
@@ -1415,7 +1447,7 @@ class TicketRun:
             nonlocal note
             try:
                 if note:
-                    add_to_checklist(note, t, sbqueue.play_lines(t.get("done_when")) or look)
+                    add_to_checklist(note, t, look_lines or sbqueue.play_lines(t.get("done_when")) or look)
             except OSError as e:  # the ticket is resolved already: the note is lost, never the result
                 print("sb hub queue: checklist {}: {}".format(note, e), file=sys.stderr, flush=True)
                 note = None
@@ -1431,9 +1463,9 @@ class TicketRun:
             item.get("model"), run["agent"], (item.get("tries") or 0) + 1, Path(run["log"]).parent, int(t["num"]),
             run["log"])
         if review and look:
-            tail += (" The Opus review met every item it could judge and could not play {} ({}): it is {}, on the "
-                     "night's checklist {}.").format("its In Play line" if len(look) == 1 else
-                                                     "{} In Play lines".format(len(look)), review, LOOK, note)
+            tail += (" The Opus review met every item it could judge and left {} for your look ({}): it is {}, on the "
+                     "night's checklist {}.").format("one line" if len(look) == 1 else
+                                                     "{} lines".format(len(look)), review, LOOK, note)
         elif review:
             tail += " The Opus review judged it finished: {}.".format(review)
         nnn = "{:03d}".format(int(t["num"]))
@@ -1598,11 +1630,13 @@ class TicketRun:
             return {**self.result(item, "recheck", "review could not run: " + why, run, sha, checks, review=path),
                     "checked": checked}
         findings = sbqueue.review_findings(text)
-        look = sbqueue.not_played(findings)
-        not_met = [f for f in findings if re.search(r"\bnot met\b", f, re.I) and f not in look]
+        judged = sbqueue.judge_findings(findings, t.get("done_when"))
+        look, not_met = judged["look"], judged["not_met"]
         if look and not not_met:
-            # only In Play lines are left, which no one could play: it lands for the owner's one sitting, no redo
-            return self.resolve(item, run, sha, checked, checks, review=path, look=look)
+            # what is left only the owner can see (a line no one played, a picture not shown, an Owner item): it lands
+            # for the owner's one sitting, no redo
+            return self.resolve(item, run, sha, checked, checks, review=path, look=look,
+                                look_lines=sbqueue.look_lines(t, judged))
         if verdict == "finished":
             return self.resolve(item, run, sha, checked, checks, review=path)
         # partly or not met: the first time, one more try with the findings (`redo`, once); after that try,

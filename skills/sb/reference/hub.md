@@ -219,6 +219,16 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `wayfinder/<repo>/runs/<date>-validate.md` (one checkbox per ticket: what to do in Play and its link); the
   morning note links it under **Play these**. A look that fails: the owner reopens the ticket. A ticket with any other item
   `not met` gets its one more try as before.
+- **Items by label** (ticket 248): the review judges each Done when item by its label. `Command:` and an unlabelled
+  item: `met` or `not met`. `In Play:`: as above. `Owner:` (or an item only the owner can do: their playtest, their
+  ruling) is never judged: the review writes it `yours`, and it always goes on the checklist note with "(yours)",
+  met or not. A `Command:` or unlabelled item that asks for a picture, a film or a recording, whose code is right
+  and only the proof is missing or unclear, is `not shown` and is treated like `not played yet`: the ticket lands as
+  **landed, waits for your look** and the line goes on the same note with "(not shown)". An older review's `not met`
+  on such an item counts as `not shown` when its reason names no code file. A rerun is asked only for a `not met`
+  that names code that is wrong (a file and what is wrong in it); `sbqueue.judge_findings` sorts the lines. A
+  ticket queued again after it landed that way (reopened, queued afresh) gets a worker brief that lists those lines
+  as "left for the owner, not yours": no worker is sent after a picture, film or Owner item again.
 - **Bundles** (ticket 117): 2 to 4 related tickets of one map (`sbmap bundle <map> 3,1,2 --name <n>`) run in one
   worker, which reads the brief and the code once. Ticking any ticket of a bundle queues its mates that can run as
   **one item**, keyed by its first ticket, with `bundle: {name, keys}` in bundle order; just before it starts, a mate
