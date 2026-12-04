@@ -1403,7 +1403,7 @@ def cmd_new(args):
     priority = operon_priority(opt(args, "--priority", "normal"))
     if type_ not in SHAPES:
         sys.exit(f"sbmap: type must be one of {', '.join(SHAPES)}")
-    refs = [r for r in (opt(args, "--blocked-by", "") or "").split(",") if r.strip()]
+    refs = split_refs(opt(args, "--blocked-by", "") or "")
     why = opt(args, "--why") or sys.exit("sbmap: --why is required: one line in plain words, the problem "
                                          "and what changes once it is done")
     out = opt(args, "--out", "")
@@ -1722,10 +1722,18 @@ def loops_back(m, start, goal):
     return False
 
 
+def split_refs(text):
+    """The blocker references of one argument, split on commas outside `[[…]]` (a linked title may hold one);
+    `none` is no blocker."""
+    if text.strip() == "none":
+        return []
+    return [r.strip() for r in re.findall(r"(?:\[\[.*?\]\]|[^,])+", text) if r.strip()]
+
+
 def cmd_block(args):
     m = load(args[0])
     t = m.ticket(args[1])
-    refs = [] if args[2] == "none" else [r for r in args[2].split(",") if r.strip()]
+    refs = split_refs(args[2])
     props = dict(t.props)
     props["blocked_by"] = blocked_links(m, refs)
     for r in refs:

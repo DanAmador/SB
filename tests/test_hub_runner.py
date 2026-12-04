@@ -179,7 +179,8 @@ class RunnerCase(unittest.TestCase):
         nums = re.findall(r"^Write your review to: .*?(\d+)-review\.md$", brief, re.M)
         keys = [sbqueue.map_of(key) + "#" + n for n in nums]
         (self.reviewed if review else self.launched).append(
-            {"key": key, "keys": keys, "model": model, "brief": brief, "agent": agent, "log": log, "cwd": repo})
+            {"key": key, "keys": keys, "model": model, "brief": brief, "agent": agent, "log": log, "cwd": repo,
+             "research": env.get("SB_HUB_RESEARCH")})
         fake = {"FAKE_WORKER_MODE": self.modes.get(key, self.mode)}
         if review and any(k in self.verdicts for k in keys):
             got = {}
@@ -1234,6 +1235,11 @@ class ReviewTest(RunnerCase):
         self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#1", "repo/one#2"], ["repo/one#1"]])
         self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#2", "repo/one#1"])
         self.assertEqual(self.state_of("repo/one#2"), "done")
+
+    def test_a_worker_may_write_its_maps_research_folder(self):
+        self.only(1)
+        self.until(lambda: self.launched)
+        self.assertEqual(self.launched[0]["research"], str(self.vault / "wayfinder" / "repo" / "one" / "research"))
 
     def test_a_ticket_that_waits_on_a_landed_research_ticket_starts_only_once_its_review_judged_it(self):
         # a research or gate ticket's landing proves nothing: its verdict does, so it is reviewed at once

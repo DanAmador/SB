@@ -151,6 +151,9 @@ def cmd_ask(a: argparse.Namespace) -> int:
         print(WORKER_PAUSE.format(qid=out["id"]))
         return 0
     qid, deadline = out["id"], time.time() + a.wait
+    if not a.wait:  # not waiting: the question stays open for the owner, and nothing here reads as their answer
+        print("asked {}: open on the board until the owner answers (default {})".format(qid, a.default))
+        return 0
     while time.time() < deadline:
         code, q = call(a.port, "/api/question/" + qid)
         if code == 200 and q.get("answer") is not None:

@@ -90,6 +90,32 @@ class RealRows(VaultCase):
         self.assertEqual(classify(worker, {"r/worker#1"}, rows), ("blocked", "after Port route"))
 
 
+class BlockerArgs(VaultCase):
+    def setUp(self):
+        super().setUp()
+        self.sb("init", "r/one", "--why", "B.", "--title", "One", "--destination", "S.", "--repo", "/code/r")
+        self.sb("new", "r/one", "--title", "A view ring, covering parts", "--why", "B.", "--done-when", "It works.",
+                "--no-sync")
+        row = json.loads(self.sb("tickets", "--json").stdout)[0]
+        self.link = "[[wayfinder/r/one/issues/{}|001]]".format(Path(row["file"]).stem)
+
+    def blockers(self, num):
+        return next(r for r in json.loads(self.sb("tickets", "--json").stdout) if r["num"] == num)["blocked_by_open"]
+
+    def test_a_link_to_a_ticket_whose_title_has_a_comma_is_one_blocker(self):
+        self.sb("new", "r/one", "--title", "Two", "--why", "B.", "--done-when", "It works.", "--blocked-by",
+                self.link, "--no-sync")
+        self.assertEqual(self.blockers(2), [1])
+        self.sb("new", "r/one", "--title", "Three", "--why", "B.", "--done-when", "It works.", "--no-sync")
+        self.sb("block", "r/one", "003", self.link + ", 2", "--no-sync")
+        self.assertEqual(self.blockers(3), [1, 2])
+
+    def test_new_with_blocked_by_none_has_no_blocker(self):
+        self.sb("new", "r/one", "--title", "Two", "--why", "B.", "--done-when", "It works.", "--blocked-by", "none",
+                "--no-sync")
+        self.assertEqual(self.blockers(2), [])
+
+
 class Restart(unittest.TestCase):
     def test_a_saved_cross_map_wait_survives_a_restart_and_starts_after_the_blocker_lands(self):
         with tempfile.TemporaryDirectory() as d:

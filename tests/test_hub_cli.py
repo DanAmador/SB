@@ -46,6 +46,15 @@ class HubCliTest(HubCase):
         self.assertEqual(r.stdout.strip(), "y")
         self.assertEqual(next(iter(self.get("/api/state")["questions"].values()))["by"], "default")
 
+    def test_ask_with_no_wait_leaves_the_question_open_for_the_owner(self):
+        r = self.hub("ask", "--agent", "a", "--q", "q?", "--options", "x|y", "--default", "y", "--wait", "0")
+        qid, q = next(iter(self.get("/api/state")["questions"].items()))
+        self.assertEqual((r.returncode, q["answer"], q["by"]), (0, None, None))
+        self.assertIn(qid, r.stdout)
+        self.assertNotEqual(r.stdout.strip(), "y")  # never read as an answer
+        self.assertEqual(self.post("/api/answer", {"qid": qid, "answer": "x"})[0], 200)
+        self.assertEqual(self.get("/api/state")["questions"][qid]["answer"], "x")
+
     def test_bad_question_is_refused(self):
         code, body = self.post("/api/ask", {"agent": "a", "q": "q?", "options": ["x"], "default": "x", "wait": 0})
         self.assertEqual((code, body["ok"]), (400, False))
