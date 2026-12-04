@@ -10,7 +10,8 @@
         "not_reached": 0,
         "queued": 0,
         "running": 0,
-        "skipped": 0
+        "skipped": 0,
+        "unreviewed": 0
       },
       "drain": false,
       "ended": 1794528060.0,
@@ -38,7 +39,8 @@
         "not_reached": 0,
         "queued": 0,
         "running": 0,
-        "skipped": 0
+        "skipped": 0,
+        "unreviewed": 0
       },
       "drain": false,
       "ended": null,

@@ -844,8 +844,8 @@ def run_ticket(key: str, agent: str | None = None, model: str | None = None, ite
     try:
         rv = runner.review_start([(item, run, sha)])
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        return {**runner.result(item, "recheck", "review could not run: could not start it: {}".format(e), run, sha,
-                                res["checks"])}
+        return {**runner.result(item, "failed", "{} review could not start: {}".format(hub_unity.UNREVIEWED, e), run, sha,
+                                res["checks"]), "unreviewed": str(e)}
     over = False
     try:
         rv["p"].wait(timeout=rv["limit"])
@@ -1069,4 +1069,5 @@ import hub_http  # noqa: E402
 import hub_providers  # noqa: E402
 import hub_run  # noqa: E402
 import hub_state  # noqa: E402
+import hub_unity  # noqa: E402
 import hub_usage  # noqa: E402

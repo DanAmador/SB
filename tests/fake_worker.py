@@ -290,8 +290,13 @@ def main():
         return 0
     codex = argv[:1] == ["exec"]
     at = 0 if codex else argv.index("-p")
-    brief = argv[at + 1]
-    print("argv: " + json.dumps(argv[at + 2:]), flush=True)
+    if len(argv) > at + 1 and not argv[at + 1].startswith("-"):  # the usage probe's prompt is an argument
+        brief, rest = argv[at + 1], argv[at + 2:]
+    else:  # a worker's brief comes in on stdin: argv cannot hold one over 131072 bytes
+        brief, rest = sys.stdin.read(), argv[at + 1:]
+    print("argv: " + json.dumps(rest), flush=True)
+    if os.environ.get("FAKE_BRIEF_LOG"):  # a test asks how long the brief the worker was given is
+        open(os.environ["FAKE_BRIEF_LOG"], "a").write("{}\n".format(len(brief.encode())))
     env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "SB_HUB_AGENT", "SB_HUB_PARENT", "SB_HUB_PORT")}
     if codex:
         env["CODEX_HOME"] = os.environ.get("CODEX_HOME")

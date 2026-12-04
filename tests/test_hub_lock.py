@@ -152,13 +152,14 @@ class WorkerGetsTheGuardTest(unittest.TestCase):
         real = subprocess.Popen
         subprocess.Popen = lambda cmd, **kw: seen.update(cmd=cmd) or type("P", (), {})()
         try:
-            sbhub.launch({"kind": "claude"}, "do it", tempfile.gettempdir(), "sonnet", {}, tempfile.mktemp())
+            log = tempfile.mktemp()
+            sbhub.launch({"kind": "claude"}, "do it", tempfile.gettempdir(), "sonnet", {}, log)
         finally:
             subprocess.Popen = real
         cmd = seen["cmd"]
         settings = json.loads(cmd[cmd.index("--settings") + 1])
         self.assertIn("guard_git.py", settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
-        self.assertIn("git worktree add", cmd[cmd.index("-p") + 1])
+        self.assertIn("git worktree add", open(log + ".brief", encoding="utf-8").read())  # the brief goes in on stdin
 
 
 if __name__ == "__main__":

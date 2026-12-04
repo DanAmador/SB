@@ -108,6 +108,12 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   settings, skills and `.mcp.json`, and these variables only: PATH, HOME, USER, LOGNAME, SHELL, LANG, `LC_*`,
   TERM, TMPDIR, CLAUDE_CONFIG_DIR, `SB_HUB_*`. Not the owner's connectors, skills, hooks or keys. A repo adds a
   variable by naming it, one per line, in `.sb/env`.
+  The brief goes in on stdin (a copy is kept as `<log>.brief`), never as an argument: Linux refuses one argument
+  over 131072 bytes. agy takes its prompt only as an argument: a brief over 100000 bytes reaches it as one line
+  naming that copy.
+- **Review that cannot start**: the landed commit stays on its branch, unreviewed, and the ticket ends `failed` with
+  the note `UNREVIEWED: ...`, a comment on the ticket, its claim let go, and `unreviewed` on the night's counts
+  (History reads "N landed UNREVIEWED"). It is not a recheck. Recheck, in a live run, starts only its review.
 - **Pool and pacing**: the night's agents are a pool (`sbhub queue agents assembio personal`); a
   pin is a strong preference: the pinned account is tried first, always, and the item waits while
   that account is only busy or short of room for it; the item falls back to the rest of the pool (its note

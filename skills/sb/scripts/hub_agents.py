@@ -209,7 +209,7 @@ class ClaudeDriver(AgentDriver):
         if agent.get("dir"):
             full_env["CLAUDE_CONFIG_DIR"] = agent["dir"]
         session = resume or str(uuid.uuid4())
-        cmd = [hub_usage._exe("claude", full_env), "-p", brief, "--resume" if resume else "--session-id", session,
+        cmd = [hub_usage._exe("claude", full_env), "-p", "--resume" if resume else "--session-id", session,  # brief: stdin
                "--permission-mode", "auto", "--model", model, "--settings", json.dumps(GUARD_SETTINGS),
                "--output-format", "stream-json", "--verbose",  # stream-json carries the account's usage
                "--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", str(PLUGIN),
@@ -463,7 +463,7 @@ class CodexDriver(AgentDriver):
                 resume: str | None = None) -> tuple[list[str], dict[str, str], str | None]:
         if agent.get("dir"):
             full_env["CODEX_HOME"] = agent["dir"]
-        cmd = [hub_usage._exe("codex", full_env), "exec", brief, "--json", "-C", str(repo), "--skip-git-repo-check",
+        cmd = [hub_usage._exe("codex", full_env), "exec", "--json", "-C", str(repo), "--skip-git-repo-check",  # brief: stdin
                "-c", 'approval_policy="never"', "-m", model] + _codex_sandbox(
                    agent.get("sandbox") or "workspace-write", repo, env)
         return cmd, full_env, None
@@ -497,6 +497,9 @@ def driver_for(agent: Mapping[str, Any] | str | None) -> AgentDriver:
     return DRIVERS.get(kind or "claude", DRIVERS["claude"])
 
 
+AGY_ARGV_MAX = 100000  # an agy brief longer than this (bytes) is handed over as a file path: argv holds 131072 per string
+
+
 def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str | None,
            env: Mapping[str, str], log: str | os.PathLike[str],
            resume: str | None = None) -> subprocess.Popen[Any]:
@@ -506,11 +509,17 @@ def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], m
     full = worker_env(repo, env)
     model = hub_usage.model_for(agent, model)  # the tier the hub picked, in this agent's own model
     brief = brief + drv.git_rule + NARRATE
-    cmd, full, session = drv.command(agent, brief, repo, model, full, env, resume=resume)
     Path(log).parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "ab") as out:
-        p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL, stdout=out,
-                             stderr=subprocess.STDOUT, start_new_session=True)
+    # The brief goes in on stdin from a file beside the log (never argv: Linux refuses one argv string over
+    # MAX_ARG_STRLEN, 131072 bytes, E2BIG). The file is also kept as a record of what the worker was told.
+    brief_file = str(log) + ".brief"
+    Path(brief_file).write_text(brief, encoding="utf-8")
+    if drv.kind == "agy" and len(brief.encode()) > AGY_ARGV_MAX:  # agy takes its prompt as an argument only
+        brief = "Your full instructions are in the file {}. Read it, then do exactly what it says.".format(brief_file)
+    cmd, full, session = drv.command(agent, brief, repo, model, full, env, resume=resume)
+    with open(log, "ab") as out, open(brief_file, "rb") as stdin:
+        p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL if drv.kind == "agy" else stdin,
+                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     p.session = session  # pyright: ignore[reportAttributeAccessIssue]  # attach driver session id on Popen for callers
     return p
 

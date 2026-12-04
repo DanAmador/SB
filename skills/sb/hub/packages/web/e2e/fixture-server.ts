@@ -173,7 +173,7 @@ const nightItems = (id: string): Raw<QueueItem>[] => (id === queue.night ? queue
 const nightView = (n: NightRec): Record<string, unknown> => {
   const items = nightItems(n.id);
   const c = (...st: string[]): number => items.filter((i) => st.includes(i.state)).length;
-  return { ...n, counts: { items: items.length, queued: c("queued"), running: c("running", "landed", "review", "recheck"), done: c("done"), failed: c("failed"), skipped: c("skipped"), not_reached: n.not_reached.length } };
+  return { ...n, counts: { items: items.length, queued: c("queued"), running: c("running", "landed", "review", "recheck"), done: c("done"), failed: c("failed"), skipped: c("skipped"), not_reached: n.not_reached.length, unreviewed: 0 } };
 };
 const liveNight = (): NightRec | undefined => nights.find((n) => n.id === queue.night);
 /** Start: opens a run and takes in what waits for it (queueing never opens one). */

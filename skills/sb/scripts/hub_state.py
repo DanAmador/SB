@@ -131,6 +131,7 @@ class NightCounts(TypedDict):
     skipped: int
     running: int
     not_reached: int
+    unreviewed: int  # failed tickets whose commit landed but whose review could not start
 
 
 class NightView(TypedDict):
@@ -1823,7 +1824,7 @@ class Hub:
         hub_base._STOP_ASKED.discard(item["key"])
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
-                  "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look"):
+                  "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed"):
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -1945,7 +1946,7 @@ class Hub:
         return {"items": len(items), "queued": states.count("queued"), "done": states.count("done"),
                 "failed": states.count("failed"), "skipped": states.count("skipped"),
                 "running": sum(1 for s in states if s not in ("queued", "done", "failed", "skipped")),
-                "not_reached": len(not_reached)}
+                "not_reached": len(not_reached), "unreviewed": sum(1 for i in items if i.get("unreviewed"))}
 
     def _night_view(self, night: Night, with_items: bool = False) -> NightView:
         items = night.get("items")
@@ -2567,7 +2568,8 @@ class Hub:
         key = self._moved(key)
         with self._lock:
             item = next((dict(i) for i in self._data["queue"]["items"]
-                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i))), None)
+                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i)
+                                                  or hub_git.unreviewed(i))), None)
         if item is None:
             raise ValueError("its checks are not waiting to be run again")
         if item["state"] != "recheck":  # a failed run let go of its ticket: the hub holds it again, so the review can close it
@@ -2578,9 +2580,16 @@ class Hub:
             self.tickets(fresh=True)
         with self._lock:
             item = next((i for i in self._data["queue"]["items"]
-                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i))), None)
+                         if i["key"] == key and (i["state"] == "recheck" or hub_git.landing_failed(i) or self._recheck_spent(i)
+                                                  or hub_git.unreviewed(i))), None)
             if item is None:
                 raise ValueError("its checks are not waiting to be run again")
+            if hub_git.unreviewed(item):  # landed, its review never started: only the review starts again, in its map's next
+                item.pop("unreviewed", None)
+                item.update(state="review", ended=None, note="the review runs again")
+                self._data["queue"]["version"] += 1
+                self._save()
+                return {"ok": True}
             if self._recheck_spent(item):  # its rechecks ran out: the same recheck goes on, its count afresh
                 item.update(state="recheck", ended=None, note="rechecked again: you pressed Recheck")
             elif item["state"] != "recheck":
