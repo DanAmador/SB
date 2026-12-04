@@ -94,6 +94,99 @@ class FitTest(PacingCase):
         self.sup.tick()
         self.assertEqual(sorted(self.probes), ["main", "spare"])  # at most one probe per agent per USAGE_STALE
 
+    def test_a_ticket_whose_front_matter_names_an_agent_runs_only_there_though_another_has_more_room(self):
+        self.sb("set", "repo/one", "1", "agent=main", "--no-sync")
+        self.probe_out = {"main": ev(0.50), "spare": ev(0.05)}
+        self.mode = "hang"
+        self.resume()
+        self.assertEqual(self.items()["repo/one#1"]["agent"], "main")
+        self.sup.tick()
+        self.assertEqual((self.launched[0]["key"], self.launched[0]["name"]), ("repo/one#1", "main"))
+
+    def pin(self, name, num=1):
+        self.sb("set", "repo/one", str(num), "agent=" + name, "--no-sync")
+
+    def fall_back(self, why, probe_out, spoil, to="spare"):
+        self.pin("main")
+        self.probe_out = probe_out
+        self.mode = "hang"
+        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        with self.hub._lock:
+            spoil(self.hub._data)
+        go(self.hub)
+        self.sup.tick()
+        first = self.launched[0]
+        self.assertEqual((first["key"], first["name"]), ("repo/one#1", to))
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["agent"], "ghost" if why.startswith("ghost") else "main")  # the pin is kept
+        self.assertTrue(item["note"].startswith("on {} (".format(to)) and item["note"].endswith(" (pinned)"), item["note"])
+        self.assertIn(why, item["note"])
+
+    def test_a_pinned_account_past_its_usage_gate_lets_the_item_fall_back_and_says_so(self):
+        self.fall_back("95% used", {"main": ev(0.95), "spare": ev(0.05)}, lambda d: None)
+
+    def test_a_pinned_account_at_its_limit_lets_the_item_fall_back(self):
+        self.fall_back("usage limit", {"main": ev(0.05), "spare": ev(0.05)},
+                       lambda d: d["installed"]["main"].update(limited_until=R))
+
+    def test_a_pinned_account_logged_out_lets_the_item_fall_back(self):
+        self.fall_back("signed out", {"main": "", "spare": ev(0.05)},
+                       lambda d: d["installed"]["main"].update(login="expired"))
+
+    def test_a_pinned_account_no_longer_installed_lets_the_item_fall_back(self):
+        self.fall_back("ghost is not an installed", {"main": ev(0.05), "spare": ev(0.05)},
+                       lambda d: d["queue"]["items"][0].update(agent="ghost"), to="main")  # the pool's usual choice
+
+    def test_an_item_pinned_to_a_claude_account_falls_back_to_claude_only_never_codex_or_agy(self):
+        self.pin("main")
+        self.probe_out = {"main": ev(0.05), "spare": ev(0.05)}
+        self.mode = "hang"
+        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        with self.hub._lock:
+            d = self.hub._data
+            d["installed"]["main"].update(limited_until=R)
+            d["installed"]["cx"] = {"kind": "codex", "dir": "/cx", "model": None, "limited_until": None}
+            d["installed"]["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None}
+            d["queue"]["agents"] = ["main", "cx", "agy"]
+        go(self.hub)
+        self.sup.tick()
+        self.assertEqual(self.launched, [])  # its brief may need Claude's tools: it waits for a Claude account
+        self.assertEqual(self.items()["repo/one#1"]["state"], "queued")
+        with self.hub._lock:
+            self.hub._data["queue"]["agents"] = ["main", "cx", "agy", "spare"]
+        self.sup.tick()
+        self.assertEqual((self.launched[0]["key"], self.launched[0]["name"]), ("repo/one#1", "spare"))
+
+    def test_a_pinned_account_that_is_only_busy_makes_the_item_wait_though_another_is_free(self):
+        self.pin("main")
+        self.pin("main", 2)
+        self.probe_out = {"main": ev(0.05), "spare": ev(0.05)}
+        self.mode = "hang"
+        self.only(1, 2)
+        self.sup.tick()
+        self.assertEqual([(l["key"], l["name"]) for l in self.launched], [("repo/one#1", "main")])
+        self.assertEqual(self.items()["repo/one#2"]["state"], "queued")
+        self.assertEqual(self.items()["repo/one#2"]["note"], "")
+
+    def test_a_cut_off_by_a_limit_goes_to_another_account_keeps_the_pin_and_the_pinned_one_is_preferred_again(self):
+        self.pin("main")
+        self.probe_out = {"main": ev(0.05), "spare": ev(0.05)}
+        self.mode = "hang"
+        self.only(1)
+        go(self.hub)
+        self.sup.tick()
+        self.assertEqual(self.launched[0]["name"], "main")
+        with self.hub._lock:  # the limit that cut it off, and the item back at the front
+            self.hub._data["installed"]["main"]["limited_until"] = R
+            self.hub._data["queue"]["items"][0].update(state="queued", runner=None)
+        self.sup.tick()
+        self.assertEqual((self.launched[-1]["key"], self.launched[-1]["name"]), ("repo/one#1", "spare"))
+        self.assertEqual(self.items()["repo/one#1"]["agent"], "main")
+        with self.hub._lock:  # usable again: the next pinned item goes there
+            self.hub._data["installed"]["main"]["limited_until"] = None
+        fresh = {"key": "k", "kind": "ticket", "agent": "main"}
+        self.assertEqual(self.sup._pick(self.hub._data["queue"], fresh, None, {}, self.clock.t)[0], "main")
+
     def test_nothing_fits_waits_with_a_note_then_a_reset_soon_fits(self):
         self.probe_out = {"main": ev(0.82), "spare": ev(0.85)}
         self.mode = "hang"
