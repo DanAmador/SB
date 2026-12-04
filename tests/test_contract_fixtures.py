@@ -175,6 +175,28 @@ class ContractFixturesTest(unittest.TestCase):
         self.written.append(name + ".json")
         return body
 
+    def record_safe_restart(self):
+        """The board's Restart while a queue runs: it goes to the hub's own Rebuild, which waits for what a restart
+        would cut. Its build and restart are stand-ins here; the hub keeps serving."""
+        from types import SimpleNamespace
+        from hub_rebuild import Rebuild
+        hold = ["the review of repo/one"]
+        rb = Rebuild(self.hub, root=str(self.hub.home), build=lambda: (True, ""), restart=lambda: (True, ""))
+        rb.poll = 0.05
+        real = self.hub.supervisor
+        self.hub.supervisor = SimpleNamespace(runner=SimpleNamespace(rebuild=rb), restart_hold=lambda repo: hold[0])
+        service = mock.patch.object(self.hub, "service_run", return_value=True)  # as the service's own hub
+        service.start()
+        try:
+            body = self.record("restart-safe", "/api/restart", {})
+            self.assertEqual(body["waits"], "the review of repo/one")
+        finally:
+            hold[0] = None
+            service.stop()
+            if rb.thread:
+                rb.thread.join(timeout=10)
+            self.hub.supervisor = real
+
     def record_unity_stage(self):
         """The state answer while a ticket of a Unity project is in its stage (Supervisor._integrate) and another
         is queued for a Unity pass (Hub.queue_integrate). This repo is no Unity project, so the two items carry
@@ -473,6 +495,7 @@ class ContractFixturesTest(unittest.TestCase):
         self.hub.lock("land:repo", "integrator")
         self.record("restart-landing", "/api/restart", {}, 409)
         self.hub.unlock("land:repo", "integrator")
+        self.record_safe_restart()
         # a finished job of no run leaves the list for history.db (ticket 243): GET /api/history pages it, and
         # GET /api/state carries none of it
         folder = self.hub.home / "close-off"  # as the supervisor queues the day's close-off (Supervisor._close_off)

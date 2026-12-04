@@ -321,9 +321,13 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     force = d.get("force", False)
                     if not isinstance(force, bool):
                         raise ValueError("force must be true or false")
-                    code, out = hub.restart_prepare(force=force)
-                    if code == 200:
-                        restart = True
+                    rb = getattr(getattr(getattr(hub, "supervisor", None), "runner", None), "rebuild", None)
+                    if not force and rb is not None and rb.root and hub.service_run():
+                        code, out = 200, hub.restart_safely(rb)  # the hub restarts itself once nothing would be cut
+                    else:
+                        code, out = hub.restart_prepare(force=force)
+                        if code == 200:
+                            restart = True
                 else:
                     code, out = 404, {"ok": False, "error": "not found"}
                 if out.get("stale"):

@@ -69,7 +69,7 @@ export function activeLandings(state: State): string[] {
   return out;
 }
 
-type RestartPhase = "idle" | "waiting" | "restarting";
+type RestartPhase = "idle" | "waiting" | "restarting" | "asked";
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
 
@@ -107,6 +107,43 @@ async function waitForHubReturn(
   }
 }
 
+/** The hub took the restart into its own safe restart (POST /api/restart answered `waits`): it waits for anything a
+ * restart would cut, builds the page, restarts through the service and checks the new hub. The board watches for a
+ * new hub process (its queue lock's holder changes), for up to three hours. */
+async function waitForNewHub(
+  holder: string | undefined,
+  beforeItems: number,
+  beforeRunning: number,
+  qc: QueryClient,
+  alive: React.RefObject<boolean>,
+  setPhase: (v: RestartPhase) => void,
+): Promise<void> {
+  const deadline = Date.now() + 3 * 3600_000;
+  while (alive.current && Date.now() < deadline) {
+    await sleep(3000);
+    try {
+      const next = await get("GET /api/state");
+      if (next.queue_lock?.holder === undefined || next.queue_lock.holder === holder) continue;
+      qc.setQueryData<State>(["state"], next);
+      void qc.invalidateQueries({ queryKey: ["tickets"] });
+      void qc.invalidateQueries({ queryKey: ["nights"] });
+      const afterRunning = next.queue.items.filter((i) => i.state === "running").length;
+      say({
+        ok: true,
+        words: `Hub restarted: ${plural(next.queue.items.length, "queue item")}, ${String(afterRunning)} running (was ${String(beforeItems)} ${beforeItems === 1 ? "item" : "items"}, ${String(beforeRunning)} running).`,
+      });
+      setPhase("idle");
+      return;
+    } catch {
+      // the hub is between processes: look again
+    }
+  }
+  if (alive.current) {
+    say({ ok: false, words: "The hub has not restarted in three hours; the Run tab says what it waits for." });
+    setPhase("idle");
+  }
+}
+
 async function runRestart(
   force: boolean,
   snapItems: number,
@@ -116,9 +153,24 @@ async function runRestart(
   setServerLandings: (v: readonly string[] | null) => void,
   setOpen: (v: boolean) => void,
   setPhase: (v: RestartPhase) => void,
+  holder?: string,
 ): Promise<void> {
   const out = await post("POST /api/restart", force ? { force: true } : {});
   if (!alive.current) return;
+  if (out.ok && out.data.waits !== undefined) {
+    const waits = out.data.waits;
+    setServerLandings(null);
+    setOpen(false);
+    setPhase("asked");
+    say({
+      ok: true,
+      words: waits === null
+        ? "Restart asked: the page builds, then the hub restarts. Workers keep running."
+        : `Restart asked: the hub restarts once ${waits} ends. Workers keep running.`,
+    });
+    void waitForNewHub(holder, out.data.items, out.data.running, qc, alive, setPhase);
+    return;
+  }
   if (out.ok) {
     setServerLandings(null);
     setOpen(false);
@@ -155,19 +207,22 @@ function RestartHub(): React.JSX.Element {
   const itemCount = state.queue.items.length;
   const running = state.queue.items.filter((i) => i.state === "running").length;
 
+  const holder = state.queue_lock?.holder;
   const trigger = (force: boolean): void => {
-    void runRestart(force, itemCount, running, qc, alive, setServerLandings, setOpen, setPhase);
+    void runRestart(force, itemCount, running, qc, alive, setServerLandings, setOpen, setPhase, holder);
   };
 
   // When waiting for a landing to finish, start the restart as soon as the lock clears.
   useEffect(() => {
     if (phase === "waiting" && liveLandings.length === 0) {
-      void runRestart(false, itemCount, running, qc, alive, setServerLandings, setOpen, setPhase);
+      void runRestart(false, itemCount, running, qc, alive, setServerLandings, setOpen, setPhase, holder);
     }
-  }, [phase, liveLandings.length, itemCount, running, qc]);
+  }, [phase, liveLandings.length, itemCount, running, qc, holder]);
 
   const busyRestart = phase === "restarting";
-  const label = phase === "restarting" ? "Restarting…" : phase === "waiting" ? "Waiting…" : "Restart";
+  const asked = phase === "asked";
+  const waitsFor = state.queue.hub_update?.waits ?? null;
+  const label = phase === "restarting" ? "Restarting…" : phase === "waiting" ? "Waiting…" : asked ? "Restart asked" : "Restart";
 
   return (
     <Popover
@@ -191,7 +246,38 @@ function RestartHub(): React.JSX.Element {
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-88">
-        {phase === "waiting" ? (
+        {asked ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-semibold">Restart asked</p>
+              <p className="text-xs text-muted-foreground">
+                {waitsFor === null
+                  ? "The hub builds its page, then restarts. Workers keep running."
+                  : `It waits for ${waitsFor} to end, so nothing is cut. Workers keep running.`}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setOpen(false);
+                }}
+              >
+                Close
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => {
+                  trigger(true);
+                }}
+              >
+                Restart now
+              </Button>
+            </div>
+          </div>
+        ) : phase === "waiting" ? (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1">
               <p className="text-sm font-semibold">Waiting for landing</p>
