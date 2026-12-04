@@ -86,6 +86,19 @@ class RefusedTest(unittest.TestCase):
                              "/tmp/clean-tree/x"):
                     self.assertIsNone(run_guard(tool, {"file_path": path}, cwd=str(repo), env=env), path)
 
+    def test_a_worker_writes_in_its_maps_research_folder_and_nowhere_else_in_the_map(self):
+        home = os.path.expanduser("~")  # outside temp, as the vault is
+        mapdir = Path(home) / "Vault-guard-test" / "wayfinder" / "r" / "one"
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d).resolve() / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            env = {"SB_HUB_RUN": str(Path(d) / "run"), "SB_HUB_RESEARCH": str(mapdir / "research")}
+            self.assertIsNone(run_guard("Write", {"file_path": str(mapdir / "research" / "gate.md")}, cwd=str(repo), env=env))
+            for path in (mapdir / "map.md", mapdir / "issues" / "001 x.md", mapdir / "research" / ".." / "map.md",
+                         Path(home) / "Vault-guard-test" / "wayfinder" / "r" / "two" / "research" / "gate.md"):
+                self.deny(run_guard("Write", {"file_path": str(path)}, cwd=str(repo), env=env), "instead")
+
 
 class AllowedTest(unittest.TestCase):
     def test_what_a_worker_may_keep_doing_gets_no_output(self):

@@ -1403,7 +1403,7 @@ def cmd_new(args):
     priority = operon_priority(opt(args, "--priority", "normal"))
     if type_ not in SHAPES:
         sys.exit(f"sbmap: type must be one of {', '.join(SHAPES)}")
-    refs = [r for r in (opt(args, "--blocked-by", "") or "").split(",") if r.strip()]
+    refs = split_refs(opt(args, "--blocked-by", "") or "")
     why = opt(args, "--why") or sys.exit("sbmap: --why is required: one line in plain words, the problem "
                                          "and what changes once it is done")
     out = opt(args, "--out", "")
@@ -1722,10 +1722,18 @@ def loops_back(m, start, goal):
     return False
 
 
+def split_refs(text):
+    """The blocker references of one argument, split on commas outside `[[…]]` (a linked title may hold one);
+    `none` is no blocker."""
+    if text.strip() == "none":
+        return []
+    return [r.strip() for r in re.findall(r"(?:\[\[.*?\]\]|[^,])+", text) if r.strip()]
+
+
 def cmd_block(args):
     m = load(args[0])
     t = m.ticket(args[1])
-    refs = [] if args[2] == "none" else [r for r in args[2].split(",") if r.strip()]
+    refs = split_refs(args[2])
     props = dict(t.props)
     props["blocked_by"] = blocked_links(m, refs)
     for r in refs:
@@ -2791,6 +2799,15 @@ def blocker_ref(m, ref):
     return {"map": "", "num": None, "title": str(ref), "status": "missing"}
 
 
+def queue_ref(m, ref, t_b):
+    """A blocked_by entry as the queue reads it: a ticket of map `m` by its number, one of another map (of any repo)
+    by its key `<map>#<num>`, anything else by its reference."""
+    if t_b is None:
+        return str(ref)
+    other = blocker_ref(m, ref)["map"]
+    return t_b.num if other == m.rel_name else "{}#{}".format(other, t_b.num)
+
+
 def map_tickets(m):
     """One map as the page draws it: its words, checks and link, and every ticket in map order, closed ones too."""
     rows = []
@@ -2849,7 +2866,7 @@ def cmd_tickets(args):
         for i, t in enumerate(m.order()):
             if t.status not in ("open", "claimed") or (t.status == "open" and is_ruled(t)):
                 continue
-            blockers = [(t_b.num if t_b else str(ref), cleared)
+            blockers = [(queue_ref(m, ref, t_b), cleared)
                         for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]]
             sec = sections(t.body)
             own = t.props.get("checks") or []

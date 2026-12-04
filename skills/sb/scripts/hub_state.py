@@ -1341,7 +1341,8 @@ class Hub:
         """A question card. With `worker` (a queue worker's sb_ask: `agent` is its ticket key) the asking worker's run
         pauses (ticket 134): its item records the question, its session and its worktree, the answer `pause` tells
         the worker to end its turn, and the question waits with no time limit. When `agent` names no running
-        worker it is an ordinary question."""
+        worker it is an ordinary question: its default applies after `wait` seconds, never with `wait` 0 (the asker
+        does not wait, so only the owner answers it)."""
         if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not math.isfinite(wait) or wait < 0:
             raise ValueError("wait must be a number of seconds, 0 or more")
         if not isinstance(q, str) or not q:
@@ -1358,7 +1359,7 @@ class Hub:
             item = self._asking_item(agent) if worker else None
             self._data["questions"][qid] = {
                 "agent": agent, "q": q, "options": list(options), "default": default,
-                "asked": now, "deadline": now + (ASK_NO_LIMIT if item else wait), "answer": None, "by": None}
+                "asked": now, "deadline": now + (ASK_NO_LIMIT if item or not wait else wait), "answer": None, "by": None}
             if item is not None:
                 item["asks"] = {"qid": qid, "q": q, "session": item.get("session"),
                                 "session_dir": item.get("session_dir"),
@@ -1746,6 +1747,8 @@ class Hub:
         ordered = [k for k in sbqueue.order(rows, keys + sorted(running), maps) if k in keys]
         known = {sbqueue.key(t) for t in rows}
         ordered += [k for k in keys if k not in known and k in have]  # no longer listed: kept, not dropped
+        # its blocker is neither queued nor at work (failed, not queued, just resolved): it waits, never dropped
+        ordered += [k for k in keys if k in known and k not in ordered]
         seq = [k for k in before if k in ordered]
         for k in ordered:
             if k not in seq:

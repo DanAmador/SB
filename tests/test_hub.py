@@ -307,17 +307,19 @@ class HubTest(unittest.TestCase):
 
     def test_a_decided_question_is_stamped_when_it_is_decided(self):
         h = self.h
-        ids = []
+        ids, want = [], []
         for i in range(6):
             self.t += 1
-            qid = h.ask("a", "q{}?".format(i), ["x", "y"], "y", 60 if i % 2 else 0)["id"]
+            qid = h.ask("a", "q{}?".format(i), ["x", "y"], "y", 60 if i % 2 else 1)["id"]
             ids.append(qid)
             if i % 2:
                 h.answer(qid, "x")
             else:
-                h.state()  # the default applies on this settle
+                self.t += 1
+                h.state()  # its second has passed: the default applies on this settle
+            want.append(float(self.t))
         qs = h.state()["questions"]
-        self.assertEqual([qs[q]["answered"] for q in ids], [1001.0, 1002.0, 1003.0, 1004.0, 1005.0, 1006.0])
+        self.assertEqual([qs[q]["answered"] for q in ids], want)
 
     def test_only_the_fifty_latest_decided_questions_are_kept(self):
         h = self.h
