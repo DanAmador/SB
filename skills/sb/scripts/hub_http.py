@@ -257,7 +257,7 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                 elif path == "/api/take":
                     out = hub.take(d["agent"], d.get("how"))
                 elif path == "/api/queue/set":
-                    out = hub.queue_set(d["keys"], d["version"], d.get("agent"))
+                    out = hub.queue_set(d["keys"], d["version"], d.get("agent"), d.get("account"))
                 elif path == "/api/queue/move":
                     out = hub.queue_move(d["key"], d["to"], d["version"])
                 elif path == "/api/queue/map":

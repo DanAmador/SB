@@ -296,7 +296,8 @@ class ClaudeDriver(AgentDriver):
         week = (u.get("seven_day") or 0.0) if not week_resets or week_resets > now else 0.0
         gate = hub_usage.GATE_7D_LAST if week_resets and 0 < week_resets - now <= hub_usage.WEEK_LAST else hub_usage.GATE_7D
         if week >= gate:
-            return None, 0.0, "{} used {} of its week; resets {}".format(name, hub_usage._pct(week), hub_usage._hm(week_resets, "%a %H:%M"))
+            return None, 0.0, hub_usage._Hard("{} used {} of its week; resets {}".format(
+                name, hub_usage._pct(week), hub_usage._hm(week_resets, "%a %H:%M")))
         cost, learned = hub_usage._cost(inst, tier)
         if n >= (hub_usage.MAX_PER_AGENT if learned else 1):
             return None, 0.0, ""
@@ -313,9 +314,10 @@ class ClaudeDriver(AgentDriver):
         if n == 0 and five < hub_usage.IDLE_FLOOR:
             return order, need, ""  # an idle, nearly empty account is never left waiting
         if room < -1e-9:
-            return None, need, "{} {} used{}, needs about {}; resets {}".format(
-                name, hub_usage._pct(five), ", {} more held by its running work".format(hub_usage._pct(owed)) if owed >= 0.005 else "",
-                hub_usage._pct(need), hub_usage._hm(resets))
+            return None, need, (hub_usage._Hard if five + owed >= hub_usage.GATE_5H else str)(
+                "{} {} used{}, needs about {}; resets {}".format(
+                    name, hub_usage._pct(five), ", {} more held by its running work".format(hub_usage._pct(owed))
+                    if owed >= 0.005 else "", hub_usage._pct(need), hub_usage._hm(resets)))
         return order, need, ""
 
 
@@ -535,7 +537,9 @@ def _codex_sandbox(mode: str, repo: str | os.PathLike[str], env: Mapping[str, st
                              capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         git = ""
-    roots = [r for r in (git, env.get("SB_HUB_RUN")) if r]
+    # the vault's wayfinder folder too: a worker's `sbmap comment` and its map's research/ notes are written there
+    wf = hub_run._vault() / "wayfinder"
+    roots = [r for r in (git, env.get("SB_HUB_RUN"), str(wf) if wf.is_dir() else None) if r]
     return ["-s", mode, "-c", "sandbox_workspace_write.network_access=true"] + [a for r in roots for a in ("--add-dir", r)]
 
 

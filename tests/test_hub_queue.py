@@ -989,12 +989,79 @@ class WaitsTest(unittest.TestCase):
                 done = {**fresh, "items": [{"key": k, "kind": "ticket", "state": "queued"} for k in data["keys"]]}
                 return (409, {"ok": False, "stale": True, "queue": fresh}) if data["version"] == 1 else (200, {"ok": True, "queue": done})
             return 200, {"queue": q}
-        args = mock.Mock(port=1, action="add", rest=["r/a", "3"], by=None)
+        args = mock.Mock(port=1, action="add", rest=["r/a", "3"], by=None, agent=None)
         out = mock.Mock()
         with mock.patch.object(sbhub, "call", call), mock.patch("builtins.print", out):
             self.assertEqual(sbhub.cmd_queue(args), 0)
         self.assertEqual([(d["version"], d["keys"]) for d in sent], [(1, ["r/a#3"]), (2, ["r/a#1", "r/a#3"])])
         out.assert_called_with("queued r/a#3")
+
+    def test_queue_add_agent_is_sent_as_the_account_not_the_session(self):
+        sent = []
+
+        def call(port, path, data=None, timeout=2):
+            if path == "/api/queue/set":
+                sent.append(data)
+                return 200, {"ok": True}  # an answer with no queue: what it kept is read from the state
+            items = [{"key": "r/a#3", "kind": "ticket", "state": "queued"}] if sent else []
+            return 200, [] if path == "/api/tickets" else {"queue": {"version": 1, "items": items, "paused": True}}
+        args = mock.Mock(port=1, action="add", rest=["r/a", "3"], by="sess", agent="personal")
+        with mock.patch.object(sbhub, "call", call), mock.patch("builtins.print"):
+            self.assertEqual(sbhub.cmd_queue(args), 0)
+        self.assertEqual((sent[0]["agent"], sent[0]["account"]), ("sess", "personal"))
+
+
+class PinTest(unittest.TestCase):
+    """A ticket's account pin: its front matter's agent, or the flag of a queue add, until the board's picker changes it."""
+
+    ROWS = [tk(1, agent="codex"), tk(2), tk(3, agent="ghost"), tk(4, agent="codex")]
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name)
+        self.h = Hub(self.home, run=lambda: json.dumps(self.ROWS))
+        self.h.tickets()
+        with self.h._lock:
+            for n in ("codex", "personal"):
+                self.h._data["installed"][n] = {"kind": "claude", "dir": "/x", "model": None, "limited_until": None}
+
+    def add(self, keys, **kw):
+        return self.h.queue_set(keys, self.h.state()["queue"]["version"], **kw)
+
+    def agents(self, h=None):
+        return {i["key"]: i["agent"] for i in (h or self.h).state()["queue"]["items"]}
+
+    def test_a_ticket_queued_takes_the_agent_of_its_front_matter_and_one_without_goes_to_the_pool(self):
+        self.add(["repo/one#1", "repo/one#2"])
+        self.assertEqual(self.agents(), {"repo/one#1": "codex", "repo/one#2": None})
+
+    def test_a_queue_add_flag_pins_the_new_items_over_the_front_matter(self):
+        self.add(["repo/one#1"])
+        self.add(["repo/one#1", "repo/one#2", "repo/one#4"], account="personal")
+        self.assertEqual(self.agents(), {"repo/one#1": "codex", "repo/one#2": "personal", "repo/one#4": "personal"})
+
+    def test_an_agent_that_is_not_installed_is_refused_by_name_and_nothing_is_queued(self):
+        v = self.h.state()["queue"]["version"]
+        with self.assertRaisesRegex(ValueError, "ghost"):
+            self.add(["repo/one#1", "repo/one#3"])
+        with self.assertRaisesRegex(ValueError, "nope"):
+            self.add(["repo/one#2"], account="nope")
+        q = self.h.state()["queue"]
+        self.assertEqual((q["items"], q["version"]), ([], v))
+
+    def test_a_pin_stays_when_the_item_is_stopped_and_queued_again_and_across_a_restart(self):
+        self.add(["repo/one#2"], account="personal")
+        with self.h._lock:
+            self.h._data["queue"]["items"][0].update(state="failed", note="x", ended=5.0)
+        self.add(["repo/one#2"])
+        self.assertEqual(self.agents(), {"repo/one#2": "personal"})
+        self.assertEqual(self.agents(Hub(self.home, run=lambda: "not json")), {"repo/one#2": "personal"})
+
+    def test_the_boards_picker_can_still_change_the_pin(self):
+        self.add(["repo/one#1"])
+        self.h.queue_item_agent("repo/one#1", "personal")
+        self.assertEqual(self.agents(), {"repo/one#1": "personal"})
 
 
 class WholeMapsTest(unittest.TestCase):

@@ -2120,19 +2120,14 @@ class RetryTest(RunnerCase):
         go(self.hub)
         self.sup.tick()
         self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])
-        self.limit("spare", START + 3600)  # its next try cannot start yet: main is free for the others
-        self.until(lambda: self.items()["repo/one#1"].get("tries") == 1)
-        for _ in range(3):
-            self.sup.tick()
-        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])  # C waits though main is free
-        self.assertEqual(self.state_of("repo/one#3"), "queued")
-        self.assertIn("next try of repo/one#1", self.items()["repo/one#3"]["waits"]["text"])
-        self.limit("spare", None)
+        self.limit("spare", START + 3600)  # the pinned account is at its limit: its next try goes to main
+        self.until(lambda: len(self.launched) >= 2)
         self.modes = {}
         self.until(lambda: {self.state_of("repo/one#2"), self.state_of("repo/one#3")} <= {"landed", "review", "done"})
-        keys = [x["key"] for x in self.launched]
-        self.assertEqual(keys[:2], ["repo/one#1", "repo/one#1"])  # its next try first, then the rest of its repo
-        self.assertEqual(sorted(keys[2:]), ["repo/one#2", "repo/one#3"])
+        keys = [(x["key"], Path(x["agent"]["dir"]).name[len(".claude-"):]) for x in self.launched]
+        self.assertEqual(keys[:3], [("repo/one#1", "spare")] + [("repo/one#1", "main")] * 2)  # its next tries first
+        self.assertEqual(sorted(k for k, _ in keys[3:]), ["repo/one#2", "repo/one#3"])  # then the rest of its repo
+        self.assertEqual(self.items()["repo/one#1"]["agent"], "spare")  # the pin is kept
 
     def test_the_same_failure_three_times_with_no_new_commit_waits_for_you_and_the_map_goes_on(self):
         self.modes = {"repo/one#1": "nothing"}
@@ -2557,6 +2552,7 @@ class JobsTest(RunnerCase):
         self.assertEqual((row["state"], row["at"], row["since"]), ("done", item["ended"], item["ended"]))
         out = self.hub.queue_job("repo", "Audit the thing", "main", "sonnet", "audit")
         self.seed(out["key"])
+        go(self.hub)  # the ticket's night may have ended already: what is queued after it waits for Start
         self.until(lambda: self.state_of(out["key"]) == "done")
         row = self.hub.state()["agents"][out["key"]]
         self.assertEqual((row["state"], row["at"]), ("done", self.items()[out["key"]]["ended"]))
@@ -2586,6 +2582,23 @@ class JobsTest(RunnerCase):
         self.assertEqual((item["kind"], self.launched[0]["repo"], self.launched[0]["model"]),
                          ("job", str(self.repos["repo/one"]), "sonnet"))
         self.assertIn(str(folder), self.launched[0]["brief"])
+
+    def test_a_night_whose_last_ticket_is_judged_late_in_a_tick_keeps_its_final_review_jobs(self):
+        # the tick's second _reviews call judges the last ticket, after this tick's _final_review ran: the night
+        # must not end before its final review joined it
+        real, calls = self.sup._reviews, {}
+
+        def late():
+            calls[self.sup.passes] = calls.get(self.sup.passes, 0) + 1
+            if calls[self.sup.passes] == 2:
+                real()
+        self.sup._reviews = late
+        self.tick_all()
+        self.assertTrue(self.hub.queue_options(None, True, self.hub.state()["queue"]["version"])["ok"])
+        self.resume()
+        jobs = self.until(lambda: [i for i in self.hub.state()["queue"]["items"] if i["kind"] == "job"])
+        self.assertEqual(len(jobs), 2)
+        self.assertTrue(all(j.get("night") for j in jobs), jobs)
 
     def test_a_queue_with_final_review_gets_one_review_job_per_touched_repo_after_its_last_ticket(self):
         bases = {r: git(self.repos[r], "rev-parse", "HEAD") for r in self.repos}

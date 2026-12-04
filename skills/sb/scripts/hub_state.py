@@ -1750,6 +1750,10 @@ class Hub:
         ordered += [k for k in keys if k not in known and k in have]  # no longer listed: kept, not dropped
         # its blocker is neither queued nor at work (failed, not queued, just resolved): it waits, never dropped
         ordered += [k for k in keys if k in known and k not in ordered]
+        pin = {sbqueue.key(t): t.get("agent") or None for t in rows}  # a new ticket runs where its front matter says
+        for k in ordered:
+            if k not in have and pin.get(k) and pin[k] not in self._data["installed"]:
+                raise ValueError("unknown agent: {} (the agent of {})".format(pin[k], k))
         seq = [k for k in before if k in ordered]
         for k in ordered:
             if k not in seq:
@@ -1759,7 +1763,7 @@ class Hub:
         q["maps"] = sbqueue.map_list(maps, seq)  # pyright: ignore[reportGeneralTypeIssues]  # untyped sbqueue: pyright reads its list as list[Never]
         freed = sbqueue.chains(rows, seq + sorted(running))
         titles = {sbqueue.key(t): t.get("title") for t in rows if t.get("title")}
-        fresh = lambda k: {**self._item(k), "note": "frees %d" % freed[k] if freed.get(k) else "",
+        fresh = lambda k: {**self._item(k), "agent": pin.get(k), "note": "frees %d" % freed[k] if freed.get(k) else "",
                            **({"title": titles[k]} if k in titles else {})}  # the row reads its title, not "map ticket 354"
         groups = sbqueue.bundle_groups(rows, seq, alone, bundle_single)
         names = {sbqueue.key(t): t["bundle"] for t in rows if t.get("bundle")}
@@ -1820,7 +1824,7 @@ class Hub:
         hub_base._STOP_ASKED.discard(item["key"])
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
-                  "log_start", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed"):
+                  "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed"):
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -2116,12 +2120,19 @@ class Hub:
             if charge.get(m) not in self._data["agents"]:
                 charge[m] = agent
 
-    def queue_set(self, keys: Iterable[str], version: int | None, agent: str | None = None) -> QueueReply:
+    def queue_set(self, keys: Iterable[str], version: int | None, agent: str | None = None,
+                  account: str | None = None) -> QueueReply:
         """Replace the ticket selection (jobs, running and finished items untouched). A live session `agent`
-        that adds tickets is in charge of their maps, unless another live session already is."""
+        that adds tickets is in charge of their maps, unless another live session already is. An installed
+        `account` pins the tickets this adds to it, over their front matter's agent."""
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            if account and account not in self._data["installed"]:
+                raise ValueError("unknown agent: {}".format(account))
             queued = {i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"}
             self._apply_selection(q, list(keys), rows)
+            for i in q["items"]:
+                if account and i["kind"] == "ticket" and i["state"] == "queued" and i["key"] not in queued:
+                    i["agent"] = account
             q["seeded"] = True
             self._take_charge(agent, {sbqueue.map_of(k) for k in keys if k not in queued})
         return self._queue_write(version, change, needs_tickets=True, by=agent)
