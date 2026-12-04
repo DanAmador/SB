@@ -148,7 +148,11 @@ def earlier_notes(folder: str | Path, num: int | str) -> tuple[Path, Path | None
             cur.rename(folder / "{}-try{}.md".format(num, k))
     except OSError:
         pass
-    tries = sorted(folder.glob("{}-try*.md".format(num)), key=lambda f: int(re.search(r"-try(\d+)\.md$", f.name).group(1)))  # pyright: ignore[reportOptionalMemberAccess]  # glob matches -try<digits>.md files
+    # only <num>-try<digits>.md: a worker may write any name in the run folder (1766-try1-integrate.md stopped the
+    # queue for 10 hours on the night of 2026-12-03)
+    numbered = [(int(m.group(1)), f) for f in folder.glob("{}-try*.md".format(num))
+                if (m := re.fullmatch(r"{}-try(\d+)\.md".format(num), f.name))]
+    tries = [f for _, f in sorted(numbered)]
     return folder / "{}-progress.md".format(num), (tries[-1] if tries else None)
 
 

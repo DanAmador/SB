@@ -2985,10 +2985,36 @@ class Supervisor:
                 q["version"] += 1
                 self.hub._save()
         for item, t, name, inst in picks:
+            try:
+                if t is None:
+                    self._launch_job(item, name, inst)
+                else:
+                    self._launch(item, t, name, inst)
+            except Exception as e:  # one item that cannot start never holds the rest (the night of 2026-12-03)
+                self._launch_crashed(item, t, name, e)
+
+    def _launch_crashed(self, item: Item, t: Row | None, name: str, e: Exception) -> None:
+        """Starting one item raised: it fails with the error on its note, the claims it took are given back, and the
+        items after it start in this same pass. Before this, the item stayed queued and the start step raised on it
+        every pass: nothing behind it ever started (2026-12-03, 5,040 passes). A worker that did start is left
+        running. Never raises itself."""
+        key = item["key"]
+        try:
+            print("sb hub queue: {} could not start (the rest go on): {}: {}\n{}".format(
+                key, type(e).__name__, e, "".join(traceback.format_exception(e)).rstrip()), file=sys.stderr, flush=True)
+            if key in self.procs:
+                return
+            note = "could not start: the hub hit an error, written to its log: {}: {}".format(type(e).__name__, e)
             if t is None:
-                self._launch_job(item, name, inst)
-            else:
-                self._launch(item, t, name, inst)
+                self._end(key, "failed", note=note)
+                return
+            for k in [sbqueue.key(m) for m in t.get("members") or []] or [key]:
+                self.runner.release(k)
+            self._apply(item, self.runner.result(item, "failed", note, {"t": t, "agent": name, "tree": item.get("tree"),
+                                                                        "branch": item.get("branch")}), judged=False)
+        except Exception as e2:
+            print("sb hub queue: {} could not start, and failing it raised too: {}: {}".format(
+                key, type(e2).__name__, e2), file=sys.stderr, flush=True)
 
     def _parallel_now(self, repos: Iterable[str | None]) -> dict[str, int]:
         """{repo: parallel_of} for these repos and the queue's, read before the hub's lock is taken: git config is a
