@@ -8,6 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 import sbhub  # noqa: E402
+import hub_agents  # noqa: E402
 
 
 class DriverRegistryTest(unittest.TestCase):
@@ -40,6 +41,20 @@ class DriverRegistryTest(unittest.TestCase):
         self.assertEqual(sid2, "conv-99")
         self.assertNotIn("--add-dir", cmd2)
         self.assertEqual(cmd2[cmd2.index("--resume") + 1], "conv-99")
+
+
+class CodexSandboxTest(unittest.TestCase):
+    def test_workspace_write_adds_the_vaults_wayfinder_folder_when_it_exists(self):
+        vault = tempfile.TemporaryDirectory()
+        self.addCleanup(vault.cleanup)
+        wf = Path(vault.name) / "wayfinder"
+        roots = lambda: [b for a, b in zip(args, args[1:]) if a == "--add-dir"]
+        with mock.patch.dict("os.environ", {"SB_VAULT": vault.name}):
+            args = hub_agents._codex_sandbox("workspace-write", vault.name, {"SB_HUB_RUN": "/runs/r1"})
+            self.assertEqual(roots(), ["/runs/r1"])  # no wayfinder folder: nothing more (and no git folder here)
+            wf.mkdir()
+            args = hub_agents._codex_sandbox("workspace-write", vault.name, {"SB_HUB_RUN": "/runs/r1"})
+        self.assertEqual(roots(), ["/runs/r1", str(wf)])  # `sbmap comment` and research/ notes are written there
 
 
 class AgyFitAndPoolTest(unittest.TestCase):

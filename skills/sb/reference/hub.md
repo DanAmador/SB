@@ -118,7 +118,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   ticket's own session file gives its cost (the rise in 5-hour use), averaged per account apart from Claude's,
   so the panel can say how many more Codex tickets fit; before the first it says there is no estimate yet.
   Every hour the hub tries each Codex account's sandbox (`codex sandbox -- true`, no model call); one that
-  cannot start takes nothing and Waits for you says so. On Linux the sandbox is bubblewrap, which Ubuntu
+  cannot start takes nothing and Waits for you says so. In `workspace-write` (the default) a Codex worker writes
+  its repo, the repo's git folder, the run folder and the vault's `wayfinder/` (`sbmap comment`, research notes). On Linux the sandbox is bubblewrap, which Ubuntu
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
   /etc/apparmor.d/bwrap && apparmor_parser -r /etc/apparmor.d/bwrap`. A signed-out Codex account is back once
@@ -140,7 +141,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   with the worker guard (an agy plugin under `~/.gemini/config`). It approves every tool call itself, so on Linux
   the hub runs agy inside bwrap (`hub_bwrap.py`, behind `agy_wrap.sh`), the repo its only workspace (agy runs its
   commands in the first of its workspaces by name, so an added folder would take the repo's place). `/` is
-  read-only; writable: the repo and the run folder. Its ticket always gets a worktree of its own, even in a repo
+  read-only; writable: the repo, the run folder and the vault's `wayfinder/`. Its ticket always gets a worktree of its own, even in a repo
   that runs one ticket at a time: there a commit writes the common dir's `objects/`, `refs/` and `logs/` and the
   worktree's own git folder, and the rest stays read-only (the common dir's `hooks/` and `config`, the worktree's
   `commondir`, `gitdir`, `config.worktree` and `.git` file, `objects/info`), so a worker cannot point the hub's git
