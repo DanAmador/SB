@@ -45,6 +45,14 @@ Bases see the whole route. It answers what an agent should never compute or type
     sbmap.py fixrepos                   sets every map whose repo is no absolute folder to the folder its
                                         sibling maps (same wayfinder/<repo>/) name
     sbmap.py verify   <map>             every mermaid block parses in Obsidian's own renderer
+    sbmap.py ready    <map> [<NNN>] [--json]
+                                        is each open ticket (or the one named) ready to run alone, and if
+                                        not, each reason: its Done when a numbered list, each item starting
+                                        Command:, In Play: or Owner:, no Command: item needing what the night
+                                        lacks (a Windows or iOS build, a physical device, a phone), a number
+                                        compared with main or another ticket naming the ticket that owns it,
+                                        every ## Not decided entry ruled. Reports only; `tickets --json`
+                                        carries the same list as `not_ready`
   write
     sbmap.py init     <map> --title "<name>" --why "<plain words>" --destination "<goal>" [--done-when "..."]
                             [--repo <path>] [--said "<the owner's exact words>"]
@@ -56,7 +64,7 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         two options or more, one of them the ➡️ default)
                             [--blocked-by 622,623] [--paths src/a.py,docs/] [--comments "..."] [--no-sync]
                             [--said "<the owner's exact words, dated and quoted at the top>"]
-                            [--not-a-duplicate]
+                            [--not-a-duplicate] [--not-decided "<an open question>" ...]
                                         full ticket creation with properties, wikilinks & auto-sync; with
                                         Semantra on PATH, refused while an open ticket of the repo reads the
                                         same (add to it with comment, or pass --not-a-duplicate)
@@ -76,8 +84,12 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         ## Options, their words, or both; stored as `ruling` and an R: comment,
                                         and the ticket resolves with it as its Answer. Ruling a resolved one
                                         asks first (--replace answers yes)
-    sbmap.py set      <map> <NNN> key=value ... [--no-sync]   (question=, options= and done_when= write
-                                        those sections; options= one a line, the recommended one ➡️)
+    sbmap.py rule     <map> <NNN> --entry <N> --text "<the ruling>" [--replace]
+                                        rules entry N of the ticket's ## Not decided: an R: line under it
+                                        and an R: comment; the ticket stays open
+    sbmap.py set      <map> <NNN> key=value ... [--no-sync]   (question=, options=, done_when= and not_decided= write
+                                        those sections; options= one a line, the recommended one ➡️;
+                                        not_decided= one entry a line, empty drops the section)
                                         ticket properties (status, type, claimed_by, ...)
     sbmap.py mapset   <map> key=value ...
                                         map properties (checks="cmd one; cmd two"; stack="base,mid,top": a
@@ -1437,6 +1449,8 @@ def cmd_new(args):
     body += f"## Not this ticket\n\n{out.strip()}\n\n" if out.strip() else ""
     body += f"## Question\n\n{q_text}\n\n"
     body += f"## Options\n\n{options_md(options, default)}\n\n" if options else ""
+    undecided = [" ".join(x.replace("\\n", " ").split()) for x in opt_all(args, "--not-decided")]
+    body += f"## Not decided\n\n{not_decided_md(chr(10).join(x for x in undecided if x))}\n\n" if any(undecided) else ""
     body += f"## Done when\n\n{dw_text}\n\n## Comments\n"
     if comments:
         c_text = comments.replace("\\n", "\n").strip()
@@ -1473,6 +1487,10 @@ def cmd_rule(args):
     """The owner's answer to a decision ticket: an option of its list (--pick N), their own words (--text), or both."""
     m = load(args[0])
     t = m.ticket(args[1])
+    if opt(args, "--entry") is not None:
+        return rule_entry(args, t, opt(args, "--entry"))
+    if t.type not in DECIDES and any(not e["ruling"] for e in not_decided_entries(sections(t.body).get("Not decided", ""))):
+        sys.exit(f"sbmap: {t.id} is not a decision ticket; to rule one of its Not decided entries give --entry <N>")
     options = options_of(t.body)
     pick, words = opt(args, "--pick"), " ".join((opt(args, "--text") or "").split())
     if pick is not None and not (pick.isdigit() and 1 <= int(pick) <= len(options)):
@@ -1568,6 +1586,9 @@ def cmd_set(args):
     body = None
     for kv in kv_args:
         k, _, v = kv.partition("=")
+        if k == "not_decided":  # the open questions a ruling has to settle first, one a line (ticket 245)
+            body = put_not_decided(body if body is not None else t.body, not_decided_md(v.replace("\\n", "\n")))
+            continue
         if k in ("done_when", "question", "options"):
             text = v.replace("\\n", "\n").strip()
             if k == "options":  # one option a line, the recommended one starting with ➡️
@@ -2783,6 +2804,172 @@ def sections(body):
     return {k: "\n".join(v).strip() for k, v in out.items()}
 
 
+# ---- is a ticket ready to run alone (ticket 245) ----------------------------
+
+PROVERS = ("Command", "In Play", "Owner")  # who proves a Done-when item: a command, a play in the editor, the owner
+_PROVER = re.compile(r"[*_`]*(Command|In Play|Owner)(?:[*_`]*:|:[*_`]*)\s*", re.I)
+# what a night has no way to make or hold: a Command item asking for one cannot be met by a worker
+NIGHT_LACKS = (
+    ("a Windows build", r"\bwindows\s+(?:build|player|exe|executable)s?\b"),
+    ("an iOS build", r"\bios\s+(?:build|app|archive)s?\b"),
+    ("a physical device", r"\bphysical\s+devices?\b"),
+    ("a phone", r"\b(?:a|the|my|your|on|real)\s+phones?\b"),
+)
+_ITEM_LINE = re.compile(r"^ {0,3}(\d+)[.)]\s+(.*)$")
+_BULLET = re.compile(r"^ {0,3}[-*+]\s+")
+# a number held up against main's ("faster than main", "within a fifth of main's", "main against new")
+_VS_MAIN = re.compile(r"(?:\b(?:than|vs\.?|versus|against|compared\s+(?:to|with)|relative\s+to|of|from)\s+(?:on\s+)?"
+                      r"`?main\b(?!\s+(?:menu|thread|scene|camera|loop|screen|window))(?![/.-]\w)"
+                      r"|(?<![\w/.-])main(?:'s)?\s+(?:against|vs\.?|versus)\b)", re.I)
+_VS_TICKET = re.compile(r"\b(?:than|vs\.?|versus|against|compared\s+(?:to|with)|of|from|owned\s+by)\s+"
+                        r"(?:an?other|the\s+other|a\s+different|that|its)\s+ticket", re.I)
+_A_NUMBER = re.compile(r"\d|\bnumbers?\b|%|\b(?:faster|slower|fewer|more|less|higher|lower|within|percent|"
+                       r"times|count|ms|fps|seconds?)\b", re.I)
+_TICKET_REF = re.compile(r"#\d+\b|\bticket\s+#?\d+\b|\b[\w-]+/[\w-]+(?:/|#|\s+)\d+(?![\w./-])|\[\[[^\]]*\d+[^\]]*\]\]", re.I)
+_RULING = re.compile(r"^\s*(?:[-*+]\s+)?[*_]*R:[*_]*\s*\S")
+
+
+def list_items(text):
+    """A `## Done when` as [(number, text)] and the lines that sit outside its numbered list: a line under an item
+    (indented, a sub-bullet, or wrapped) goes on with it; text before the first item or a top-level bullet is outside."""
+    items, outside = [], []
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        item = _ITEM_LINE.match(line)
+        if item:
+            items.append((int(item.group(1)), item.group(2).strip()))
+        elif items and not _BULLET.match(line):
+            items[-1] = (items[-1][0], items[-1][1] + " " + line.strip())
+        else:
+            outside.append(line.strip())
+    return items, outside
+
+
+def not_decided_entries(text):
+    """The `## Not decided` section as [{text, ruling}]: one entry per top-level line or list item, its ruling the
+    `R:` line under it ('' when it has none)."""
+    out = []
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        if _RULING.match(line) and out:
+            out[-1]["ruling"] = re.sub(r"^\s*(?:[-*+]\s+)?[*_]*R:[*_]*\s*", "", line).strip()
+        elif line[:1].isspace() and out:
+            out[-1]["text"] += " " + line.strip()
+        else:
+            out.append({"text": re.sub(r"^(?:\d+[.)]|[-*+])\s+", "", line.strip()), "ruling": ""})
+    return out
+
+
+def not_ready(body):
+    """Why a ticket cannot run alone tonight, one plain sentence a reason; [] when it is ready. Reads only the body
+    it is given and keeps nothing, so a queue can call it on every pass (ticket 245; the queue uses it next)."""
+    sec = sections(body)
+    reasons = []
+    done = sec.get("Done when", "")
+    items, outside = list_items(done)
+    if not done.strip():
+        reasons.append("it has no Done when")
+    elif not items or outside:
+        first = (outside or [done.strip().splitlines()[0]])[0]
+        reasons.append(f"its Done when is not a numbered list: \"{short(first, 60)}\"")
+    for n, text in items:
+        who = _PROVER.match(text)
+        if not who:
+            reasons.append(f"Done when {n} does not start with who proves it: Command:, In Play: or Owner:")
+        elif _PROVER.match(text[who.end():]):
+            reasons.append(f"Done when {n} names two who prove it; give exactly one")
+        if who and who.group(1).lower() == "command":
+            for name, pat in NIGHT_LACKS:
+                if re.search(pat, text, re.I):
+                    reasons.append(f"Done when {n} asks a command for {name}, which the night does not have")
+        if (_VS_MAIN.search(text) or _VS_TICKET.search(text)) and _A_NUMBER.search(text) and not _TICKET_REF.search(text):
+            reasons.append(f"Done when {n} compares a number with main or another ticket but names no ticket "
+                           f"that owns the number")
+    for i, e in enumerate(not_decided_entries(sec.get("Not decided", "")), 1):
+        if not e["ruling"]:
+            reasons.append(f"Not decided {i} has no ruling yet: \"{short(e['text'], 60)}\"")
+    return reasons
+
+
+def cmd_ready(args):
+    """sbmap ready <map> [<NNN>] [--json]: is each open ticket (or the one named) ready to run alone, and if not,
+    why. It reads each ticket file now and only reports: it changes no ticket and refuses nothing."""
+    m = load(args[0])
+    num = args[1] if len(args) > 1 and not args[1].startswith("--") else None
+    tickets = [m.ticket(num)] if num else [t for t in m.order() if t.status in ("open", "claimed")]
+    rows = []
+    for t in tickets:
+        reasons = not_ready(t.path.read_text(encoding="utf-8"))  # the file as it is now, never a cached body
+        rows.append({"map": m.rel_name, "num": t.num, "title": t.title, "status": t.status,
+                     "ready": not reasons, "not_ready": reasons, "file": str(t.path)})
+    if "--json" in args:
+        print(json.dumps(rows, indent=1))
+        return
+    for r in rows:
+        print(f"{r['num']:03d} {'ready' if r['ready'] else 'not ready'}  {r['title']}")
+        for reason in r["not_ready"]:
+            print(f"    - {reason}")
+    if not num:
+        print(f"{sum(r['ready'] for r in rows)} of {len(rows)} open ticket(s) ready")
+
+
+def not_decided_md(text):
+    """`--not-decided`/`not_decided=` text as the section's list: kept as written when it is a list already,
+    else one numbered entry a line."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    if lines and (_ITEM_LINE.match(lines[0]) or _BULLET.match(lines[0])):
+        return "\n".join(lines)
+    return "\n".join(f"{i}. {l.strip()}" for i, l in enumerate(lines, 1))
+
+
+def put_not_decided(body, text):
+    """The body with its `## Not decided` section set to `text` (dropped when empty), above `## Done when`."""
+    body = re.sub(r"^## Not decided[ \t]*\n.*?(?=^## |\Z)", "", body, flags=re.M | re.S)
+    if not text.strip():
+        return body
+    at = re.search(r"^## Done when", body, re.M) or re.search(r"^## Comments", body, re.M)
+    block = f"## Not decided\n\n{text.strip()}\n\n"
+    return body[:at.start()] + block + body[at.start():] if at else body.rstrip() + "\n\n" + block
+
+
+def rule_entry(args, t, entry):
+    """`sbmap rule <map> <NNN> --entry <N> --text ...`: the ruling on entry N of a ticket's `## Not decided`, an
+    `R:` line under it. The ticket stays open; a second ruling on the same entry needs --replace."""
+    words = " ".join((opt(args, "--text") or "").split())
+    if not words:
+        sys.exit("sbmap: give --text, the ruling on the entry")
+    body = t.body
+    sec = re.search(r"^## Not decided[ \t]*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    entries = not_decided_entries(sec.group(1)) if sec else []
+    if not entry.isdigit() or not 1 <= int(entry) <= len(entries):
+        sys.exit(f"sbmap: --entry takes 1 to {len(entries)}: the ticket's Not decided entries" if entries else
+                 f"sbmap: {t.id} has no Not decided entries")
+    n = int(entry)
+    if entries[n - 1]["ruling"] and "--replace" not in args:
+        sys.exit(f"sbmap: Not decided {n} of {t.id} is already ruled ({entries[n - 1]['ruling']}); pass --replace")
+    lines, out, seen, done = sec.group(1).splitlines(), [], 0, False  # pyright: ignore[reportOptionalMemberAccess]
+    for i, line in enumerate(lines):
+        if line.strip() and not line[:1].isspace() and not _RULING.match(line):
+            seen += 1
+        if seen == n and _RULING.match(line):
+            continue  # the ruling being replaced
+        out.append(line)
+        last_of_entry = seen == n and (i + 1 == len(lines) or (lines[i + 1].strip() and not lines[i + 1][:1].isspace()
+                                                                and not _RULING.match(lines[i + 1])))
+        if last_of_entry and not done:
+            while out and not out[-1].strip():
+                out.pop()
+            out.append(f"   R: {words}")
+            done = True
+    text = "\n".join(out).strip()
+    body = body[:sec.start(1)] + f"\n{text}\n\n" + body[sec.end(1):].lstrip("\n")  # pyright: ignore[reportOptionalMemberAccess]
+    t.save(t.props, body)
+    cmd_comment([args[0], args[1], "--text", f"R: {words} (the ruling on Not decided {n}: {short(entries[n - 1]['text'], 60)})"])
+    print(f"ruled Not decided {n} of {t.id}")
+
+
 def blocker_ref(m, ref):
     """{map, num, title, status} for one blocked_by entry: a ticket (of this map or another), a whole map
     (num null, its title and status), or a reference that points nowhere (status "missing")."""
@@ -2887,7 +3074,7 @@ def cmd_tickets(args):
                 "checks": checks, "checks_from": checks_from if checks else "",
                 "repo": str(m.props.get("repo", "")), "file": str(t.path),
                 "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
-                "bundle": t.bundle, "position": t.position})
+                "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body)})
     print(json.dumps(rows, indent=1))
 
 # ---- review comments on a stack's PRs -> one ticket per owning layer (ticket 201) ----
@@ -3223,7 +3410,7 @@ def cmd_bundle(args):
 
 
 COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier": cmd_frontier, "lanes": cmd_lanes, "bundle": cmd_bundle, "show": cmd_show,
-            "next": cmd_next, "mapset": cmd_mapset, "tickets": cmd_tickets, "link": cmd_link, "uri": cmd_uri, "check": cmd_check, "verify": cmd_verify,
+            "next": cmd_next, "mapset": cmd_mapset, "tickets": cmd_tickets, "ready": cmd_ready, "link": cmd_link, "uri": cmd_uri, "check": cmd_check, "verify": cmd_verify,
             "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "set": cmd_set, "claim": cmd_claim,
             "comment": cmd_comment, "rule": cmd_rule, "settle": cmd_settle, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
             "resolve": cmd_resolve, "diagram": cmd_diagram, "board": cmd_board, "migrate": cmd_migrate,

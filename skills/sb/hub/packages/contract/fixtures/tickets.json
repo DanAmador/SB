@@ -17,6 +17,9 @@
       "map": "repo/one",
       "map_order": 1,
       "map_title": "One",
+      "not_ready": [
+        "its Done when is not a numbered list: \"It works.\""
+      ],
       "num": 2,
       "options": [],
       "out": "",
@@ -55,6 +58,9 @@
       "map": "repo/one",
       "map_order": 2,
       "map_title": "One",
+      "not_ready": [
+        "its Done when is not a numbered list: \"It works.\""
+      ],
       "num": 3,
       "options": [],
       "out": "",
@@ -93,6 +99,9 @@
       "map": "repo/one",
       "map_order": 3,
       "map_title": "One",
+      "not_ready": [
+        "its Done when is not a numbered list: \"It works.\""
+      ],
       "num": 4,
       "options": [],
       "out": "",
@@ -131,6 +140,9 @@
       "map": "repo/two",
       "map_order": 0,
       "map_title": "Two",
+      "not_ready": [
+        "its Done when is not a numbered list: \"It works.\""
+      ],
       "num": 5,
       "options": [],
       "out": "",
@@ -169,6 +181,9 @@
       "map": "repo/two",
       "map_order": 1,
       "map_title": "Two",
+      "not_ready": [
+        "its Done when is not a numbered list: \"It works.\""
+      ],
       "num": 6,
       "options": [],
       "out": "",
@@ -207,6 +222,9 @@
       "map": "repo/two",
       "map_order": 2,
       "map_title": "Two",
+      "not_ready": [
+        "it has no Done when"
+      ],
       "num": 7,
       "options": [
         {

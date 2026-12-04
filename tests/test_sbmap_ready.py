@@ -1,0 +1,162 @@
+"""`sbmap ready`: whether a ticket can run alone tonight, and each reason it cannot (ticket 245).
+
+One test per rule, each with a ticket that passes and one refused with its reason; a ticket filed with
+`--not-decided` that reads ready once `sbmap rule --entry` rules it; and three real ticket files copied from the
+vault (tests/fixtures/ready/), not hand-written ones.
+"""
+import json
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from helpers import VaultCase  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+import sbmap  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ready"
+MAP = "monorepo/ready"
+GOOD = "1. Command: `python3 -m unittest tests.test_x` passes.\n2. In Play: the menu opens.\n3. Owner: it feels right."
+
+
+def body(done_when, not_decided=""):
+    nd = f"## Not decided\n\n{not_decided}\n\n" if not_decided else ""
+    return f"## Question\n\nDo it.\n\n{nd}## Done when\n\n{done_when}\n\n## Comments\n"
+
+
+class Rules(unittest.TestCase):
+    """The rules on a body, through the one function the queue will call."""
+
+    def test_a_well_written_ticket_is_ready(self):
+        self.assertEqual(sbmap.not_ready(body(GOOD)), [])
+
+    def test_rule_1_done_when_is_a_numbered_list(self):
+        self.assertEqual(sbmap.not_ready(body("1. Command: it passes.\n   and stays green.")), [])
+        self.assertEqual(sbmap.not_ready(body("")), ["it has no Done when"])
+        prose = sbmap.not_ready(body("A pellet stays in a crate; a slow one bounces."))
+        self.assertEqual(prose, ['its Done when is not a numbered list: "A pellet stays in a crate; a slow one bounces."'])
+        bullets = sbmap.not_ready(body("- Command: it passes.\n- Owner: it feels right."))
+        self.assertTrue(bullets[0].startswith("its Done when is not a numbered list"), bullets)
+
+    def test_rule_2_every_item_starts_with_who_proves_it(self):
+        self.assertEqual(sbmap.not_ready(body("1. **Command:** it passes.\n2. In Play: it opens.")), [])
+        self.assertEqual(sbmap.not_ready(body("1. Command: it passes.\n2. Real data: it reads the file.")),
+                         ["Done when 2 does not start with who proves it: Command:, In Play: or Owner:"])
+        self.assertEqual(sbmap.not_ready(body("1. Command: In Play: both.")),
+                         ["Done when 1 names two who prove it; give exactly one"])
+
+    def test_rule_3_no_command_asks_for_what_the_night_lacks(self):
+        self.assertEqual(sbmap.not_ready(body("1. Command: the macOS build exits 0.\n"
+                                              "2. Owner: plays it on a phone.")), [])  # the owner has a phone
+        self.assertEqual(sbmap.not_ready(body("1. Command: the Windows build starts and exits 0.")),
+                         ["Done when 1 asks a command for a Windows build, which the night does not have"])
+        self.assertEqual(sbmap.not_ready(body("1. Command: the iOS build installs on a physical device.")),
+                         ["Done when 1 asks a command for an iOS build, which the night does not have",
+                          "Done when 1 asks a command for a physical device, which the night does not have"])
+        self.assertEqual(sbmap.not_ready(body("1. Command: the alert reaches the phone.")),
+                         ["Done when 1 asks a command for a phone, which the night does not have"])
+
+    def test_rule_4_a_number_held_against_main_or_a_ticket_names_its_owner(self):
+        self.assertEqual(sbmap.not_ready(body("1. Command: step time is within 10% of main's, as ticket 1766 measures it.\n"
+                                              "2. Command: the main menu opens in 2 s.\n"
+                                              "3. Command: tools/dots-vs-main-check.py exits 0.")), [])
+        self.assertEqual(sbmap.not_ready(body("1. Command: step time is no more than 10% slower than main.")),
+                         ["Done when 1 compares a number with main or another ticket but names no ticket that owns the number"])
+        self.assertEqual(sbmap.not_ready(body("1. Command: the count matches the one from another ticket.")),
+                         ["Done when 1 compares a number with main or another ticket but names no ticket that owns the number"])
+        self.assertEqual(sbmap.not_ready(body("1. Command: the count matches the one from another ticket, sk4te/dots#1766.")), [])
+
+    def test_rule_5_every_not_decided_entry_is_ruled(self):
+        self.assertEqual(sbmap.not_ready(body(GOOD, "1. Which port?\n   R: 5173.")), [])
+        self.assertEqual(sbmap.not_ready(body(GOOD, "1. Which port?\n   R: 5173.\n2. Which colour for a stuck queue?")),
+                         ['Not decided 2 has no ruling yet: "Which colour for a stuck queue?"'])
+
+
+class Command(VaultCase):
+    """`sbmap ready`, `new --not-decided`, `set not_decided=`, `rule --entry` and `tickets --json`, run as the agent runs them."""
+
+    def setUp(self):
+        super().setUp()
+        self.sb("init", MAP, "--why", "Because.", "--title", "Ready", "--destination", "Somewhere.",
+                "--repo", "/code/monorepo")
+
+    def new(self, title, done_when, *extra):
+        return Path(self.sb("new", MAP, "--why", "Because.", "--title", title, "--question", "Do it.",
+                            "--done-when", done_when, "--no-sync", "--not-a-duplicate", *extra).stdout.strip())
+
+    def ready(self, *args):
+        return json.loads(self.sb("ready", MAP, *args, "--json").stdout)
+
+    def test_ready_lists_every_open_ticket_with_its_reasons_and_changes_nothing(self):
+        good = self.new("A good one", GOOD.replace("\n", "\\n"))
+        bad = self.new("A loose one", "It works.")
+        before = (good.read_text(), bad.read_text())
+        rows = self.ready()
+        self.assertEqual([(r["num"], r["ready"], r["not_ready"]) for r in rows],
+                         [(1, True, []), (2, False, ['its Done when is not a numbered list: "It works."'])])
+        self.assertEqual(self.ready("002")[0]["not_ready"], rows[1]["not_ready"])
+        self.assertEqual((good.read_text(), bad.read_text()), before)  # it only reports
+        text = self.sb("ready", MAP).stdout
+        self.assertIn("001 ready", text)
+        self.assertIn("002 not ready", text)
+        self.assertIn("1 of 2 open ticket(s) ready", text)
+        tickets = {r["num"]: r["not_ready"] for r in json.loads(self.sb("tickets", "--json").stdout)}
+        self.assertEqual(tickets, {1: [], 2: rows[1]["not_ready"]})
+
+    def test_a_not_decided_entry_holds_the_ticket_until_it_is_ruled(self):
+        path = self.new("With questions", GOOD.replace("\n", "\\n"), "--not-decided", "Which port?",
+                        "--not-decided", "Which colour?")
+        text = path.read_text()
+        self.assertIn("## Not decided\n\n1. Which port?\n2. Which colour?\n\n## Done when", text)
+        self.assertEqual(self.ready("001")[0]["not_ready"], ['Not decided 1 has no ruling yet: "Which port?"',
+                                                            'Not decided 2 has no ruling yet: "Which colour?"'])
+        self.sb("rule", MAP, "001", "--text", "5173", ok=False)  # a task ticket: which entry has to be said
+        self.sb("rule", MAP, "001", "--entry", "1", "--text", "5173, the one vite uses")
+        self.assertEqual(self.ready("001")[0]["not_ready"], ['Not decided 2 has no ruling yet: "Which colour?"'])
+        self.sb("rule", MAP, "001", "--entry", "1", "--text", "again", ok=False)  # ruled once; --replace to change
+        self.sb("rule", MAP, "001", "--entry", "2", "--text", "amber")
+        self.assertEqual(self.ready("001")[0], {**self.ready("001")[0], "ready": True, "not_ready": []})
+        text = path.read_text()
+        self.assertIn("1. Which port?\n   R: 5173, the one vite uses\n2. Which colour?\n   R: amber\n", text)
+        self.assertIn("status/open", text)  # ruling an entry never resolves the ticket
+        self.sb("rule", MAP, "001", "--entry", "2", "--text", "red", "--replace")
+        self.assertIn("2. Which colour?\n   R: red\n", path.read_text())
+        self.assertNotIn("R: amber\n\n## Done when", path.read_text())
+
+    def test_set_not_decided_writes_and_drops_the_section(self):
+        path = self.new("Set later", GOOD.replace("\n", "\\n"))
+        self.sb("set", MAP, "001", "not_decided=Which port?\\nWhich colour?", "--no-sync")
+        self.assertIn("## Not decided\n\n1. Which port?\n2. Which colour?\n\n## Done when", path.read_text())
+        self.assertEqual(len(self.ready("001")[0]["not_ready"]), 2)
+        self.sb("set", MAP, "001", "not_decided=", "--no-sync")
+        self.assertNotIn("## Not decided", path.read_text())
+        self.assertNotIn("not_decided", path.read_text())  # a section, never a property
+        self.assertEqual(self.ready("001")[0]["not_ready"], [])
+
+    def test_the_check_reads_the_file_each_time(self):
+        path = self.new("Edited by hand", "It works.")
+        self.assertFalse(self.ready("001")[0]["ready"])
+        path.write_text(path.read_text().replace("It works.", GOOD))  # an edit between two reads, as after a restart
+        self.assertEqual(self.ready("001")[0]["not_ready"], [])
+
+    def test_real_tickets_from_the_vault(self):
+        """Copies of three real tickets (tests/fixtures/ready/): sk4te/dots 1770 (In Play items, numbers held
+        against main), sb-workflow/engine 117, and sk4te playthrough-fixes 1345 (In Play items)."""
+        issues = self.vault / "wayfinder" / MAP / "issues"
+        for f in sorted(FIXTURES.glob("*.md")):
+            shutil.copy(f, issues / f.name)
+        rows = {r["num"]: r["not_ready"] for n in ("1770", "117", "1345") for r in self.ready(n)}
+        no_prover = "Done when {} does not start with who proves it: Command:, In Play: or Owner:"
+        vs_main = "Done when {} compares a number with main or another ticket but names no ticket that owns the number"
+        self.assertEqual(rows[1770], [no_prover.format(2), no_prover.format(3), vs_main.format(3),
+                                      no_prover.format(4), vs_main.format(4), no_prover.format(5)])
+        self.assertEqual(rows[117], [no_prover.format(n) for n in range(1, 7)])
+        self.assertEqual(rows[1345], [no_prover.format(1), no_prover.format(2)])  # its In Play items 3 and 4 pass
+        for f in sorted(FIXTURES.glob("*.md")):  # read, never rewritten
+            self.assertEqual((issues / f.name).read_text(), f.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

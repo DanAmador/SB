@@ -761,6 +761,9 @@ export const TicketRow = z.strictObject({
   options: z.array(z.strictObject({ text: z.string(), recommended: z.boolean() })).optional(),
   /** The owner's answer to a decision ticket (sbmap rule); null until they answer. */
   ruling: z.string().nullable().optional(),
+  /** Why it cannot run alone tonight, one plain reason each (sbmap's not_ready, ticket 245); [] when ready.
+   * Optional while an older sbmap runs. */
+  not_ready: z.array(z.string()).optional(),
   out: z.string(),
   checks: z.array(z.string()),
   /** Where its checks came from: its own, its map's, the repo's .sb/checks, or "" when it has none. */
