@@ -1565,8 +1565,8 @@ class Supervisor:
                 continue
             state, reason = sbqueue.classify(mine[k], live, rows)
             inside = {sbqueue.key(m) for m in ok}
-            late = [sbqueue._blocker_key(t, b) for b in t["blocked_by_open"]
-                    if sbqueue._blocker_key(t, b) not in inside and sbqueue._blocker_key(t, b) not in landed]
+            late = [k for k in (sbqueue._blocker_key(t, b, rows) for b in t["blocked_by_open"])
+                    if k not in inside and k not in landed]
             if state != "ready":
                 apart.append((k, "left its bundle: {}: {}".format(state, reason)))
             elif late:
@@ -2452,9 +2452,12 @@ class Supervisor:
                     groups.setdefault(m, []).append(dict(i))
                 elif st in ("asks", "handed") + hub_base.BUSY or st == "queued" and not q["paused"] and i.get("night") or st == "recheck" and i.get("checked") is None:
                     busy.add(m)
-            # a ticket left in `review` (its review was running when the hub stopped) has its review started again
+            # a ticket left in `review` (its review was running when the hub stopped) has its review started again;
+            # a landed research or gate ticket is judged at once: what waits on it starts only after its verdict
+            types = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
             groups = {m: g for m, g in groups.items() if m not in self.reviews and (
-                now or m not in busy or any(i["state"] == "review" for i in g))}
+                now or m not in busy or any(i["state"] == "review" or i["state"] == "landed"
+                                            and not sbqueue.frees_on_landing(types.get(i["key"])) for i in g))}
         started = []
         if not groups:
             return started
@@ -2859,7 +2862,8 @@ class Supervisor:
             if stuck:
                 self.hub._sync_maps(q)
             running = [i for i in q["items"] if i["state"] == "running"]
-            landed = {i["key"] for i in q["items"] if i["state"] == "landed"}  # not judged yet: no longer holds anything
+            # not judged yet: no longer holds anything, but a research or gate ticket holds until judged
+            landed = {i["key"] for i in q["items"] if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))}
             load, par = self._load(running), {}
             busy = {}  # repo -> the paths of each worktree ticket running in it; None for one in the checkout itself
             first = self._retry_first(q["items"], by)
@@ -3005,7 +3009,7 @@ class Supervisor:
             items = q["items"]
             running = [i for i in items if i["state"] == "running"]
             held = [i for i in items if i["state"] in hub_base.BUSY]  # a repo is held while its tickets are checked or land too
-            landed = {i["key"] for i in items if i["state"] == "landed"}
+            landed = {i["key"] for i in items if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))}
             load, par, repos = self._load(running), {}, {}
 
             def at_once(repo: str | None) -> int:

@@ -1746,6 +1746,8 @@ class Hub:
         ordered = [k for k in sbqueue.order(rows, keys + sorted(running), maps) if k in keys]
         known = {sbqueue.key(t) for t in rows}
         ordered += [k for k in keys if k not in known and k in have]  # no longer listed: kept, not dropped
+        # its blocker is neither queued nor at work (failed, not queued, just resolved): it waits, never dropped
+        ordered += [k for k in keys if k in known and k not in ordered]
         seq = [k for k in before if k in ordered]
         for k in ordered:
             if k not in seq:

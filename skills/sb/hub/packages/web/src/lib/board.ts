@@ -119,8 +119,11 @@ export function poolOf(state: Pick<State, "queue">): string[] {
 
 // ---- tickets ----
 
-const blockersOf = (t: TicketRow): (string | null)[] =>
-  t.blocked_by_open.map((b) => (typeof b === "number" ? `${t.map}#${String(b)}` : null));
+// a number is a ticket of the row's map; `<map>#<num>` one of another map; any other text names no ticket
+const blockerKeyOf = (t: TicketRow, b: number | string): string | null =>
+  typeof b === "number" ? `${t.map}#${String(b)}` : /^[^[\]|#]+#\d+$/.test(b) ? b : null;
+
+const blockersOf = (t: TicketRow): (string | null)[] => t.blocked_by_open.map((b) => blockerKeyOf(t, b));
 
 export interface TicketIndex {
   readonly byKey: ReadonlyMap<string, TicketRow>;
@@ -170,8 +173,8 @@ export function withBlockers(key: string, ix: TicketIndex, acc?: string[]): stri
 /** The titles a ticket still waits on. */
 export function blockerTitles(t: TicketRow, ix: TicketIndex): string[] {
   return t.blocked_by_open.map((b) => {
-    if (typeof b !== "number") return b;
-    return ix.byKey.get(`${t.map}#${String(b)}`)?.title ?? `ticket ${String(b)}`;
+    const k = blockerKeyOf(t, b);
+    return (k === null ? undefined : ix.byKey.get(k)?.title) ?? (typeof b === "number" ? `ticket ${String(b)}` : b);
   });
 }
 

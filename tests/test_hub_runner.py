@@ -1235,6 +1235,22 @@ class ReviewTest(RunnerCase):
         self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#2", "repo/one#1"])
         self.assertEqual(self.state_of("repo/one#2"), "done")
 
+    def test_a_ticket_that_waits_on_a_landed_research_ticket_starts_only_once_its_review_judged_it(self):
+        # a research or gate ticket's landing proves nothing: its verdict does, so it is reviewed at once
+        self.sb("set", "repo/one", "001", "type=research", "--no-sync")
+        self.sb("block", "repo/one", "002", "1", "--no-sync")
+        self.verdicts = {"repo/one#1": ["not met"]}
+        self.only(1, 2)
+        self.until(lambda: self.reviewed)
+        self.assertEqual((self.reviewed[0]["keys"], self.state_of("repo/one#2")), (["repo/one#1"], "queued"))
+        self.until(lambda: self.state_of("repo/one#1") == "failed")
+        for _ in range(5):
+            self.sup.tick()
+            time.sleep(0.03)
+        self.assertNotIn("repo/one#2", [x["key"] for x in self.launched])  # a failed gate never frees what waits
+        self.assertEqual(self.state_of("repo/one#2"), "skipped")  # with the reason, for the owner to see
+        self.assertIn("blocked", self.items()["repo/one#2"]["note"])
+
 
 class MapReviewTest(RunnerCase):
     """One second pass per map, once the map's run has ended: a ticket whose checks pass lands, holds nothing, and the

@@ -2791,6 +2791,15 @@ def blocker_ref(m, ref):
     return {"map": "", "num": None, "title": str(ref), "status": "missing"}
 
 
+def queue_ref(m, ref, t_b):
+    """A blocked_by entry as the queue reads it: a ticket of map `m` by its number, one of another map (of any repo)
+    by its key `<map>#<num>`, anything else by its reference."""
+    if t_b is None:
+        return str(ref)
+    other = blocker_ref(m, ref)["map"]
+    return t_b.num if other == m.rel_name else "{}#{}".format(other, t_b.num)
+
+
 def map_tickets(m):
     """One map as the page draws it: its words, checks and link, and every ticket in map order, closed ones too."""
     rows = []
@@ -2849,7 +2858,7 @@ def cmd_tickets(args):
         for i, t in enumerate(m.order()):
             if t.status not in ("open", "claimed") or (t.status == "open" and is_ruled(t)):
                 continue
-            blockers = [(t_b.num if t_b else str(ref), cleared)
+            blockers = [(queue_ref(m, ref, t_b), cleared)
                         for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]]
             sec = sections(t.body)
             own = t.props.get("checks") or []

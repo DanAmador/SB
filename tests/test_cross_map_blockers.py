@@ -51,6 +51,14 @@ class Rules(unittest.TestCase):
         live, deps = _live_deps(self.rows, {"r/hub#10", "r/graph#11"})
         self.assertEqual(deps["r/graph#11"], {"r/hub#10"})
 
+    def test_a_blocker_named_by_its_key_is_that_ticket_in_any_repo(self):
+        blocker = T("other/port", 35, repo="/y")
+        waiter = T("r/graph", 80, blocked=["other/port#35"])
+        rows = [blocker, waiter]
+        self.assertEqual(classify(waiter, {"other/port#35"}, rows), ("ready", "ready"))
+        self.assertEqual(classify(waiter, set(), rows), ("blocked", "after T35"))
+        self.assertEqual(_live_deps(rows, {"other/port#35", "r/graph#80"})[1]["r/graph#80"], {"other/port#35"})
+
 
 class RealRows(VaultCase):
     def test_rows_sbmap_writes_for_two_maps(self):
@@ -61,10 +69,25 @@ class RealRows(VaultCase):
         rows = json.loads(self.sb("tickets", "--json").stdout)
         graph = next(r for r in rows if r["map"] == "r/graph")
         hub = next(r for r in rows if r["map"] == "r/hub")
-        self.assertEqual(graph["blocked_by_open"], [hub["num"]], nxt.stdout)
+        self.assertEqual(graph["blocked_by_open"], [key(hub)], nxt.stdout)  # another map's ticket: by its key
         self.assertEqual(classify(graph, {key(hub)}, rows)[0], "ready")
         self.assertEqual(classify(graph, set(), rows), ("blocked", "after Column tickets"))
         self.assertEqual(stuck_on(key(graph), {key(r): r for r in rows}, {key(graph)}), (key(hub), "not queued"))
+
+    def test_a_blocker_in_another_repos_map_is_named_by_its_key(self):
+        self.sb("init", "r/port", "--why", "B.", "--title", "Port", "--destination", "S.", "--repo", "/code/a")
+        self.sb("init", "r/worker", "--why", "B.", "--title", "Worker", "--destination", "S.", "--repo", "/code/b")
+        for n in range(3):  # the worker map's own numbers overlap the blocker's
+            self.sb("new", "r/worker", "--title", f"W{n}", "--why", "B.", "--done-when", "It works.", "--no-sync")
+        self.sb("new", "r/port", "--title", "Port route", "--why", "B.", "--done-when", "It works.", "--no-sync")
+        port = next(r for r in json.loads(self.sb("tickets", "--json").stdout) if r["map"] == "r/port")
+        link, want = "[[wayfinder/r/port/issues/{}|x]]".format(Path(port["file"]).stem), "r/port#{}".format(port["num"])
+        self.sb("block", "r/worker", "003", link, "--no-sync")
+        rows = json.loads(self.sb("tickets", "--json").stdout)
+        worker = next(r for r in rows if r["map"] == "r/worker" and r["num"] == 3)
+        self.assertEqual((worker["blocked_by"], worker["blocked_by_open"]), ([want], [want]))
+        self.assertEqual(classify(worker, {want}, rows)[0], "ready")
+        self.assertEqual(classify(worker, {"r/worker#1"}, rows), ("blocked", "after Port route"))
 
 
 class Restart(unittest.TestCase):

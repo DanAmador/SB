@@ -49,7 +49,10 @@ def key(t):
 
 def _blocker_key(t, b, tickets=()):
     """The queue key of ticket `t`'s blocker number `b`. Numbers are unique per repo, so a blocker is the ticket with
-    that number in `t`'s repo, whichever map it is in; with no match it is a ticket of `t`'s own map."""
+    that number in `t`'s repo, whichever map it is in; with no match it is a ticket of `t`'s own map. A blocker sbmap
+    names by its key (`<map>#<num>`, a ticket of another map, any repo) is that key."""
+    if isinstance(b, str) and re.fullmatch(r"[^\[\]|#]+#\d+", b):
+        return b
     if not isinstance(b, int):
         return None
     for o in tickets:
@@ -171,6 +174,13 @@ def order(tickets, queued, maps=()):
 
 HOLDING = ("running", "checking", "landing", "landed", "review", "recheck", "handed")  # at work or not judged yet: its map stays current
 LIVE = ("queued", "asks") + HOLDING  # queued, asking, at work or not judged yet: what waits on it waits, never skipped
+JUDGED_FIRST = ("research",)  # a landed ticket of these frees nothing until its review judged it
+
+
+def frees_on_landing(t):
+    """True when ticket row `t` landing frees what waits on it before its review: built work is on the branch. A
+    research or gate ticket's finding counts only once it is judged. No row (no longer open): True."""
+    return t is None or t.get("type") not in JUDGED_FIRST
 
 
 def live_keys(items):

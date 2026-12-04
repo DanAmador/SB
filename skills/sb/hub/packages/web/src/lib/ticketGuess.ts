@@ -25,7 +25,7 @@ export function classify(t: TicketRow, rows: readonly TicketRow[]): Pick<TicketR
   const queued = new Set(rows.filter((r) => r.queued).map((r) => `${r.map}#${String(r.num)}`));
   const waits = t.blocked_by_open.find((b) => !queued.has(blockerKey(t, b)));
   if (waits === undefined) return { state: "ready", reason: "ready" };
-  const title = typeof waits === "number" ? rows.find((r) => r.map === t.map && r.num === waits)?.title : undefined;
+  const title = rows.find((r) => `${r.map}#${String(r.num)}` === blockerKey(t, waits))?.title;
   return { state: "blocked", reason: `after ${title ?? (typeof waits === "number" ? `ticket ${String(waits)}` : waits)}` };
 }
 
