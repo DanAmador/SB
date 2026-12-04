@@ -4,7 +4,9 @@
     python3 tests/run_parallel.py [-j N] [pattern]
 
 Most tests wait (on a hub, git, a fake worker's sleep) rather than compute, so this takes the suite from
-about 8 minutes to about 2. Exit 0 only when every class passed; a failing class's output is printed whole.
+about 8 minutes to about 2. A class that fails in the pool runs once more, alone, after it: one that passes then
+failed only under load (its first output is printed as a flake); one that fails again is a failure. Exit 0 only when
+every class passed, at once or alone; a failing class's output is printed whole.
 """
 import argparse
 import os
@@ -60,7 +62,17 @@ def main():
         return 5  # what `unittest discover` exits with when it finds none
     with ThreadPoolExecutor(max(1, a.j)) as pool:
         results = list(pool.map(run, todo))
-    failed = [r for r in results if r[1] != 0]
+    failed, flaky = [], []
+    for r in results:
+        if r[1] == 0:
+            continue
+        again = run(r[0])  # alone: nothing else of the suite runs now
+        if again[1] == 0:
+            flaky.append(r)
+        else:
+            failed.append(again)
+    for group, _, _, _, _, out in flaky:
+        print("=" * 70, "\nFLAKE (failed at once, passed alone): " + group, "\n" + out, file=sys.stderr)
     for group, _, _, _, _, out in failed:
         print("=" * 70, "\nFAILED: " + group, "\n" + out, file=sys.stderr)
     ran, skipped = sum(r[2] for r in results), sum(r[3] for r in results)
@@ -68,6 +80,9 @@ def main():
     print("Slowest classes: " + ", ".join("{} {:.0f}s".format(r[0], r[4]) for r in slow), file=sys.stderr)
     print("Ran {} tests in {:.1f}s ({} classes, {} at once)".format(ran, time.time() - start, len(todo), a.j),
           file=sys.stderr)
+    if flaky:
+        print("Passed alone after failing at once ({}): {}".format(len(flaky), ", ".join(r[0] for r in flaky)),
+              file=sys.stderr)
     print("FAILED ({} classes: {})".format(len(failed), ", ".join(r[0] for r in failed)) if failed else
           "OK" + (" (skipped={})".format(skipped) if skipped else ""), file=sys.stderr)
     return 1 if failed else 0

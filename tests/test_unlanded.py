@@ -42,6 +42,16 @@ class Unlanded(unittest.TestCase):
         return [{"key": "m/p#{}".format(n), "repo": str(self.repo), "branch": b, "state": st}
                 for (n, b), st in states.items()]
 
+    def settled(self, hub):
+        """api/state's unlanded once the hub's first scan of git has finished: on a loaded machine (the parallel
+        suite) that scan can outlast UNLANDED_FIRST_WAIT, and the poll answers with nothing read yet."""
+        rows = hub.state()["unlanded"]
+        for _ in range(600):
+            if hub._scan[2] is not None and not hub._scanning:
+                return hub.state()["unlanded"]
+            time.sleep(0.05)
+        return rows
+
     def test_landed_goes_failed_stays_and_is_listed_with_its_reason(self):
         t1, b1 = self.ticket(1, "one.txt")
         t2, b2 = self.ticket(2, "two.txt")
@@ -80,13 +90,13 @@ class Unlanded(unittest.TestCase):
             hub._data["queue"]["items"] = self.items({(4, b4): "queued", (5, b5): "stopped"})
             hub._save()
         want = {b4: "waiting", b5: "stopped", b6: "no queue item"}
-        got = {r["branch"]: r["reason"] for r in hub.state()["unlanded"]}
+        got = {r["branch"]: r["reason"] for r in self.settled(hub)}
         self.assertEqual(got, want)
         # restart: a new Hub on the same home, the rows come from git again
-        again = sbhub.Hub(self.home).state()["unlanded"]
+        again = self.settled(sbhub.Hub(self.home))
         self.assertEqual({r["branch"]: r["reason"] for r in again}, want)
         git(self.repo, "worktree", "remove", "--force", t4)  # a branch without its worktree is still listed
-        rows = {r["branch"]: r for r in sbhub.Hub(self.home).state()["unlanded"]}
+        rows = {r["branch"]: r for r in self.settled(sbhub.Hub(self.home))}
         self.assertIsNone(rows[b4]["tree"])
 
     def test_a_poll_reads_git_once_until_the_queue_changes_or_the_scan_is_old(self):
