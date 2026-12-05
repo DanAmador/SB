@@ -50,6 +50,13 @@ Without a running hub, see *No hub* at the end.
    3. ⚠️ Peers, dirty trees and the pool: which accounts, each one's usage and reset.
    4. Each map's checks, and the ruling behind them.
 
+   **Tickets filed in this verb** (a quick request, a new item the owner dictated): the same asking as
+   [capture](capture.md) step 4 comes first: say each item back ("You will see <this>. It leaves
+   <that> alone."), ask one question at a time each with a ➡️, put what stays open in
+   `sbmap new ... --not-decided "<open question>"`, and confirm a ticket you inferred on its own,
+   never inside the batch "go". Its Done when items start `Command:`, `In Play:` or `Owner:`.
+   Then `sbmap ready <map>` on the picks: only a ready ticket is queued; list the rest with why.
+
    Chat, nothing else: what "go" queues (ticket count, accounts, about until when), the board's
    link, the questions the evidence raised each with ➡️ its default (applied on a bare "go"). Edits
    ("drop X") apply without a second round. This is the run's only stop for the owner.

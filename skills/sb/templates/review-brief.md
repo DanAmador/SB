@@ -43,6 +43,10 @@ rest of the system. For each ticket, check at least one item against what the re
 that makes the data, read the state the hub really writes, or compare the fixture with the code that serves it.
 Say which case you checked in that item's line. A case the real data has and no test covers is not met.
 
+Read each worker's report section `## Decided without you` first: a behaviour it lists that the ticket did
+not name, or a "Not decided" entry the change settled, is `not met` with the file and what it decided.
+A report with no such section is read as "none" only after you checked the diff for it.
+
 Open each review file with two or three plain sentences for the owner, not a list: what works, what does not,
 and what they should look at. No file, function or class names there; they go in the item lines.
 

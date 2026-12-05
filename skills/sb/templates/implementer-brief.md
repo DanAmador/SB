@@ -20,9 +20,17 @@ paths>.
 
 <the ticket's Done-when, plus the per-ticket verify commands from the contract, with their output>
 
+## Not decided
+
+An entry under the ticket's "Not decided" is the owner's to settle. Never settle one: do not pick an
+answer, build the cheapest neutral part, and name the entry in the report.
+
 ## Report path
 
 <report path>
+
+End the report with `## Decided without you`: one line per behaviour you changed that the ticket did
+not name (or "none"). The reviewer reads it first.
 
 ## Agent id
 

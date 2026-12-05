@@ -18,7 +18,7 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    on the one you recommend. Say in one line which choices were challenged and which rung won.
 4. **Initialize the map:** `sbmap init <repo>/<effort> --title "<title>" --why "<why, in the owner's words>" --said "<owner's dictation, verbatim>" --destination "<dest>" --done-when "<dw>"`. Its `--why` becomes the map's `## In plain words`.
 5. **Author tickets:**
-   `sbmap new <map> --title "<title>" --why "<problem → what changes, plain words>" --type <type> --question "<question>" --done-when "<done-when>" [--out "<what it leaves alone>"] [--said "<owner's words>"] [--blocked-by 624,625] [--paths a,b] [--tier opus] [--check owner]`
+   `sbmap new <map> --title "<title>" --why "<problem → what changes, plain words>" --type <type> --question "<question>" --done-when "<done-when>" [--out "<what it leaves alone>"] [--said "<owner's words>"] [--blocked-by 624,625] [--paths a,b] [--tier opus] [--check owner] [--not-decided "<open question>"]`
    - **Title**: one sentence on what is true once it is done, about 60 characters; the rest goes in `--why`.
    - `--why`, `--said` and `--out` follow [SKILL.md](../SKILL.md#every-ticket-and-map-says-why-in-the-owners-words).
    - Refused because an open ticket reads the same: open it. The same problem goes on that ticket
@@ -37,6 +37,14 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    - **One layer per ticket.** The hub's code and its contract in one ticket, the page that shows it in
      the next, `--blocked-by` the first. Tickets that edit the same file get a `--blocked-by` chain now,
      so they never meet at landing.
+   - **Every Done when item starts with a label**: `Command:` (a command's output or exit code),
+     `In Play:` (played in the Editor) or `Owner:` (only the owner can judge it). An item with none is
+     rewritten before filing.
+   - **A proof ticket** (a film, a picture) is never a blocker of a code ticket: the code ticket
+     lands and the proof goes on the owner's list.
+   - **Ask before you file.** Say each ticket back ("You will see <this>. It leaves <that> alone."),
+     ask each question whose answer changes what is built one at a time with a ➡️ recommendation,
+     and write what stays open as `--not-decided`; the worker never settles it.
    - `--done-when` names something a command can check (a test, a script's output, a file), so the
      hub's queue can run the ticket alone. Checks have three layers: the ticket's own, the map's,
      then the repo's `.sb/checks` ([hub.md](../reference/hub.md)). If the repo has no `.sb/checks`,
@@ -106,7 +114,8 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    - [ ] Every ticket serves the Destination.
 
    Report one line: `✅ plain-reader check passed`, or `⚠️ fixed: <what>`. Only then ask the owner.
-10. **Readiness check.** For each frontier ticket: could an agent start it tonight with no question?
+10. **Readiness check.** Run `sbmap ready <map>`: it says for each open ticket whether an agent could
+   start it tonight with no question. Fix what it flags, run it again, and report its count.
    Chat: "<N> tickets, <R> ready for `/sb tonight`, <G> need a talk first", the map's link, and
    the open questions with their ➡️ defaults.
 
