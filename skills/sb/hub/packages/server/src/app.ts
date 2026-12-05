@@ -21,8 +21,11 @@ export interface AppOptions {
   readonly phone?: Phone | undefined;
   /** Where a mismatch with the contract is written. */
   readonly log: (line: string) => void;
-  /** The clock for the once-an-hour log; tests move it. */
-  readonly now?: () => number;
+}
+
+/** A field path with its list positions and ticket numbers as `*`: `479.agent` and `480.agent` are one fault, `*.agent`. */
+export function fieldPattern(field: string): string {
+  return field.split(".").map((p) => (/^\d+$/.test(p) ? "*" : p)).join(".");
 }
 
 const SAFETY = { "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff" } as const;
@@ -98,15 +101,11 @@ export function createApp(o: AppOptions): Hono {
     }
   }
 
-  /** When each problem was last written to the log: a field is named once an hour, not on every poll. */
-  const loggedAt = new Map<string, number>();
-  const HOUR = 3_600_000;
-  const now = o.now ?? Date.now;
+  /** The problems already written to the log: each is named once per start, not on every poll or every ticket. */
+  const logged = new Set<string>();
   function logOnce(key: string, line: string): void {
-    const t = now();
-    const last = loggedAt.get(key);
-    if (last !== undefined && t - last < HOUR) return;
-    loggedAt.set(key, t);
+    if (logged.has(key)) return;
+    logged.add(key);
     o.log(line);
   }
 
@@ -134,7 +133,7 @@ export function createApp(o: AppOptions): Hono {
       }
       if (fields.length > 0) {
         // a read the contract refuses (or has keys it does not know) goes on as the hub sent it, named in a header
-        for (const k of fields) logOnce(`${c.req.method} ${route} ${k}`, `${v.ok ? "unknown key" : "contract mismatch"}: ${c.req.method} ${route} ${k}${v.ok ? "" : ` (${v.problem})`}`);
+        for (const k of new Set(fields.map(fieldPattern))) logOnce(`${c.req.method} ${route} ${k}`, `${v.ok ? "unknown key" : "contract mismatch"}: ${c.req.method} ${route} ${k}${v.ok ? "" : ` (${v.problem})`}`);
         return answer(reply.status, reply.body, reply.contentType, { ...reply.headers, [PROBLEM]: problemHeader(fields) });
       }
     }

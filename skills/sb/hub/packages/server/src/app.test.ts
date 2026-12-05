@@ -106,18 +106,25 @@ describe("forwarding to the Python hub", () => {
     expect((await call("/api/state")).headers.get("x-hub-problem")).toBeNull();
   });
 
-  it("names a field once an hour in the log, not on every poll", async () => {
-    let t = 1_000_000;
-    const logged: string[] = [];
-    const app = createApp({ port: PORT, webDir: "/nonexistent", links: { exists: () => false, real: (p) => p, findTicket: () => null, runs: {} }, log: (l) => logged.push(l), now: () => t, upstream: () => Promise.resolve(json(200, withLock(null))) });
-    const get = () => app.request(`http://${HOST}/api/state`, { headers: { host: HOST } });
-    await get();
-    await get();
-    expect(logged).toHaveLength(1);
-    t += 3_600_001;
-    const r = await get();
+  it("names a field once per start in the log, not on every poll", async () => {
+    const { call, logged } = setup(() => json(200, withLock(null)));
+    await call("/api/state");
+    await call("/api/state");
+    const r = await call("/api/state");
     expect(r.headers.get("x-hub-problem")).toBe("locks.port:5173.by");
-    expect(logged).toHaveLength(2);
+    expect(logged).toHaveLength(1);
+  });
+
+  it("logs one unknown key line for two answers that differ only in a ticket number", async () => {
+    // the real hub's /api/tickets answer (tests/test_contract_fixtures.py), with a key the contract does not know on one row
+    const rows = (JSON.parse(readFileSync(new URL("../../contract/fixtures/tickets.json", import.meta.url), "utf8")) as { body: Record<string, unknown>[] }).body;
+    const answer = (n: number) => rows.map((row, i) => (i === n ? { ...row, surprise: 1 } : row));
+    let n = 0;
+    const { call, logged } = setup(() => json(200, answer(n)));
+    expect((await call("/api/tickets")).headers.get("x-hub-problem")).toBe("0.surprise");
+    n = 1;
+    expect((await call("/api/tickets")).headers.get("x-hub-problem")).toBe("1.surprise");
+    expect(logged).toEqual(["unknown key: GET /api/tickets *.surprise"]);
   });
 
   it("keeps a POST answer strict: a mismatch is still a 502", async () => {

@@ -6,9 +6,11 @@
 // first: a failed switch hands this server over to the previous build's (ticket 135)
 import "./redirect.ts";
 import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { hubHome, hubPort, phoneSetting } from "./config.ts";
+import { LOG_EVERY_MS, rotateLog } from "./logfile.ts";
 import { startPython, type PythonHub } from "./python.ts";
 import { upstream } from "./upstream.ts";
 import { linkContext, vaultDir } from "./vault.ts";
@@ -57,6 +59,22 @@ server.once("listening", () => {
     },
   );
 });
+
+// The log launchd writes to stays under 5 MB: checked at start and every 10 minutes (ticket 253).
+const logFile = join(home, "com.sb.hub.log");
+let rotateFailed = false;
+function rotate(): void {
+  try {
+    const archive = rotateLog(logFile);
+    if (archive !== undefined) console.error(`sb hub: the log passed 5 MB; kept as ${archive}`);
+  } catch (e) {
+    if (rotateFailed) return;
+    rotateFailed = true;
+    console.error(`sb hub: cannot rotate ${logFile}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+rotate();
+setInterval(rotate, LOG_EVERY_MS).unref();
 
 let stopping = false;
 function stop(): void {
