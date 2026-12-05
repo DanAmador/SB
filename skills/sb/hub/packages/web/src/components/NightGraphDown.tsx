@@ -5,7 +5,7 @@
  * Map chips above it show or hide each map. Below 768 px it is a list grouped by map. It reads the queue the page
  * already polls, so a box changes in place when its ticket does.
  */
-import { IconArrowUpRight, IconFlag, IconFocus2, IconTopologyStar3 } from "@tabler/icons-react";
+import { IconArrowUpRight, IconChevronDown, IconChevronRight, IconFlag, IconFocus2, IconStack2, IconTopologyStar3 } from "@tabler/icons-react";
 import { Background, Controls, Handle, MarkerType, MiniMap, Panel, Position, ReactFlow, useReactFlow, type Edge, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import { useMapRoutes } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { liveItems } from "@/lib/night.ts";
 import { NODE_H, NODE_W, type MapNode } from "@/lib/map.ts";
-import { atOnceOf, CLOCK_W, DONE_ID, focusOf, frozenInfo, HEAD, infoOf, nightGraph, spanOf, type NightBox, type NightDone, type NightFrame, type NightMemo } from "@/lib/nightGraph.ts";
+import { atOnceOf, CLOCK_W, DONE_ID, focusOf, frozenInfo, HEAD, infoOf, nightGraph, spanOf, type NightBox, type NightDone, type NightFold, type NightFoldable, type NightFrame, type NightMemo } from "@/lib/nightGraph.ts";
 import * as A from "@/lib/nightGraphAcross.ts";
 import { useGraphLayout } from "@/lib/layout.ts";
 import { cn } from "@/lib/utils";
@@ -103,7 +103,65 @@ function Done({ data }: NodeProps<Node<DoneData>>): React.JSX.Element {
     </>
   );
 }
-const nodeTypes = { box: Box, clock: Clock, head: Head, now: Now, done: Done };
+interface FoldData extends Record<string, unknown> {
+  f: NightFold;
+  open: (map: string) => void;
+}
+/** A map's queued tickets as one box: its name, how many wait, and the first to start. A click shows them one by one. */
+function Fold({ data }: NodeProps<Node<FoldData>>): React.JSX.Element {
+  const { f } = data;
+  return (
+    <>
+      <Handle type="target" position={Position.Top} isConnectable={false} className="!pointer-events-none !opacity-0" />
+      <button
+        type="button"
+        data-testid="night-fold"
+        aria-expanded={false}
+        aria-label={`${f.title}: ${String(f.count)} queued, next ${f.next}. Show them`}
+        title={`Show the ${String(f.count)} queued tickets of ${f.title}`}
+        onClick={() => { data.open(f.map); }}
+        className="relative flex size-full flex-col justify-between rounded-lg border-2 border-dashed border-border bg-muted/40 px-2.5 py-1.5 text-left text-xs shadow-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none"
+        style={{ borderLeftColor: f.hue, borderLeftWidth: 6, borderLeftStyle: "solid" }}
+      >
+        <span className="flex items-start gap-1.5">
+          <IconStack2 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="line-clamp-2 leading-snug font-semibold">{f.title}</span>
+        </span>
+        <span className="flex items-center gap-1.5 text-[10px] leading-none text-muted-foreground">
+          <span className="shrink-0 rounded-full bg-foreground/10 px-1.5 py-0.5 font-semibold text-foreground tabular-nums">{f.count} queued</span>
+          <span className="truncate">Next: {f.next}</span>
+          <IconChevronRight className="ml-auto size-3 shrink-0" aria-hidden />
+        </span>
+      </button>
+      <Handle type="source" position={Position.Bottom} isConnectable={false} className="!pointer-events-none !opacity-0" />
+    </>
+  );
+}
+const nodeTypes = { box: Box, clock: Clock, head: Head, now: Now, done: Done, fold: Fold };
+
+/** One switch per map with two or more queued tickets: folded into one box, or shown one by one. */
+function FoldChips({ maps, toggle }: { maps: readonly NightFoldable[]; toggle: (map: string) => void }): React.JSX.Element {
+  return (
+    <ScrollRow label="Queued" className="text-xs">
+      <span className="px-1 font-semibold text-muted-foreground">Queued</span>
+      {maps.map((m) => (
+        <button
+          key={m.map}
+          type="button"
+          aria-pressed={m.open}
+          title={m.open ? `Fold the ${String(m.count)} queued tickets of ${m.title} into one box` : `Show the ${String(m.count)} queued tickets of ${m.title}`}
+          onClick={() => { toggle(m.map); }}
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border bg-card pr-2.5 pl-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          {m.open ? <IconChevronDown className="size-3.5" aria-hidden /> : <IconChevronRight className="size-3.5" aria-hidden />}
+          <span className="size-2.5 rounded-full" style={{ backgroundColor: m.hue }} aria-hidden />
+          <span className="max-w-40 truncate">{m.title}</span>
+          <span className="text-muted-foreground tabular-nums">{m.count}</span>
+        </button>
+      ))}
+    </ScrollRow>
+  );
+}
 
 /** One chip per map (spans, not list rows, so j and k skip them): pressed shows it, unpressed hides it with its arrows; the arrow opens the map's own graph. */
 function Chips({ frames, hide, fit }: { frames: readonly NightFrame[]; hide: (map: string) => void; fit?: (project: string) => void }): React.JSX.Element {
@@ -247,6 +305,15 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
   const ticking = Math.floor(useNow() / 60) * 60;
   const minute = frozen?.ended ?? ticking;
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  // queued tickets fold into one box per map; a map opened here stays open while the page is
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const toggle = (map: string): void => {
+    setOpen((o) => {
+      const n = new Set(o);
+      if (!n.delete(map)) n.add(map);
+      return n;
+    });
+  };
   const frame = useRef<HTMLDivElement>(null);
   const hide = (map: string): void => {
     setHidden((h) => {
@@ -260,8 +327,8 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
   const [memo] = useState(() => new Map<"v" | "h", NightMemo | A.NightMemo>());
   const g = useMemo(() => {
     const input = { items, maps: order ?? [], info, scope, hidden, atOnce, now: minute };
-    return across ? { across: true as const, ...A.nightGraph({ ...input, prev: memo.get("h") }) } : { across: false as const, ...nightGraph({ ...input, prev: memo.get("v") }) };
-  }, [across, items, order, info, scope, hidden, atOnce, minute, memo]);
+    return across ? { across: true as const, ...A.nightGraph({ ...input, prev: memo.get("h") }) } : { across: false as const, ...nightGraph({ ...input, fold: true, open, prev: memo.get("v") }) };
+  }, [across, items, order, info, scope, hidden, open, atOnce, minute, memo]);
   useEffect(() => {
     memo.set(g.across ? "h" : "v", g.memo);
   }, [g, memo]);
@@ -303,15 +370,17 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
   ] : [
     ...g.columns.map((c): Node => {
       const its = g.boxes.filter((b) => b.project === c.project);
-      const bottom = Math.max(HEAD, ...its.map((b) => b.y + b.h)) + FRAME_PAD;
+      const folds = g.folds.filter((f) => f.project === c.project);
+      const bottom = Math.max(HEAD, ...its.map((b) => b.y + b.h), ...folds.map((f) => f.y + NODE_H)) + FRAME_PAD;
       return {
         id: `head:${c.project}`, type: "head", position: { x: c.x - FRAME_PAD, y: 0 }, width: c.w + 2 * FRAME_PAD, height: bottom,
-        data: { text: c.project, ids: its.map((b) => b.id) }, zIndex: -1, style: { pointerEvents: "none" }, ...fixed,
+        data: { text: c.project, ids: [...its.map((b) => b.id), ...folds.map((f) => f.id)] }, zIndex: -1, style: { pointerEvents: "none" }, ...fixed,
       };
     }),
     ...g.rows.map((r): Node => ({ id: `clock:${String(r.row)}`, type: "clock", position: { x: 0, y: r.y }, width: CLOCK_W - 12, height: NODE_H, data: { text: r.clock, now: r.phase === "now" }, ...fixed })),
     ...(g.nowY !== null ? [{ id: "now", type: "now", position: { x: 0, y: g.nowY - 6 }, width: Math.max(CLOCK_W + NODE_W, spanOf(g)), height: 12, data: {}, zIndex: -1, ...fixed } satisfies Node] : []),
     ...g.boxes.map((b) => boxNode(b, NODE_W, b.h)),
+    ...g.folds.map((f): Node<FoldData> => ({ id: f.id, type: "fold", position: { x: f.x, y: f.y }, width: NODE_W, height: NODE_H, draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" }, data: { f, open: toggle, hue: f.hue } })),
     ...(g.done !== null ? [doneNode(g.done)] : []),
   ];
   const edges: Edge[] = g.edges.map((e) => ({
@@ -368,6 +437,7 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
             <Panel position="top-left" className="!m-2 flex max-w-[calc(100%-1rem)] flex-col gap-1.5 rounded-lg border bg-card/90 p-1.5 shadow-sm backdrop-blur">
               {chips}
               <FlowChips frames={g.frames} hide={hide} boxes={g.boxes} />
+              {!g.across && g.foldable.length > 0 && <FoldChips maps={g.foldable} toggle={toggle} />}
             </Panel>
             <Controls showInteractive={false} />
             <MiniMap
@@ -376,7 +446,7 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
               ariaLabel="Overview of the run"
               className="!bg-card"
               maskColor="color-mix(in oklab, var(--background) 70%, transparent)"
-              nodeColor={(n) => (n.type === "box" ? ((n.data as { hue?: string }).hue ?? "var(--muted-foreground)") : n.type === "head" ? "var(--muted)" : "transparent")}
+              nodeColor={(n) => (n.type === "box" || n.type === "fold" ? ((n.data as { hue?: string }).hue ?? "var(--muted-foreground)") : n.type === "head" ? "var(--muted)" : "transparent")}
               nodeStrokeWidth={0}
             />
           </ReactFlow>

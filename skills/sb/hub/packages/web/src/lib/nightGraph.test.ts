@@ -608,3 +608,78 @@ describe("nightGraph's column order (ticket 221)", () => {
     expect(next.columns.slice(0, 2)).toEqual(first.columns);
   });
 });
+
+describe("nightGraph, queued tickets folded per map (linked-maps 263)", () => {
+  const t = (title: string, after: string[] = []): TicketInfo => ({ title, after });
+  // alpha/one: a runs, then three queued (b and c after a, d after b); alpha/zed: two queued, the first after one#b;
+  // beta/two: one queued, after one#c
+  const fInfo: NightInput["info"] = {
+    maps: new Map([["alpha/one", "Map one"], ["alpha/zed", "Map zed"], ["beta/two", "Map two"]]),
+    tickets: new Map([
+      ["alpha/one#1", t("A")],
+      ["alpha/one#2", t("B", ["alpha/one#1"])],
+      ["alpha/one#3", t("C", ["alpha/one#1"])],
+      ["alpha/one#4", t("D", ["alpha/one#2"])],
+      ["alpha/zed#1", t("Z1", ["alpha/one#2"])],
+      ["alpha/zed#2", t("Z2", ["alpha/zed#1"])],
+      ["beta/two#1", t("Lone", ["alpha/one#3"])],
+    ]),
+  };
+  const fItems = (): QueueItem[] => [
+    it_("alpha/one#1", "running", { started: T }),
+    it_("alpha/one#2", "queued"),
+    it_("alpha/one#3", "queued"),
+    it_("alpha/one#4", "queued"),
+    it_("alpha/zed#1", "queued"),
+    it_("alpha/zed#2", "queued"),
+    it_("beta/two#1", "queued"),
+  ];
+  const fRun = (more: Partial<NightInput> = {}) => nightGraph({ items: fItems(), maps: ["alpha/one", "alpha/zed", "beta/two"], info: fInfo, scope: EVERYTHING, now: T + H, ...more });
+
+  it("draws every queued ticket as its own box when folding is not asked for", () => {
+    const g = fRun();
+    expect(g.folds).toEqual([]);
+    expect(g.foldable).toEqual([]);
+    expect(g.boxes).toHaveLength(7);
+  });
+
+  it("folds each map with two or more queued tickets into one box with its count and its first to start", () => {
+    const g = fRun({ fold: true });
+    expect(g.folds.map((f) => [f.id, f.count, f.next, f.title])).toEqual([["fold:alpha/one", 3, "B", "Map one"], ["fold:alpha/zed", 2, "Z1", "Map zed"]]);
+    expect(g.folds[0]?.keys).toEqual(["alpha/one#2", "alpha/one#3", "alpha/one#4"]);
+    // the running ticket and the one map with a single queued ticket stay boxes
+    expect(g.boxes.map((b) => b.id).sort()).toEqual(["alpha/one#1", "beta/two#1"]);
+    expect(g.foldable.map((m) => [m.map, m.count, m.open])).toEqual([["alpha/one", 3, false], ["alpha/zed", 2, false]]);
+  });
+
+  it("draws one arrow per pair of boxes into and out of a folded map, and none inside it", () => {
+    const g = fRun({ fold: true });
+    const arrows = g.edges.filter((e) => e.to !== DONE_ID).map((e) => e.id).sort();
+    expect(arrows).toEqual(["alpha/one#1>fold:alpha/one", "fold:alpha/one>beta/two#1", "fold:alpha/one>fold:alpha/zed"]);
+    expect(new Set(g.edges.map((e) => e.id)).size).toBe(g.edges.length);
+  });
+
+  it("keeps a folded box below the now line and counts its tickets in the run's total", () => {
+    const g = fRun({ fold: true });
+    for (const f of g.folds) expect(f.y).toBeGreaterThan(g.nowY ?? Infinity);
+    expect(g.done).toMatchObject({ finished: 0, total: 7, line: "0 of 7 finished" });
+    // fewer rows than unfolded: five queued tickets left the graph
+    expect(Math.max(...g.folds.map((f) => f.y))).toBeLessThan(Math.max(...fRun().boxes.map((b) => b.y)));
+  });
+
+  it("shows an opened map's tickets one by one, every blocker above what it blocks, and leaves the others folded", () => {
+    const g = fRun({ fold: true, open: new Set(["alpha/one"]) });
+    expect(g.folds.map((f) => f.id)).toEqual(["fold:alpha/zed"]);
+    expect(g.foldable.map((m) => [m.map, m.open])).toEqual([["alpha/one", true], ["alpha/zed", false]]);
+    const y = (id: string): number => g.boxes.find((b) => b.id === id)?.y ?? NaN;
+    expect(y("alpha/one#2")).toBeGreaterThan(y("alpha/one#1"));
+    expect(y("alpha/one#3")).toBeGreaterThan(y("alpha/one#1"));
+    expect(y("alpha/one#4")).toBeGreaterThan(y("alpha/one#2"));
+    expect(g.edges.map((e) => e.id)).toContain("alpha/one#2>fold:alpha/zed");
+  });
+
+  it("leaves a hidden map out of the folds", () => {
+    const g = fRun({ fold: true, hidden: new Set(["alpha/zed"]) });
+    expect(g.folds.map((f) => f.id)).toEqual(["fold:alpha/one"]);
+  });
+});

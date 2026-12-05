@@ -223,6 +223,33 @@ export interface NightEdge {
   /** From one project's column to another's. */
   across: boolean;
 }
+/** A map's queued tickets drawn as one box: its count and the first to start. Opening it shows the tickets again. */
+export interface NightFold {
+  /** `fold:<map>`: the box's id, and the end of every arrow that ran to or from one of its tickets. */
+  id: string;
+  map: string;
+  project: string;
+  /** The map's title. */
+  title: string;
+  count: number;
+  /** The title of its first ticket to start. */
+  next: string;
+  hue: string;
+  /** The tickets it stands for, in the queue's order. */
+  keys: string[];
+  lane: number;
+  x: number;
+  y: number;
+}
+/** A map with two or more queued tickets shown: what the fold switch lists, folded or open. */
+export interface NightFoldable {
+  map: string;
+  title: string;
+  count: number;
+  hue: string;
+  open: boolean;
+}
+export const foldId = (map: string): string => `fold:${map}`;
 export const DONE_ID = "done";
 export interface NightDone {
   x: number;
@@ -241,6 +268,10 @@ export interface NightMemo {
 export interface NightGraph {
   frames: NightFrame[];
   boxes: NightBox[];
+  /** The folded maps' boxes; none unless the input asks to fold. */
+  folds: NightFold[];
+  /** Every map that folds or could, in the hub's order; none unless the input asks to fold. */
+  foldable: NightFoldable[];
   columns: NightColumn[];
   rows: NightRow[];
   edges: NightEdge[];
@@ -266,6 +297,10 @@ export interface NightInput {
   /** Seconds, for the clock of the rows still to come. */
   now?: number | undefined;
   prev?: NightMemo | undefined;
+  /** Fold each map's queued tickets into one box when it has two or more (off when absent). */
+  fold?: boolean | undefined;
+  /** The maps opened again: their queued tickets show one by one. */
+  open?: ReadonlySet<string> | undefined;
   /** How many passes the layout makes (SWEEPS when absent); 0 keeps the first free lanes it starts from (the old layout). */
   sweeps?: number | undefined;
 }
@@ -526,11 +561,31 @@ export function nightGraph(input: NightInput): NightGraph {
   }
   const waitRows = Math.max(0, ...[...waitRow].map(([p, n]) => Math.ceil(n / Math.max(1, input.atOnce?.get(p) ?? 1))));
 
+  // folding: a map's queued tickets, two or more, stand as one box where its first to start would sit; its other
+  // tickets take no row, and every arrow to or from one of them ends at that box
+  const queuedOf = new Map<string, QueueItem[]>();
+  for (const i of shown) {
+    if (phaseOf(i) !== "next" || i.kind === "job") continue;
+    const m = itemMapKey(i);
+    queuedOf.set(m, [...(queuedOf.get(m) ?? []), i]);
+  }
+  const canFold = input.fold === true ? mapOrder.filter((m) => (queuedOf.get(m)?.length ?? 0) >= 2) : [];
+  const folded = canFold.filter((m) => input.open?.has(m) !== true);
+  /** A folded ticket's key -> the key its map's box is placed by (its first ticket to start). */
+  const lead = new Map<string, string>();
+  for (const m of folded) {
+    const its = queuedOf.get(m) ?? [];
+    const first = [...its].sort((a, b) => (plan.row.get(a.key) ?? 0) - (plan.row.get(b.key) ?? 0))[0];
+    if (first !== undefined) for (const i of its) lead.set(i.key, first.key);
+  }
+  const placed = shown.filter((i) => (lead.get(i.key) ?? i.key) === i.key);
+  const at = (k: string): string => lead.get(k) ?? k;
+
   // what is queued: below the now line (and what waits), a row at a time; a row nothing shown sits in drops out
-  const qRows = [...new Set(shown.filter((i) => phaseOf(i) === "next").map((i) => plan.row.get(i.key) ?? 0))].sort((a, b) => a - b);
+  const qRows = [...new Set(placed.filter((i) => phaseOf(i) === "next").map((i) => plan.row.get(i.key) ?? 0))].sort((a, b) => a - b);
   const qTop = nowY === null ? 0 : wTop + waitRows * ROW_H;
   const qY = (o: number): number => qTop + Math.max(0, qRows.indexOf(o)) * ROW_H;
-  for (const i of shown) {
+  for (const i of placed) {
     if (phaseOf(i) !== "next") continue;
     const y = qY(plan.row.get(i.key) ?? 0);
     where.set(i.key, { y, lane: plan.lane.get(i.key) ?? 0, h: NODE_H });
@@ -539,7 +594,7 @@ export function nightGraph(input: NightInput): NightGraph {
 
   // the 'after' arrows among what is shown, which the layout pulls short
   const shownKeys = new Set(shown.map((i) => i.key));
-  const links: [string, string][] = shown.flatMap((i) => after(i.key).filter((a) => shownKeys.has(a)).map((a): [string, string] => [a, i.key]));
+  const links: [string, string][] = [...new Map(shown.flatMap((i) => after(i.key).filter((a) => shownKeys.has(a) && at(a) !== at(i.key)).map((a): [string, [string, string]] => [`${at(a)}>${at(i.key)}`, [at(a), at(i.key)]]))).values()];
   const sweeps = input.sweeps ?? SWEEPS;
   const projectOfKey = new Map(places.map((q) => [q.key, q.p]));
   const lanesOf = (): Map<string, number> => {
@@ -565,11 +620,24 @@ export function nightGraph(input: NightInput): NightGraph {
   const slots = new Map(prevSlots);
   for (const i of started) slots.set(i.key, laneOf.get(i.key) ?? 0);
   const levels = [...new Set([...where.values()].map((w) => w.y))].sort((a, b) => a - b);
-  const boxes: NightBox[] = shown.map((i) => {
+  const xOf = (i: QueueItem, l: number): number => (colOf.get(projectOf(i))?.x ?? CLOCK_W) + l * (NODE_W + GAP);
+  const boxes: NightBox[] = shown.filter((i) => !lead.has(i.key)).map((i) => {
     const { y, h } = where.get(i.key) ?? { y: HEAD, h: NODE_H };
     const l = laneOf.get(i.key) ?? 0;
-    return { ...cardOf(i), phase: phaseOf(i), row: levels.indexOf(y), lane: l, x: (colOf.get(projectOf(i))?.x ?? CLOCK_W) + l * (NODE_W + GAP), y, h };
+    return { ...cardOf(i), phase: phaseOf(i), row: levels.indexOf(y), lane: l, x: xOf(i, l), y, h };
   });
+  const titleOf = (m: string): string => frames.find((f) => f.map === m)?.title ?? (m.split("/").pop() ?? m);
+  const hueOf = (m: string): string => frames.find((f) => f.map === m)?.hue ?? JOB_HUE;
+  const folds: NightFold[] = folded.flatMap((m): NightFold[] => {
+    const its = queuedOf.get(m) ?? [];
+    const first = its.find((i) => lead.get(i.key) === i.key);
+    if (first === undefined) return [];
+    const l = laneOf.get(first.key) ?? 0;
+    return [{ id: foldId(m), map: m, project: projectOf(first), title: titleOf(m), count: its.length, next: cardOf(first).title, hue: hueOf(m), keys: its.map((i) => i.key), lane: l, x: xOf(first, l), y: where.get(first.key)?.y ?? HEAD }];
+  });
+  const foldable: NightFoldable[] = canFold.map((m) => ({ map: m, title: titleOf(m), count: queuedOf.get(m)?.length ?? 0, hue: hueOf(m), open: !folded.includes(m) }));
+  /** A ticket's key -> the id of the box that shows it. */
+  const idOf = (k: string): string => (lead.has(k) ? foldId(k.replace(/#\d+$/, "")) : k);
 
   // the clock: 'now', the night's first start and each start after a long empty stretch, every half hour between, and
   // about when each queued row would start, from the night's usual run; a label too close to a more telling one drops
@@ -603,27 +671,34 @@ export function nightGraph(input: NightInput): NightGraph {
   });
 
   const edges: NightEdge[] = [];
+  const drawn = new Set<string>();
   for (const i of shown) {
     for (const a of after(i.key)) {
       const from = latest.get(a);
       if (from === undefined || !shownKeys.has(a)) continue;
-      edges.push({ id: `${a}>${i.key}`, from: a, to: i.key, across: projectOf(from) !== projectOf(i) });
+      // one arrow per pair of boxes: a folded map takes one from each box before it, and gives one to each after
+      const id = `${idOf(a)}>${idOf(i.key)}`;
+      if (idOf(a) === idOf(i.key) || drawn.has(id)) continue;
+      drawn.add(id);
+      edges.push({ id, from: idOf(a), to: idOf(i.key), across: projectOf(from) !== projectOf(i) });
     }
   }
   let done: NightDone | null = null;
-  if (boxes.length > 0) {
+  const ends = [...boxes.map((b) => ({ id: b.id, project: b.project, y: b.y, lane: b.lane, h: b.h })), ...folds.map((f) => ({ id: f.id, project: f.project, y: f.y, lane: f.lane, h: NODE_H }))];
+  if (ends.length > 0) {
     for (const c of columns) {
-      const last = boxes.filter((b) => b.project === c.project).sort((a, b) => b.y - a.y || b.lane - a.lane)[0];
+      const last = ends.filter((b) => b.project === c.project).sort((a, b) => b.y - a.y || b.lane - a.lane)[0];
       if (last !== undefined) edges.push({ id: `${last.id}>${DONE_ID}`, from: last.id, to: DONE_ID, across: false });
     }
     const finished = boxes.filter((b) => b.outcome !== null).length;
+    const total = boxes.length + folds.reduce((n, f) => n + f.count, 0);
     const right = x - COL_GAP;
-    const bottom = Math.max(...boxes.map((b) => b.y + b.h));
-    done = { x: CLOCK_W + Math.max(0, (right - CLOCK_W - NODE_W) / 2), y: bottom + 2 * GAP, finished, total: boxes.length, line: `${String(finished)} of ${String(boxes.length)} finished` };
+    const bottom = Math.max(...ends.map((b) => b.y + b.h));
+    done = { x: CLOCK_W + Math.max(0, (right - CLOCK_W - NODE_W) / 2), y: bottom + 2 * GAP, finished, total, line: `${String(finished)} of ${String(total)} finished` };
   }
 
   const counts = tally(scoped);
-  return { frames, boxes, columns, rows, edges, nowY, done, counts, line: countsLine(counts), memo: { cols, lanes, slots } };
+  return { frames, boxes, folds, foldable, columns, rows, edges, nowY, done, counts, line: countsLine(counts), memo: { cols, lanes, slots } };
 }
 
 /** The layout's passes over the boxes, alternately top down and bottom up; fixed, so a night always draws the same. */
