@@ -486,6 +486,197 @@ def drop_tree(repo: str | Path | None, tree: str | Path, branch: str, onto: str 
     return True
 
 
+# ---- the hourly tidy of $SB_HUB_HOME/worktrees (ticket 251): a folder no queue item names and nobody changed for
+# TIDY_QUIET goes, its work kept first (a patch of its unsaved files in the vault, its commits on its branch). Done by
+# hand on 2026-12-05 with the owner's yes: 17 folders, 7 patches, no branch lost; every board refresh had read them ----
+
+TIDY_EVERY = 3600  # one pass an hour
+TIDY_QUIET = 6 * 3600  # a folder changed this recently is somebody's: left alone
+TIDY_UNLANDED = 3 * 86400  # a clean folder whose branch holds commits not landed goes once its newest is this old
+TIDY_PLAIN = 86400  # a folder with no .git (a worktree add that died, a copy) goes once this old
+
+
+def _newest(paths: Iterable[Path]) -> float:
+    """The newest mtime among `paths` (links not followed); 0 for none that exist."""
+    newest = 0.0
+    for p in paths:
+        try:
+            newest = max(newest, p.lstat().st_mtime)
+        except OSError:
+            pass
+    return newest
+
+
+def _changed_since(folder: Path, cutoff: float) -> bool:
+    """Whether anything in `folder` (a folder with no .git: walked whole) changed after `cutoff`; stops at the first."""
+    if _newest([folder]) > cutoff:
+        return True
+    for root, dirs, files in os.walk(folder):
+        if _newest(Path(root, n) for n in dirs + files) > cutoff:
+            return True
+    return False
+
+
+def _unsaved_z(tree: Path) -> list[str] | None:
+    """Every path with unsaved work in a worktree, untracked files one by one; None when git cannot say. Read with
+    --no-optional-locks, so the look itself never rewrites the index (its mtime is how long it has been quiet)."""
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(tree), "status",
+                            "--porcelain", "-z", "--untracked-files=all"], capture_output=True, timeout=300,
+                           env=GIT_ENV)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    out, parts = [], r.stdout.split(b"\0")
+    i = 0
+    while i < len(parts):
+        e = parts[i]
+        i += 1
+        if len(e) > 3:
+            out.append(os.fsdecode(e[3:]))
+            if e[:1] in (b"R", b"C"):
+                i += 1  # a rename's source path follows
+    return out
+
+
+def _save_unsaved(tree: Path, repo: str, branch: str, head: str, dest: Path) -> tuple[Path | None, str]:
+    """The worktree's unsaved files as one patch in `dest` (git add -A -N, then git diff HEAD --binary, under a header
+    naming the repo, branch and HEAD): (its path, "") once written and read back whole, or (None, why not)."""
+    if _git_run(tree, "add", "-A", "-N", timeout=300)[0] != 0:
+        return None, "git add -A -N failed"
+    try:
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(tree), "diff", "HEAD", "--binary"],
+                           capture_output=True, timeout=600, env=GIT_ENV)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "git diff failed: {}".format(e)
+    if r.returncode != 0 or not r.stdout.strip():
+        return None, "git diff gave no patch" if r.returncode == 0 else "git diff failed"
+    head_text = ("# sb hub tidy: the unsaved files of a work folder it removed\n# repo: {}\n# branch: {}\n# HEAD: {}\n"
+                 "# folder: {}\n# apply in a checkout of that HEAD: git apply --binary <this file>\n\n").format(
+        repo, branch or "(detached)", head, tree)
+    body = head_text.encode() + r.stdout
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        patch = dest / "{}-unsaved.patch".format(tree.name)
+        n = 2
+        while patch.exists():
+            patch, n = dest / "{}-unsaved-{}.patch".format(tree.name, n), n + 1
+        patch.write_bytes(body)
+        if patch.read_bytes() != body:
+            return None, "the patch read back differs"
+    except OSError as e:
+        return None, "the patch could not be written: {}".format(e)
+    return patch, ""
+
+
+def _remove_folder(repo: str, tree: Path) -> bool:
+    """Remove one worktree folder (its branch stays: never `branch -D` here); True when it is gone."""
+    _git_run(repo, "worktree", "remove", "--force", tree)
+    shutil.rmtree(tree, ignore_errors=True)
+    _git_run(repo, "worktree", "prune")
+    return not tree.exists()
+
+
+def tidy_trees(home: str | Path, held: Callable[[], set[str]], now: float, dest: Path,
+               log: Callable[[str], None] | None = None) -> list[str]:
+    """One tidy pass over home/worktrees/<repo>/: each folder no queue item names (`held()`: real paths, read again
+    before each folder) and unchanged for TIDY_QUIET goes, its work kept first:
+    (1) all its commits on the session branch (the repo's checkout HEAD) and nothing unsaved: removed;
+    (2) unsaved files: written to dest/<folder>-unsaved.patch, checked whole and not empty, then removed;
+    (3) clean, with commits not landed whose newest is older than TIDY_UNLANDED: removed, its branch holds them;
+    (4) no .git and unchanged for TIDY_PLAIN: removed; (5) a loose .patch file, quiet as long: moved to `dest`.
+    A branch is never deleted, and a detached HEAD with commits no branch holds is left alone. One line per removal
+    or move (also given to `log`), naming the folder and where its work went; the list of them is returned."""
+    lines: list[str] = []
+
+    def say(text: str) -> None:
+        lines.append(text)
+        if log:
+            log(text)
+
+    root = Path(home) / "worktrees"
+    quiet, here = now - TIDY_QUIET, os.path.realpath(__file__)
+    repo_dirs = sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink()) if root.is_dir() else []
+    loose = [p for p in root.glob("*.patch") if p.is_file()] if root.is_dir() else []
+    for rd in repo_dirs:
+        for f in sorted(rd.iterdir()):
+            if f.is_file() and f.suffix == ".patch":
+                loose.append(f)
+                continue
+            if not f.is_dir() or f.is_symlink():
+                continue
+            real = os.path.realpath(f)
+            if real in held() or here.startswith(real + os.sep) or \
+                    (os.getcwd() + os.sep).startswith(real + os.sep):
+                continue
+            if not (f / ".git").exists():
+                if not _changed_since(f, now - TIDY_PLAIN):
+                    shutil.rmtree(f, ignore_errors=True)
+                    if not f.exists():
+                        say("removed {}: it had no .git, nothing of git's to keep".format(f))
+                continue
+            try:
+                text = (f / ".git").read_text(encoding="utf-8") if (f / ".git").is_file() else ""
+            except OSError:
+                continue
+            m = re.match(r"gitdir: (.*)/\.git/worktrees/(.+)", text.strip())
+            if not m:
+                continue  # a whole clone, or a .git it cannot read: not a hub worktree
+            repo, gitdir = m.group(1), Path(text.strip()[8:])
+            if _newest([f, f / ".git", gitdir / "HEAD", gitdir / "index", gitdir / "logs" / "HEAD"]) > quiet:
+                continue
+            head = _git(f, "rev-parse", "HEAD")
+            branch = _git(f, "symbolic-ref", "--short", "-q", "HEAD")
+            unsaved = _unsaved_z(f)
+            if not head or unsaved is None or not Path(repo).is_dir():
+                continue  # git cannot say what it holds: left alone
+            if _newest(f / u for u in unsaved) > quiet:
+                continue
+            ahead = commits_ahead(repo, head, "HEAD")
+            if ahead is None or (ahead and not branch):
+                continue  # commits no branch holds: removing the folder would lose them
+            if branch and _git_run(repo, "rev-parse", "--verify", "-q", "refs/heads/" + branch)[0] != 0:
+                continue
+            kept = "its branch {} keeps its {} commit{} not landed".format(branch, ahead, "" if ahead == 1 else "s") \
+                if ahead else "all its commits are on the session branch"
+            if unsaved:
+                patch, why = _save_unsaved(f, repo, branch, head, dest)
+                if not patch:
+                    say("kept {}: its unsaved files could not be saved ({})".format(f, why))
+                    continue
+                where = "its unsaved files are in {}; {}".format(patch, kept)
+            elif ahead:
+                try:
+                    newest = float(_git(repo, "log", "-1", "--format=%ct", head) or now)
+                except ValueError:
+                    continue
+                if newest > now - TIDY_UNLANDED:
+                    continue
+                where = kept
+            else:
+                where = kept
+            if real in held():  # a ticket took it while its work was saved
+                continue
+            if _remove_folder(repo, f):
+                say("removed {}: {}".format(f, where))
+    for p in loose:
+        if _newest([p]) > quiet:
+            continue
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            to = dest / p.name
+            n = 2
+            while to.exists():
+                to, n = dest / "{}-{}{}".format(p.stem, n, p.suffix), n + 1
+            shutil.move(str(p), str(to))
+        except OSError as e:
+            say("kept {}: it could not be moved ({})".format(p, e))
+            continue
+        say("moved {} to {}".format(p, to))
+    return lines
+
+
 UNLANDED_REASONS = {"failed": "failed", "queued": "waiting", "ready": "waiting", "review": "waiting",
                     "recheck": "waiting", "handed": "waiting", "asks": "waiting", "retry": "waiting", "redo": "waiting",
                     "stopped": "stopped", "running": "running", "done": "done, but not on the session branch"}

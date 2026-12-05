@@ -184,6 +184,9 @@ class Supervisor:
         self.runner.on_landing = self._landing_begun
         self.note_path = None  # wayfinder/runs/hub-now.md: `serve` sets it; tests leave the vault alone
         self.note_seen = (None, 0, "")  # (the queue's shape at the last write, when, the text written)
+        # the hourly tidy of the hub's old work folders (ticket 251): `serve` turns it on; tests of other things never
+        # touch their temp home's worktrees. tidy_at: when the last pass started; tidying: one runs now (its thread)
+        self.tidy_on, self.tidy_async, self.tidy_at, self.tidying = False, False, 0.0, False
         self._hub_fields()
 
     def _hub_fields(self) -> None:
@@ -358,6 +361,7 @@ class Supervisor:
             step(self._final_review)  # a last ticket the late _reviews judged: its final review joins the night first
             step(self._settle_night)
         step(self._night_note)
+        step(self._tidy)
         self._steps_settled()
 
     def _step(self, fn: Callable[..., object], *args: Any, name: str | None = None) -> bool:
@@ -508,6 +512,62 @@ class Supervisor:
             if err != getattr(self, "note_err", None):  # once per error, not once per tick
                 self.note_err = err
                 print("sbhub: hub-now.md not written: " + err, file=sys.stderr)
+
+    def _tidy(self) -> None:
+        """Once every TIDY_EVERY s (with `tidy_on`), the tidy pass over the hub's old work folders, on a thread of
+        its own when `tidy_async` (a git status of a Unity copy must not hold the tick)."""
+        now = self.hub.now()
+        if not self.tidy_on or self.tidying or now - self.tidy_at < hub_git.TIDY_EVERY:
+            return
+        self.tidy_at, self.tidying = now, True
+        if self.tidy_async:
+            threading.Thread(target=self.tidy, args=(now,), daemon=True).start()
+        else:
+            self.tidy(now)
+
+    def _held_trees(self) -> set[str]:
+        """The real paths of every work folder a queue item or a running worker names: any string an item holds (its
+        tree, a bundle's tree, a note) that contains a folder's path counts, so a folder in use is never tidied. A
+        name that is the start of a longer one (-25 in -251) keeps both: a kept folder costs nothing."""
+        texts: list[str] = []
+
+        def walk(v: object) -> None:
+            if isinstance(v, str):
+                if "worktrees" in v:
+                    texts.append(v)
+            elif isinstance(v, Mapping):
+                for x in cast(Mapping[str, object], v).values():
+                    walk(x)
+            elif isinstance(v, (list, tuple)):
+                for x in cast("list[object]", v):
+                    walk(x)
+
+        with self.hub._lock:
+            walk(self.hub._data["queue"]["items"])
+        for run in list(self.procs.values()):
+            walk(run.get("tree"))
+        found: set[str] = set()
+        for f in (self.hub.home / "worktrees").glob("*/*"):
+            real = os.path.realpath(f)
+            if any(str(f) in t or real in t for t in texts):
+                found.add(real)
+        return found
+
+    def tidy(self, now: float | None = None) -> list[str]:
+        """One tidy pass now (hub_git.tidy_trees): a patch of unsaved files and a loose patch go to the vault's
+        wayfinder/runs/hub-cleanup-<date>/ (the hub's home when there is no vault). Never raises."""
+        at: float = self.hub.now() if now is None else now
+        try:
+            vault = hub_run._vault() / "wayfinder"
+            day = time.strftime("%Y-%m-%d", time.localtime(at))
+            dest = (vault / "runs" if vault.is_dir() else self.hub.home) / "hub-cleanup-{}".format(day)
+            return hub_git.tidy_trees(self.hub.home, self._held_trees, at, dest,
+                                      lambda line: print("sb hub tidy: " + line, file=sys.stderr, flush=True))
+        except Exception as e:  # the tidy is housekeeping: a pass that fails is told and the next hour tries again
+            print("sb hub tidy: the pass failed: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
+            return []
+        finally:
+            self.tidying = False
 
     def _note_on_disk(self) -> str | None:
         try:

@@ -433,6 +433,7 @@ def serve(port: int) -> int:
         supervisor = hub_supervisor.Supervisor(hub, port=server.server_address[1])
         hub_bwrap.sweep()  # boxes a killed agy run left
         supervisor.check_async = True  # checks and landing on a thread of their own: the loop is never held up
+        supervisor.tidy_on = supervisor.tidy_async = True  # the hourly tidy of old work folders (ticket 251)
         if (hub_run._vault() / "wayfinder").is_dir():
             supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"  # pyright: ignore[reportAttributeAccessIssue]  # Supervisor.note_path is None in untyped hub_supervisor
         threading.Thread(target=supervisor.run, daemon=True).start()
