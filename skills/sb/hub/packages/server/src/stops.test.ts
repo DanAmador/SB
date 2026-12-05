@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { startPython } from "./python.ts";
 import { recordExit, Tail } from "./stops.ts";
 
+const SCRIPTS = new URL("../../../../scripts", import.meta.url).pathname;
 const rows = (home: string) => readFileSync(join(home, "stops.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
 const exited = (c: import("node:child_process").ChildProcess) => new Promise<{ code: number | null; signal: string | null }>((r) => c.once("exit", (code, signal) => { r({ code, signal }); }));
 
@@ -37,6 +39,28 @@ describe("stops.jsonl", () => {
     expect(rows(home)).toHaveLength(1);
     // a line from an earlier core (older than this one's start) does not excuse this exit
     expect(recordExit(home, { pid: 42, startedAt: Date.now() + 60000, code: 1, signal: null, stderr: [] })).toBe(true);
+  });
+
+  it("a crash after the core raised the crash question is still recorded", async () => {
+    const home = mkdtempSync(join(tmpdir(), "sb-stops-"));
+    // the real producer: the Python core's own crash_question writes its row (with its pid) to stops.jsonl
+    const script = [
+      "import sys, time, json",
+      `sys.path.insert(0, ${JSON.stringify(SCRIPTS)})`,
+      "import hub_rebuild",
+      "from sbhub import Hub",
+      `home = ${JSON.stringify(home)}`,
+      "now = time.time()",
+      "open(home + '/stops.jsonl', 'w').write(''.join(json.dumps({'time': now - 60 * i, 'code': 1, 'signal': None, 'pid': 1, 'stderr': ['e']}) + chr(10) for i in (1, 2, 3)))",
+      "assert hub_rebuild.crash_question(Hub(home), home, now)",
+    ].join("\n");
+    const startedAt = Date.now() - 1000;
+    const r = spawnSync("python3", ["-c", script], { encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+    const pid = rows(home).find((x) => x.reason === "crash question")?.pid as number;
+    expect(typeof pid).toBe("number");
+    expect(recordExit(home, { pid, startedAt, code: 1, signal: null, stderr: ["boom"] })).toBe(true);
+    expect(rows(home).at(-1)?.stderr).toEqual(["boom"]);
   });
 
   it("Tail keeps the last lines", () => {

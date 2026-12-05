@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 export const STOPS_FILE = "stops.jsonl";
 export const TAIL_LINES = 40;
+/** The row the core writes when it raised the crash question: it carries the core's pid but is not a stop. */
+export const CRASH_QUESTION = "crash question";
 
 /** Keeps the last `max` lines it is given. */
 export class Tail {
@@ -32,7 +34,7 @@ export function plannedStop(home: string, pid: number | undefined, startedAt: nu
   for (const line of text.split("\n")) {
     try {
       const row = JSON.parse(line) as { time?: unknown; reason?: unknown; pid?: unknown };
-      if (typeof row.time === "number" && typeof row.reason === "string" && row.pid === pid && row.time * 1000 >= startedAt - 1000) return true;
+      if (typeof row.time === "number" && typeof row.reason === "string" && row.reason !== CRASH_QUESTION && row.pid === pid && row.time * 1000 >= startedAt - 1000) return true;
     } catch {
       // not a line of ours
     }
