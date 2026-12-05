@@ -3,12 +3,16 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
+import { Tail } from "./stops.ts";
 
 export const SBHUB = new URL("../../../../scripts/sbhub.py", import.meta.url).pathname;
 const READY = /^sb hub on http:\/\/127\.0\.0\.1:(\d+)$/;
 
 export interface PythonHub {
   readonly child: ChildProcess;
+  /** The last 40 lines the core wrote to stderr (ticket 254). */
+  readonly tail: Tail;
+  readonly startedAt: number;
   readonly port: number;
 }
 
@@ -42,7 +46,13 @@ export function reapStale(pidFile: string): void {
 export function startPython(home: string, python = process.env.SB_HUB_PYTHON ?? "python3"): Promise<PythonHub> {
   const pidFile = join(home, "hub-python.pid");
   reapStale(pidFile);
-  const child = spawn(python, [SBHUB, "serve", "--port", "0"], { stdio: ["ignore", "pipe", "inherit"], env: process.env });
+  const child = spawn(python, [SBHUB, "serve", "--port", "0"], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
+  const tail = new Tail();
+  const startedAt = Date.now();
+  createInterface({ input: child.stderr }).on("line", (line) => {
+    tail.push(line);
+    process.stderr.write(`${line}\n`);
+  });
   return new Promise((resolve, reject) => {
     const lines = createInterface({ input: child.stdout });
     let up = false;
@@ -52,7 +62,7 @@ export function startPython(home: string, python = process.env.SB_HUB_PYTHON ?? 
         up = true;
         if (child.pid !== undefined) writeFileSync(pidFile, `${String(child.pid)}\n`);
         child.once("exit", () => { rmSync(pidFile, { force: true }); });
-        resolve({ child, port: Number(m[1]) });
+        resolve({ child, tail, startedAt, port: Number(m[1]) });
         return;
       }
       process.stdout.write(`${line}\n`);

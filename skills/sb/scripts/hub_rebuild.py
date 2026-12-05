@@ -479,6 +479,7 @@ class Rebuild:
         path = home / SWITCH_FILE
         try:
             write_json(path, self.switch_plan())
+            record_stop("restart onto new code", home)  # the service ends this process next (ticket 254)
             (home / PIN_FILE).unlink(missing_ok=True)  # the new build is tried, whatever ran before it
             # its own session: the restart kills this process, and the check must not go down with it. It runs the
             # source this process loaded, so the build being replaced judges the new one
@@ -674,6 +675,63 @@ class SwitchWatch:
 _SWITCH_SRC = ("from __future__ import annotations\n"
                "import json, os, shutil, subprocess, sys, time, urllib.error, urllib.request\nfrom pathlib import Path\n"
                + __import__("inspect").getsource(SwitchWatch) + "\nSwitchWatch(sys.argv[1]).main()\n")
+
+
+# ---- every stop of the core says why (ticket 254): $SB_HUB_HOME/stops.jsonl, one JSON object per line ----
+STOPS_FILE = "stops.jsonl"
+CRASH_WINDOW = 3600  # seconds the crash count looks back
+CRASH_LIMIT = 3  # crashes in the window that raise the question
+
+
+def stops_path(home: str | os.PathLike[str] | None = None) -> Path:
+    return Path(home or os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub") / STOPS_FILE
+
+
+def record_stop(reason: str, home: str | os.PathLike[str] | None = None) -> None:
+    """The core is about to end on purpose: one line {time, reason, pid}. Never raises (it runs while ending)."""
+    try:
+        with open(stops_path(home), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"time": time.time(), "reason": reason, "pid": os.getpid()}) + "\n")
+    except OSError:
+        pass
+
+
+def read_stops(home: str | os.PathLike[str] | None = None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    try:
+        text = stops_path(home).read_text(encoding="utf-8")
+    except OSError:
+        return rows
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("time"), (int, float)):
+            rows.append(row)
+    return rows
+
+
+def crash_question(hub: Any, home: str | os.PathLike[str] | None = None, now: float | None = None) -> str | None:
+    """At start: 3 or more crash records in the last hour put one question on the board, once that hour.
+    Returns the question text, or None when nothing was raised."""
+    now = time.time() if now is None else now
+    rows = [r for r in read_stops(home) if r["time"] > now - CRASH_WINDOW]
+    crashes = [r for r in rows if "code" in r or "signal" in r]
+    if len(crashes) < CRASH_LIMIT or any(r.get("reason") == "crash question" for r in rows):
+        return None
+    tail = [str(x).strip() for x in (crashes[-1].get("stderr") or []) if str(x).strip()]
+    text = "The hub's core crashed {} times in an hour: {}".format(len(crashes), tail[-1] if tail else "no error line")
+    try:
+        hub.ask("hub", text, ["Got it", "Dismiss"], "Got it", 10 * 365 * 86400)
+    except ValueError:
+        return None
+    try:
+        with open(stops_path(home), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"time": now, "reason": "crash question", "pid": os.getpid()}) + "\n")
+    except OSError:
+        pass
+    return text
 
 
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in

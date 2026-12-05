@@ -11,6 +11,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { hubHome, hubPort, phoneSetting } from "./config.ts";
 import { LOG_EVERY_MS, rotateLog } from "./logfile.ts";
+import { recordExit } from "./stops.ts";
 import { startPython, type PythonHub } from "./python.ts";
 import { upstream } from "./upstream.ts";
 import { linkContext, vaultDir } from "./vault.ts";
@@ -48,6 +49,7 @@ server.once("listening", () => {
       python = p;
       p.child.once("exit", (code, signal) => {
         console.error(`sb hub: the Python hub stopped (${signal ?? String(code)})`);
+        if (!stopping && recordExit(home, { pid: p.child.pid, startedAt: p.startedAt, code, signal, stderr: p.tail.get() })) console.error("sb hub: that was a crash; recorded in stops.jsonl");
         process.exit(stopping ? 0 : 1);
       });
       console.log(`sb hub on http://127.0.0.1:${String(port)}`);

@@ -58,6 +58,7 @@ def default_port() -> int:
 def _exit_for_restart() -> None:
     """End this hub process without running finally/supervisor.stop(), so running workers stay alive
     and the service restarts the hub to adopt them (the same as `sbhub_service.sh restart`)."""
+    hub_rebuild.record_stop("restart")
     try:
         sys.stdout.flush()
         sys.stderr.flush()
@@ -437,12 +438,13 @@ def serve(port: int) -> int:
         if (hub_run._vault() / "wayfinder").is_dir():
             supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"  # pyright: ignore[reportAttributeAccessIssue]  # Supervisor.note_path is None in untyped hub_supervisor
         threading.Thread(target=supervisor.run, daemon=True).start()
+    hub_rebuild.crash_question(hub, home)  # three crashes in the last hour put one question on the board (ticket 254)
     signal.signal(signal.SIGTERM, _interrupt)  # a stopped hub kills its workers, as Ctrl-C does
     print("sb hub on http://127.0.0.1:{}".format(server.server_address[1]), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        hub_rebuild.record_stop("stopped (SIGTERM or Ctrl-C)", home)
     finally:
         server.server_close()
         if supervisor:
