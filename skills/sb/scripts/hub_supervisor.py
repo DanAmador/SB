@@ -20,6 +20,8 @@ import sbhub_snapshot
 import sbqueue
 import hub_base
 
+CLEAR_QUIET_EVERY = 10 * 60  # s between the supervisor's own clears of the board's quiet rows (ticket 252)
+
 # Shapes other modules own, read here as plain dicts until their own tickets type them:
 Item = dict[str, Any]  # a queue item (hub_state.Hub._item, sbqueue): changed in place under the hub's lock
 Row = Mapping[str, Any]  # a ticket row as sbmap lists it (sbqueue, Hub._fresh_tickets)
@@ -187,6 +189,8 @@ class Supervisor:
         # the hourly tidy of the hub's old work folders (ticket 251): `serve` turns it on; tests of other things never
         # touch their temp home's worktrees. tidy_at: when the last pass started; tidying: one runs now (its thread)
         self.tidy_on, self.tidy_async, self.tidy_at, self.tidying = False, False, 0.0, False
+        # the board's quiet rows leave on their own every CLEAR_QUIET_EVERY (ticket 252), counted from the hub's start
+        self.quiet_at = float(hub.now())
         self._hub_fields()
 
     def _hub_fields(self) -> None:
@@ -361,8 +365,23 @@ class Supervisor:
             step(self._final_review)  # a last ticket the late _reviews judged: its final review joins the night first
             step(self._settle_night)
         step(self._night_note)
+        step(self._worker_rows)
+        step(self._clear_quiet)
         step(self._tidy)
         self._steps_settled()
+
+    def _worker_rows(self) -> None:
+        """A queue worker's row follows its item (Hub.worker_rows): the pid of each key whose worker process lives."""
+        self.hub.worker_rows({k: run["p"].pid for k, run in list(self.procs.items()) if run["p"].poll() is None})
+
+    def _clear_quiet(self) -> None:
+        """Every CLEAR_QUIET_EVERY, the quiet rows leave the board (Hub.agents_clear_quiet), as the page's button does;
+        no session is ever stopped or told."""
+        now = self.hub.now()
+        if now - self.quiet_at < CLEAR_QUIET_EVERY:
+            return
+        self.quiet_at = now
+        self.hub.agents_clear_quiet()
 
     def _step(self, fn: Callable[..., object], *args: Any, name: str | None = None) -> bool:
         """Run one step of the tick; True when it returned. One that raises is told to _step_failed and the tick goes

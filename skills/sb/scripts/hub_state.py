@@ -387,6 +387,11 @@ STUCK_NO_EDIT = 15 * 60  # no file changed for this long
 STUCK_CTX = 70  # context past this percent
 EDIT_TOOLS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
 DONE_WORKER_LIMIT = 600  # a finished worker stays on its session's row this long
+# a queue worker whose turn ended (its Stop hook fired) while its process lives waits on what it left running in the
+# background, its tests most often: its row says so, with the minutes, and leaves once its item no longer runs (ticket 252)
+BG_NOTE = "waits on a background job"
+TURN_ENDED = ("done", "your turn")
+CHAT_SILENT = 2 * 3600  # a chat row with no hook event this long leaves at the next clear, unless it holds a lock or asks
 DECIDED_KEPT = 50  # answered questions the live state keeps at most; older ones move to history.db
 ANSWER_KEPT_FOR = 86400  # an answered question moves to history.db once it is this old (ticket 243)
 HISTORY_RETRY = 30  # s after a failed write to history.db before it is tried again
@@ -999,6 +1004,9 @@ class Hub:
             after = a.get("state")
             if after is not None and (after != before or "since" not in a):
                 a["since"] = a["at"]  # when the agent entered its current state, for "working 14m"
+            if d.get("state") not in (None, "", *TURN_ENDED):
+                a.pop("bg_since", None)
+                a.pop("bg_pid", None)  # it works again: its row says what it does, not what it waited on
             if after == "done" and a.get("role") == "worker":
                 self._trail_ended(agent)
             self._save()
@@ -2300,18 +2308,57 @@ class Hub:
         return {"ok": True, "started": sup.review_now() if sup else []}
 
     def agents_clear_quiet(self) -> ClearedReply:
-        """Take off the board every row idle or waiting on "your turn" for over QUIET_FOR, and every finished
-        worker; display state only, like agents_dismiss."""
+        """Take off the board every row idle or waiting on "your turn" for over QUIET_FOR, every finished worker, and
+        every chat row (not a queue worker) with no hook event for CHAT_SILENT whatever its state, unless it holds a
+        lock or has an open question (ticket 252); display state only, like agents_dismiss. The supervisor runs it
+        every CLEAR_QUIET_EVERY, the page's button at once."""
         with self._lock:
             now, agents = self.now(), self._data["agents"]
+            keys = {i["key"] for i in self._data["queue"]["items"]}
+            holds = {self._resolve(str(h.get("by") or "")) for h in self._data["locks"].values()}
+            asks = {self._resolve(str(w)) for q in self._data["questions"].values() if q.get("answer") is None
+                    for w in [q.get("agent"), *(q.get("agents") or [])] if w}
+
+            def chat(k: str, a: Mapping[str, Any]) -> bool:
+                return k not in keys and not (a.get("role") == "worker" and a.get("parent") == "queue")
             quiet = [k for k, a in agents.items()
-                     if a.get("role") == "worker" and a.get("state") == "done"
-                     or a.get("state") in ("idle", "your turn") and now - (a.get("since") or a.get("at") or now) > hub_base.QUIET_FOR]
+                     if not (chat(k, a) and (k in holds or k in asks))  # a chat holding a lock or asking stays
+                     and (a.get("role") == "worker" and a.get("state") == "done"
+                          or a.get("state") in ("idle", "your turn") and now - (a.get("since") or a.get("at") or now) > hub_base.QUIET_FOR
+                          or chat(k, a) and now - (a.get("at") or now) > CHAT_SILENT)]
             for k in quiet:
                 if k in agents:
                     self._remove(k)
             self._save()
             return {"ok": True, "cleared": len(quiet)}
+
+    def worker_rows(self, live: Mapping[str, int]) -> bool:
+        """(the supervisor's pass) A queue worker's row follows its item (ticket 252): while the item runs, its process
+        lives (`live`: the pid of each key whose worker process has not ended) and the worker's turn ended (its Stop hook made the
+        row `your turn` or `done`), the row reads `waiting` with BG_NOTE and the minutes since; once the item no longer
+        runs, or its process ended (a new try runs another), such a row leaves the board. Display state only, like agents_dismiss. Returns
+        whether a row changed."""
+        with self._lock:
+            now, agents, changed = self.now(), self._data["agents"], False
+            running = {i["key"] for i in self._data["queue"]["items"] if i["state"] == "running"}
+            for k, a in list(agents.items()):
+                if k not in agents or not (a.get("role") == "worker" and a.get("parent") == "queue"):
+                    continue
+                on = k in running and k in live
+                if a.get("bg_since") is not None and not (on and a.get("bg_pid") == live[k]):
+                    self._remove(k)
+                    changed = True
+                    continue
+                if on and a.get("state") in TURN_ENDED:
+                    a["bg_since"], a["bg_pid"] = a.get("since") or a.get("at") or now, live[k]
+                    a["state"], a["since"] = "waiting", a["bg_since"]
+                if a.get("bg_since") is not None:
+                    note = "{} · {} min".format(BG_NOTE, int(max(0, now - a["bg_since"]) // 60))
+                    if a.get("note") != note:
+                        a["note"], changed = note, True
+            if changed:
+                self._save()
+            return changed
 
     def item_file(self, key: str, what: str) -> tuple[str, str]:
         """(path, text) of a queue item's worker report (`report`) or log (`log`, its last LOG_SERVED bytes);
