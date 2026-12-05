@@ -717,7 +717,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(set(out), {"codex", "codex-work"})
         self.assertEqual(out["codex-work"], {"kind": "codex", "dir": str(self.home / ".codex-work"), "model": None,
                                              "limited_until": None,
-                                             "models": {"haiku": "gpt-5.6-terra", "sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}})
+                                             "models": {"haiku": "gpt-6.2-terra", "sonnet": "gpt-6.2-terra", "opus": "gpt-6.2-sol"}})
         self.assertIsNone(self.h.state()["queue"]["agent"])  # never the default
         self.h.queue_agents(["codex-work"], self.h.state()["queue"]["version"])
         self.assertEqual(self.h.state()["queue"]["agents"], ["codex-work"])

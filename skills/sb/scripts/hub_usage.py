@@ -108,7 +108,7 @@ TIERS = ("haiku", "sonnet", "opus")  # what a ticket and a queue item ask for; e
 # the model each kind of agent runs for a tier; an installed entry keeps its own copy in `models` (`agents --model`)
 MODELS = {"claude": {"haiku": "haiku", "sonnet": "sonnet", "opus": "opus"},
           "agy": {"haiku": "gemini-4-hydrogen-medium", "sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"},
-          "codex": {"haiku": "gpt-5.6-terra", "sonnet": "gpt-5.6-terra", "opus": "gpt-5.6-sol"}}
+          "codex": {"haiku": "gpt-6.2-terra", "sonnet": "gpt-6.2-terra", "opus": "gpt-6.2-sol"}}
 
 
 def models_of(agent: Mapping[str, Any]) -> dict[str, str]:

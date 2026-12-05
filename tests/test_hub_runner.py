@@ -499,7 +499,7 @@ class CodexRunTest(RunnerCase):
         argv = self.printed(log, 1)[0]
         self.assertEqual(argv[:6], ["--json", "-C", str(self.repos["repo/one"]), "--skip-git-repo-check", "-c",
                                     'approval_policy="never"'])
-        self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.6-terra")  # a Sonnet-tier ticket, in Codex's own model
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-terra")  # a Sonnet-tier ticket, in Codex's own model
         self.assertEqual(argv[argv.index("-s") + 1], "workspace-write")
         roots = [b for a, b in zip(argv, argv[1:]) if a == "--add-dir"]
         self.assertIn(str(self.repos["repo/one"] / ".git"), roots)
@@ -532,7 +532,7 @@ class CodexRunTest(RunnerCase):
         runs = [x for x in self.launched if x["key"] == "repo/one#1"]
         self.assertEqual([x["model"] for x in runs], ["sonnet", "sonnet", "opus"])  # OPUS_FROM, as a Claude worker
         argv = self.printed(runs[2]["log"], 3)[2]
-        self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.6-sol")
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-sol")
 
 
 AGY_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "agy"  # captured from this machine's agy 1.5.20
@@ -2898,7 +2898,7 @@ class LaunchAndHookTest(RunnerCase):
             p.wait(timeout=10)
             self.assertIn('"--model", "{}"'.format(want), log.read_text(encoding="utf-8"), (agent, tier))
         self.assertEqual(sbhub.model_for({"kind": "claude"}, "opus"), "opus")
-        self.assertEqual(sbhub.model_for({"kind": "codex"}, "opus"), "gpt-5.6-sol")
+        self.assertEqual(sbhub.model_for({"kind": "codex"}, "opus"), "gpt-6.2-sol")
 
     def test_serve_finds_the_agents_runs_the_queue_and_kills_its_workers_when_stopped(self):
         cfg = self.root / "home" / ".claude-x"
