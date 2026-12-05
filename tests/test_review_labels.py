@@ -36,6 +36,9 @@ DONE_1579 = """1. tools/compile exits 0.
 3. Real data: a tools/play probe walks a pad through fixed 20-step sequences on the board (slices and the shop) and on the main menu's bay, recording each landed target; identical to the sequences recorded before the change.
 4. In Play: with a pad, move around the board's shop and the main menu; each step goes the way the stick points."""
 
+# the day each was filed: before the queue's ready rules (sbqueue.READY_SINCE), which hold it only to the light check
+MADE_1181, MADE_1526, MADE_1579 = "2026-11-29", "2026-11-30", "2026-11-29"
+
 DONE_OWNER = "1. Command: It works.\n2. Owner: the owner plays a round and says it feels right."
 REVIEW_OWNER = """It works; only your round is left.
 
@@ -108,11 +111,13 @@ class JudgeFindingsTest(unittest.TestCase):
 class ReviewLabelsRunTest(RunnerCase):
     """A ticket through the hub's runner, its second pass writing the given review file as it is."""
 
-    def run_one(self, done_when, review, text=None):
+    def run_one(self, done_when, review, text=None, created=None):
         if text is not None:
             review = Path(self.root) / "review-given.md"
             review.write_text(text, encoding="utf-8")
         self.sb("set", "repo/one", "001", "done_when=" + done_when.replace("\n", "\\n"), "--no-sync")
+        if created:  # a real ticket keeps its own day, so the queue holds it to the rules of that day, not today's
+            self.sb("set", "repo/one", "001", "created=" + created, "--no-sync")
         self.verdicts = {"repo/one#1": "file:" + str(review)}
         self.only(1)
         self.until(lambda: self.state_of("repo/one#1") in ("done", "failed") or len(self.launched) > 1)
@@ -152,18 +157,18 @@ class ReviewLabelsRunTest(RunnerCase):
     def test_real_card_combos_1181_lands_with_the_owners_playtest_on_the_note(self):
         # the queue's ready rule leaves out a Done when that is not a numbered list: its five clauses, numbered
         numbered = "\n".join("{}. {}".format(n, c.strip()) for n, c in enumerate(DONE_1181.split(";"), 1))
-        item = self.run_one(numbered, CARD_COMBOS)
+        item = self.run_one(numbered, CARD_COMBOS, created=MADE_1181)
         self.assert_landed(item, "Owner's playtest recorded on the switch ticket (yours)")
 
     def test_real_looks_1526_lands_with_its_film_not_shown(self):
-        item = self.run_one(DONE_1526, LOOKS)
+        item = self.run_one(DONE_1526, LOOKS, created=MADE_1526)
         self.assert_landed(item, "a filmed run from the gameplay camera before and after")
 
     def test_real_front_doors_1579_first_review_asks_one_more_try(self):
-        self.assert_rerun(self.run_one(DONE_1579, FRONT_DOORS), "BoardHud.Pad.cs:122-153")
+        self.assert_rerun(self.run_one(DONE_1579, FRONT_DOORS, created=MADE_1579), "BoardHud.Pad.cs:122-153")
 
     def test_a_ticket_queued_again_after_landing_this_way_sends_no_worker_after_its_not_shown_lines(self):
-        item = self.run_one(DONE_1526, LOOKS)
+        item = self.run_one(DONE_1526, LOOKS, created=MADE_1526)
         self.assertEqual(item["state"], "done")
         self.assertNotIn("Left for the owner, not yours", self.launched[0]["brief"])
         with self.hub._lock:  # cleared off the list into the history, as the hub keeps a landed item
