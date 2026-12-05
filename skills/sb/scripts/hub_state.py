@@ -543,6 +543,9 @@ class Hub:
         self._tfailed = None  # when sbmap last failed
         self.now = now
         self._lock = TimedLock()
+        # holder -> (key, who held it, when) of its last refused lock try, until it takes that lock or frees it: a
+        # review's play waiting in `sbhub.py hold` (the Supervisor's note names who holds the Editor). Memory only
+        self.lock_refused: dict[str, tuple[str, str, float]] = {}
         self._scan_lock = threading.Condition()  # guards the _scan fields; never held while git runs
         # (when, the signature it was read for, unlanded_scan's rows)
         self._scan: tuple[float, tuple[Any, ...] | None, list[hub_git.UnlandedBranch] | None] = (0.0, None, None)
@@ -805,8 +808,8 @@ class Hub:
         for k, held in list(self._data["locks"].items()):
             if held.get("landing"):
                 continue  # the hub's own landing: it lets go when the landing ends, a restarted hub undoes it
-            if str(held.get("by") or "").startswith(hub_run.REVIEW_BY):
-                continue  # the hub's own review that plays In Play lines: freed when it ends (Supervisor._play_free)
+            if str(held.get("by") or "").startswith((hub_run.REVIEW_BY, hub_run.PLAY_BY)):
+                continue  # the hub's own review playing In Play lines: its hold frees it, else Supervisor._play_free
             holder = self._data["agents"].get(self._resolve(held["by"]))
             gone = holder is None and now - held["at"] > ORPHAN_LOCK_LIMIT
             silent = holder is not None and now - max(holder.get("at", now), held["at"]) > SILENT_LOCK_LIMIT
@@ -1333,13 +1336,16 @@ class Hub:
         with self._lock:
             held = self._data["locks"].get(key)
             if held and held["by"] != by:
+                self.lock_refused[by] = (key, held["by"], self.now())
                 return {"ok": False, "held_by": held["by"]}
+            self.lock_refused.pop(by, None)
             self._data["locks"][key] = {"by": by, "at": self.now(), **({"landing": landing} if landing else {})}
             self._save()
             return {"ok": True}
 
     def unlock(self, key: str, by: str) -> Ok:
         with self._lock:
+            self.lock_refused.pop(by, None)
             held = self._data["locks"].get(key)
             if held and held["by"] == by:
                 del self._data["locks"][key]

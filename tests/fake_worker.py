@@ -57,7 +57,11 @@ says what it does with each, a mode for all or a JSON object {"<num>": mode} (de
   file:<path>  write that file as it is (a real review copied, tests/fixtures/reviews), exit 0
 
 A ticket whose section lists In Play lines (`### Its In Play lines`) gets one item line for each, after the others:
-`met: played on main` when the brief says the hub took the Unity lock for it, else `not played yet`.
+`met: played on main` when the brief says the hub took the Unity lock for it, else `not played yet`. A brief that
+names the hub's hold line (`cd <repo> && <python> sbhub.py hold ... -- <command>`, ticket 255) has each line played
+by really running that hold around a fake play: it appends `start <line>` to FAKE_PLAY_LOG, sleeps FAKE_PLAY_SLEEP
+seconds (default 0) and appends `end <line>`; FAKE_PLAY_GAP seconds pass between two plays. A hold that ran it is
+`met: played on main`; one that gave up is `not played yet:` with what the hold said.
 
 Every review it runs appends a line to FAKE_REVIEW_CALLS when that is set: each file's name and mode.
 A brief that also names a fit file (`Write how they fit to: <path>`, two tickets or more) gets FAKE_FIT written
@@ -75,6 +79,7 @@ set, is an agy worker's mode in place of FAKE_WORKER_MODE; its `limit` and `auth
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -160,6 +165,33 @@ def play_lines(brief, path):
     return []
 
 
+FAKE_PLAY = """import os, sys, time
+log = os.environ.get("FAKE_PLAY_LOG")
+def note(word):
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("{} {}\\n".format(word, sys.argv[1]))
+note("start")
+time.sleep(float(os.environ.get("FAKE_PLAY_SLEEP") or 0))
+note("end")
+"""
+
+
+def held_play(brief, line, first):
+    """One In Play line played through the hub's hold line the brief names; None when it names none, else the line's
+    item status."""
+    m = re.search(r"^    cd (.+?) && (.+ hold .+ --) <command>$", brief, re.M)
+    if not m:
+        return None
+    if not first:
+        time.sleep(float(os.environ.get("FAKE_PLAY_GAP") or 0))
+    r = subprocess.run(shlex.split(m.group(2)) + [sys.executable, "-c", FAKE_PLAY, line], cwd=m.group(1),
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        return "met: played on main, it worked"
+    return "not played yet: " + ((r.stderr.strip().splitlines() or ["the hold exited {}".format(r.returncode)])[-1])
+
+
 def reviewer(paths, brief=""):
     """The fake second pass: one review file per path the brief names (one per landed ticket, `<num>-review.md`),
     each with FAKE_REVIEW's verdict: a mode for all of them, or a JSON object {"<num>": mode} (others finished)."""
@@ -193,8 +225,10 @@ def reviewer(paths, brief=""):
         if mode == "partly":
             lines.append("- The commit names the ticket: met")
         held = "The hub took the repo's Unity lock" in brief
-        lines += ["- {}: {}".format(l, "met: played on main, it worked" if held else
-                                    "not played yet: the Editor was not mine") for l in play_lines(brief, path)]
+        for n, l in enumerate(play_lines(brief, path)):
+            got = held_play(brief, l, n == 0)
+            lines.append("- {}: {}".format(l, got or ("met: played on main, it worked" if held else
+                                                      "not played yet: the Editor was not mine")))
         lines += ["", "Needs: unity-pass"] if needs_unity else [""]
         if mode != "none":
             lines.append("Verdict: " + mode)

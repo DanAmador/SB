@@ -168,11 +168,47 @@ class BuildRecord(TypedDict, total=False):
 
 
 # ---- the review plays the In Play lines: a map's second pass whose tickets have Done-when items starting `In Play`
-# holds the repo's Unity lock while it runs and plays them on main; a lock busy past REVIEW_LOCK_WAIT starts it
-# without, and it marks them not played yet. A ticket whose only open items are those, pictures not shown or Owner
-# items (sbqueue.judge_findings) lands as "waits for your look"
-REVIEW_BY = "sb-hub review "  # + the map: the holder of the Unity lock the review plays under
-REVIEW_LOCK_WAIT = 600  # how long a review with In Play lines waits for the repo's Unity lock before it starts without
+# reads the code in its own worktree with no lock (ticket 255) and takes the repo's Unity lock only for each command
+# that drives the Editor, through `sbhub.py hold` (hold below), so landings and play checks use the Editor between
+# two of its plays. A play whose lock stays busy past REVIEW_LOCK_WAIT is not run, and its line is not played yet. A
+# ticket whose only open items are those, pictures not shown or Owner items (sbqueue.judge_findings) lands as
+# "waits for your look"
+REVIEW_BY = "sb-hub review "  # + the map: the holder an older hub took for a whole review; freed when left over
+PLAY_BY = "sb-hub play "  # + the map: the holder of the Unity lock for one of the review's plays (hold)
+REVIEW_LOCK_WAIT = 600  # how long one play of a review waits for the repo's Unity lock before it gives up
+HOLD_POLL = 2.0  # seconds between two tries of a waiting hold
+HOLD_GAVE_UP = 75  # hold's exit code when the lock stayed busy and the command never ran (EX_TEMPFAIL)
+
+
+def hold(lock: Callable[[str, str], Mapping[str, Any] | None], unlock: Callable[[str, str], object], key: str, by: str,
+         cmd: Sequence[str], wait: float = REVIEW_LOCK_WAIT, run: Callable[[Sequence[str]], int] = subprocess.call,
+         sleep: Callable[[float], object] = time.sleep, clock: Callable[[], float] = time.time,
+         say: Callable[[str], object] = lambda s: print(s, file=sys.stderr, flush=True)) -> int:
+    """`sbhub.py hold`: run `cmd` while `by` holds the lock `key`, the one tools/play and tools/compile take
+    (`lock`/`unlock` are the hub's /api/lock and /api/unlock). A busy lock is tried again every HOLD_POLL
+    seconds, saying who holds it each time the holder changes, up to `wait` seconds; then the command never ran
+    and HOLD_GAVE_UP is returned. `lock` answering None (the hub is down): the command runs with no lock, as the
+    tools do. The lock is freed when the command ends, however it ends. Returns the command's exit code."""
+    end, said = clock() + wait, None
+    while True:
+        got = lock(key, by)
+        if got is None:
+            return run(cmd)
+        if got.get("ok"):
+            break
+        who = str(got.get("held_by") or "someone else")
+        if clock() >= end:
+            unlock(key, by)  # holds nothing: tells the hub this wait is over
+            say("sbhub hold: {} is still held by {} after {} s; nothing ran".format(key, who, int(wait)))
+            return HOLD_GAVE_UP
+        if who != said:
+            say("sbhub hold: waits for {}, held by {}".format(key, who))
+            said = who
+        sleep(HOLD_POLL)
+    try:
+        return run(cmd)
+    finally:
+        unlock(key, by)
 LOOK = "landed, waits for your look"
 # a ticket queued again after it landed that way: its worker is told to leave the lines left for the owner (ticket 248)
 WAITS_BRIEF = """
@@ -1527,8 +1563,9 @@ class TicketRun:
         """Start ONE second pass on REVIEW_MODEL in the map's repo over `entries`, a list of (item, run, sha): each
         landed ticket. It is briefed from templates/review-brief.md with every ticket (`sbmap show`), its commits'
         diff and its worker's report, and writes <run>/<num>-review.md for each (any earlier one is removed first,
-        so an old verdict is never read). Each ticket's In Play lines are listed under it; `unity` ({lock, held, who},
-        see sbqueue.review_brief) says whether the hub holds the repo's Unity lock for the review to play them.
+        so an old verdict is never read). Each ticket's In Play lines are listed under it; `unity` (see
+        sbqueue.review_brief) says how the review plays them: {lock, by, hold} from the queue, each play under the lock
+        for its own duration (ticket 255), so the review itself always runs in its own worktree, holding nothing.
         Returns {p, agent, inst, log, start, files (item key -> review file), keys, limit}; OSError, ValueError or
         SubprocessError when it could not start."""
         item0, run0, _ = entries[0]

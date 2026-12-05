@@ -1642,28 +1642,56 @@ class ReviewRetryTest(RunnerCase):
 
 class PlayReviewTest(RunnerCase):
     """In Play lines (ticket 148): a Done-when item starting `In Play` is left by the worker and played by the map's
-    review on main under the repo's Unity lock, which the hub takes for it and frees after; a lock busy past ten
-    minutes starts the review without it, the lines are `not played yet`, and a ticket whose only open items are those
-    resolves as landed, waiting for the owner's look, on the night's checklist note. The tickets are made through
-    sbmap, so the hub reads their Done when as sbmap really writes it."""
+    review on main. Since ticket 255 the review starts at once and holds nothing while it reads the code; each play
+    takes the repo's Unity lock for its own duration through `sbhub.py hold` (the same hub lock tools/play and
+    tools/compile take) and frees it when the play ends, so a landing gets the Editor between two plays. A play whose
+    lock stays busy waits with a note naming the holder, then gives up: the line is `not played yet`, and a ticket
+    whose only open items are those resolves as landed, waiting for the owner's look, on the night's checklist note.
+    The tickets are made through sbmap, so the hub reads their Done when as sbmap really writes it; the hub is served
+    over HTTP and the fake reviewer runs the very hold line the hub's brief names."""
     PLAY = "In Play: a dash then Rewind rolls the body back, the console clean."
+    PLAY2 = "In Play: a second dash rolls back too."
 
     def setUp(self):
         super().setUp()
         self.sb("set", "repo/one", "001", "done_when=1. Command: It works.\\n2. " + self.PLAY, "--no-sync")
         self.takes = []
+        self.serve()
+        self.plays = self.root / "plays.log"
+        for k, v in (("FAKE_PLAY_LOG", str(self.plays)), ("FAKE_PLAY_SLEEP", "0"), ("FAKE_PLAY_GAP", "0")):
+            os.environ[k] = v
+
+    def serve(self):
+        """The hub on a port of its own, as `serve` runs it: the review's `sbhub.py hold` reaches it there."""
         real = self.hub.lock
 
         def lock(key, by, **kw):
             self.takes.append((key, by))
             return real(key, by, **kw)
         self.hub.lock = lock
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), sbhub.make_handler(self.hub))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.sup.port = self.sup.runner.port = server.server_address[1]
 
-    def chat_holds_unity(self):
+    def chat_holds_unity(self, by="chat-unity"):
         """A chat session (a listed agent, so the hub never lets its lock go as orphaned) holds the Editor."""
-        self.hub.report({"agent": "chat-unity", "role": "chat", "state": "working"})
-        self.assertTrue(self.hub.lock("unity:repoA", "chat-unity")["ok"])
+        self.hub.report({"agent": by, "role": "chat", "state": "working"})
+        self.assertTrue(self.hub.lock("unity:repoA", by)["ok"])
         self.takes.clear()
+
+    def short_wait(self, secs=3):
+        """A play gives up on a busy lock after `secs` seconds instead of ten minutes."""
+        patcher = mock.patch.object(sys.modules["hub_run"], "REVIEW_LOCK_WAIT", secs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def played(self):
+        return self.plays.read_text(encoding="utf-8").splitlines() if self.plays.exists() else []
+
+    def review_locks(self):
+        return {k: v["by"] for k, v in self.hub.state()["locks"].items() if v["by"].startswith("sb-hub review")}
 
     def test_the_worker_brief_lists_the_in_play_line_as_played_by_the_review(self):
         self.assertEqual(self.open_tickets()[1]["done_when"], "1. Command: It works.\n2. " + self.PLAY)  # what sbmap wrote
@@ -1673,25 +1701,48 @@ class PlayReviewTest(RunnerCase):
         self.assertIn(sbqueue.PLAY_BRIEF + "\n- " + self.PLAY + "\n", brief)
         self.assertIn("played by the review, leave it", brief.lower())
 
-    def test_a_review_with_in_play_lines_takes_the_unity_lock_plays_them_and_frees_it(self):
-        self.verdicts = {"repo/one#1": "slow"}
-        os.environ["FAKE_REVIEW_SLEEP"] = "1"
-        self.addCleanup(os.environ.pop, "FAKE_REVIEW_SLEEP", None)
+    def test_a_review_reads_holding_nothing_and_each_play_holds_unity_only_while_it_plays(self):
+        self.sb("set", "repo/one", "001", "done_when=1. Command: It works.\\n2. " + self.PLAY + "\\n3. " + self.PLAY2,
+                "--no-sync")
+        self.verdicts = {"repo/one#1": "slow"}  # it reads for a while before its first play
+        os.environ.update(FAKE_REVIEW_SLEEP="1.5", FAKE_PLAY_SLEEP="1.5", FAKE_PLAY_GAP="1.5")
         self.only(1)
         self.until(lambda: "repo/one" in self.sup.reviews)
-        held = self.hub.state()["locks"].get("unity:repoA")
-        self.assertEqual((held or {}).get("by"), "sb-hub review repo/one")  # held while the review runs
-        brief = self.reviewed[0]["brief"]
-        self.assertIn("The hub took the repo's Unity lock `unity:repoA` for you", brief)
-        self.assertIn("### Its In Play lines\n\n- " + self.PLAY, brief)
-        item = self.items()["repo/one#1"]
-        self.assertIn("Its screenshots go in: " + str(Path(item["run"]) / "1-media"), brief)
+        # 1. it started with no lock: no `sb-hub review` holder, the Editor free, and it reads in its own worktree
+        self.assertEqual(self.review_locks(), {})
+        self.assertNotIn("unity:repoA", self.hub.state()["locks"])
+        self.assertEqual([t for t in self.takes if t[0] == "unity:repoA"], [])
+        [rv] = self.reviewed
+        self.assertNotEqual(Path(rv["cwd"]).resolve(), self.repos["repo/one"].resolve())
+        hold = "{} {} hold unity:repoA --by 'sb-hub play repo/one' --wait {} --".format(
+            shlex.quote(sys.executable), shlex.quote(str(Path(SCRIPT).resolve())), sbhub.REVIEW_LOCK_WAIT)
+        self.assertIn("    cd {} && {} <command>".format(self.repos["repo/one"], hold), rv["brief"])
+        self.assertIn('tools/play --by "sb-hub play repo/one" probe.cs', rv["brief"])
+        self.assertNotIn("The hub took the repo's Unity lock", rv["brief"])
+        # 2. its first play holds the lock, as `sb-hub play <map>`, for that play alone
+        self.until(lambda: self.played() == ["start " + self.PLAY])
+        self.assertEqual(self.hub.state()["locks"]["unity:repoA"]["by"], "sb-hub play repo/one")
+        self.until(lambda: "playing its In Play lines in Unity" in self.items()["repo/one#1"]["note"])
+        landing = "sb-hub landing repo/two#9"  # a landing queued meanwhile: refused while the play holds the Editor
+        self.assertEqual(self.hub.lock("unity:repoA", landing), {"ok": False, "held_by": "sb-hub play repo/one"})
+        got = self.until(lambda: self.hub.lock("unity:repoA", landing)["ok"])  # the play ended: the landing has it
+        self.assertTrue(got)
+        self.assertEqual(self.played(), ["start " + self.PLAY, "end " + self.PLAY])  # between the two plays
+        self.assertEqual(self.review_locks(), {})
+        # the second play waits for the landing, its tickets saying who holds the Editor
+        self.until(lambda: self.items()["repo/one#1"]["note"].endswith(
+            "waits for Unity to play its In Play lines: unity:repoA is held by " + landing))
+        self.assertEqual(len(self.played()), 2)
+        self.hub.unlock("unity:repoA", landing)
         self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertNotIn("unity:repoA", self.hub.state()["locks"])  # freed once it ended
-        self.assertEqual(self.takes, [("unity:repoA", "sb-hub review repo/one")])
+        self.assertEqual(self.played(), ["start " + self.PLAY, "end " + self.PLAY, "start " + self.PLAY2, "end " + self.PLAY2])
+        self.assertNotIn("unity:repoA", self.hub.state()["locks"])  # each play freed it
+        self.assertEqual({by for key, by in self.takes if key == "unity:repoA"}, {"sb-hub play repo/one", landing})
         item = self.items()["repo/one#1"]
         self.assertEqual((item["verdict"], item.get("look")), ("finished", None))  # played and met: nothing to look at
-        self.assertIn(self.PLAY + ": met: played on main", Path(item["review"]).read_text(encoding="utf-8"))
+        review = Path(item["review"]).read_text(encoding="utf-8")
+        self.assertIn(self.PLAY + ": met: played on main", review)
+        self.assertIn(self.PLAY2 + ": met: played on main", review)
 
     def test_a_review_without_in_play_lines_never_takes_the_unity_lock(self):
         self.only(2)
@@ -1702,26 +1753,22 @@ class PlayReviewTest(RunnerCase):
         self.assertNotIn("In Play", self.reviewed[0]["brief"])
         self.assertNotIn("Played by the review", self.launched[0]["brief"])
 
-    def test_a_lock_busy_over_ten_minutes_starts_the_review_without_it_and_the_ticket_waits_for_your_look(self):
+    def test_a_play_that_cannot_get_the_lock_waits_naming_the_holder_and_the_ticket_waits_for_your_look(self):
+        self.short_wait(4)
         self.chat_holds_unity()
         self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "landed")
-        for secs in (0, 60, sbhub.REVIEW_LOCK_WAIT - 120):  # busy, under ten minutes: the review waits
-            self.clock.t += secs
-            self.sup.tick()
-            self.hub.report({"agent": "chat-unity", "role": "chat", "state": "working"})
-        self.assertEqual((self.reviewed, self.state_of("repo/one#1")), ([], "landed"))
-        self.assertTrue(self.items()["repo/one#1"]["note"].startswith("waits for Unity to play its In Play lines"))
-        self.clock.t += 121  # past ten minutes since it first found the lock busy
+        self.until(lambda: "repo/one" in self.sup.reviews)  # started at once: no wait for the Editor before it reads
+        self.until(lambda: self.items()["repo/one#1"]["note"].endswith(
+            "waits for Unity to play its In Play lines: unity:repoA is held by chat-unity"))
         self.until(lambda: self.state_of("repo/one#1") == "done")
-        brief = self.reviewed[0]["brief"]
-        self.assertIn("the repo's Unity lock `unity:repoA` has been held by chat-unity for over ten minutes", brief)
-        self.assertIn("`not played yet`, never `not met`", brief)
+        self.assertEqual(self.played(), [])  # it never played
         self.assertEqual(self.hub.state()["locks"]["unity:repoA"]["by"], "chat-unity")  # never taken from the chat
-        self.assertTrue(all(by == "sb-hub review repo/one" for _, by in self.takes))
+        self.assertEqual({by for _, by in self.takes}, {"sb-hub play repo/one"})
+        self.assertNotIn("sb-hub play repo/one", self.hub.lock_refused)  # its wait is over
         item = self.items()["repo/one#1"]
         review = Path(item["review"]).read_text(encoding="utf-8")
-        self.assertIn("- " + self.PLAY + ": not played yet", review)
+        gave_up = "not played yet: sbhub hold: unity:repoA is still held by chat-unity after 4 s; nothing ran"
+        self.assertIn("- " + self.PLAY + ": " + gave_up, review)
         self.assertNotIn("not met", review)
         # landed, waits for your look: resolved, no redo, not failed, and on the night's one checklist
         self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])
@@ -1729,7 +1776,7 @@ class PlayReviewTest(RunnerCase):
         self.assertIn(sbhub.LOOK, item["note"])
         note = Path(item["look"]["note"])
         self.assertEqual(note, Path(item["run"]).parent / "{}-validate.md".format(Path(item["run"]).name[:10]))
-        self.assertEqual(item["look"]["lines"], ["- " + self.PLAY + ": not played yet: the Editor was not mine"])
+        self.assertEqual(item["look"]["lines"], ["- " + self.PLAY + ": " + gave_up])
         text = note.read_text(encoding="utf-8")
         self.assertIn("tags:\n  - wayfinder/run\n  - wayfinder/validate", text)
         self.assertIn("> [!summary] In plain words", text)
@@ -1742,23 +1789,47 @@ class PlayReviewTest(RunnerCase):
         self.assertEqual(self.sup.streak, (None, 0))
 
     def test_a_partly_verdict_with_a_code_item_not_met_still_gets_its_one_more_try(self):
+        self.short_wait(1)
         self.chat_holds_unity()
         self.verdicts = {"repo/one#1": "partly"}
         self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "landed")
-        self.sup.tick()
-        self.clock.t += sbhub.REVIEW_LOCK_WAIT + 1
-        self.hub.report({"agent": "chat-unity", "role": "chat", "state": "working"})
         self.until(lambda: len(self.launched) == 2)
         item = self.items()["repo/one#1"]
         self.assertEqual(item["redo"]["findings"], ["- It works.: not met: the fake reviewer found no test for it"])
         self.assertNotIn("look", item)
         self.assertFalse(list(Path(item["run"]).parent.glob("*-validate.md")))
 
-    def test_a_restarted_hub_frees_a_review_lock_no_review_holds(self):
-        self.hub.lock("unity:repoA", "sb-hub review repo/one")  # left by a hub that stopped while its review ran
+    def test_a_review_left_by_a_stopped_hub_frees_no_lock_it_does_not_hold(self):
+        self.short_wait(2)
+        self.verdicts = {"repo/one#1": "slow"}
+        os.environ["FAKE_REVIEW_SLEEP"] = "30"
+        self.only(1)
+        self.until(lambda: "repo/one" in self.sup.reviews)
+        self.sup.stop()  # the hub stops: its review is killed, its ticket stays `review` in the queue file
+        self.hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
+        self.sup = Supervisor(self.hub, port=4321)
+        self.sup.close_off = False
+        self.addCleanup(self.sup.stop)
+        self.serve()
+        os.environ["FAKE_REVIEW_SLEEP"] = "0"
+        self.assertEqual(self.state_of("repo/one#1"), "review")
+        mine = self.hub._data["locks"]
+        mine["unity:repoA"] = {"by": "tools/play:4242@chat-unity", "at": self.clock.t}  # a chat's own play
+        mine["land:repoA"] = {"by": "sb-hub landing repo/two#9", "at": self.clock.t}
+        self.hub.report({"agent": "chat-unity", "role": "chat", "state": "working"})
+        self.assertEqual(self.sup.review_now(), ["repo/one"])  # the new hub starts the review again
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        locks = {k: v["by"] for k, v in self.hub.state()["locks"].items()}
+        self.assertEqual(locks, {"unity:repoA": "tools/play:4242@chat-unity", "land:repoA": "sb-hub landing repo/two#9"})
+        self.assertEqual(self.played(), [])
+
+    def test_a_restarted_hub_frees_the_review_locks_its_own_reviews_left_and_no_other(self):
+        self.hub.lock("unity:repoA", "sb-hub review repo/one")  # an older hub's whole-review lock, left when it stopped
+        self.hub.lock("unity:repoB", "sb-hub play repo/two")  # a play cut off with no review running for its map
+        self.hub.lock("unity:repoC", "tools/play:4242@chat-unity")
         self.sup.review_now()
-        self.assertNotIn("unity:repoA", self.hub.state()["locks"])
+        self.assertEqual({k: v["by"] for k, v in self.hub.state()["locks"].items()},
+                         {"unity:repoC": "tools/play:4242@chat-unity"})
 
 
 class NoCommandsTest(RunnerCase):

@@ -162,5 +162,77 @@ class WorkerGetsTheGuardTest(unittest.TestCase):
         self.assertIn("git worktree add", open(log + ".brief", encoding="utf-8").read())  # the brief goes in on stdin
 
 
+class HoldTest(HubCase):
+    """`sbhub.py hold` (ticket 255): a map's review plays Unity one command at a time under the repo's Unity lock, the
+    same hub lock tools/play and tools/compile take with `sbhub.py lock`; it waits for a busy lock naming the holder,
+    holds it only while the command runs, and frees it however the command ends."""
+    ts = False
+    KEY, BY = "unity:sk4te", "sb-hub play sk4te/dots"
+
+    def hold(self, *cmd, wait=30):
+        return subprocess.run([sys.executable, SCRIPT, "hold", self.KEY, "--by", self.BY, "--wait", str(wait),
+                               "--port", str(self.port), "--", *cmd], capture_output=True, text=True, env=self.env,
+                              timeout=60)
+
+    def holder(self):
+        return (self.get("/api/state")["locks"].get(self.KEY) or {}).get("by")
+
+    def test_the_command_runs_under_the_lock_and_frees_it_when_it_ends_however_it_ends(self):
+        probe = ("import json, sys, urllib.request; s = json.load(urllib.request.urlopen("
+                 "'http://127.0.0.1:{}/api/state')); print(s['locks']['{}']['by']); sys.exit(3)").format(self.port, self.KEY)
+        r = self.hold(sys.executable, "-c", probe)
+        self.assertEqual((r.returncode, r.stdout), (3, self.BY + "\n"))  # held while it ran; its exit code passed on
+        self.assertIsNone(self.holder())  # freed though the command failed
+
+    def test_a_busy_lock_is_waited_for_naming_its_holder_and_given_up_on_without_running(self):
+        self.assertEqual(self.hub("lock", self.KEY, "--by", "tools/compile:77@chat").returncode, 0)  # as editor.sh takes it
+        r = self.hold(sys.executable, "-c", "print('ran')", wait=1)
+        self.assertEqual(r.returncode, 75)
+        self.assertNotIn("ran", r.stdout)
+        self.assertIn("waits for unity:sk4te, held by tools/compile:77@chat", r.stderr)
+        self.assertIn("unity:sk4te is still held by tools/compile:77@chat after 1 s; nothing ran", r.stderr)
+        self.assertEqual(self.holder(), "tools/compile:77@chat")  # never taken from it
+
+    def test_it_takes_the_lock_once_the_holder_frees_it(self):
+        self.assertEqual(self.hub("lock", self.KEY, "--by", "sb-hub landing sk4te/dots#9").returncode, 0)
+        p = subprocess.Popen([sys.executable, SCRIPT, "hold", self.KEY, "--by", self.BY, "--port", str(self.port), "--",
+                              sys.executable, "-c", "print('played')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=self.env)
+        self.procs.append(p)
+        self.assertIn("held by sb-hub landing sk4te/dots#9", p.stderr.readline())  # it waits, saying for whom
+        self.assertEqual(self.hub("unlock", self.KEY, "--by", "sb-hub landing sk4te/dots#9").returncode, 0)
+        out, _ = p.communicate(timeout=30)
+        self.assertEqual((p.returncode, out), (0, "played\n"))
+        self.assertIsNone(self.holder())
+
+
+class HoldUnitTest(unittest.TestCase):
+    """hub_run.hold with the hub's answers handed in."""
+
+    def test_with_the_hub_down_the_command_runs_with_no_lock_as_the_tools_do(self):
+        freed = []
+        rc = sbhub.hub_run.hold(lambda k, b: None, lambda k, b: freed.append(k), "unity:x", "me", ["c"], run=lambda c: 0)
+        self.assertEqual((rc, freed), (0, []))
+
+    def test_a_command_that_raises_still_frees_the_lock(self):
+        freed = []
+
+        def boom(cmd):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            sbhub.hub_run.hold(lambda k, b: {"ok": True}, lambda k, b: freed.append((k, b)), "unity:x", "me", ["c"],
+                               run=boom)
+        self.assertEqual(freed, [("unity:x", "me")])
+
+    def test_the_holder_is_said_once_per_change_while_it_waits(self):
+        answers = iter([{"ok": False, "held_by": "a"}, {"ok": False, "held_by": "a"}, {"ok": False, "held_by": "b"},
+                        {"ok": True}])
+        said, ran = [], []
+        rc = sbhub.hub_run.hold(lambda k, b: next(answers), lambda k, b: None, "unity:x", "me", ["c"], wait=100,
+                                run=lambda c: ran.append(c) or 0, sleep=lambda s: None, clock=lambda: 0.0, say=said.append)
+        self.assertEqual((rc, ran), (0, [["c"]]))
+        self.assertEqual(said, ["sbhub hold: waits for unity:x, held by a", "sbhub hold: waits for unity:x, held by b"])
+
+
 if __name__ == "__main__":
     unittest.main()

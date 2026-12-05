@@ -680,6 +680,24 @@ the numbers you measured, and the screenshots you saved in the ticket's media fo
 played and saw work is `met`; one you saw fail is `not met`, with what you saw. One you could not play (the Editor did
 not answer, the case cannot be reached) is `{not_played}`, with why."""
 
+PLAY_SESSIONS = """## The In Play lines: you play them on main, one Editor command at a time
+
+Some tickets list In Play lines. Read and judge the code here, in your own copy, holding nothing: the one Unity Editor
+has the main folder ({repo}) open, and tickets land and get checked there while you read. Each time you drive the
+Editor (a recompile and its console, a Play session), run that one command from the main folder inside the hub's hold,
+which waits for the repo's Unity lock `{lock}`, takes it for that command alone and frees it when the command ends:
+
+    cd {repo} && {hold} <command>
+
+For the repo's own `tools/play` or `tools/compile`, add `--by "{by}"` so they run under the lock the hold took, as in
+`cd {repo} && {hold} tools/play --by "{by}" probe.cs`. Never take or free that lock yourself. Main may move between two
+of your commands as tickets land: recompile at the start of each Play. For each In Play line enter Play, do what it
+says, measure what it promises, and stop Play, all in one held command. Edit no file and commit nothing. In that line
+of the review, record what you saw: the numbers you measured, and the screenshots you saved in the ticket's media
+folder (named under it). A line you played and saw work is `met`; one you saw fail is `not met`, with what you saw.
+One you could not play is `{not_played}`, with why: when the hold gave up (exit 75) because the Editor stayed busy,
+name who held it, as the hold said."""
+
 PLAY_BUSY = """## The In Play lines: not played yet
 
 Some tickets list In Play lines, but {why}, so the Editor is not yours: do not touch it. Write each In Play line as
@@ -735,8 +753,10 @@ def is_unity_repo(repo):
 
 def review_brief(sections, repo, unity=None, fit=None):
     """The second pass's prompt for one map's run: templates/review-brief.md with each landed ticket's
-    `review_section` in it, one review file per ticket. `unity`: {lock, held, who} when a ticket has In Play lines:
-    `held`, the hub holds the repo's Unity lock for the review, which plays them; else `who` holds it, and the review
+    `review_section` in it, one review file per ticket. `unity`: {lock, by, hold} when a ticket has In Play lines and
+    the review plays them one held command at a time (`hold`, the `sbhub.py hold` line each Editor command goes after,
+    under the holder `by`; ticket 255); {lock, held, who} from an older hub: `held`, the hub holds the repo's Unity
+    lock for the whole review, which plays them; else `who` holds it, and the review
     marks them not played yet (no `who`: it runs outside the hub's queue and holds no lock). `fit`: the file the
     review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more)."""
     sections = list(sections)
@@ -745,8 +765,9 @@ def review_brief(sections, repo, unity=None, fit=None):
         why = ("the repo's Unity lock `{}` has been held by {} for over ten minutes".format(unity.get("lock"),
                                                                                           unity["who"])
                if unity.get("who") else "this review runs outside the hub's queue, without the repo's Unity lock")
-        play = "\n" + (PLAY_HELD if unity.get("held") else PLAY_BUSY).format(
-            lock=unity.get("lock"), repo=repo, why=why, not_played=NOT_PLAYED)
+        text = PLAY_SESSIONS if unity.get("hold") else PLAY_HELD if unity.get("held") else PLAY_BUSY
+        play = "\n" + text.format(lock=unity.get("lock"), repo=repo, why=why, not_played=NOT_PLAYED,
+                                  hold=unity.get("hold"), by=unity.get("by"))
     values = {"repo": str(repo), "count": str(len(sections)), "s": "" if len(sections) == 1 else "s",
               "tickets": "\n\n".join(sections), "play": play, "play_verdict": PLAY_VERDICT if unity else "",
               "play_label": PLAY_LABEL if unity else "",

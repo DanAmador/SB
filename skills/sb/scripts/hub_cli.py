@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -121,6 +122,24 @@ def cmd_lock(a: argparse.Namespace, verb: str) -> int:
         return 0
     print("held by {}".format(out.get("held_by", "someone")), file=sys.stderr)
     return 1
+
+
+def cmd_hold(a: argparse.Namespace, cmd: Sequence[str]) -> int:
+    """`sbhub.py hold <key> --by A [--wait S] -- <command>`: the command run while A holds the lock (hub_run.hold),
+    freed when it ends; a SIGTERM (the review's process group stopped) frees it too."""
+    if not cmd:
+        print("sbhub hold: name the command after --", file=sys.stderr)
+        return 2
+
+    def lock(key: str, by: str) -> Mapping[str, Any] | None:
+        code, out = call(a.port, "/api/lock", {"key": key, "by": by})
+        return None if code == 0 else out
+
+    def stop(*_: object) -> None:
+        raise SystemExit(143)
+    signal.signal(signal.SIGTERM, stop)
+    return hub_run.hold(lock, lambda key, by: call(a.port, "/api/unlock", {"key": key, "by": by}), a.key, a.by,
+                        list(cmd), a.wait)
 
 
 def asker(agent: str | None = None, environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
@@ -981,6 +1000,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not argv:
         print(__doc__)
         return 0
+    held: list[str] = []  # `hold`'s command: everything after its first `--`, kept from argparse
+    if argv[0] == "hold" and "--" in argv:
+        cut = list(argv).index("--")
+        argv, held = list(argv[:cut]), list(argv[cut + 1:])
     p = argparse.ArgumentParser(prog="sbhub.py")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -997,6 +1020,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         *[("--" + f, {}) for f in hub_state.AGENT_FIELDS])
     add("lock", ("key", {}), ("--by", {"required": True}))
     add("unlock", ("key", {}), ("--by", {"required": True}))
+    add("hold", ("key", {}), ("--by", {"required": True}), ("--wait", {"type": float, "default": hub_run.REVIEW_LOCK_WAIT}))
     add("ask", ("--agent", {"required": True}), ("--q", {"required": True}),
         ("--options", {"required": True}), ("--default", {"required": True}),
         ("--wait", {"type": float, "default": 600}))
@@ -1035,6 +1059,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_report(a)
     if a.cmd in ("lock", "unlock"):
         return cmd_lock(a, a.cmd)
+    if a.cmd == "hold":
+        return cmd_hold(a, held)
     if a.cmd in ("trust", "untrust"):
         return cmd_trust(a, a.cmd == "trust")
     if a.cmd == "ask":

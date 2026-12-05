@@ -41,7 +41,7 @@ describe("stops.jsonl", () => {
     expect(recordExit(home, { pid: 42, startedAt: Date.now() + 60000, code: 1, signal: null, stderr: [] })).toBe(true);
   });
 
-  it("a crash after the core raised the crash question is still recorded", async () => {
+  it("a crash after the core raised the crash question is still recorded", () => {
     const home = mkdtempSync(join(tmpdir(), "sb-stops-"));
     // the real producer: the Python core's own crash_question writes its row (with its pid) to stops.jsonl
     const script = [

@@ -14,7 +14,7 @@ import uuid
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Literal, Mapping, NotRequired, Sequence, TypedDict, cast
+from typing import Any, Callable, Collection, Iterable, Mapping, NotRequired, Sequence, TypedDict, cast
 
 import sbhub_snapshot
 import sbqueue
@@ -55,11 +55,13 @@ CheckMark = TypedDict("CheckMark", {
 
 
 class PlayLock(TypedDict):
-    """The Unity lock of a review that plays In Play lines (_play_lock): held, or given up on after REVIEW_LOCK_WAIT."""
+    """The Unity lock of a review that plays In Play lines (_play_plan, ticket 255): never held for the review; each
+    of its plays takes it as `by` for that one command through `hold`. `held` only on a review an older hub adopted
+    while it held the lock for the whole review."""
     lock: str
-    held: bool
-    by: NotRequired[str]  # the holder's name, when held
-    who: NotRequired[str]  # who held it, when given up on
+    by: str  # the holder's name: hub_run.PLAY_BY + the map (an older hub's: REVIEW_BY + the map)
+    hold: NotRequired[str]  # the `sbhub.py hold` line each Editor command of the review goes after
+    held: NotRequired[bool]
 
 
 class PopupRecord(TypedDict, total=False):
@@ -162,7 +164,6 @@ class Supervisor:
         self.review_lock = threading.Lock()  # the tick's reviews and POST /api/review/now never start one map twice
         hub.supervisor = self  # POST /api/review/now reaches the reviews through it
         self.streak = (None, 0)  # the failure class of the last failed items in a row, and how many
-        self.play_wait = {}  # map -> when its review with In Play lines first found the repo's Unity lock busy
         self.dialog_at = {}  # repo -> when its Unity windows were last listed (_unity_dialogs)
         self.dialog_busy = set()
         self.windows = hub_unity.unity_windows  # the macOS window list; a test swaps it
@@ -2415,6 +2416,7 @@ class Supervisor:
                 ended = rv["p"].poll() is not None
                 over = not ended and self.hub.now() - rv["at"] > rv["limit"]
                 if not (ended or over):
+                    self._play_note(rv)
                     continue
                 if not rv.get("adopted") or over and rv["p"].sure:  # an ended adopted pid may be reused: left alone
                     hub_agents._kill_group(rv["p"], grace=3 if over else 0)
@@ -2440,35 +2442,58 @@ class Supervisor:
                 print("sb hub queue: reviews: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
 
     def _play_free(self, rv: Mapping[str, Any]) -> None:
-        """Let go of the Unity lock a review held to play its In Play lines."""
+        """Let go of the Unity lock a review's play still holds once the review ended (a play cut off mid-way): only
+        when its own holder name holds it, so a landing's or a chat's lock is never touched (hub.unlock)."""
         unity = rv.get("unity") or {}
-        if unity.get("held"):
+        if unity.get("by"):
             self.hub.unlock(unity["lock"], unity["by"])
 
-    def _play_lock(self, m: str, entries: Sequence[tuple[Item, Run, str | None]]) -> PlayLock | Literal[False] | None:
-        """The Unity lock for a map's review whose tickets have In Play lines: None when none has (no lock is taken);
-        {lock, by, held: True} once the hub holds it for the review; {lock, held: False, who} once it was busy for
-        REVIEW_LOCK_WAIT; False while it is busy and the review waits (tried again at the next look)."""
+    @staticmethod
+    def _play_plan(m: str, entries: Sequence[tuple[Item, Run, str | None]]) -> PlayLock | None:
+        """How a map's review plays its In Play lines (ticket 255): None when no ticket has one. Else the repo's Unity
+        lock and the review's holder name for it, with the `sbhub.py hold` line each Editor command goes after: the
+        review starts at once, holding nothing, and each play takes the lock for its own duration, through the same
+        hub lock tools/play and tools/compile take, so landings and play checks get the Editor between two plays."""
         if not any(sbqueue.play_lines(run["t"].get("done_when")) for _, run, _ in entries):
-            self.play_wait.pop(m, None)
             return None
-        repo = entries[0][1]["t"]["repo"]
-        key, by = hub_unity.unity_lock(repo), hub_run.REVIEW_BY + m
-        got = self.hub.lock(key, by)
-        if got.get("ok"):
-            self.play_wait.pop(m, None)
-            return {"lock": key, "by": by, "held": True}
-        first = self.play_wait.setdefault(m, self.hub.now())
-        if self.hub.now() - first < hub_run.REVIEW_LOCK_WAIT:
-            return False
-        self.play_wait.pop(m, None)
-        return {"lock": key, "held": False, "who": str(got.get("held_by") or "someone else")}
+        key, by = hub_unity.unity_lock(entries[0][1]["t"]["repo"]), hub_run.PLAY_BY + m
+        hold = "{} {} hold {} --by {} --wait {} --".format(
+            shlex.quote(sys.executable), shlex.quote(str(Path(hub_run.__file__).resolve().with_name("sbhub.py"))),
+            shlex.quote(key), shlex.quote(by), hub_run.REVIEW_LOCK_WAIT)
+        return {"lock": key, "by": by, "hold": hold}
+
+    def _play_note(self, rv: Mapping[str, Any]) -> None:
+        """A running review's tickets say what its play is doing: waiting for the Editor (naming who holds it, from
+        the hub's last refused try of the review's holder), playing, or back to reading the code."""
+        unity = rv.get("unity") or {}
+        if not unity.get("by"):
+            return
+        with self.hub._lock:
+            holder = (self.hub._data["locks"].get(unity["lock"]) or {}).get("by")
+            refused = self.hub.lock_refused.get(unity["by"])
+        runs = "the Opus review runs on {}".format(rv.get("agent"))
+        if holder == unity["by"]:
+            note = "{}, playing its In Play lines in Unity ({})".format(runs, unity["lock"])
+        elif refused and refused[0] == unity["lock"] and holder:
+            note = "{}, waits for Unity to play its In Play lines: {} is held by {}".format(runs, unity["lock"], holder)
+        else:
+            note = runs
+        for key in rv["keys"]:
+            with self.hub._lock:
+                item = next((i for i in self.hub._data["queue"]["items"] if i["key"] == key and i["state"] == "review"), None)
+                old = item.get("note") if item else None
+            if item and old != note and (old or "").startswith("the Opus review runs on") and (
+                    note != runs or "Unity" in (old or "")):  # nothing to say on Unity: an older note stays
+                self._update(key, note=note)
 
     def _play_locks_left(self) -> None:
-        """Free the Unity locks of reviews that no longer run (a restarted hub, a review that could not start)."""
+        """Free the Unity locks the hub's own reviews left with no review running for their map (a restarted hub, a
+        review that could not start, a play cut off): held by REVIEW_BY (an older hub's whole-review lock) or
+        PLAY_BY + a map. A lock any other holder has (a landing, a chat, tools/play) is never touched."""
+        mine = (hub_run.REVIEW_BY, hub_run.PLAY_BY)
         with self.hub._lock:
             left = [(k, v["by"]) for k, v in self.hub._data["locks"].items()
-                    if str(v.get("by") or "").startswith(hub_run.REVIEW_BY) and v["by"][len(hub_run.REVIEW_BY):] not in self.reviews]
+                    for pre in mine if str(v.get("by") or "").startswith(pre) and v["by"][len(pre):] not in self.reviews]
         for k, by in left:
             self.hub.unlock(k, by)
 
@@ -2530,13 +2555,16 @@ class Supervisor:
                 continue  # never adopt a pid ps cannot tie to the review: it may be another process by now
             r = items[0]["review_run"]
             lock = next(((k, v["by"]) for k, v in locks.items() if v.get("by") == hub_run.REVIEW_BY + m), None)
+            repo = r.get("repo")
             self.reviews[m] = {"p": hub_agents._Adopted(pid, started), "adopted": True, "agent": r.get("agent"),
                                "inst": dict(installed.get(r.get("agent")) or {}), "log": r.get("log"),
                                "start": r.get("start") or 0, "files": {i["key"]: i.get("review") for i in items},
                                "keys": [i["key"] for i in items], "limit": r.get("limit") or hub_base.review_limit(len(items)),
                                "fit": r.get("fit"), "at": r.get("at") or self.hub.now(),
                                "tree": r.get("tree"), "repo": r.get("repo"),
-                               "unity": {"lock": lock[0], "by": lock[1], "held": True} if lock else None}
+                               # an older hub's whole-review lock stays its; else its plays' holder, freed if left
+                               "unity": {"lock": lock[0], "by": lock[1], "held": True} if lock else
+                               {"lock": hub_unity.unity_lock(repo), "by": hub_run.PLAY_BY + m} if repo else None}
             for i in items:
                 self._update(i["key"], note="the Opus review runs on {}, started before the hub restarted".format(
                     r.get("agent")))
@@ -2581,13 +2609,7 @@ class Supervisor:
                 entries.append((item, self._review_run(item, row), item.get("commit")))
             if not entries:
                 continue
-            unity = self._play_lock(m, entries)
-            if unity is False:  # the Editor is busy: its review waits, up to REVIEW_LOCK_WAIT, to play them
-                for item, _, _ in entries:
-                    if not (item.get("note") or "").startswith("waits for Unity to play"):
-                        self._update(item["key"], note="waits for Unity to play its In Play lines; the review "
-                                                       "starts without them after {} minutes".format(hub_run.REVIEW_LOCK_WAIT // 60))
-                continue
+            unity = self._play_plan(m, entries)  # takes no lock: each of its plays does, for that play alone
             try:
                 rv = self.runner.review_start(entries, **({"unity": unity} if unity else {}))
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:

@@ -11,6 +11,10 @@ and never fail a session when it is down.
                                       tell the hub what a session is doing; always exits 0
   sbhub.py lock   <key> --by A        take a lock: prints ok, or exits 1 "held by <who>";
   sbhub.py unlock <key> --by A        release it; hub down exits 2 "sbhub: not running"
+  sbhub.py hold   <key> --by A [--wait S] -- <command>
+                                      run the command while A holds the lock (waits up to S seconds,
+                                      default 600, for a busy one: exits 75 when it never got it); freed
+                                      when it ends. A map's review plays Unity through it (ticket 255)
   sbhub.py ask    --agent A --q "..." --options "a|b|c" --default a [--wait SECONDS]
                                       ask the owner; prints the chosen option, or the
                                       default at the deadline or with the hub down
