@@ -862,7 +862,7 @@ class TicketLoopTest(RunnerCase):
         runs = [x for x in self.launched if x["key"] == "repo/one#1"]
         self.assertEqual([x["model"] for x in runs], ["sonnet", "sonnet", "opus"])  # tries 1-2 on its tier, 3 on opus
         self.assertNotIn("no commit", runs[0]["brief"])
-        self.assertIn("## This is try 2 of 5", runs[1]["brief"])
+        self.assertIn("## This is try 2 of 3", runs[1]["brief"])
         self.assertIn("- try 1 (sonnet): no commit", runs[1]["brief"])
         self.assertIn("- try 2 (sonnet): no commit", runs[2]["brief"])
         self.assertIn('"--model", "opus"', Path(runs[2]["log"]).read_text(encoding="utf-8"))
@@ -2079,8 +2079,8 @@ class StopsTest(RunnerCase):
 
 
 class RetryTest(RunnerCase):
-    """A failed try goes back to the queue from its kept work, up to five tries (3-5 on Opus), first when its map waits
-    on it; the same failure three times with no new commit, or the fifth try, goes to the owner. Stops are no try."""
+    """A failed try goes back to the queue from its kept work, up to three tries (the third on Opus), first when its map
+    waits on it; the same failure three times with no new commit, or the third try, goes to the owner. Stops are no try."""
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "three/")),)
 
     def failing_check(self, fails):
@@ -2111,7 +2111,7 @@ class RetryTest(RunnerCase):
         self.assertEqual(item["base_sha"], second)  # the third try started on the second try's commit
         self.assertEqual(git(self.repos["repo/one"], "rev-parse", item["commit"] + "^"), second)
         self.assertEqual((self.repos["repo/one"] / "one" / "done.txt").read_text().count("work for"), 3)
-        self.assertIn("## This is try 3 of 5", runs[2]["brief"])
+        self.assertIn("## This is try 3 of 3", runs[2]["brief"])
         self.assertIn("- try 2 (sonnet): check failed", runs[2]["brief"])
         self.assertIn("commit " + second[:9], runs[2]["brief"])
         self.assertIn("go on from it", runs[2]["brief"])
@@ -2214,12 +2214,12 @@ class RetryTest(RunnerCase):
         self.assertIn("work for repo/one/003", (self.repos["repo/one"] / "three" / "done.txt").read_text())
         self.assertFalse(self.hub.state()["queue"]["paused"])
 
-    def test_the_fifth_failed_try_waits_for_you_even_with_new_commits(self):
+    def test_the_third_failed_try_waits_for_you_even_with_new_commits(self):
         self.sb("set", "repo/one", "001", "checks=" + self.failing_check(99), "--no-sync")
         self.only(1)
         self.until(lambda: self.state_of("repo/one#1") == "failed")
-        self.assertEqual([x["model"] for x in self.runs("repo/one#1")], ["sonnet", "sonnet", "opus", "opus", "opus"])
-        self.assertIn("5 tries, the most it gets", self.items()["repo/one#1"]["note"])
+        self.assertEqual([x["model"] for x in self.runs("repo/one#1")], ["sonnet", "sonnet", "opus"])
+        self.assertIn("3 tries, the most it gets", self.items()["repo/one#1"]["note"])
 
     def test_a_usage_limit_stop_leaves_the_try_count_unchanged(self):
         self.modes = {"repo/one#1": "nothing"}
@@ -2235,7 +2235,7 @@ class RetryTest(RunnerCase):
         self.until(lambda: self.state_of("repo/one#1") == "done")
         runs = self.runs("repo/one#1")
         self.assertEqual([x["model"] for x in runs], ["sonnet", "sonnet", "sonnet"])  # still try 2: not on opus
-        self.assertIn("## This is try 2 of 5", runs[2]["brief"])
+        self.assertIn("## This is try 2 of 3", runs[2]["brief"])
 
     def test_after_a_hub_restart_the_try_count_and_the_kept_work_survive(self):
         self.sb("set", "repo/one", "001", "checks=" + self.failing_check(1), "--no-sync")
@@ -2266,7 +2266,7 @@ class RetryTest(RunnerCase):
         item = one()
         self.assertEqual(item["state"], "done")
         self.assertEqual(item["base_sha"], commit)  # the second try went on from the first try's commit
-        self.assertIn("## This is try 2 of 5", self.runs("repo/one#1")[1]["brief"])
+        self.assertIn("## This is try 2 of 3", self.runs("repo/one#1")[1]["brief"])
 
 
 class WorkerAsksTest(RunnerCase):
