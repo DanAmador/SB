@@ -1330,8 +1330,17 @@ class Supervisor:
                          pid_start=None, rechecks=None, recheck_at=None, handed={"to": res["to"], "at": self.hub.now()},
                          note=res["note"])
             return
+        if state == "landed" and res.get("unplayed"):  # compiled, not played: it waits for an integrator (ticket 257)
+            self._update(key, state="queued", integrate_only=True, unplayed=res["unplayed"], ended=None, pid=None,
+                         pid_start=None, started=None, rechecks=None, recheck_at=None, commit=res["commit"],
+                         compiled=res.get("compiled"), drop=("played",), checked=None, note=res["note"])
+            return
         if state == "landed":  # the checks passed and the work landed: its map's second pass judges it (_reviews)
-            self._update(key, state="landed", ended=None, landed_at=self.hub.now(), commit=res["commit"],
+            # its compile and its play, each kept only when this landing had one: an earlier landing's never lingers
+            got = cast("Mapping[str, Any]", res)  # cast: two optional keys read by name
+            kept = {k: got[k] for k in ("compiled", "played") if got.get(k)}
+            self._update(key, drop=("unplayed",) + tuple(k for k in ("compiled", "played") if k not in kept),
+                         state="landed", ended=None, landed_at=self.hub.now(), commit=res["commit"], **kept,
                          checked=res["checked"], pid=None,
                          pid_start=None, rechecks=None, recheck_at=None, verdict=None, review=None, note=res["note"])
             return
@@ -1385,6 +1394,8 @@ class Supervisor:
             fields.update(fails=res["fails"], tries=len(res["fails"]))
         if res.get("verdict") or res.get("review"):
             fields.update(verdict=res.get("verdict"), review=res.get("review"), checked=None)
+        if res.get("compiled"):  # a Unity stage's compile, kept apart from any play (ticket 257)
+            fields["compiled"] = res["compiled"]
         if res.get("unreviewed"):  # landed, its review never started: named on the item and counted on the night
             fields["unreviewed"] = res["unreviewed"]
         if res.get("look"):  # landed, waits for the owner's look: its unplayed lines and the night's checklist note
@@ -1491,7 +1502,8 @@ class Supervisor:
     def _integrate(self, item: Item, res: Result) -> None:
         """A Unity project's ticket landed in the main folder and holds the repo's Unity lock: its integrator starts
         there (templates/integrate.md) and the item runs until it ends; _finish judges it (TicketRun.integrated).
-        One whose integrator cannot start (or whose agent is not Claude) is judged at once, on its checks alone."""
+        One whose integrator cannot start (or whose agent cannot run one: Codex) is judged at once on its checks, and
+        nothing is marked played (ticket 257): one with In Play lines waits for an integrator (TicketRun.integrated)."""
         key, t = item["key"], res["t"]
         num, folder = int(t["num"]), Path(res["run"])
         stage = {**res["integrate"], "folder": str(folder), "log": str(folder / "{}-integrate.log".format(num))}
@@ -1503,9 +1515,14 @@ class Supervisor:
                "branch": stage["branch"], "integrate": stage}
         repo, nnn = stage["repo"], "{:03d}".format(num)
         try:
-            if not inst or not hub_agents.driver_for(inst).resumable_session:
-                raise OSError("its agent cannot run the integrator")
-            landed = ("Its work landed earlier and is in this folder. The Opus review judged it short: read its findings "
+            if not hub_agents.can_integrate(inst):
+                raise OSError("{} cannot run an integrator".format(
+                    "its agent {} ({})".format(name, inst.get("kind")) if inst else "it has no agent that"))
+            landed = ("Its work landed earlier and is in this folder as `{}`, and it compiled, but nobody has played it "
+                      "yet ({}). Play each In Play line of its Done when. Fix what is really broken, or measure that "
+                      "it works.".format(stage["sha"][:12], stage["unplayed_before"])
+                      if stage.get("only") and stage.get("unplayed_before") else
+                      "Its work landed earlier and is in this folder. The Opus review judged it short: read its findings "
                       "in `{}` and play each one it marks not met or not played. Fix what is really broken, or "
                       "measure that it works.".format(res.get("review") or "(no review file kept)")
                       if stage.get("only") else "Its work has just landed in this folder as `{}..{}`.".format(
@@ -1524,6 +1541,8 @@ class Supervisor:
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print("sb hub queue: {}: no integrator ({}); judged on its checks".format(key, e), file=sys.stderr,
                   flush=True)
+            why = str(e) if "cannot run an integrator" in str(e) else "the integrator could not start: {}".format(e)
+            stage["unplayed"] = "no integrator played it: " + why
             got = self.runner.integrated({**item, "integrate": stage}, run, False)
             self._apply(item, got)
             return
@@ -1547,7 +1566,11 @@ class Supervisor:
             self._update(key, state="queued", started=None, note="{}: {} holds the Editor".format(
                 hub_unity.UNITY_WAIT, got.get("held_by")))
             return
-        rc, out, err = self.runner.sbmap("claim", t["map"], nnn, "--by", "hub " + name)
+        if item.get("unplayed"):  # landed and compiled, never played: the hub's claim from its landing still holds
+            landing["unplayed_before"] = item["unplayed"]
+            rc, out, err = 0, "", ""
+        else:
+            rc, out, err = self.runner.sbmap("claim", t["map"], nnn, "--by", "hub " + name)
         if rc != 0:
             self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
             self._end(key, "skipped", note="could not claim it: " + (err or out))
@@ -2842,6 +2865,13 @@ class Supervisor:
         names, whys, busy = hub_usage.pool(q), [], False
         pin = item.get("agent")
         self.fell.pop(item["key"], None)
+        if item.get("integrate_only"):  # a Unity pass is an integrator: only an agent that can run one (ticket 257)
+            names = [n for n in names if hub_agents.can_integrate(self.hub._data["installed"].get(n))]
+            if pin and pin not in names:
+                pin = None
+            if not names:
+                return None, None, "not played in Unity ({}): it waits for an integrator, and no agent here can run " \
+                    "one".format(item.get("unplayed") or "a Unity pass")
         if pin:
             inst = self.hub._data["installed"].get(pin)
             score, need, why = self._fit(pin, inst, hub_usage._tier(model), load, now)

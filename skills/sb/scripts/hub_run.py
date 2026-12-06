@@ -123,6 +123,9 @@ class RunResult(TypedDict):
     fresh: NotRequired[bool]  # its session could not be resumed: it starts afresh
     look: NotRequired[LookNote]
     unreviewed: NotRequired[str]  # failed: its commit landed but its review could not start (why)
+    compiled: NotRequired[dict[str, Any]]  # a Unity stage's after-landing checks passed: {sha, at} they compiled
+    played: NotRequired[dict[str, Any]]  # its integrator played it (verdict works): {sha, at, by, report}
+    unplayed: NotRequired[str]  # landed and compiled, but its In Play lines were not played: why; it waits for an integrator
 
 
 class Judged(TypedDict, total=False):
@@ -1219,10 +1222,28 @@ class TicketRun:
         if stage.get("tree"):
             hub_git.drop_tree(repo, stage["tree"], stage.get("branch") or "")
         run["landed_on"] = stage["before"]
-        note = "landed and played in Unity{}; the Opus review judges it when its map's run ends".format(
-            "" if verdict else " (the integrator wrote no verdict)")
-        return {**self.result(item, "landed", note, run, head, checks),
-                "checked": "the integrator's verdict: {}".format(verdict or "none")}
+        now = self.hub.now()
+        # the compile and the play are two facts, each tied to the commit it ran on (ticket 257): the integrator
+        # played `head`; the after-landing checks compiled what the checkout holds once they passed
+        compiled = {"sha": hub_git._git(repo, "rev-parse", "HEAD") or head, "at": now}
+        if verdict == "works":
+            played = {"sha": head, "at": now, "by": "integrator", "report": str(report) if report.is_file() else None}
+            return {**self.result(item, "landed", "landed and played in Unity on {}; the Opus review judges it when its "
+                                  "map's run ends".format(head[:9]), run, head, checks),
+                    "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
+        why = stage.get("unplayed") or "the integrator ended with no verdict"
+        if stage.get("only"):  # a Unity pass that played nothing: the owner's again, never a second pass in a row
+            return {**self.fail(item, run, "the Unity pass: {}; nothing was played, so it waits for you{}".format(
+                why, tell), head, checks), "compiled": compiled}
+        if sbqueue.play_lines(t.get("done_when")):  # it needs a play: it waits for an integrator that can give it one
+            note = ("landed and compiled on {}, not played in Unity: {}; it waits for an integrator to play its "
+                    "In Play lines".format(compiled["sha"][:9], why))
+            return {**self.result(item, "landed", note, run, head, checks), "unplayed": why,
+                    "checked": "the after-landing checks (compile only): nothing was played", "compiled": compiled}
+        note = "landed and compiled on {}, nothing played in Unity ({}); the Opus review judges it when its map's " \
+               "run ends".format(compiled["sha"][:9], why)
+        return {**self.result(item, "landed", note, run, head, checks), "compiled": compiled,
+                "checked": "the after-landing checks (compile only): nothing was played"}
 
     def unity_down(self, repo: str | Path | None) -> dict[str, Any] | None:  # the Supervisor's record: {since, at, why}
         """The repo's not-answering record ({since, at, why}) while its Unity does not answer, else None."""

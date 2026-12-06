@@ -91,7 +91,7 @@ class RunTicketTest(RunTicketCase):
         res = self.run_ticket(mode="nothing", model="sonnet", item=item)
         self.assertResult(res, "retry")
         self.assertEqual((res["retry"]["model"], res["tries"]), ("opus", 2))  # try 3 on opus
-        self.assertIn("## This is try 2 of 5", self.launched[-1]["brief"])
+        self.assertIn("## This is try 2 of 3", self.launched[-1]["brief"])
         item = {"tries": 2, "retry": res["retry"]["reason"], "fails": res["retry"]["fails"]}
         again = self.run_ticket(mode="nothing", model="opus", item=item)
         self.assertResult(again, "failed")  # the same failure three times with no new commit

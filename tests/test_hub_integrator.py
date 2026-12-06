@@ -310,3 +310,169 @@ class TwoMapsTest(RunnerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlayedTest(RunnerCase):
+    """A ticket says played in Unity only when an integrator played it, tied to the commit it played (ticket 257).
+    The compile (the after-landing checks) and the play are kept apart on the item, each with its commit. A ticket
+    with an In Play line that nobody played (its agent is Codex, which cannot run an integrator; the integrator could
+    not start; or it ended with no verdict) is never marked played: it waits, queued for a Unity pass, for an agent
+    that can run one. Same harness as test_hub_unity_stage (tests/fake_worker.py is the worker and the integrator);
+    the ticket's Done when is written through sbmap, as the hub really reads it."""
+    MAPS = (("repo/one", "game", ("A", "one/"), ("B", "two/")),)
+    PLAY = "In Play: the player jumps, the console clean."
+
+    def setUp(self):
+        import os
+        from pathlib import Path
+        from unittest import mock
+        from test_hub_worktrees import FAKE_COMPILE, SK4TE_CHECKS
+        super().setUp()
+        self.os, self.Path = os, Path
+        self.repo = self.repos["repo/one"]
+        git(self.repo, "config", "sb.parallel", "2")
+        self.sb("mapset", "repo/one", "checks=")  # the repo's .sb/checks decides, as in sk4te
+        (self.repo / ".sb").mkdir(exist_ok=True)
+        (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
+        (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
+        (self.repo / "ProjectSettings").mkdir()
+        (self.repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
+        git(self.repo, "add", ".sb", "ProjectSettings")
+        git(self.repo, "commit", "-q", "-m", "a unity project")
+        self.log, self.calls = self.root / "compile.jsonl", self.root / "integrate.jsonl"
+        env = mock.patch.dict(os.environ, FAKE_COMPILE_LOG=str(self.log), FAKE_INTEGRATE_CALLS=str(self.calls),
+                              FAKE_COMPILE_STATE=str(self.root / "hub" / "state.json"))
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("FAKE_INTEGRATE", "FAKE_INTEGRATE_DIRTY", "FAKE_INTEGRATE_SLEEP", "FAKE_COMPILE"):
+            os.environ.pop(k, None)
+        patcher = mock.patch.multiple(sbhub, LAND_LOCK_POLL=0.05, LAND_LOCK_WAIT=30, UNITY_POLL=0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.sb("set", "repo/one", "001", "done_when=1. Command: It works.\\n2. " + self.PLAY, "--no-sync")
+        self.integrator_error = None  # an OSError the launch of every integrator raises (it could not start)
+        self.tries = 0  # integrator launches that raised it
+
+    def launcher(self, agent, brief, repo, model, env, log, **kw):
+        if brief.startswith("# Bring ") and self.integrator_error:
+            self.tries += 1
+            raise self.integrator_error
+        return super().launcher(agent, brief, repo, model, env, log, **kw)
+
+    def stages(self):
+        import json
+        return [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def compiles(self):
+        import json
+        return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def codex_only(self):
+        with self.hub._lock:
+            self.hub._data["installed"] = {"cx": {"kind": "codex", "dir": str(self.root / ".codex-cx"), "model": None,
+                                                  "limited_until": None, "sandbox": "bypass"}}
+            self.hub._data["queue"]["agent"] = "cx"
+            self.hub._data["queue"]["agents"] = ["cx"]
+
+    def waits_unplayed(self, key="repo/one#1"):
+        i = self.items().get(key) or {}
+        return i.get("state") == "queued" and i.get("integrate_only") and i.get("unplayed")
+
+    def assert_not_played(self, item, head):
+        self.assertFalse(item.get("played"))
+        self.assertNotIn("played in Unity on", item.get("note") or "")
+        self.assertNotIn("landed and played", item.get("note") or "")
+        self.assertEqual(item["compiled"]["sha"], head)  # the compile, tied to its commit, apart from any play
+
+    def test_a_codex_ticket_with_an_in_play_line_is_not_played_and_waits_for_an_integrator(self):
+        self.assertIn(self.PLAY, self.open_tickets()[1]["done_when"])  # as sbmap wrote it
+        self.codex_only()
+        self.only(1)
+        self.until(self.waits_unplayed)
+        item, head = self.items()["repo/one#1"], git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(self.stages(), [])  # no integrator ran
+        self.assertEqual(self.compiles()[-1]["head"], head)  # what the compile really ran on
+        self.assert_not_played(item, head)
+        self.assertIn("not played in Unity", item["note"])
+        self.assertIn("its agent cx (codex) cannot run an integrator", item["note"])
+        self.assertIn("waits for an integrator", item["note"])
+        self.assertEqual(self.hub.state()["locks"], {})
+        self.assertIn(1, self.open_tickets())  # not resolved: nobody played it
+        for _ in range(5):  # it stays waiting, the reason on the page; Codex never takes the pass
+            self.sup.tick()
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "queued")
+        self.assertIn("waits for an integrator", item["note"])
+        self.assertIn("cannot run an integrator", item["note"])
+        self.assertEqual(self.stages(), [])
+        # an agent that can run an integrator joins: the pass plays it on main, and only now is it played
+        with self.hub._lock:
+            self.hub._data["installed"]["main"] = {"kind": "claude", "dir": str(self.root / ".claude-main"),
+                                                   "model": None, "limited_until": None}
+            self.hub._data["queue"]["agents"] = ["cx", "main"]
+        self.until(lambda: (self.items()["repo/one#1"].get("played") or {}).get("sha"))
+        [stage] = self.stages()
+        brief = [l for l in self.launched if l["brief"].startswith("# Bring ")][-1]["brief"]
+        self.assertIn("nobody has played it yet", brief)
+        self.assertIn("Play each In Play line", brief)
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["played"]["sha"], git(self.repo, "rev-parse", "HEAD"))
+        self.assertNotIn("unplayed", item)
+
+    def test_an_integrator_that_cannot_start_marks_nothing_played(self):
+        self.integrator_error = OSError("no such file: claude")
+        self.only(1)
+        # landed and compiled, not played: it waited for a pass, whose integrator could not start either, so it goes
+        # to the owner, still not played, never a loop of passes
+        self.until(lambda: self.state_of("repo/one#1") == "failed")
+        item = self.items()["repo/one#1"]
+        self.assert_not_played(item, git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual(item["unplayed"], "no integrator played it: the integrator could not start: no such file: claude")
+        self.assertEqual(self.tries, 2)  # the landing's integrator, then the pass's: no more
+        self.assertIn("the Unity pass: no integrator played it", item["note"])
+        self.assertIn("nothing was played", item["note"])
+        self.assertEqual(self.stages(), [])
+        self.assertEqual(self.hub.state()["locks"], {})
+        self.assertIn(1, self.open_tickets())
+
+    def test_an_integrator_that_ends_with_no_verdict_marks_nothing_played(self):
+        self.os.environ["FAKE_INTEGRATE"] = "silent"
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "failed")  # its pass said nothing either: the owner's
+        item = self.items()["repo/one#1"]
+        self.assert_not_played(item, git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual(item["unplayed"], "the integrator ended with no verdict")
+        self.assertIn("nothing was played", item["note"])
+        self.assertEqual(len(self.stages()), 2)  # the landing's integrator, then one pass
+        passed = [l for l in self.launched if l["brief"].startswith("# Bring ")][-1]["brief"]
+        self.assertIn("nobody has played it yet (the integrator ended with no verdict)", passed)
+        self.assertEqual(self.hub.state()["locks"], {})
+        self.assertIn(1, self.open_tickets())
+
+    def test_with_no_in_play_line_a_silent_integrator_lands_compiled_not_played(self):
+        self.sb("set", "repo/one", "001", "done_when=1. Command: It works.", "--no-sync")
+        self.os.environ["FAKE_INTEGRATE"] = "silent"
+        self.only(1)
+        self.until(lambda: (self.items()["repo/one#1"].get("compiled") or {}).get("sha")
+                   and self.state_of("repo/one#1") != "running")
+        item = self.items()["repo/one#1"]
+        self.assertNotEqual(item["state"], "queued")  # nothing to play: it does not wait for an integrator
+        self.assertFalse(item.get("played"))
+        self.assertNotIn("integrate_only", item)
+
+    def test_a_claude_ticket_that_played_records_the_play_with_its_commit_apart_from_the_compile(self):
+        before = git(self.repo, "rev-parse", "HEAD")
+        self.only(1)
+        self.until(lambda: (self.items()["repo/one#1"].get("played") or {}).get("sha"))
+        item = self.items()["repo/one#1"]
+        [stage] = self.stages()
+        [ran] = self.compiles()
+        played, compiled = item["played"], item["compiled"]
+        fixed = git(self.repo, "log", "--format=%H", "-1", "--grep", "fix(integrate)")
+        self.assertEqual(played["sha"], fixed)  # the commit on main the integrator played, its fix in
+        self.assertEqual(played["by"], "integrator")
+        self.assertTrue(played["report"].endswith("1-integrate.md"))
+        self.assertIn("VERDICT: works", self.Path(played["report"]).read_text())
+        self.assertEqual(compiled["sha"], ran["head"])  # the compile's own commit, as the compile recorded it
+        self.assertNotEqual(played["sha"], before)
+        self.assertNotIn("unplayed", item)

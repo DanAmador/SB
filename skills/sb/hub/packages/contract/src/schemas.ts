@@ -327,6 +327,17 @@ export const TicketItem = z.strictObject({
   integrate: z.record(z.string(), z.unknown()).optional(),
   /** Queued for a Unity pass: its work is already in the main folder, so no worker runs; the integrator plays it. */
   integrate_only: z.boolean().optional(),
+  /** Set when its work landed and compiled but no integrator played its In Play lines (Codex, or an integrator that
+   * could not start or ended with no verdict): why. It waits, queued with integrate_only, for an integrator. */
+  unplayed: z.string().optional(),
+  /** Its Unity stage's after-landing checks passed: the commit they compiled and when. Kept apart from `played`. */
+  compiled: z.strictObject({ sha: z.string(), at: Seconds }).nullable().optional(),
+  /** Its integrator played it and said it works: the commit it played, when, who and the report. Null or absent:
+   * nothing was played, whatever compiled. */
+  played: z
+    .strictObject({ sha: z.string(), at: Seconds, by: z.string(), report: z.string().nullable() })
+    .nullable()
+    .optional(),
   /** Its worker's open question (ticket 134): the question card's id and words, the session and worktree that asked,
    * when, and the owner's answer once given (null before); dropped once the resumed run starts. */
   asks: z.strictObject({

@@ -497,6 +497,12 @@ def driver_for(agent: Mapping[str, Any] | str | None) -> AgentDriver:
     return DRIVERS.get(kind or "claude", DRIVERS["claude"])
 
 
+def can_integrate(agent: Mapping[str, Any] | None) -> bool:
+    """Whether an installed agent can run a Unity integrator (a guarded, resumable session: Claude, agy). Codex
+    cannot today: a Unity ticket it lands is compiled but never played, and waits for one that can (ticket 257)."""
+    return bool(agent) and driver_for(agent).resumable_session
+
+
 AGY_ARGV_MAX = 100000  # an agy brief longer than this (bytes) is handed over as a file path: argv holds 131072 per string
 
 

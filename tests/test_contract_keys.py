@@ -479,6 +479,10 @@ SAMPLES = {
     "unity_down": "/repo/one",
     "fix_build": "/repo/one",
     "look": {"lines": ["- plays the level"], "note": None},
+    # hub_supervisor._apply, a Unity stage's landing (ticket 257): the compile and the play apart, each with its commit
+    "unplayed": "no integrator played it: its agent cx (codex) cannot run an integrator",
+    "compiled": {"sha": "a" * 40, "at": 1_800_000_000.0},
+    "played": {"sha": "b" * 40, "at": 1_800_000_000.0, "by": "integrator", "report": "/tmp/1-integrate.md"},
     "redo": {"commit": None, "verdict": "partly", "findings": ["- not met"], "review": None, "base": None,
              "unity_pass": True},
     "review_run": {"pid": 4242, "pid_start": "Thu Dec  3 06:00:00 2026", "agent": "review-repo-one-1", "log": "/tmp/r.log",
