@@ -19,6 +19,12 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         bundle: 2 to 4 open tickets one worker runs together, in blocker
                                         order; --suggest proposes them from shared paths and blocker chains
     sbmap.py frontier <map>             open tickets whose every blocker is resolved, in map order
+    sbmap.py route    <map> <NNN> [--json | --mermaid] [--why <map>#<NNN>]
+                                        every open ticket the goal still needs, in any map of any repo,
+                                        as waves (wave 1 has nothing open before it): map, number, title,
+                                        state (open, claimed, waits for the owner); resolved and
+                                        out-of-scope blockers are counted, not listed; --why: the
+                                        shortest chain from that ticket to the goal
     sbmap.py show     <map> <NNN>       succinct digest: status, type, blockers, question, done when
     sbmap.py lanes    <map> [--max 2] [--json]
                                         open tickets split into parallel lanes by their paths and
@@ -765,6 +771,161 @@ def cmd_frontier(args):
     m = load(args[0])
     for t in m.frontier():
         print(f"{t.id}\t{t.type}\t{t.title}\t{t.props.get('why', '')}\t{t.path}")
+
+
+def route_folder(t):
+    issues = t.path.parent.parent if t.path.parent.name == "done" else t.path.parent
+    return issues.parent
+
+
+def route_map(folder):
+    """A map's name as its folder sits under wayfinder/ (archived maps keep their archive/ part)."""
+    try:
+        return str(folder.resolve().relative_to(WAYFINDER.resolve()))
+    except ValueError:
+        return folder.name
+
+
+def route_node(t):
+    return f"{route_map(route_folder(t))}#{t.num}"
+
+
+def route_state(t):
+    if t.status == "claimed":
+        return "claimed"
+    return "waits for the owner" if t.type in DECIDES and not is_ruled(t) else "open"
+
+
+def route(goal):
+    """The open tickets `goal` still needs, across every map: {goal, nodes, edges, cleared, waves}.
+    A node is a ticket (`<map>#<num>`) or a whole map (`map:<name>`, one node for now); a cleared
+    blocker is counted, not followed."""
+    nodes, edges, cleared, maps = {}, [], set(), {}
+
+    def visit(t):
+        k = route_node(t)
+        if k in nodes:
+            return
+        folder = route_folder(t)
+        nodes[k] = {"map": route_map(folder), "num": t.num, "title": t.title,
+                    "status": route_state(t), "blocked_by": []}
+        home = maps.setdefault(folder, Map(folder))
+        for ref in t.blocked_by:
+            x = home.resolve_ref(ref)
+            if isinstance(x, Ticket):
+                b = route_node(x)
+                if x.status in CLEARED or is_ruled(x):
+                    cleared.add(b)
+                    continue
+                visit(x)
+            elif isinstance(x, Map):
+                b = f"map:{x.rel_name}"
+                if x.status == "resolved":
+                    cleared.add(b)
+                    continue
+                nodes.setdefault(b, {"map": x.rel_name, "num": None, "title": x.title,
+                                     "status": "open", "blocked_by": []})
+            else:
+                b = f"missing:{ref}"
+                nodes.setdefault(b, {"map": "", "num": None, "title": str(ref), "status": "missing", "blocked_by": []})
+            if b not in nodes[k]["blocked_by"]:
+                nodes[k]["blocked_by"].append(b)
+                edges.append({"from": b, "to": k})
+
+    visit(goal)
+    depth, active = {}, set()
+
+    def wave(k):  # a loop is the next ticket's: its back edge is skipped here
+        if k in depth:
+            return depth[k]
+        active.add(k)
+        ds = [wave(b) for b in nodes[k]["blocked_by"] if b not in active]
+        active.discard(k)
+        depth[k] = 1 + max(ds, default=0)
+        return depth[k]
+
+    for k in list(nodes):
+        wave(k)
+    waves = [[k for k in nodes if depth[k] == n] for n in range(1, max(depth.values()) + 1)]
+    return {"goal": route_node(goal), "nodes": nodes, "edges": edges, "cleared": sorted(cleared), "waves": waves}
+
+
+def route_chain(r, src):
+    """The shortest chain of keys from `src` up to the goal along blocker -> waiter edges, or None."""
+    nxt = {}
+    for e in r["edges"]:
+        nxt.setdefault(e["from"], []).append(e["to"])
+    seen, queue = {src: None}, [src]
+    for k in queue:
+        if k == r["goal"]:
+            chain = []
+            while k is not None:
+                chain.append(k)
+                k = seen[k]
+            return chain[::-1]
+        for n in nxt.get(k, []):
+            if n not in seen:
+                seen[n] = k
+                queue.append(n)
+    return None
+
+
+def route_mermaid(r):
+    ids = {k: f"n{i}" for i, k in enumerate(r["nodes"])}
+    by_map = {}
+    for k, n in r["nodes"].items():
+        by_map.setdefault(n["map"] or "missing", []).append(k)
+    lines = ["flowchart TD"]
+    for i, (name, keys) in enumerate(by_map.items()):
+        lines.append(f'    subgraph g{i}["{label(name, 60)}"]')
+        for k in keys:
+            n = r["nodes"][k]
+            text = (f'{n["num"]:03d} ' if n["num"] is not None else "map ") + n["title"]
+            lines.append(f'        {ids[k]}["{label(text)}"]')
+        lines.append("    end")
+    lines += [f'    {ids[e["from"]]} --> {ids[e["to"]]}' for e in r["edges"]]
+    lines.append(f'    style {ids[r["goal"]]} stroke-width:3px')
+    return "\n".join(lines)
+
+
+def cmd_route(args):
+    m = load(args[0])
+    if len(args) < 2 or not args[1].isdigit():
+        sys.exit("sbmap: route <map> <NNN> [--json | --mermaid] [--why <map>#<NNN>]")
+    r = route(m.ticket(args[1]))
+    nodes = r["nodes"]
+
+    def name(k):
+        n = nodes[k]
+        return f'{n["map"]}#{n["num"]}' if n["num"] is not None else k
+    why = opt(args, "--why")
+    if why:
+        mp, hash_, num = why.rpartition("#")
+        if not hash_ or not num.isdigit():
+            sys.exit("sbmap: --why takes <map>#<NNN>")
+        src = route_node(load(mp).ticket(num))
+        chain = route_chain(r, src) if src in nodes else None
+        if chain is None:
+            print(f"{why} is not on the route to {name(r['goal'])}: nothing it blocks leads there")
+        else:
+            print(" -> ".join(name(k) for k in chain))
+        return
+    if "--json" in args:
+        waves = [[{**nodes[k], "blocked_by": [name(b) for b in nodes[k]["blocked_by"]]} for k in w] for w in r["waves"]]
+        print(json.dumps({"goal": name(r["goal"]), "waves": waves,
+                          "edges": [{"from": name(e["from"]), "to": name(e["to"])} for e in r["edges"]],
+                          "cleared": len(r["cleared"])}, indent=2, ensure_ascii=False))
+        return
+    if "--mermaid" in args:
+        print(route_mermaid(r))
+        return
+    for i, w in enumerate(r["waves"], 1):
+        print(f"wave {i}")
+        for k in w:
+            n = nodes[k]
+            tag = "  <- goal" if k == r["goal"] else ""
+            print(f'  {n["map"]}\t{n["num"] if n["num"] is not None else "(map)"}\t{n["title"]}\t{n["status"]}{tag}')
+    print(f"cleared: {len(r['cleared'])} resolved or out-of-scope blocker(s) left out")
 
 
 def overlap(a, b):
@@ -3411,7 +3572,7 @@ def cmd_bundle(args):
     print(f"bundle {name}: {', '.join(f'{n:03d}' for n in nums)} (runs on {tier})")
 
 
-COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier": cmd_frontier, "lanes": cmd_lanes, "bundle": cmd_bundle, "show": cmd_show,
+COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier": cmd_frontier, "route": cmd_route, "lanes": cmd_lanes, "bundle": cmd_bundle, "show": cmd_show,
             "next": cmd_next, "mapset": cmd_mapset, "tickets": cmd_tickets, "ready": cmd_ready, "link": cmd_link, "uri": cmd_uri, "check": cmd_check, "verify": cmd_verify,
             "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "set": cmd_set, "claim": cmd_claim,
             "comment": cmd_comment, "rule": cmd_rule, "settle": cmd_settle, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
