@@ -2820,6 +2820,11 @@ class LaunchAndHookTest(RunnerCase):
         self.assertEqual([a for a, b in zip(argv, argv[1:]) if a == "--mcp-config" and b], ["--mcp-config"] * 2)
         self.assertTrue(argv[-1].endswith("envrepo/.mcp.json"))
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], "/cfg")
+        off = argv[argv.index("--disallowedTools") + 1:argv.index("--mcp-config", argv.index("--disallowedTools"))]
+        self.assertEqual(tuple(off), sbhub.hub_agents.WORKER_TOOLS_OFF)  # a chat's tools and the ones no worker calls
+        self.assertFalse({"Bash", "Read", "Edit", "Write", "mcp__sbhub__sb_ask", "mcp__sbhub__sb_report"} & set(off))
+        self.assertEqual(env["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"], "1")
+        self.assertEqual(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "200000")
         self.assertEqual((env["UNITY_PATH"], env["LC_ALL"], env["SB_HUB_AGENT"], env["SB_HUB_PORT"]), ("u", "C", "a", "1"))
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertNotIn("OPENAI_API_KEY", popen.call_args_list[1].kwargs["env"])

@@ -221,6 +221,17 @@ class BriefTest(unittest.TestCase):
         self.assertIn("Leave alone: Other things.", b)
         self.assertEqual(b.splitlines()[0], "Background: bg")
 
+    def test_the_brief_names_the_code_index_only_where_the_repo_has_one(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            self.assertNotIn("codegraph", brief(T(3), "bg", "/runs", d, "main"))  # no index: the line is dropped
+            os.mkdir(os.path.join(d, ".codegraph"))
+            with mock.patch("sbqueue.shutil.which", return_value="/bin/codegraph"):
+                b = brief(T(3), "bg", "/runs", d, "main")
+            self.assertIn("`codegraph explore -p {} ".format(d), b)
+            with mock.patch("sbqueue.shutil.which", return_value=None):  # the command is not installed
+                self.assertNotIn("codegraph", brief(T(3), "bg", "/runs", d, "main"))
+
     def test_the_brief_asks_for_pictures_the_worker_looks_at_itself(self):
         b = brief(T(3), "bg", "/runs", "/repo", "main")
         line = next(x for x in b.splitlines() if "/runs/3-media/" in x)

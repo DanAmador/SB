@@ -41,6 +41,16 @@ GUARD_COMMAND = "{} {}".format(shlex.quote(sys.executable), shlex.quote(str(GUAR
 # every Claude worker gets this PreToolUse hook: it refuses what a worker must never do (see hooks/guard_git.py)
 GUARD_SETTINGS = {"hooks": {"PreToolUse": [{"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [
     {"type": "command", "command": GUARD_COMMAND}]}]}}
+# Tools no queue worker called in 293 runs (audit of 2026-12-07), and the hub tools that are a chat's, not a worker's.
+# Their descriptions are re-read on every turn: left out, with the bundled skills, a worker's first context drops
+# from about 18,900 to 11,900 tokens (measured with `claude -p` on these flags).
+WORKER_TOOLS_OFF = ("Task", "ListAgents", "SendMessage", "McpTaskCheck", "ShareOnboardingGuide", "CronCreate",
+                    "CronDelete", "PushNotification", "ReportFindings", "ScheduleWakeup",  # a headless run cannot wait
+                    "mcp__sbhub__sb_board", "mcp__sbhub__sb_join", "mcp__sbhub__sb_leave", "mcp__sbhub__sb_take",
+                    "mcp__sbhub__sb_queue")
+# A worker's conversation is summed up once it nears this many tokens, also on a 1M-context model: every turn
+# re-reads the whole conversation, and the 10% of workers that grew past it held 41% of all re-read tokens.
+WORKER_COMPACT_WINDOW = "200000"
 # the same hook for an Antigravity worker, on agy's own tool names (the guard reads agy's event shape too)
 AGY_GUARD_TOOLS = ("run_command", "write_to_file", "write_file", "edit_file", "replace_file_content",
                    "multi_replace_file_content", "sed_file", "notebook_edit")
@@ -214,8 +224,11 @@ class ClaudeDriver(AgentDriver):
                "--output-format", "stream-json", "--verbose",  # stream-json carries the account's usage
                "--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", str(PLUGIN),
                "--mcp-config", str(PLUGIN / ".mcp.json")]  # --strict-mcp-config skips the plugin's own server: pass it
+        cmd += ["--disallowedTools", *WORKER_TOOLS_OFF]  # takes every word up to the next flag
         if (Path(repo) / ".mcp.json").is_file():  # the repo's own MCP servers (Unity for a game) stay
             cmd += ["--mcp-config", str(Path(repo) / ".mcp.json")]
+        full_env["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"] = "1"  # the repo's own skills stay
+        full_env.setdefault("CLAUDE_CODE_AUTO_COMPACT_WINDOW", WORKER_COMPACT_WINDOW)
         return cmd, full_env, session
 
     def session_dir(self, agent: Mapping[str, Any], session: str | None) -> str | None:

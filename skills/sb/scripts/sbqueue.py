@@ -7,6 +7,7 @@ import heapq
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -448,11 +449,22 @@ def _ticket_values(t, run_folder):
     }
 
 
+def _codegraph(t, repo):
+    """The checkout whose CodeGraph index a worker can ask (`codegraph explore -p <it>`), or "" when the ticket's
+    repo has none or the command is not on PATH. The index lives in the main checkout only (it is not in git), so a
+    worker in its own worktree is pointed there: one call returns the symbols' source and their callers, where
+    paging a file with sed costs a turn per slice (30% of all tool output in the audit of 2026-12-07)."""
+    for root in (t.get("repo"), repo):
+        if root and (Path(root) / ".codegraph").is_dir():
+            return str(root) if shutil.which("codegraph") else ""
+    return ""
+
+
 def brief(t, map_plain_words, run_folder, repo, branch):
     """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
     A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
-              **_ticket_values(t, run_folder)}
+              "codegraph": _codegraph(t, repo), **_ticket_values(t, run_folder)}
     return _fill(BRIEF_TEMPLATE, values)
 
 
@@ -467,6 +479,7 @@ def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
                            form="bundle ticket").rstrip("\n"))
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
               "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
+              "codegraph": _codegraph(tickets[0], repo),
               "tickets": "\n\n".join(parts)}
     return _fill(BRIEF_TEMPLATE, values, form="bundle")
 
