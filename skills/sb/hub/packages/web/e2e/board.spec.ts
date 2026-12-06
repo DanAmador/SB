@@ -1041,6 +1041,44 @@ test("screenshots of a check that could not run", async ({ page }) => {
   await page.screenshot({ path: to("sheet-recheck.png") });
 });
 
+test("a run whose Done when changed shows both lists and the owner's two buttons (ticket 268)", async ({ page }) => {
+  const dir = process.env.SB_SHOTS;
+  await page.route("**/api/state", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as { queue: { night: string; items: Record<string, unknown>[] } };
+    const t = Date.now() / 1000;
+    const failed = body.queue.items.find((i) => i.key === "demo/board#6");
+    const was = "1. Command: pytest passes\n2. Command: pnpm lint passes";
+    const now = "1. Command: pytest collects\n2. Command: pnpm lint passes";
+    body.queue.items.push({
+      links: failed?.links, night: body.queue.night,
+      key: "demo/board#2", kind: "ticket", agent: null, state: "recheck", tries: 1, started: t - 1800, ended: null,
+      commit: "fedcba9876543210", rechecks: null, recheck_at: null, run: "/vault/runs/2026-11-13-board", log: "/vault/runs/2026-11-13-board/2.log",
+      note: `Done when changed: the ticket's Done when is not the one its run was handed, so nothing landed; it waits for you to accept the new list or put the old one back.\nWas:\n${was}\nNow:\n${now}`,
+      done_when_lock: { hash: "0".repeat(64), text: was },
+      done_when_changed: { was, now, at: t - 60 },
+    });
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.goto("/next/?view=runs&t=demo%2Fboard%232");
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByText("Done when changed: nothing landed.")).toBeVisible();
+  await expect(sheet.getByText("1. Command: pytest passes", { exact: false })).toBeVisible();
+  await expect(sheet.getByText("1. Command: pytest collects", { exact: false }).first()).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Accept new Done when" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Put old Done when back" })).toBeVisible();
+  await expect(sheet.getByRole("group", { name: "Ticket actions" }).getByRole("button", { name: "Recheck" })).toHaveCount(0);
+  if (dir !== undefined) {
+    await sheet.getByText("Done when changed: nothing landed.").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${dir}/done-when-changed.png` });
+    await sheet.getByRole("button", { name: "Accept new Done when" }).click();
+    await sheet.getByRole("button", { name: /^Accept new Done when/ }).last().click();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${dir}/done-when-accept-confirm.png` });
+  }
+});
+
 test("screenshots of the sidebar", async ({ page }) => {
   const dir = process.env.SB_SHOTS;
   test.skip(dir === undefined, "SB_SHOTS names the folder to write to");

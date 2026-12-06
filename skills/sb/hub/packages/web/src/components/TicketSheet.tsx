@@ -345,18 +345,25 @@ const ACTS: Readonly<Record<TicketAction, readonly [string, string, string]>> = 
   done_when: ["Done when", "Replace its Done when", "Yes, replace it"],
   paths: ["Files", "Replace its files", "Yes, replace them"],
   after: ["Comes after", "Replace what it comes after", "Yes, replace it"],
+  done_when_accept: ["Accept new Done when", "Keep the Done when as it is now; its checks run again and it lands", "Yes, accept it"],
+  done_when_restore: ["Put old Done when back", "Put back the Done when its run was handed; its checks run again and it lands", "Yes, put it back"],
 };
+
+/** The actions that send no typed line. */
+const NO_TEXT: ReadonlySet<TicketAction> = new Set<TicketAction>(["release", "recheck", "done_when_accept", "done_when_restore"]);
 
 function TicketActions({ itemKey, mapChecks }: { itemKey: string; mapChecks: readonly string[] | null }): React.JSX.Element | null {
   const { ix, writes, down, state } = useBoard();
   const t = ix.byKey.get(itemKey);
   const waitingChecks = state.queue.items.some((x) => x.key === itemKey && x.state === "recheck");
+  const queued = state.queue.items.find((x) => x.key === itemKey);
+  const changed = queued?.kind === "ticket" ? queued.done_when_changed : undefined;
   const [action, setAction] = useState<TicketAction | null>(null);
   const [text, setText] = useState("");
   const [commit, setCommit] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const available: TicketAction[] = t ? ["comment", "done", "drop", ...(t.status === "claimed" ? (["release"] as const) : []), ...(waitingChecks ? (["recheck"] as const) : []), "tier", "checks"] : ["comment"];
+  const available: TicketAction[] = t ? ["comment", "done", "drop", ...(t.status === "claimed" ? (["release"] as const) : []), ...(waitingChecks && !changed ? (["recheck"] as const) : []), ...(changed ? (["done_when_accept", "done_when_restore"] as const) : []), "tier", "checks"] : ["comment"];
   const pick = (a: TicketAction): void => {
     setAction(a === action ? null : a);
     setConfirm(false);
@@ -368,7 +375,7 @@ function TicketActions({ itemKey, mapChecks }: { itemKey: string; mapChecks: rea
   const go = async (): Promise<void> => {
     if (action === null) return;
     const a = action;
-    const body = a === "release" || a === "recheck" ? { key: itemKey } : a === "done" && commit.trim() ? { key: itemKey, text: text.trim(), commit: commit.trim() } : { key: itemKey, text: text.trim() };
+    const body = NO_TEXT.has(a) ? { key: itemKey } : a === "done" && commit.trim() ? { key: itemKey, text: text.trim(), commit: commit.trim() } : { key: itemKey, text: text.trim() };
     setConfirm(false);
     setAction(null);
     const out = await writes.ticket(a, body, `Done: ${ACTS[a][1].toLowerCase()}.`);
@@ -380,6 +387,15 @@ function TicketActions({ itemKey, mapChecks }: { itemKey: string; mapChecks: rea
   };
   return (
     <Block title="Actions">
+      {changed && (
+        <div role="alert" className="mb-2 flex flex-col gap-1.5 rounded-md bg-warn-soft p-2.5 text-sm">
+          <span className="font-medium">Done when changed: nothing landed. Accept the new list or put the old one back.</span>
+          <span className="text-xs text-muted-foreground">Its run was handed</span>
+          <pre className="whitespace-pre-wrap break-words font-mono text-xs">{changed.was || "(empty)"}</pre>
+          <span className="text-xs text-muted-foreground">The ticket says now</span>
+          <pre className="whitespace-pre-wrap break-words font-mono text-xs">{changed.now || "(empty)"}</pre>
+        </div>
+      )}
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Ticket actions">
         {available.map((a) => (
           <Button
@@ -402,7 +418,7 @@ function TicketActions({ itemKey, mapChecks }: { itemKey: string; mapChecks: rea
           className="mt-2 flex flex-col gap-2 rounded-lg border bg-card p-3"
           onSubmit={(ev) => {
             ev.preventDefault();
-            if (action !== "release" && action !== "recheck" && !text.trim()) {
+            if (!NO_TEXT.has(action) && !text.trim()) {
               setErr("Type it first.");
               return;
             }
@@ -460,7 +476,7 @@ function TicketActions({ itemKey, mapChecks }: { itemKey: string; mapChecks: rea
             <div role="alert" className="flex flex-col gap-2 rounded-md bg-warn-soft p-2.5 text-sm">
               <span>
                 {ACTS[action][1]}
-                {text.trim() && action !== "release" && action !== "recheck" ? `: “${text.trim()}”` : ""}
+                {text.trim() && !NO_TEXT.has(action) ? `: “${text.trim()}”` : ""}
                 {commit.trim() ? `, commit ${commit.trim()}` : ""}?
               </span>
               <div className="flex gap-2">

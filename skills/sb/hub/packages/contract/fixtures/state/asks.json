@@ -67,6 +67,10 @@
      "recheck": false
     },
     "commit": null,
+    "done_when_lock": {
+     "hash": "63ee9b0ff5850d593d4a105985f732313421c10e4a73d0e99b90d3120e6238f0",
+     "text": "1. Command: It works."
+    },
     "ended": null,
     "first_base": "0000000000000000000000000000000000000000",
     "key": "repo/one#1",
@@ -122,6 +126,10 @@
      }
     ],
     "commit": "0000000000000000000000000000000000000000",
+    "done_when_lock": {
+     "hash": "63ee9b0ff5850d593d4a105985f732313421c10e4a73d0e99b90d3120e6238f0",
+     "text": "1. Command: It works."
+    },
     "ended": null,
     "first_base": "0000000000000000000000000000000000000000",
     "key": "repo/one#2",

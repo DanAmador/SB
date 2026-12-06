@@ -2,6 +2,7 @@
 """What every part of the hub shares: paths, limits, the stoppable check runner and small text helpers."""
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import signal
@@ -150,10 +151,55 @@ def hub_checks_section(passed: bool | None, reason: str, sha: str | None, checks
     return "\n".join(lines)
 
 
-TICKET_ACTIONS = ("done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after")
+TICKET_ACTIONS = ("done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after",
+                  "done_when_accept", "done_when_restore")
 # the steering fields: action -> (what the comment calls it, the ticket row's key for its old value)
 STEER = {"done_when": ("Done when", "done_when"), "paths": ("files", "paths"), "after": ("what it comes after", "blocked_by")}
 WHILE_RUNNING = ("comment", "done_when", "paths")  # saved while its worker runs, and the worker is told (ticket 197)
+
+
+# ---- the Done when a run was handed (ticket 268): a worker judged on a list it can rewrite could make the list easier
+# instead of doing the work. A ticket's queue item keeps `done_when_lock` ({hash, text}) from its first start, across its
+# tries and hub restarts; before it lands, and before its review reads the list, the ticket's Done when on disk is
+# compared with it. Changed: nothing lands; the item waits for the owner as `recheck` with no due time and
+# `done_when_changed` ({was, now, at}), until the owner accepts the new list or puts the old one back. The owner's own
+# edit from the panel (Hub.ticket_action `done_when`) moves the lock with it. ----
+DONE_WHEN_CHANGED = "Done when changed"
+
+
+class DoneWhenLock(TypedDict):
+    hash: str  # sha256 of its text, stripped
+    text: str
+
+
+class DoneWhenChange(TypedDict):
+    was: str  # the Done when the run was handed
+    now: str  # the one on the ticket when it was compared
+    at: float
+
+
+def done_when_lock(text: object) -> DoneWhenLock:
+    """The stored copy of a ticket's `## Done when` (its row's `done_when`)."""
+    body = str(text or "").strip()
+    return {"hash": hashlib.sha256(body.encode("utf-8")).hexdigest(), "text": body}
+
+
+def done_when_change(lock: Any, now_text: object, at: float) -> DoneWhenChange | None:
+    """{was, now, at} when the ticket's Done when is no longer the one `lock` keeps; None when it is, or with no lock."""
+    if not isinstance(lock, dict) or not lock.get("hash"):
+        return None
+    now = done_when_lock(now_text)
+    if now["hash"] == lock["hash"]:
+        return None
+    return {"was": str(lock.get("text") or ""), "now": now["text"], "at": at}
+
+
+def done_when_note(change: DoneWhenChange, landed: bool = False) -> str:
+    """The item's note for a run whose Done when changed: the outcome's name, then both lists."""
+    return "{}: the ticket's Done when is not the one its run was handed, so {}; it waits for you to accept the new " \
+           "list or put the old one back.\nWas:\n{}\nNow:\n{}".format(
+               DONE_WHEN_CHANGED, "its review does not start" if landed else "nothing landed",
+               change["was"] or "(empty)", change["now"] or "(empty)")
 
 
 def sbmap_call(*args: str) -> tuple[int, str, str]:

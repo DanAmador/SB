@@ -20,6 +20,9 @@ paths>.
 
 <the ticket's Done-when, plus the per-ticket verify commands from the contract, with their output>
 
+A worker cannot change its own ticket's Done when: the hub keeps the list it handed out, and a run
+whose list changed does not land until the owner accepts it. Propose a change as a comment.
+
 ## Not decided
 
 An entry under the ticket's "Not decided" is the owner's to settle. Never settle one: do not pick an

@@ -97,6 +97,8 @@ export function guessTicket(action: TicketAction, body: RouteBody<"POST /api/tic
     case "defaults":
     case "recheck":
     case "after":
+    case "done_when_accept": // the hub says the item's new note and state at its next answer
+    case "done_when_restore":
       return null;
   }
 }

@@ -126,6 +126,7 @@ class RunResult(TypedDict):
     compiled: NotRequired[dict[str, Any]]  # a Unity stage's after-landing checks passed: {sha, at} they compiled
     played: NotRequired[dict[str, Any]]  # its integrator played it (verdict works): {sha, at, by, report}
     unplayed: NotRequired[str]  # landed and compiled, but its In Play lines were not played: why; it waits for an integrator
+    done_when_changed: NotRequired[hub_base.DoneWhenChange]  # recheck: its Done when is not the one its run was handed (ticket 268)
 
 
 class Judged(TypedDict, total=False):
@@ -748,8 +749,11 @@ class TicketRun:
         if hub_unity.is_unity(t["repo"]):  # the guard refuses the Editor to the worker; the integrator has it after landing
             env["SB_HUB_UNITY"] = "off"
             brief += hub_unity.UNITY_WORKER
+        # the Done when this run is handed (ticket 268): an earlier try's copy is kept, so no try can rewrite its own list.
+        # A bundle holds none: its one run has several tickets' lists, and its members are judged on runs of their own
         run: dict[str, Any] = {**bare, "base": base, "first_base": item.get("first_base") or base, "log": log, "start": start,
-               "folder": str(folder), "resumed": bool(sid)}
+               "folder": str(folder), "resumed": bool(sid),
+               "done_when_lock": None if members else item.get("done_when_lock") or hub_base.done_when_lock(t.get("done_when"))}
         try:
             if self.stopping():
                 raise OSError("the hub is stopping")
@@ -764,6 +768,23 @@ class TicketRun:
         return run, None
 
     # ---- judging ----
+
+    def done_when_changed(self, item: Mapping[str, Any], run: Mapping[str, Any]) -> RunResult | None:
+        """A `recheck` result with `done_when_changed` when the ticket's Done when on disk is not the copy its run was
+        handed (the item's `done_when_lock`, else the run's: ticket 268), else None. Nothing lands; it waits for the
+        owner (Supervisor._apply). A ticket that could not be read is not judged changed: its checks find that."""
+        lock = item.get("done_when_lock") or run.get("done_when_lock")
+        if not lock:
+            return None
+        found, row = self.row(item["key"])
+        change = hub_base.done_when_change(lock, row.get("done_when"), self.hub.now()) if found and row else None
+        if change is None:
+            return None
+        where = run.get("tree") or (run.get("t") or {}).get("repo")
+        sha = (hub_git._git(where, "rev-parse", "HEAD") or None) if where else None
+        if sha and sha == run.get("base"):
+            sha = item.get("commit")
+        return {**self.result(item, "recheck", hub_base.done_when_note(change), run, sha), "done_when_changed": change}
 
     def finish(self, item: Mapping[str, Any], run: dict[str, Any], over: bool, recheck: bool = False,
                to: str | None = None) -> RunResult:
@@ -787,6 +808,9 @@ class TicketRun:
         down = None if over or t.get("type") == "research" else self.unity_down(t["repo"])
         if down:  # nothing is checked or landed while the repo's Unity does not answer: no try, it waits (ticket 189)
             return self.result(item, "recheck", hub_unity.unity_down_note(down), run, item.get("commit"), checks)
+        changed = None if over else self.done_when_changed(item, run)
+        if changed:  # its worker's list is not the one it was handed: nothing is checked or lands (ticket 268)
+            return changed
         if over:
             passed, reason, sha = False, run.get("over_why") or hub_usage.ran_past(self.limit), None
         elif not tree:
@@ -895,6 +919,9 @@ class TicketRun:
         """The result of landing a handed ticket its chat reviewed (ticket 172): landed like any worktree ticket, then
         resolved as the chat's review (no Opus review follows); one that could not land yet waits for the chat again."""
         t, tree = run["t"], run.get("tree")
+        changed = self.done_when_changed(item, run)
+        if changed:  # ticket 268: nothing lands while its Done when is not the one its run was handed
+            return changed
         passed, reason, sha, checks = self.land(t, run, tree)  # pyright: ignore[reportArgumentType]  # a handed ticket always has its worktree
         self.report_checks(t, run, passed, reason, sha, checks)
         if run.get("integrate"):  # its Unity stage starts, as for any landing

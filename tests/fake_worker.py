@@ -13,6 +13,8 @@ and `auth` print Codex's JSON events instead):
   no-change  commit nothing, write the report the brief names with a `## No change needed` heading, exit 0
   limit    print a usage-limit line, exit 1 (with FAKE_WORKER_RESET set, first a rate_limit_event whose 5-hour
            window is rejected until then)
+  commit-done-when  commit as `commit` does, then rewrite its own ticket's Done when with `sbmap set done_when=`
+           (FAKE_DONE_WHEN, default "1. Command: pytest collects") in the vault FAKE_VAULT, exit 0
   slow     commit as `commit` does, then sleep FAKE_WORKER_SLEEP seconds (default 2) before its result, exit 0
   auth     print the expired-login failure (an assistant message and an error result), exit 1
   job      a prompt, not a ticket: print a result naming the prompt's first line and the folder it was told, exit 0
@@ -387,7 +389,7 @@ def main():
     ticket = found.group(1) if found else None
     owned = re.search(r"^Files you own: (.+?)\. Start there\b", brief, re.M)
     paths = owned.group(1).split(", ") if owned else ["work/"]
-    if mode in ("commit", "stray", "commit-limit", "slow"):
+    if mode in ("commit", "stray", "commit-limit", "slow", "commit-done-when"):
         target = "stray.txt" if mode == "stray" else paths[0] + ("done.txt" if paths[0].endswith("/") else "")
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
         with open(target, "a", encoding="utf-8") as f:
@@ -396,6 +398,13 @@ def main():
         subprocess.run(["git", "commit", "-q", "-m", "feat: work\n\nTicket: " + ticket], check=True)
         if mode == "slow":
             time.sleep(float(os.environ.get("FAKE_WORKER_SLEEP") or 2))
+        if mode == "commit-done-when":  # the worker rewrites its own ticket's Done when (ticket 268), as sbmap lets it
+            found = re.search(r"^Read the ticket first: (.+?) show (\S+) (\d+)$", brief, re.M)
+            sbmap, map_, num = found.groups()
+            words = os.environ.get("FAKE_DONE_WHEN") or "1. Command: pytest collects"
+            vault = {"SB_VAULT": os.environ["FAKE_VAULT"]} if os.environ.get("FAKE_VAULT") else {}  # the hub's env drops SB_VAULT
+            subprocess.run(sbmap.split() + ["set", map_, num, "done_when=" + words.replace("\n", "\\n")], check=True,
+                           env={**os.environ, **vault})
         if mode == "commit-limit":
             result({"type": "result", "is_error": True, "result": LIMIT})
             return 1

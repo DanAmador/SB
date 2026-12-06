@@ -1291,6 +1291,13 @@ class Supervisor:
         key, state = item["key"], res["state"]
         if res.get("stop"):
             self._agent_stopped(res["stop"])
+        if res.get("done_when_changed"):  # ticket 268: nothing landed; it waits, unrechecked, for the owner's ruling
+            self._update(key, state="recheck", ended=None, commit=res["commit"] or item.get("commit"), pid=None,
+                         pid_start=None, started=None, rechecks=None, recheck_at=None, checked=None,
+                         done_when_changed=res["done_when_changed"], note=res["note"])
+            threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: {}".format(
+                key, hub_base.DONE_WHEN_CHANGED))).start()
+            return
         if state == "stopped":  # a stop keeps its session to go on with; a resume that failed (`fresh`) drops it
             stop = res.get("stop")
             more = {"resume": {"agent": stop["agent"], "log": res["log"], "why": hub_run.STOP_WHY[stop["kind"]]}} if stop else {}
@@ -2603,7 +2610,7 @@ class Supervisor:
                 if i["kind"] != "ticket":
                     continue
                 m, st = sbqueue.map_of(i["key"]), i["state"]
-                if st in ("landed", "review") and i["key"] not in covered:
+                if st in ("landed", "review") and i["key"] not in covered and not i.get("done_when_changed"):
                     groups.setdefault(m, []).append(dict(i))
                 elif st in ("asks", "handed") + hub_base.BUSY or st == "queued" and not q["paused"] and i.get("night") or st == "recheck" and i.get("checked") is None:
                     busy.add(m)
@@ -2628,6 +2635,10 @@ class Supervisor:
                 row = by.get(item["key"])
                 if row is None:
                     self._end(item["key"], "skipped", note="no longer open: it was resolved or dropped before its review")
+                    continue
+                change = hub_base.done_when_change(item.get("done_when_lock"), row.get("done_when"), self.hub.now())
+                if change:  # ticket 268: the review never reads a list its run was not handed; it waits for the owner
+                    self._update(item["key"], done_when_changed=change, note=hub_base.done_when_note(change, landed=True))
                     continue
                 entries.append((item, self._review_run(item, row), item.get("commit")))
             if not entries:
@@ -3358,7 +3369,7 @@ class Supervisor:
                      tree=run.get("tree"), branch=run.get("branch"),  # place_tree may have chosen another folder
                      first_base=run.get("first_base") or base, log=run["log"], log_start=run["start"], run=run["folder"],
                      pid=p.pid, pid_start=hub_agents._proc_start(p.pid), note=_ran_on(name, hub_usage.model_for(inst, item["model"]), item),
-                     **sess)
+                     **({"done_when_lock": run["done_when_lock"]} if run.get("done_when_lock") else {}), **sess)
 
     def _launch_job(self, item: Item, name: str, inst: dict[str, Any]) -> None:
         key = item["key"]

@@ -28,6 +28,7 @@ SCRIPTS = ROOT / "skills" / "sb" / "scripts"
 CONTRACT = ROOT / "skills" / "sb" / "hub" / "packages" / "contract"
 sys.path.insert(0, str(SCRIPTS))
 
+import hub_base  # noqa: E402
 import hub_unity  # noqa: E402
 
 
@@ -493,6 +494,9 @@ SAMPLES = {
     "chat_back": "check failed",
     "chat_back_at": 1_800_000_000.0,
     "media": ["/tmp/a.png"],
+    # hub_supervisor._apply (ticket 268): the run's Done when changed, as hub_base.done_when_change writes it
+    "done_when_changed": hub_base.done_when_change(hub_base.done_when_lock("1. Command: pytest passes"),
+                                                   "1. Command: pytest collects", 1_800_000_000.0),
     "close_off": True,
     "hub": True,
 }

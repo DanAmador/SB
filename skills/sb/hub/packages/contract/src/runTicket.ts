@@ -4,7 +4,7 @@
  * decides what runs next; Python runs it and answers with these.
  */
 import { z } from "zod";
-import { CheckRun, Fail, Redo, Seconds, Verdict } from "./schemas.ts";
+import { CheckRun, DoneWhenChange, Fail, Redo, Seconds, Verdict } from "./schemas.ts";
 
 /**
  * done: resolved; failed: left open with a comment; skipped: never started (not ready, claimed, gone) or changed
@@ -60,6 +60,8 @@ export const RunTicketResult = z.strictObject({
   redo: Redo.nullable(),
   /** failed after its last try: every try's failure, oldest first. */
   fails: z.array(Fail).optional(),
+  /** recheck: its Done when is not the one its run was handed (ticket 268): nothing landed, it waits for the owner. */
+  done_when_changed: DoneWhenChange.optional(),
   /** unclean: the checkout's files with unsaved changes that its work waits for. */
   blocking: z.array(z.string()).optional(),
   /** done, landed and waiting for the owner's look: the lines the review could not play and the night's checklist. */

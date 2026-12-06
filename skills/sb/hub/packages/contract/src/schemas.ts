@@ -215,6 +215,13 @@ export const Waits = z.strictObject({
 });
 export type Waits = z.infer<typeof Waits>;
 
+/** The stored copy of a ticket's Done when (ticket 268). */
+export const DoneWhenLock = z.strictObject({ hash: z.string(), text: z.string() });
+export type DoneWhenLock = z.infer<typeof DoneWhenLock>;
+/** A run's Done when that changed: the list its run was handed, the one on the ticket when compared, and when. */
+export const DoneWhenChange = z.strictObject({ was: z.string(), now: z.string(), at: Seconds });
+export type DoneWhenChange = z.infer<typeof DoneWhenChange>;
+
 const itemFields = {
   key: z.string(),
   agent: z.string().nullable(),
@@ -383,6 +390,13 @@ export const TicketItem = z.strictObject({
   handed: z.strictObject({ to: z.string(), at: Seconds }).optional(),
   /** The chats it was handed to that let it lie (Hub.orphans took it back): it never goes back to one of them. */
   orphaned_from: z.array(z.string()).optional(),
+  /** The Done when its run was handed (ticket 268): the hash and text of the ticket's `## Done when` when it first
+   * started, kept across its tries and hub restarts, and moved only by the owner's own edit from the panel. */
+  done_when_lock: DoneWhenLock.optional(),
+  /** Outcome "Done when changed" (ticket 268): the ticket's Done when was not the stored copy when it came to land (or
+   * to its review). Nothing landed: it waits as recheck with no due time (or landed, unreviewed) for the owner to
+   * accept the new list or put the old one back (POST /api/ticket/done_when_accept or done_when_restore). */
+  done_when_changed: DoneWhenChange.optional(),
   /** That chat asked to land it or send it back; the hub does it at its next tick. */
   integrate_ask: z.strictObject({ action: z.enum(["land", "back"]), by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** While a joined chat builds it itself (`runner` "chat", `agent` that chat, ticket 173): the account choice it had
@@ -1010,12 +1024,14 @@ export const AgentsDismissBody = z.strictObject({ agent: z.string() });
 export const AgentsModelBody = z.strictObject({ name: z.string(), tier: z.enum(["haiku", "sonnet", "opus"]), model: z.string().min(1).nullable() });
 export const EmptyBody = z.strictObject({});
 export const RestartBody = z.strictObject({ force: z.boolean().optional() });
-export const TICKET_ACTIONS = ["done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after"] as const;
+/** done_when_accept and done_when_restore: the owner's ruling on a ticket whose Done when changed during its run (ticket
+ * 268): keep the changed list, or put back the one its run was handed; either way its checks run again and it lands. */
+export const TICKET_ACTIONS = ["done", "drop", "release", "comment", "rule", "answer", "defaults", "tier", "checks", "recheck", "done_when", "paths", "after", "done_when_accept", "done_when_restore"] as const;
 export const TicketAction = z.enum(TICKET_ACTIONS);
 export type TicketAction = z.infer<typeof TicketAction>;
 export const TicketActionBody = z.strictObject({
   key: z.string(),
-  /** The typed line: needed by every action but release; for rule the owner's answer (an option's text, their words, or both). For done_when the new Done when text; for paths one file per
+  /** The typed line: needed by every action but release, recheck, done_when_accept and done_when_restore; for rule the owner's answer (an option's text, their words, or both). For done_when the new Done when text; for paths one file per
    * line (empty clears them); for after the ticket numbers of its map, separated by commas (empty clears them). */
   text: z.string().optional(),
   /** done only: the commit to stamp on the ticket. */

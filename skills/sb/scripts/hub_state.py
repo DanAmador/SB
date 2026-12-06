@@ -1874,7 +1874,8 @@ class Hub:
         hub_base._STOP_ASKED.discard(item["key"])
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
-                  "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed"):
+                  "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed",
+                  "done_when_lock", "done_when_changed"):
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -2570,6 +2571,21 @@ class Hub:
                 taken: list[TakenAnswer] = [{"q": a["q"], "answer": a["default"]} for a in open_asks]
         elif action == "tier":
             calls = [["set", name, nnn, "tier=" + words]]
+        elif action in ("done_when_accept", "done_when_restore"):  # the owner's ruling on a changed Done when (ticket 268)
+            with self._lock:
+                item = next((i for i in self._data["queue"]["items"] if i["key"] == key and i.get("done_when_changed")), None)
+                change, lock = (dict(item["done_when_changed"]), dict(item.get("done_when_lock") or {})) if item else (None, {})
+            if change is None:
+                raise ValueError("its Done when is not waiting for you")
+            if action == "done_when_restore":
+                rc, out, err = hub_base.sbmap_call("set", name, nnn, "done_when=" + str(lock.get("text") or change["was"]).replace("\n", "\\n"))
+                if rc != 0:
+                    raise ValueError(err or out or "sbmap failed")
+                calls = [["comment", name, nnn, "--text", "Owner put back the Done when its run was handed; the changed "
+                          "one was: " + " ".join(change["now"].split())]]
+            else:
+                calls = [["comment", name, nnn, "--text", "Owner accepted the changed Done when; the one its run was "
+                          "handed was: " + " ".join(change["was"].split())]]
         elif action in hub_base.STEER:
             label, old_key = hub_base.STEER[action]
             old = row.get(old_key) or ""  # pyright: ignore[reportOptionalMemberAccess]  # row is set: a None row raised above for every action but comment
@@ -2591,12 +2607,39 @@ class Hub:
             rc, out, err = hub_base.sbmap_call(*c)
             if rc != 0:
                 raise ValueError(err or out or "sbmap failed")
-        self._fresh_tickets()
+        rows = self._fresh_tickets()
+        if action in ("done_when", "done_when_accept", "done_when_restore"):
+            self._done_when_settled(key, rows, action)
         if busy:
             return {"ok": True, "told": self._tell_worker(key, action, text)}
         if action in ("answer", "defaults"):
             return {"ok": True, "answered": taken}
         return {"ok": True}
+
+    def _done_when_settled(self, key: str, rows: Sequence[Mapping[str, Any]] | None, action: str) -> None:
+        """The owner set the ticket's Done when (ticket 268): from the panel's edit, or by accepting a changed one or
+        putting the old one back. Its queue item's stored copy becomes the list on disk now, so the owner's own
+        change is never flagged; an item waiting with `done_when_changed` is freed: a recheck runs its checks at
+        the next tick (and lands), a landed one goes to its map's next review."""
+        row = next((t for t in rows or () if sbqueue.key(t) == key), None)
+        if row is None:
+            return
+        lock = hub_base.done_when_lock(row.get("done_when"))
+        with self._lock:
+            item = next((i for i in self._data["queue"]["items"]
+                         if i["key"] == key and (i.get("done_when_lock") or i.get("done_when_changed"))), None)
+            if item is None:
+                return
+            item["done_when_lock"] = lock
+            if item.pop("done_when_changed", None) is not None:
+                said = {"done_when_accept": "you accepted the changed Done when",
+                        "done_when_restore": "you put back the Done when its run was handed"}.get(action, "you set its Done when")
+                if item["state"] == "recheck":
+                    item.update(recheck_at=0, rechecks=0, ended=None, note=said + "; its checks run again")
+                else:
+                    item.update(note=said + "; its map's next review judges it")
+            self._data["queue"]["version"] += 1
+            self._save()
 
     def _tell_worker(self, key: str, action: str, text: str | None) -> str | None:
         """The message a running worker gets when the owner changed its ticket (ticket_action, WHILE_RUNNING): what
