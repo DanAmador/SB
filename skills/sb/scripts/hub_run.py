@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -73,6 +74,7 @@ class RetryAsk(TypedDict):
     model: str
     reason: str
     fails: list[FailRecord]
+    not_on: list[str]  # the accounts it never goes to again: each left its work unsaved (ticket 270)
 
 
 class RedoAsk(TypedDict):
@@ -515,6 +517,98 @@ def _fail_class(reason: str | None) -> str | None:
     return None
 
 
+COMMIT_FILE = "{}.commit"  # a worker the hub commits for leaves its message here, beside its report (ticket 270)
+UNSAVED_WORK = "no commit, but the worker left unsaved work"  # a try's note: what it did is kept, not done again alike
+
+
+def unsaved_files(where: str | Path) -> list[str]:
+    """Every file with unsaved changes in `where`, tracked or new (gitignored ones aside), sorted; [] when git cannot
+    tell."""
+    rc, out, _ = hub_git._git_run(where, "status", "--porcelain", "-z", "--untracked-files=all", timeout=60, strip=False)
+    if rc != 0:
+        return []
+    files, parts = set(), out.split("\0")
+    i = 0
+    while i < len(parts):
+        e = parts[i]
+        if len(e) > 3:
+            files.add(e[3:])
+            if e[0] in "RC":  # a rename's or copy's old path follows: not a file of the work
+                i += 1
+        i += 1
+    return sorted(files)
+
+
+def _shown(files: Sequence[str], most: int = 10) -> str:
+    return ", ".join(files[:most]) + (" and {} more".format(len(files) - most) if len(files) > most else "")
+
+
+def unsaved_note(files: Sequence[str], where: str | Path, agent: str | None) -> str:
+    """The reason of a try that ended with no commit while its folder holds unsaved files (ticket 270). Its first line
+    starts `no commit`, so it is judged as one (_fail_class); the rest says the work is kept and where the next try goes."""
+    return ("{}, kept in its folder {}: {}\nNothing was thrown away: the next try goes on from it, on another account "
+            "of the pool or once one is free, never on {} again the same way."
+            ).format(UNSAVED_WORK, where, _shown(files), agent or "the same account")
+
+
+def hub_commit(tree: str | Path, tickets: Sequence[Mapping[str, Any]], folder: str | Path | None) -> tuple[list[str], str]:
+    """(shas, note): the hub commits for a worker that cannot (a sandboxed Codex worker, ticket 270) every unsaved
+    change in its worktree `tree`, from the message it left at <folder>/<num>.commit (COMMIT_FILE), its `Ticket:` line
+    added when missing; with no message file, under the ticket's title. A bundle's tickets (in order) each take the
+    files under their own paths, and the last that left a message takes the rest; a bundle ticket with no message gets
+    no commit. Nothing to commit: ([], ""). A commit git refused: the note says why and the files stay as they are."""
+    files = unsaved_files(tree)
+    if not files:
+        return [], ""
+
+    def message(t: Mapping[str, Any]) -> str:
+        f = Path(folder) / COMMIT_FILE.format(int(t["num"])) if folder else None
+        try:
+            return f.read_text(encoding="utf-8", errors="replace").strip() if f and f.is_file() else ""
+        except OSError:
+            return ""
+    msgs = [message(t) for t in tickets]
+    bundle = len(tickets) > 1
+    last = max((n for n, m in enumerate(msgs) if m), default=-1) if bundle else 0
+    shas: list[str] = []
+    said: list[str] = []
+    left = list(files)
+    for n, t in enumerate(tickets):
+        msg = msgs[n]
+        if bundle and not msg:
+            continue
+        mine = left if n == last else [f for f in left if sbqueue._under(f, list(t.get("paths") or []))]
+        if not mine:
+            continue
+        num = int(t["num"])
+        own = bool(msg)
+        if not msg:
+            msg = "{}\n\nCommitted by the hub: the worker could not commit and left no message.".format(t.get("title") or "work")
+        if not re.search(r"^\s*Ticket: \S+/0*{}\s*$".format(num), msg, re.M):
+            msg = msg.rstrip() + "\n\nTicket: {}/{:03d}".format(t["map"], num)
+        rc, _, err = hub_git._git_run(tree, "add", "-A", "--", *[":(literal)" + f for f in mine])
+        if rc == 0:
+            fd, tmp = tempfile.mkstemp(prefix="sb-commit-", suffix=".txt")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(msg + "\n")
+                rc, _, err = hub_git._git_run(tree, "commit", "-q", "-F", tmp)
+            finally:
+                os.unlink(tmp)
+        if rc != 0:
+            hub_git._git_run(tree, "reset", "-q")  # unstaged again: the files stay as the worker left them
+            said.append("the hub could not commit {} for its worker: {}".format(
+                "the work" if not bundle else "{}/{:03d}".format(t["map"], num), hub_base.firstline(err) or "git failed"))
+            break
+        sha = hub_git._git(tree, "rev-parse", "HEAD")
+        shas.append(sha)
+        left = [f for f in left if f not in set(mine)]
+        said.append("the hub committed its worker's work as {} ({} file{}, {})".format(
+            sha[:9], len(mine), "" if len(mine) == 1 else "s",
+            "its message from " + COMMIT_FILE.format(num) if own else "no message file: under the ticket's title"))
+    return shas, "; ".join(said)
+
+
 def media_in(run_folder: str | Path | None, num: int | str) -> list[str]:
     """The sorted names of the pictures and clips a worker left in <run folder>/<num>-media: known kinds, at most
     MEDIA_MAX, none over MEDIA_BYTES (the phone page forwards a file whole)."""
@@ -753,6 +847,9 @@ class TicketRun:
         # A bundle holds none: its one run has several tickets' lists, and its members are judged on runs of their own
         run: dict[str, Any] = {**bare, "base": base, "first_base": item.get("first_base") or base, "log": log, "start": start,
                "folder": str(folder), "resumed": bool(sid),
+               # in the checkout: what was unsaved before it ran is not its work (ticket 270), unless an earlier try
+               # of its own left it there (`not_on`)
+               "dirty_before": None if tree or item.get("not_on") else unsaved_files(t["repo"]),
                "done_when_lock": None if members else item.get("done_when_lock") or hub_base.done_when_lock(t.get("done_when"))}
         try:
             if self.stopping():
@@ -811,8 +908,19 @@ class TicketRun:
         changed = None if over else self.done_when_changed(item, run)
         if changed:  # its worker's list is not the one it was handed: nothing is checked or lands (ticket 268)
             return changed
+        inst = run.get("inst") or {}
+        saved = ""  # a worker that cannot commit (a sandboxed Codex one): the hub commits what it left (ticket 270)
+        if not over and not recheck and tree and Path(tree).is_dir() and hub_agents.driver_for(inst).hub_commits(inst) \
+                and not self.no_commit_meant(t, run):
+            saved = hub_commit(tree, [t], run.get("folder"))[1]
+        unsaved = [] if over or recheck else self.unsaved(t, run)
         if over:
             passed, reason, sha = False, run.get("over_why") or hub_usage.ran_past(self.limit), None
+        elif unsaved:  # finished work left unsaved is not a worker that did nothing (ticket 270)
+            passed, reason, sha = False, unsaved_note(unsaved, tree or t["repo"], run.get("agent")), None
+            if saved:
+                reason += "\n" + saved[0].upper() + saved[1:] + "."
+            self.report_checks(t, run, passed, reason, sha, checks)
         elif not tree:
             report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
             passed, reason, sha = sbqueue.verdict(t, t["repo"], run["base"], run=hub_base._recording(checks), report=report,
@@ -831,6 +939,8 @@ class TicketRun:
             if run.get("integrate"):  # landed in the checkout, the Unity lock held: the Supervisor starts its stage
                 return {**self.result(item, "integrate", "landed; its Unity stage starts", run, sha, checks),
                         "integrate": run["integrate"], "t": t}
+        if saved and not unsaved:
+            reason += "\n" + saved[0].upper() + saved[1:] + "."
         if passed is None:
             return self.result(item, "recheck", reason.splitlines()[0], run, sha, checks)
         if run.get("stack_failed"):  # its work is on its layer: no try can undo that, the owner merges up by hand
@@ -852,6 +962,34 @@ class TicketRun:
                         "fresh": True}
         return self.again(item, run, reason, sha, checks)
 
+    def no_commit_meant(self, t: Mapping[str, Any], run: Mapping[str, Any]) -> bool:
+        """Whether this try ends with no commit by design: a research ticket, or a report that says no change was
+        needed (sbqueue.NO_CHANGE)."""
+        if t.get("type") == "research":
+            return True
+        report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
+        try:
+            return bool(report and report.is_file() and sbqueue.NO_CHANGE.search(report.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            return False
+
+    def unsaved(self, t: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
+        """The files a try that made no commit left unsaved in its folder (ticket 270): its worktree's every changed
+        file, or in the checkout those not already unsaved when it started (`dirty_before`). [] when it made a commit
+        (since its first base: an earlier try's counts), or meant to make none (no_commit_meant)."""
+        tree = run.get("tree")
+        where = tree or t.get("repo")
+        base = run.get("first_base") or run.get("base")
+        if not where or not base or not Path(where).is_dir():
+            return []
+        if hub_git._git(where, "rev-list", "--count", "{}..HEAD".format(base)) != "0" or self.no_commit_meant(t, run):
+            return []
+        files = unsaved_files(where)
+        if not tree:
+            before = set(run.get("dirty_before") or ())
+            files = [f for f in files if f not in before]
+        return files
+
     def again(self, item: Mapping[str, Any], run: Mapping[str, Any], reason: str, sha: str | None,
               checks: Sequence[CheckRecord] = ()) -> RunResult:
         """A try that failed (its check, its landing, its time, no commit): `retry`, queued again at the front from
@@ -865,12 +1003,17 @@ class TicketRun:
         same = len(last) == hub_usage.SAME_MAX and len(set(last)) == 1
         stuck = hub_git.UNDO_FAILED in reason  # its work is still in the checkout: another try would land on top of it
         setup = sbqueue.SETUP_WRONG in reason  # the check can never reach Unity from here: no try changes that (ticket 188)
+        # an account that left its work unsaved is not given the ticket again (ticket 270)
+        not_on = list(item.get("not_on") or [])
+        if reason.startswith(UNSAVED_WORK) and run.get("agent") and run["agent"] not in not_on:
+            not_on.append(run["agent"])
         if len(fails) < hub_usage.TRIES_MAX and not same and not stuck and not setup:
             model = "opus" if len(fails) + 1 >= hub_usage.OPUS_FROM else fails[-1]["model"]
             self.release(item["key"])
+            retry: RetryAsk = {"model": model, "reason": reason, "fails": fails, "not_on": not_on}
             return self.result(item, "retry", "try {} of {} failed, try {} {}: {}".format(
                 len(fails), hub_usage.TRIES_MAX, len(fails) + 1, "on " + model, hub_base.firstline(reason)), run, sha, checks,
-                retry={"model": model, "reason": reason, "fails": fails})
+                retry=retry)
         why = ("its landing could not be backed out" if stuck else
                "its check is set up wrong, so another try cannot pass" if setup else
                "the same failure {} tries in a row with no new commit".format(hub_usage.SAME_MAX) if same else

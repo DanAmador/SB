@@ -6,7 +6,10 @@ The runner tests put a `claude` on PATH that runs this script with the launcher'
 its arguments (the log keeps them), and does what FAKE_WORKER_MODE says (run as `codex exec <brief>`, its `limit`
 and `auth` print Codex's JSON events instead):
 
-  commit   commit a change inside the ticket's paths with the right trailer, exit 0
+  commit   commit a change inside the ticket's paths with the right trailer, exit 0. Run as a sandboxed `codex exec`
+           (argv has `-s workspace-write`), git cannot commit there (ticket 270): it writes the change and the message
+           file the brief asks for (<run folder>/<num>.commit, beside its report) instead, as the commit modes below do
+  unsaved  write a change inside the ticket's paths and commit nothing, exit 0 (finished work left unsaved)
   stray    commit a file outside the ticket's paths, with the trailer, exit 0
   commit-limit  commit as `commit` does, then print a usage-limit line and exit 1
   nothing  commit nothing, exit 1
@@ -389,13 +392,25 @@ def main():
     ticket = found.group(1) if found else None
     owned = re.search(r"^Files you own: (.+?)\. Start there\b", brief, re.M)
     paths = owned.group(1).split(", ") if owned else ["work/"]
+    if mode == "unsaved":
+        target = paths[0] + ("done.txt" if paths[0].endswith("/") else "")
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
+            f.write("unsaved work for {}\n".format(ticket))
+        result({"type": "result", "subtype": "success", "is_error": False, "result": "done, not committed"})
+        return 0
     if mode in ("commit", "stray", "commit-limit", "slow", "commit-done-when"):
         target = "stray.txt" if mode == "stray" else paths[0] + ("done.txt" if paths[0].endswith("/") else "")
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
         with open(target, "a", encoding="utf-8") as f:
             f.write("work for {}\n".format(ticket))
-        subprocess.run(["git", "add", target], check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "feat: work\n\nTicket: " + ticket], check=True)
+        if codex and "workspace-write" in argv:  # its sandbox keeps git's folder read-only: the hub commits for it
+            report = re.search(r"^- Write your report to (\S+?):", brief, re.M).group(1)
+            with open(os.path.splitext(report)[0] + ".commit", "w", encoding="utf-8") as f:
+                f.write("feat: work, saved by the hub\n\nTicket: " + ticket + "\n")
+        else:
+            subprocess.run(["git", "add", target], check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "feat: work\n\nTicket: " + ticket], check=True)
         if mode == "slow":
             time.sleep(float(os.environ.get("FAKE_WORKER_SLEEP") or 2))
         if mode == "commit-done-when":  # the worker rewrites its own ticket's Done when (ticket 268), as sbmap lets it

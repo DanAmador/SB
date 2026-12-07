@@ -1391,7 +1391,8 @@ class Supervisor:
             fails = res["retry"]["fails"]
             self._update(key, front=True, state="queued", tries=len(fails), fails=fails, model=res["retry"]["model"],
                          retry=res["retry"]["reason"], commit=res["commit"], pid=None, pid_start=None, started=None,
-                         rechecks=None, recheck_at=None, note=res["note"])
+                         rechecks=None, recheck_at=None, note=res["note"],
+                         **({"not_on": res["retry"]["not_on"]} if res["retry"].get("not_on") else {}))
             return
         # a worker that never started leaves the item's commit (an earlier try's) as it was
         fields = {"commit": res["commit"]} if judged or res["commit"] else {}
@@ -1759,6 +1760,9 @@ class Supervisor:
                 run.get("agent"), hub_run.STOP_WHY[stop["kind"]]) if stop else None), total=self._spend_of(item, run))
             self._update(key, bundle=b)
         tree, base = run.get("tree"), run.get("base")
+        inst = run.get("inst") or self.hub._data["installed"].get(run.get("agent") or "") or {}
+        if tree and not (over or cut) and Path(tree).is_dir() and hub_agents.driver_for(inst).hub_commits(inst):
+            hub_run.hub_commit(tree, [t for t in tickets if t], run.get("folder"))  # its worker could not (ticket 270)
         commits = hub_git.bundle_commits(tree, base, [t for t in tickets if t]) if tree and base and Path(tree).is_dir() else {}
         done = {d["key"] for d in b["done"]}
         broken = next((d["key"] for d in b["done"] if d.get("gone") is None and (d.get("res") or {}).get(
@@ -2883,6 +2887,14 @@ class Supervisor:
             if not names:
                 return None, None, "not played in Unity ({}): it waits for an integrator, and no agent here can run " \
                     "one".format(item.get("unplayed") or "a Unity pass")
+        off = set(item.get("not_on") or ())  # accounts that left its work unsaved: never given it again (ticket 270)
+        left_on = pin if pin in off else None
+        if off:
+            names = [n for n in names if n not in off]
+            pin = None if left_on else pin
+            if not names:
+                return None, None, "waits: its last try left its work unsaved on {}; it waits for another account " \
+                                   "of the pool".format(", ".join(sorted(off)))
         if pin:
             inst = self.hub._data["installed"].get(pin)
             score, need, why = self._fit(pin, inst, hub_usage._tier(model), load, now)
@@ -2908,6 +2920,8 @@ class Supervisor:
         if best:
             if pin:
                 self.fell[item["key"]] = whys[0]
+            elif left_on:
+                self.fell[item["key"]] = "its last try on {} left its work unsaved".format(left_on)
             return best[1], best[2], best[3]
         return None, None, "waits: " + " · ".join(whys) if whys and not busy else ""
 

@@ -472,6 +472,7 @@ SAMPLES = {
     "resume": None,  # hub_run: queued again with nothing to go on with
     "retry": "partly",
     "fell": "its pinned account was at its limit",  # hub_supervisor: started off its pinned account
+    "not_on": ["main"],  # hub_supervisor: its last try on main left its work unsaved (ticket 270)
     "unreviewed": "the review could not start: no agent",  # hub_cli: landed, review could not start
     "result": "failed",
     "stops": 1,

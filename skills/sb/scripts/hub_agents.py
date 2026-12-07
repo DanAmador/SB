@@ -105,6 +105,15 @@ NARRATE = ("\n\nThe owner can watch your run live and message you. Before each n
            "you are about to do and why. A message from the owner comes first: answer it in one sentence, then act on it.\n")
 # a Codex worker gets no PreToolUse hook: the same rule, kept by the worker alone (its sandbox is the hard line)
 GIT_RULE_CODEX = GIT_RULE.replace("a hook refuses them, as it refuses", "these are not allowed, and neither are")
+# a sandboxed Codex worker cannot write its worktree's git folder (Codex keeps it read-only under every writable root,
+# ticket 270): it leaves its work in the folder with a message, and the hub commits for it once it ended
+HUB_COMMITS = ("\n\nCommits: your sandbox keeps git's own folder read-only, so `git add` and `git commit` fail here, "
+               "and that is expected. Do not work round it: no temporary git folders, no bundles, no patches. In place "
+               "of every commit the brief asks for, leave your finished work in your folder and write that commit's "
+               "message (its last line the `Ticket:` line, as the brief says) to a file named `<ticket number>.commit` "
+               "beside your report in the run folder (for ticket 7: `7.commit`). After you end, the hub commits "
+               "every change in your folder with it, then checks and lands it as usual; a ticket whose message file "
+               "is missing is committed under its title. Write the message file last, once the work is done.\n")
 
 
 PLUGIN = Path(__file__).resolve().parents[3] / "mods" / "hub-report"  # the hub's tools and message hooks
@@ -146,6 +155,10 @@ class AgentDriver:
 
     def needs_worktree(self, agent: Mapping[str, Any]) -> bool:
         """Whether a ticket this entry runs always gets a worktree of its own, never the checkout."""
+        return False
+
+    def hub_commits(self, agent: Mapping[str, Any]) -> bool:
+        """Whether this entry's workers cannot commit, so the hub commits their work once they ended (ticket 270)."""
         return False
 
     def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
@@ -458,6 +471,16 @@ class CodexDriver(AgentDriver):
     def sandboxed(self, agent: Mapping[str, Any]) -> bool:
         return agent.get("sandbox") not in ("bypass", "danger-full-access")
 
+    def needs_worktree(self, agent: Mapping[str, Any]) -> bool:
+        """Sandboxed, it cannot commit (hub_commits): its ticket gets a worktree of its own, so every change in that
+        folder is its work and the hub commits all of it."""
+        return self.sandboxed(agent)
+
+    def hub_commits(self, agent: Mapping[str, Any]) -> bool:
+        """Codex's workspace-write sandbox keeps a workspace's git folder read-only even under an --add-dir root
+        (seen on macOS, codex-cli 0.171: `.git/worktrees/<name>/index.lock: Operation not permitted`)."""
+        return self.sandboxed(agent)
+
     def sandbox_ok(self, agent: Mapping[str, Any]) -> tuple[bool, str]:
         return hub_usage.codex_sandbox_ok(agent)
 
@@ -527,7 +550,7 @@ def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], m
     drv = driver_for(agent)
     full = worker_env(repo, env)
     model = hub_usage.model_for(agent, model)  # the tier the hub picked, in this agent's own model
-    brief = brief + drv.git_rule + NARRATE
+    brief = brief + drv.git_rule + (HUB_COMMITS if drv.hub_commits(agent) else "") + NARRATE
     Path(log).parent.mkdir(parents=True, exist_ok=True)
     # The brief goes in on stdin from a file beside the log (never argv: Linux refuses one argv string over
     # MAX_ARG_STRLEN, 131072 bytes, E2BIG). The file is also kept as a record of what the worker was told.

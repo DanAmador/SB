@@ -334,6 +334,9 @@ export const TicketItem = z.strictObject({
   integrate: z.record(z.string(), z.unknown()).optional(),
   /** Queued for a Unity pass: its work is already in the main folder, so no worker runs; the integrator plays it. */
   integrate_only: z.boolean().optional(),
+  /** The accounts its next tries never run on: each ended a try with no commit and its work left unsaved
+   * (ticket 270). With none other in the pool, it waits for one. */
+  not_on: z.array(z.string()).optional(),
   /** Set when its work landed and compiled but no integrator played its In Play lines (Codex, or an integrator that
    * could not start or ended with no verdict): why. It waits, queued with integrate_only, for an integrator. */
   unplayed: z.string().optional(),

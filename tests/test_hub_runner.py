@@ -418,6 +418,65 @@ class CodexUsageTest(unittest.TestCase):
         self.assertIsNone(sbhub.codex_usage(self.home))
 
 
+class UnsavedWorkTest(RunnerCase):
+    """Ticket 270: a try that ends with no commit while its folder holds unsaved files is not a worker that did
+    nothing. Its note names the files and says they are kept; its next try goes to another account of the pool, or
+    waits for one, and never to the same account again the same way."""
+
+    def setUp(self):
+        super().setUp()
+        with self.hub._lock:
+            self.hub._data["queue"]["agents"] = ["main", "spare"]
+
+    def test_unsaved_work_is_named_kept_and_its_next_try_goes_to_another_account(self):
+        self.modes["repo/one#1"] = "unsaved"
+        self.only(1)
+        self.until(lambda: len(self.launched) >= 2 or self.state_of("repo/one#1") not in ("queued", "running", None))
+        first, second = self.launched[0]["agent"], self.launched[1]["agent"]
+        self.assertNotEqual(first["dir"], second["dir"])  # the second try is on the other account
+        self.until(lambda: self.state_of("repo/one#1") == "queued" and len(self.items()["repo/one#1"].get("fails") or []) == 2)
+        item = self.items()["repo/one#1"]
+        why = item["fails"][0]["why"]
+        self.assertTrue(why.startswith("no commit, but the worker left unsaved work, kept in its folder "), why)
+        self.assertIn(str(self.repos["repo/one"]), why)
+        self.assertTrue(why.endswith(": one/done.txt"), why)
+        self.assertIn("never on spare again the same way", item["retry"])
+        self.assertEqual(sorted(item["not_on"]), ["main", "spare"])
+        for _ in range(5):  # both accounts left it unsaved: it waits for another, there is no third try
+            self.sup.tick()
+        self.assertEqual(len(self.launched), 2)
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "queued")
+        self.assertEqual(item["note"], "waits: its last try left its work unsaved on main, spare; it waits for another "
+                                       "account of the pool")
+        self.assertIn("unsaved work for repo/one/001", (self.repos["repo/one"] / "one" / "done.txt").read_text())
+
+    def test_with_one_account_the_next_try_waits_for_another(self):
+        with self.hub._lock:
+            self.hub._data["queue"]["agents"] = ["main"]
+        git(self.repos["repo/one"], "config", "sb.parallel", "2")  # in a worktree of its own this time
+        self.modes["repo/one#1"] = "unsaved"
+        self.only(1)
+        self.until(lambda: (self.items().get("repo/one#1") or {}).get("not_on"))
+        for _ in range(5):
+            self.sup.tick()
+        item = self.items()["repo/one#1"]
+        self.assertEqual(len(self.launched), 1)
+        self.assertEqual(item["state"], "queued")
+        self.assertTrue(item["note"].startswith("waits: its last try left its work unsaved on main"), item["note"])
+        self.assertIn("kept in its folder " + item["tree"], item["retry"])
+        self.assertIn("unsaved work", (Path(item["tree"]) / "one" / "done.txt").read_text())
+        self.assertEqual(self.open_tickets()[1]["status"], "open")  # released: another account may take it
+
+    def test_a_worker_that_did_nothing_is_still_just_no_commit(self):
+        self.modes["repo/one#1"] = "nothing"
+        self.only(1)
+        self.until(lambda: (self.items().get("repo/one#1") or {}).get("fails"))
+        item = self.items()["repo/one#1"]
+        self.assertTrue(item["fails"][0]["why"].startswith("no commit after "), item["fails"][0]["why"])
+        self.assertNotIn("not_on", item)
+
+
 class CodexRunTest(RunnerCase):
     """A Codex account in the pool takes tickets as a Claude account does; its limit and logout take it out."""
 
@@ -497,8 +556,10 @@ class CodexRunTest(RunnerCase):
         self.until(lambda: self.state_of("repo/one#1") == "done")
         item, log = self.items()["repo/one#1"], self.launched[0]["log"]
         argv = self.printed(log, 1)[0]
-        self.assertEqual(argv[:6], ["--json", "-C", str(self.repos["repo/one"]), "--skip-git-repo-check", "-c",
+        # sandboxed, it cannot commit: its ticket runs in a worktree of its own, which the hub commits (ticket 270)
+        self.assertEqual(argv[:6], ["--json", "-C", item["tree"], "--skip-git-repo-check", "-c",
                                     'approval_policy="never"'])
+        self.assertNotEqual(item["tree"], str(self.repos["repo/one"]))
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-terra")  # a Sonnet-tier ticket, in Codex's own model
         self.assertEqual(argv[argv.index("-s") + 1], "workspace-write")
         roots = [b for a, b in zip(argv, argv[1:]) if a == "--add-dir"]
@@ -506,6 +567,48 @@ class CodexRunTest(RunnerCase):
         self.assertIsNone(item.get("session"))
         self.assertEqual(json.loads(self.printed(log, 1, "env")[0])["CODEX_HOME"], str(self.root / ".codex"))
         self.assertEqual(self.open_tickets(), {2: self.open_tickets()[2]})
+
+    def test_a_sandboxed_codex_workers_edit_is_committed_by_the_hub_and_judged_by_its_checks(self):
+        """Ticket 270: the worker edits a file and ends, its sandbox having kept it from committing; the hub commits
+        its folder from the message file it left, the ticket's checks judge that commit, and it lands."""
+        repo = self.repos["repo/one"]
+        before = git(repo, "rev-parse", "HEAD")
+        seen = self.root / "checked"  # the check records the commit it judged, so the judging is proven, not assumed
+        self.sb("set", "repo/one", "001", "checks=git log -1 --format=%H%n%B >> {} && git log -1 --format=%B | grep -q "
+                "'^Ticket: repo/one/001$'".format(seen), "--no-sync")
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        item = self.items()["repo/one#1"]
+        log = Path(self.launched[0]["log"])
+        self.assertIn("argv: ", log.read_text())
+        self.assertIn("Commits: your sandbox keeps git's own folder read-only", self.launched[0]["brief"] +
+                      Path(str(log) + ".brief").read_text())
+        self.assertTrue((log.parent / "1.commit").is_file())  # what the worker left in place of its commit
+        new = git(repo, "rev-list", "{}..HEAD".format(before)).split()
+        self.assertEqual(len(new), 1, new)  # one commit: the hub's, landed
+        body = git(repo, "log", "-1", "--format=%B", new[0])
+        self.assertEqual(body.splitlines()[0], "feat: work, saved by the hub")
+        self.assertEqual(body.splitlines()[-1], "Ticket: repo/one/001")
+        self.assertEqual(git(repo, "show", "--name-only", "--format=", new[0]), "one/done.txt")
+        self.assertEqual(item["commit"], new[0])
+        self.assertEqual(seen.read_text().splitlines()[0], new[0])  # the ticket's check ran on that very commit
+        self.assertNotIn("no commit", json.dumps(item))
+        self.assertNotIn(1, self.open_tickets())
+
+    def test_a_codex_worker_with_no_message_file_is_committed_under_its_title(self):
+        """A worker that forgot its message file still has its work saved: under the ticket's title, trailered."""
+        repo = self.repos["repo/one"]
+        tree = Path(sbhub.tree_of(self.hub.home, str(repo), "repo/one", 1)[0])
+        git(repo, "worktree", "add", "-q", "-b", "sb/scratch-270", str(tree))
+        (tree / "one").mkdir()
+        (tree / "one" / "x.txt").write_text("x\n")
+        t = {"map": "repo/one", "num": 1, "title": "A", "paths": ["one/"]}
+        shas, note = sbhub.hub_commit(tree, [t], self.root / "no-run-folder")
+        self.assertEqual(len(shas), 1)
+        self.assertIn("no message file", note)
+        self.assertEqual(git(tree, "log", "-1", "--format=%B").splitlines(), [
+            "A", "", "Committed by the hub: the worker could not commit and left no message.", "", "Ticket: repo/one/001"])
+        self.assertEqual(sbhub.hub_commit(tree, [t], None), ([], ""))  # nothing left: nothing more is committed
 
     def test_a_codex_usage_limit_takes_the_account_out_until_the_time_it_names(self):
         self.mode = "limit"

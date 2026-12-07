@@ -199,8 +199,12 @@ class DriverTest(Case):
         codex, claude = sbhub.driver_for("codex"), sbhub.driver_for("claude")
         self.assertTrue(codex.sandboxed({"kind": "codex"}))
         self.assertFalse(codex.sandboxed({"kind": "codex", "sandbox": "bypass"}))
-        self.assertFalse(codex.needs_worktree({"kind": "codex"}))
-        self.assertFalse(claude.sandboxed({"kind": "claude"}) or claude.needs_worktree({"kind": "claude"}))
+        # sandboxed, Codex cannot write its workspace's git folder: its ticket gets a worktree the hub commits (ticket 270)
+        self.assertTrue(codex.needs_worktree({"kind": "codex"}) and codex.hub_commits({"kind": "codex"}))
+        self.assertFalse(codex.needs_worktree({"kind": "codex", "sandbox": "bypass"}) or
+                         codex.hub_commits({"kind": "codex", "sandbox": "bypass"}))
+        self.assertFalse(claude.sandboxed({"kind": "claude"}) or claude.needs_worktree({"kind": "claude"}) or
+                         claude.hub_commits({"kind": "claude"}) or sbhub.driver_for("agy").hub_commits({"kind": "agy"}))
         self.assertEqual((codex.sandbox_off, sbhub.driver_for("agy").sandbox_off), ("bypass", "off"))
 
 
