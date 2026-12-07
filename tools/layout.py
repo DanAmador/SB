@@ -9,6 +9,7 @@ method of 70+ lines (named Class.method). A banner's name is its first words, up
 """
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -79,13 +80,31 @@ def layout():
 PATHISH = re.compile(r"^\.?[\w.-]+(?:/[\w.-]+)*/?$")
 
 
-def repo_paths():
-    """Every file and folder in the repo as a '/'-joined relative path, without .git and node_modules."""
+SKIP_DIRS = {"node_modules", "__pycache__", "dist", "backups", "test-results"}
+
+
+def repo_files(root=ROOT):
+    """Every file of the repo, as '/'-joined relative paths: what git tracks or would track (so ignored
+    folders such as nested worktrees under .claude/ do not count); without git, a walk that skips dot
+    folders other than .sb and the build and cache folders."""
+    if (root / ".git").exists():
+        r = subprocess.run(["git", "-C", str(root), "ls-files", "-co", "--exclude-standard", "-z"],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            return sorted(f for f in r.stdout.split("\0") if f and (root / f).is_file())
+    found = []
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and (not d.startswith(".") or d == ".sb")]
+        found += [os.path.relpath(os.path.join(base, f), root).replace(os.sep, "/") for f in files]
+    return sorted(found)
+
+
+def repo_paths(root=ROOT):
+    """Every file and folder of the repo (see repo_files) as a '/'-joined relative path."""
     found = set()
-    for base, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__", "dist")]
-        for name in dirs + files:
-            found.add(os.path.relpath(os.path.join(base, name), ROOT).replace(os.sep, "/"))
+    for f in repo_files(root):
+        parts = f.split("/")
+        found.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
     return found
 
 
