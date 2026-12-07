@@ -1,7 +1,5 @@
 # The repo's fast loop: sb runs these, one per line, for any ticket with no checks of its own or its map's.
-pnpm --dir skills/sb/hub install --frozen-lockfile
-pnpm --dir skills/sb/hub typecheck
-pnpm --dir skills/sb/hub lint
-pnpm --dir skills/sb/hub test
-pnpm --dir skills/sb/hub build
-python3 tests/run_parallel.py
+# Before landing: only what the changed paths can break (SB_CHANGED); see .sb/check.py for the rules.
+python3 .sb/check.py
+# After landing, in the main folder: the full set.
+after-landing: python3 .sb/check.py --all

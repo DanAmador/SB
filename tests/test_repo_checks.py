@@ -49,3 +49,73 @@ class RepoChecksTest(VaultCase):
         self.assertEqual(self.row()["checks"], ["old cmd"])
         self.write("new cmd\n")
         self.assertEqual(self.row()["checks"], ["new cmd"])
+
+
+def _load_check():
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / ".sb" / "check.py"
+    spec = importlib.util.spec_from_file_location("sb_check", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ChangedPathsChooseChecksTest(VaultCase):
+    def setUp(self):
+        super().setUp()
+        self.check = _load_check()
+
+    def kinds(self, changed):
+        cmds = self.check.choose(changed)
+        return (any("run_parallel" in c for c in cmds), any(c.endswith((" test", " lint", " build")) for c in cmds))
+
+    def test_web_path_runs_no_python(self):
+        self.assertEqual(self.kinds("skills/sb/hub/packages/web/src/a.tsx\n"), (False, True))
+
+    def test_scripts_path_runs_no_pnpm(self):
+        self.assertEqual(self.kinds("skills/sb/scripts/sbmap.py\n"), (True, False))
+        for p in ("skills/sb/hooks/x.py", "skills/sb/templates/x.md", "mods/m/a.js", "tests/t.py"):
+            self.assertEqual(self.kinds(p), (True, False), p)
+
+    def test_both_and_everything(self):
+        self.assertEqual(self.kinds("skills/sb/hub/a.ts\ntests/t.py\n"), (True, True))
+        for p in (".sb/checks", ".sb/check.py", "package.json", "pyrightconfig.json", "", "\n"):
+            self.assertEqual(self.kinds(p), (True, True), repr(p))
+
+    def test_unrelated_path_runs_nothing(self):
+        self.assertEqual(self.check.choose("README.md\n"), [])
+        self.assertEqual(self.check.choose("skills/sb/hubris/x"), [])
+
+    def test_failing_command_exits_nonzero_and_names_it(self):
+        import io
+        ran, out, err = [], io.StringIO(), io.StringIO()
+
+        def run(cmd, shell):
+            ran.append(cmd)
+            return type("R", (), {"returncode": 3 if "lint" in cmd else 0})()
+
+        code = self.check.main([], env={"SB_CHANGED": "skills/sb/hub/a.ts"}, run=run, out=out, err=err)
+        self.assertEqual(code, 1)
+        self.assertIn("FAILED: pnpm --dir skills/sb/hub lint", err.getvalue())
+        self.assertFalse(any("build" in c for c in ran))  # stops at the first failure
+
+    def test_all_flag_runs_everything(self):
+        cmds = []
+        self.check.main(["--all"], env={"SB_CHANGED": "README.md"}, run=lambda c, shell: cmds.append(c) or type("R", (), {"returncode": 0})(),
+                        out=__import__("io").StringIO())
+        self.assertEqual(cmds, self.check.PNPM + self.check.PYTHON)
+
+    def test_real_script_reads_what_the_queue_hands_it(self):
+        # sbqueue._run_checks is what really sets SB_CHANGED; run the real script through it, as the hub does
+        import subprocess
+        root = Path(__file__).resolve().parents[1]
+        line = next(l for l in (root / ".sb" / "checks").read_text().splitlines() if l.startswith("python3 "))
+        seen = []
+
+        def run(cmd, **kw):
+            r = subprocess.run(cmd.replace(".sb/check.py", ".sb/check.py --list"), **kw)
+            seen.append(r.stdout)
+            return r
+
+        self.assertIsNone(sbqueue._run_checks([line], root, run, changed="skills/sb/scripts/sbmap.py\n"))
+        self.assertEqual(seen[0].strip(), "python3 tests/run_parallel.py")
