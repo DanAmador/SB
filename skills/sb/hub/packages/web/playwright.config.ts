@@ -21,6 +21,9 @@ export default defineConfig({
   // One more go for a test that fails once: on 2026-11-16 the map view's box-drag test failed two unrelated hub
   // tickets while Unity and three workers loaded the machine, and passed on main. A real break fails twice.
   retries: 1,
+  // The first spec pays for the dev server's cold compile: on 2026-12-07 answers.spec's first card took 20 s alone and
+  // missed the 5 s default twice at load 40-70 (ticket 272's landing). A wait that holds still passes at once.
+  expect: { timeout: 20_000 },
   // One worker: every spec shares the one fixture hub, and a spec's __restore or __between rewrites the queue under
   // another file's test (2026-11-27: live.spec's restore made a run live under now.spec's "no run is live", and a
   // parallel page took the reply live.spec waited for). One worker took 7.4 min at load 37 against 5.6 in parallel.
