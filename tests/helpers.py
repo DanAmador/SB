@@ -17,6 +17,16 @@ SBMAP = Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts" / "sbm
 TODAY = date.today().isoformat()
 
 
+def rewrite_done_when(vault, map_name, num, text):
+    """Put `text` under a ticket's `## Done when` straight in its file: a ticket written before sbmap refused a line with
+    no prover (an old ticket), which `sbmap new` and `sbmap set` no longer write."""
+    import re
+    path = next((Path(vault) / "wayfinder" / map_name / "issues").glob("%03d *.md" % int(num)))
+    s = path.read_text(encoding="utf-8")
+    s = re.sub(r"(?ms)^(## Done when[ \t]*\n\n).*?(?=^## |\Z)", lambda m: m.group(1) + text + "\n\n", s, count=1)
+    path.write_text(s, encoding="utf-8")
+
+
 class VaultCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

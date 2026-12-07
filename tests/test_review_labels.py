@@ -11,6 +11,7 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
 sys.path.insert(0, str(TESTS.parent / "skills" / "sb" / "scripts"))
+from helpers import rewrite_done_when  # noqa: E402
 from test_hub_runner import RunnerCase  # noqa: E402
 import sbhub  # noqa: E402
 import sbqueue  # noqa: E402
@@ -115,7 +116,7 @@ class ReviewLabelsRunTest(RunnerCase):
         if text is not None:
             review = Path(self.root) / "review-given.md"
             review.write_text(text, encoding="utf-8")
-        self.sb("set", "repo/one", "001", "done_when=" + done_when.replace("\n", "\\n"), "--no-sync")
+        rewrite_done_when(self.root / "Vault", "repo/one", 1, done_when)  # real tickets keep their older, unlabelled lines
         if created:  # a real ticket keeps its own day, so the queue holds it to the rules of that day, not today's
             self.sb("set", "repo/one", "001", "created=" + created, "--no-sync")
         self.verdicts = {"repo/one#1": "file:" + str(review)}

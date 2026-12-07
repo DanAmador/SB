@@ -802,6 +802,7 @@ def not_played(findings):
 NOT_SHOWN = "not shown"  # the review's word for a picture, film or recording it could not see: neither met nor not met
 YOURS = "yours"  # the review's word for an Owner item: never judged
 OWNER = re.compile(r"^Owner\s*[:,]\s*", re.I)
+PICTURE = re.compile(r"^Picture\s*[:,]\s*", re.I)  # a line proved by a picture: judged as a proof line
 OWNER_ASK = re.compile(r"\b(?:the\s+)?owner(?:'s|s')?\s+(?:own\s+)?(?:playtest|play|ruling|look|approval|sign[- ]?off|"
                        r"ok|okay|confirm\w*|decid\w*)\b", re.I)
 PROOF = re.compile(r"\b(?:screenshots?|screen\s?shots?|pictures?|photos?|images?|films?|filmed|filming|videos?|clips?|"
@@ -832,6 +833,8 @@ def item_kind(item):
     item = (item or "").strip()
     if PLAY.match(item):
         return "play"
+    if PICTURE.match(item):
+        return "proof"
     if OWNER.match(item) or OWNER_ASK.search(item):
         return "owner"
     return "proof" if PROOF.search(item) else "command"

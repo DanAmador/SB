@@ -71,7 +71,7 @@ class TalkBase(unittest.TestCase):
         self.sb("init", "repo/talk", "--title", "Talk", "--why", "Why.", "--destination", "Somewhere.")
         self.sb("mapset", "repo/talk", "checks=true")
         self.sb("new", "repo/talk", "--title", "Settle three things", "--why", "Three open calls.",
-                "--question", QUESTION, "--done-when", "Each is answered.", "--no-sync")
+                "--question", QUESTION, "--done-when", "1. Command: Each is answered.", "--no-sync")
         self.h = Hub(root / "home")
         self.h.tickets()
         self.key = "repo/talk#1"
@@ -144,9 +144,9 @@ class TalkLookalikeTest(TalkBase):
     def setUp(self):
         super().setUp()
         self.sb("new", "repo/talk", "--title", "Numbered list then a recommendation", "--why", "Three open calls.",
-                "--question", self.SPEC, "--done-when", "Each is answered.", "--no-sync")
+                "--question", self.SPEC, "--done-when", "1. Command: Each is answered.", "--no-sync")
         self.sb("new", "repo/talk", "--title", "A bullet that mentions the mark", "--why", "One call.",
-                "--question", self.MENTION, "--done-when", "It is answered.", "--no-sync")
+                "--question", self.MENTION, "--done-when", "1. Command: It is answered.", "--no-sync")
 
     def test_a_recommendation_paragraph_after_a_blank_line_is_no_default(self):
         self.assertIn("➡️ Port 8765", next((self.vault / "wayfinder" / "repo" / "talk" / "issues").glob("**/002 *.md")).read_text())
@@ -180,7 +180,7 @@ class DecisionTicketTest(TalkBase):
         super().setUp()
         self.sb("new", "repo/talk", "--type", "grilling", "--title", "The Wi-Fi page goes or stays", "--why", "One call.",
                 "--question", self.QUESTION, "--option", "Keep it", "--option", "Drop it", "--default", "2",
-                "--done-when", "It is answered.", "--no-sync")
+                "--done-when", "1. Command: It is answered.", "--no-sync")
         self.h.tickets()
         self.key = "repo/talk#2"
 
@@ -209,7 +209,7 @@ class DecisionTicketTest(TalkBase):
 
     def test_a_ticket_with_no_marked_option_asks_nothing(self):
         self.sb("new", "repo/talk", "--title", "Plain", "--why", "None.", "--question", "Which one?",
-                "--done-when", "x", "--no-sync")
+                "--done-when", "1. Command: x.", "--no-sync")
         self.h.tickets()
         self.assertEqual(self.h.ticket_detail("repo/talk#3")["asks"], [])
 

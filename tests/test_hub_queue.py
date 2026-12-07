@@ -572,8 +572,8 @@ class TicketActionTest(unittest.TestCase):
 
     def test_done_when_files_and_what_it_comes_after_change_and_each_leaves_a_dated_comment(self):
         today = date.today().isoformat()
-        self.h.ticket_action("done_when", "repo/one#1", "It works\nand is tested.")
-        self.assertEqual(self.row(1)["done_when"], "It works\nand is tested.")
+        self.h.ticket_action("done_when", "repo/one#1", "1. Command: It works.\n2. Command: It is tested.")
+        self.assertEqual(self.row(1)["done_when"], "1. Command: It works.\n2. Command: It is tested.")
         self.assertIn("- **{}**: Owner changed Done when from the hub; it was: 1. Command: It works.".format(today), self.text(1))
         self.h.ticket_action("paths", "repo/one#1", "src/a.py\n docs/\n")
         self.assertEqual(self.row(1)["paths"], ["src/a.py", "docs/"])
@@ -608,8 +608,8 @@ class TicketActionTest(unittest.TestCase):
 
     def test_comment_done_when_and_files_on_a_running_ticket_are_saved_and_its_worker_is_told_each(self):
         self.running()
-        out = self.h.ticket_action("done_when", "repo/one#1", "It works\nand is tested.")
-        self.assertEqual(self.row(1)["done_when"], "It works\nand is tested.")
+        out = self.h.ticket_action("done_when", "repo/one#1", "1. Command: It works.\n2. Command: It is tested.")
+        self.assertEqual(self.row(1)["done_when"], "1. Command: It works.\n2. Command: It is tested.")
         self.assertTrue(out["told"])
         out = self.h.ticket_action("paths", "repo/one#1", "src/a.py\n docs/\n")
         self.assertEqual(self.row(1)["paths"], ["src/a.py", "docs/"])
@@ -617,7 +617,7 @@ class TicketActionTest(unittest.TestCase):
         self.assertIn("Keep the old name.", self.text(1))
         self.assertEqual(self.messages(), [
             "The owner changed your ticket's Done when (already saved on the ticket; work to it from now on):\n"
-            "It works\nand is tested.",
+            "1. Command: It works.\n2. Command: It is tested.",
             "The owner changed your ticket's files (already saved on the ticket; work to it from now on):\n"
             "- src/a.py\n- docs/",
             "The owner commented on your ticket (already saved on the ticket; work to it from now on):\n"
@@ -626,8 +626,8 @@ class TicketActionTest(unittest.TestCase):
 
     def test_an_edit_before_the_worker_joined_is_saved_and_says_nobody_was_told(self):
         self.running(joined=False)
-        self.assertEqual(self.h.ticket_action("done_when", "repo/one#1", "Later."), {"ok": True, "told": None})
-        self.assertEqual(self.row(1)["done_when"], "Later.")
+        self.assertEqual(self.h.ticket_action("done_when", "repo/one#1", "1. Command: Later."), {"ok": True, "told": None})
+        self.assertEqual(self.row(1)["done_when"], "1. Command: Later.")
 
     def test_a_ticket_a_worker_runs_refuses_the_rest_and_empty_words_are_refused(self):
         self.running()

@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
-from helpers import SBMAP, HubCase  # noqa: E402
+from helpers import SBMAP, HubCase, rewrite_done_when  # noqa: E402
 import sbqueue  # noqa: E402
 from sbhub import Hub  # noqa: E402
 
@@ -44,7 +44,10 @@ def make_vault(vault):
                                ("Old unlabelled", UNLABELLED, []),
                                ("New unlabelled", UNLABELLED, []),
                                ("Behind undecided", GOOD, ["--blocked-by", "2"])):
-        sb("new", MAP, "--title", title, "--why", "Because.", "--done-when", done, "--no-sync", *extra)
+        sb("new", MAP, "--title", title, "--why", "Because.", "--done-when", GOOD if done == UNLABELLED else done,
+           "--no-sync", *extra)
+    for num in (3, 4):  # written before sbmap refused a line with no prover: put straight in the file
+        rewrite_done_when(vault, MAP, num, UNLABELLED)
     for num, day in (("001", NEW_DAY), ("002", NEW_DAY), ("003", OLD_DAY), ("004", NEW_DAY), ("005", NEW_DAY)):
         sb("set", MAP, num, "created=" + day, "--no-sync")
     return sb
@@ -88,14 +91,14 @@ class ServedQueueTest(HubCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(r.stdout.strip(), "queued {}#3".format(MAP))
         self.assertEqual(r.stderr.strip(), "sbhub: not queued: {}#4 (Done when 2 does not start with who proves it: "
-                                           "Command:, In Play: or Owner:)".format(MAP))
+                                           "Command:, In Play:, Owner: or Picture:)".format(MAP))
         self.assertEqual(self.queued(), [MAP + "#3"])
 
     def test_the_rows_the_hub_serves_carry_not_ready_as_it_judges_them(self):
         rows = {r["num"]: r for r in self.get("/api/tickets")}
         self.assertEqual(rows[1]["not_ready"], [])
         self.assertEqual(rows[3]["not_ready"], [])  # old: its unlabelled item is judged as before
-        self.assertEqual(rows[4]["not_ready"], ["Done when 2 does not start with who proves it: Command:, In Play: or Owner:"])
+        self.assertEqual(rows[4]["not_ready"], ["Done when 2 does not start with who proves it: Command:, In Play:, Owner: or Picture:"])
         self.assertEqual((rows[2]["state"], rows[5]["state"]), ("not ready", "not ready"))
         self.assertTrue(rows[5]["reason"].startswith("behind {}#2 (Undecided), which is not ready".format(MAP)),
                         rows[5]["reason"])
@@ -128,7 +131,7 @@ class HubQueueTest(unittest.TestCase):
         self.assertEqual([(r["num"], r["created"]) for r in self.rows],
                          [(1, NEW_DAY), (2, NEW_DAY), (3, OLD_DAY), (4, NEW_DAY), (5, NEW_DAY)])
         self.assertEqual(self.rows[2]["not_ready"],  # sbmap reports the unlabelled item; the hub forgives an old ticket
-                         ["Done when 2 does not start with who proves it: Command:, In Play: or Owner:"])
+                         ["Done when 2 does not start with who proves it: Command:, In Play:, Owner: or Picture:"])
         self.assertTrue(sbqueue.is_old(self.rows[2]) and not sbqueue.is_old(self.rows[3]))
         self.assertTrue(sbqueue.is_old({"created": sbqueue.READY_SINCE}))  # the landing day itself counts as before
         self.assertTrue(sbqueue.is_old({}))  # a file with no created property was made before too
@@ -138,7 +141,7 @@ class HubQueueTest(unittest.TestCase):
         self.assertEqual(self.queued(), [MAP + "#1", MAP + "#3"])
         self.assertEqual({x["key"]: x["reason"] for x in out["left_out"]}, {
             MAP + "#2": 'Not decided 1 has no ruling yet: "Which port does it use?"',
-            MAP + "#4": "Done when 2 does not start with who proves it: Command:, In Play: or Owner:"})
+            MAP + "#4": "Done when 2 does not start with who proves it: Command:, In Play:, Owner: or Picture:"})
         self.assertNotIn("left_out", self.tick(1, 3))  # nothing left out: the answer is as before
 
     def test_a_ticket_behind_a_not_ready_one_is_left_out_naming_the_ticket_in_front(self):
@@ -164,7 +167,8 @@ class HubQueueTest(unittest.TestCase):
 
     def test_a_restarted_hub_keeps_old_tickets_already_queued_and_running(self):
         # tickets queued and running on the old code: prose Done when and an open Not decided, made before the rules
-        self.sb("set", MAP, "001", "done_when=It works.", "created=" + OLD_DAY, "--no-sync")
+        rewrite_done_when(self.root / "Vault", MAP, 1, "It works.")
+        self.sb("set", MAP, "001", "created=" + OLD_DAY, "--no-sync")
         self.sb("set", MAP, "002", "created=" + OLD_DAY, "--no-sync")
         self.rows = rows_of(self.sb)
         self.assertTrue(sbqueue.not_ready(self.rows[0]) and sbqueue.not_ready(self.rows[1]))  # neither is queueable now

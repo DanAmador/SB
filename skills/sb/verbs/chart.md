@@ -38,8 +38,10 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
      the next, `--blocked-by` the first. Tickets that edit the same file get a `--blocked-by` chain now,
      so they never meet at landing.
    - **Every Done when item starts with a label**: `Command:` (a command's output or exit code),
-     `In Play:` (played in the Editor) or `Owner:` (only the owner can judge it). An item with none is
-     rewritten before filing.
+     `In Play:` (played in the Editor), `Picture:` (seen on a screenshot) or `Owner:` (only the owner can
+     judge it). Exactly one label an item; `sbmap new` and `sbmap set done_when=` refuse a list with an
+     item that has none (or two, or no numbered list) and name each line. In a Unity repo, anything seen,
+     felt or happening in a match is `In Play:` unless the item says why it is not.
    - **A proof ticket** (a film, a picture) is never a blocker of a code ticket: the code ticket
      lands and the proof goes on the owner's list.
    - **Ask before you file.** Say each ticket back ("You will see <this>. It leaves <that> alone."),

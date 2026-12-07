@@ -1606,6 +1606,7 @@ def cmd_new(args):
 
     q_text = question.replace("\\n", "\n").strip() if question else ""
     dw_text = done_when.replace("\\n", "\n").strip() if done_when else ""
+    refuse_done_when(dw_text)
     body = owner_quote(args)
     body += f"## Not this ticket\n\n{out.strip()}\n\n" if out.strip() else ""
     body += f"## Question\n\n{q_text}\n\n"
@@ -1752,6 +1753,8 @@ def cmd_set(args):
             continue
         if k in ("done_when", "question", "options"):
             text = v.replace("\\n", "\n").strip()
+            if k == "done_when":
+                refuse_done_when(text)
             if k == "options":  # one option a line, the recommended one starting with ➡️
                 lines = [o.strip().lstrip("-* ").strip() for o in text.splitlines() if o.strip()]
                 picks = [i for i, o in enumerate(lines, 1) if o.startswith(PICK)]
@@ -2967,8 +2970,8 @@ def sections(body):
 
 # ---- is a ticket ready to run alone (ticket 245) ----------------------------
 
-PROVERS = ("Command", "In Play", "Owner")  # who proves a Done-when item: a command, a play in the editor, the owner
-_PROVER = re.compile(r"[*_`]*(Command|In Play|Owner)(?:[*_`]*:|:[*_`]*)\s*", re.I)
+PROVERS = ("Command", "In Play", "Owner", "Picture")  # who proves a Done-when item: a command, a play in the editor, the owner, a picture
+_PROVER = re.compile(r"[*_`]*(Command|In Play|Owner|Picture)(?:[*_`]*:|:[*_`]*)\s*", re.I)
 # what a night has no way to make or hold: a Command item asking for one cannot be met by a worker
 NIGHT_LACKS = (
     ("a Windows build", r"\bwindows\s+(?:build|player|exe|executable)s?\b"),
@@ -3023,6 +3026,34 @@ def not_decided_entries(text):
     return out
 
 
+def done_when_form(done):
+    """Why a `## Done when` text is not the form a ticket is ready in (no numbered list, a line with no prover, two
+    provers): one sentence a reason, each naming its line. [] for an empty text and for a good one."""
+    reasons = []
+    items, outside = list_items(done)
+    if not (done or "").strip():
+        return reasons
+    if not items or outside:
+        first = (outside or [done.strip().splitlines()[0]])[0]
+        reasons.append(f"its Done when is not a numbered list: \"{short(first, 60)}\"")
+    for n, text in items:
+        who = _PROVER.match(text)
+        if not who:
+            reasons.append(f"Done when {n} does not start with who proves it: Command:, In Play:, Owner: or Picture: "
+                           f"(\"{short(text, 50)}\")")
+        elif _PROVER.match(text[who.end():]):
+            reasons.append(f"Done when {n} names two who prove it; give exactly one")
+    return reasons
+
+
+def refuse_done_when(done):
+    """Exit with each form fault of a Done when named; a ticket is never written or changed with one."""
+    bad = done_when_form(done)
+    if bad:
+        sys.exit("sbmap: the Done when is not ready for its form, so nothing was written:\n  - " + "\n  - ".join(bad)
+                 + "\nNumber each line and start it with Command:, In Play:, Owner: or Picture: (one only).")
+
+
 def not_ready(body):
     """Why a ticket cannot run alone tonight, one plain sentence a reason; [] when it is ready. Reads only the body
     it is given and keeps nothing, so a queue can call it on every pass (ticket 245; the queue uses it next)."""
@@ -3038,7 +3069,7 @@ def not_ready(body):
     for n, text in items:
         who = _PROVER.match(text)
         if not who:
-            reasons.append(f"Done when {n} does not start with who proves it: Command:, In Play: or Owner:")
+            reasons.append(f"Done when {n} does not start with who proves it: Command:, In Play:, Owner: or Picture:")
         elif _PROVER.match(text[who.end():]):
             reasons.append(f"Done when {n} names two who prove it; give exactly one")
         if who and who.group(1).lower() == "command":

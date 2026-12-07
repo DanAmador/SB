@@ -15,7 +15,7 @@ class RepoChecksTest(VaultCase):
         self.repo = Path(self._tmp.name) / "proj"
         (self.repo / ".sb").mkdir(parents=True)
         self.sb("init", "proj/one", "--title", "One", "--why", "Why.", "--destination", "Somewhere.", "--repo", str(self.repo))
-        self.sb("new", "proj/one", "--title", "T", "--why", "Because.", "--done-when", "1. ok", "--no-sync")
+        self.sb("new", "proj/one", "--title", "T", "--why", "Because.", "--done-when", "1. Command: ok.", "--no-sync")
 
     def write(self, text):
         (self.repo / ".sb" / "checks").write_text(text)

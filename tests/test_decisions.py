@@ -115,12 +115,12 @@ class Decisions(VaultCase):
 
     def test_set_rewrites_an_old_question_into_context_and_options(self):
         self.sb("new", MAP, "--why", "Because.", "--title", "Old one", "--type", "task", "--question",
-                "Options: (a) X; (b) Y. ➡️ (b)", "--done-when", "Answered.", "--no-sync")
+                "Options: (a) X; (b) Y. ➡️ (b)", "--done-when", "1. Command: It is answered.", "--no-sync")
         self.sb("set", MAP, "001", "options=➡️ X\\n➡️ Y", "--no-sync", ok=False)
         self.sb("set", MAP, "001", "options=X\\nY", "--no-sync", ok=False)
         self.sb("set", MAP, "001", "question=Which look?", "options=- X\\n- ➡️ Y", "--no-sync")
         text = Path(self.row()["file"]).read_text()
-        self.assertIn("## Question\n\nWhich look?\n\n## Options\n\n- X\n- ➡️ Y\n\n## Done when\n\nAnswered.", text)
+        self.assertIn("## Question\n\nWhich look?\n\n## Options\n\n- X\n- ➡️ Y\n\n## Done when\n\n1. Command: It is answered.", text)
 
 
 if __name__ == "__main__":

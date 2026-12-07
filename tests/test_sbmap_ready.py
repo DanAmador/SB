@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from helpers import VaultCase  # noqa: E402
+from helpers import VaultCase, rewrite_done_when  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 import sbmap  # noqa: E402
@@ -43,7 +43,7 @@ class Rules(unittest.TestCase):
     def test_rule_2_every_item_starts_with_who_proves_it(self):
         self.assertEqual(sbmap.not_ready(body("1. **Command:** it passes.\n2. In Play: it opens.")), [])
         self.assertEqual(sbmap.not_ready(body("1. Command: it passes.\n2. Real data: it reads the file.")),
-                         ["Done when 2 does not start with who proves it: Command:, In Play: or Owner:"])
+                         ["Done when 2 does not start with who proves it: Command:, In Play:, Owner: or Picture:"])
         self.assertEqual(sbmap.not_ready(body("1. Command: In Play: both.")),
                          ["Done when 1 names two who prove it; give exactly one"])
 
@@ -91,7 +91,8 @@ class Command(VaultCase):
 
     def test_ready_lists_every_open_ticket_with_its_reasons_and_changes_nothing(self):
         good = self.new("A good one", GOOD.replace("\n", "\\n"))
-        bad = self.new("A loose one", "It works.")
+        bad = self.new("A loose one", GOOD.replace("\n", "\\n"))
+        rewrite_done_when(self.vault, MAP, 2, "It works.")
         before = (good.read_text(), bad.read_text())
         rows = self.ready()
         self.assertEqual([(r["num"], r["ready"], r["not_ready"]) for r in rows],
@@ -136,7 +137,8 @@ class Command(VaultCase):
         self.assertEqual(self.ready("001")[0]["not_ready"], [])
 
     def test_the_check_reads_the_file_each_time(self):
-        path = self.new("Edited by hand", "It works.")
+        path = self.new("Edited by hand", GOOD.replace("\n", "\\n"))
+        rewrite_done_when(self.vault, MAP, 1, "It works.")
         self.assertFalse(self.ready("001")[0]["ready"])
         path.write_text(path.read_text().replace("It works.", GOOD))  # an edit between two reads, as after a restart
         self.assertEqual(self.ready("001")[0]["not_ready"], [])
@@ -148,7 +150,7 @@ class Command(VaultCase):
         for f in sorted(FIXTURES.glob("*.md")):
             shutil.copy(f, issues / f.name)
         rows = {r["num"]: r["not_ready"] for n in ("1770", "117", "1345") for r in self.ready(n)}
-        no_prover = "Done when {} does not start with who proves it: Command:, In Play: or Owner:"
+        no_prover = "Done when {} does not start with who proves it: Command:, In Play:, Owner: or Picture:"
         vs_main = "Done when {} compares a number with main or another ticket but names no ticket that owns the number"
         self.assertEqual(rows[1770], [no_prover.format(2), no_prover.format(3), vs_main.format(3),
                                       no_prover.format(4), vs_main.format(4), no_prover.format(5)])
