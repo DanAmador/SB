@@ -8,11 +8,14 @@
 Python suite: a path under skills/sb/scripts, skills/sb/hooks, skills/sb/templates, mods or tests.
 pnpm lines:   a path under skills/sb/hub.
 Everything:   an empty SB_CHANGED, or a path under .sb, or package.json / pyrightconfig.json at the root.
-A path none of these covers (a doc, say) runs nothing. Exit 0 when every chosen command passed; else exit 1
-after naming the first command that failed."""
+A path none of these covers (a doc, say) runs nothing. The pnpm lines run one after another, and beside them, at
+the same time, the Python suite: the hub gives one check line 20 minutes, and the two one after the other took
+longer than that on a loaded machine. Each command's output prints whole when it ends. Exit 0 when every chosen
+command passed; else exit 1 after naming each command that failed (a chain stops at its first)."""
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 PNPM = [
@@ -47,7 +50,13 @@ def choose(changed):
     return out
 
 
-def main(argv, env=None, run=subprocess.run, out=sys.stdout, err=sys.stderr):
+def _run(cmd, shell):
+    """Run one command, its stdout and stderr kept together, so commands running side by side print whole."""
+    return subprocess.run(cmd, shell=shell, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          errors="replace")
+
+
+def main(argv, env=None, run=_run, out=sys.stdout, err=sys.stderr):
     env = os.environ if env is None else env
     cmds = PNPM + PYTHON if "--all" in argv else choose(env.get("SB_CHANGED", ""))
     if "--list" in argv:
@@ -55,12 +64,30 @@ def main(argv, env=None, run=subprocess.run, out=sys.stdout, err=sys.stderr):
         return 0
     if not cmds:
         print("check.py: no changed path reaches a check; nothing to run", file=out)
-    for cmd in cmds:
-        print(f"check.py: running {cmd}", file=out, flush=True)
-        if run(cmd, shell=True).returncode != 0:
-            print(f"check.py: FAILED: {cmd}", file=err, flush=True)
-            return 1
-    return 0
+    chains = [c for c in ([x for x in cmds if x in PNPM], [x for x in cmds if x not in PNPM]) if c]
+    lock, failed = threading.Lock(), []
+
+    def chain(todo):
+        for cmd in todo:
+            with lock:
+                print(f"check.py: running {cmd}", file=out, flush=True)
+            r = run(cmd, shell=True)
+            with lock:
+                text = getattr(r, "stdout", None)
+                if text:
+                    print(text, end="" if text.endswith("\n") else "\n", file=out, flush=True)
+                if r.returncode != 0:
+                    failed.append(cmd)
+                    return
+
+    threads = [threading.Thread(target=chain, args=(c,)) for c in chains]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for cmd in failed:
+        print(f"check.py: FAILED: {cmd}", file=err, flush=True)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

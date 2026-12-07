@@ -103,7 +103,44 @@ class ChangedPathsChooseChecksTest(VaultCase):
         cmds = []
         self.check.main(["--all"], env={"SB_CHANGED": "README.md"}, run=lambda c, shell: cmds.append(c) or type("R", (), {"returncode": 0})(),
                         out=__import__("io").StringIO())
-        self.assertEqual(cmds, self.check.PNPM + self.check.PYTHON)
+        self.assertEqual(sorted(cmds), sorted(self.check.PNPM + self.check.PYTHON))
+        pnpm = [c for c in cmds if c in self.check.PNPM]
+        self.assertEqual(pnpm, self.check.PNPM)  # the pnpm lines keep their order
+
+    def test_the_python_suite_runs_beside_the_pnpm_lines_not_after_them(self):
+        # the hub gives `check.py --all` 20 minutes as one line; one after the other overran it under load
+        import io
+        import threading
+        started = threading.Event()
+        seen = {}
+
+        def run(cmd, shell):
+            if cmd in self.check.PNPM:
+                started.set()
+                if cmd.endswith(" build"):
+                    seen["build_saw_python"] = python_ran.wait(5)
+            else:
+                python_ran.set()
+            return type("R", (), {"returncode": 0, "stdout": cmd + " said hi\n"})()
+
+        python_ran = threading.Event()
+        out = io.StringIO()
+        code = self.check.main(["--all"], env={}, run=run, out=out, err=io.StringIO())
+        self.assertEqual(code, 0)
+        self.assertTrue(seen["build_saw_python"])  # the suite ran while the pnpm chain was still going
+        self.assertIn("python3 tests/run_parallel.py said hi\n", out.getvalue())  # each command's output, whole
+
+    def test_a_failure_in_one_chain_lets_the_other_finish_and_names_it(self):
+        import io
+        ran, err = [], io.StringIO()
+
+        def run(cmd, shell):
+            ran.append(cmd)
+            return type("R", (), {"returncode": 1 if "run_parallel" in cmd else 0})()
+
+        self.assertEqual(self.check.main(["--all"], env={}, run=run, out=io.StringIO(), err=err), 1)
+        self.assertIn("pnpm --dir skills/sb/hub build", ran)
+        self.assertEqual(err.getvalue().strip(), "check.py: FAILED: python3 tests/run_parallel.py")
 
     def test_real_script_reads_what_the_queue_hands_it(self):
         # sbqueue._run_checks is what really sets SB_CHANGED; run the real script through it, as the hub does
