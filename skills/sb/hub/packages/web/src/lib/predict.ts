@@ -123,7 +123,7 @@ export function predictQueue<K extends QueueRoute>(q: Queue, route: K, body: Rou
     case "POST /api/queue/stop": {
       const b = raw as Body<typeof r>;
       const words = b.reason.split(/\s+/).filter(Boolean).join(" ");
-      if (!q.items.some((i) => i.key === b.key && i.state === "running")) return null;
+      if (!q.items.some((i) => i.key === b.key && (i.state === "running" || i.state === "recheck"))) return null;
       const items = q.items.map((i) =>
         i.key === b.key ? { ...i, stop_asked: { reason: words, at: Date.now() / 1000 }, note: `stopping, by you: ${words}` } : i,
       );

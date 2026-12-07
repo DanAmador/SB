@@ -263,6 +263,8 @@ const itemFields = {
   held: z.string().nullable().optional(),
   /** recheck: the repo whose Unity does not answer; it lands once Unity answers again (no try spent, ticket 189). */
   unity_down: z.string().optional(),
+  /** How many of its own Unity stages in a row left Unity not answering; at UNITY_HANGS_MAX it fails for the owner. */
+  unity_hangs: z.number().int().optional(),
   /** job: the repo whose broken build this fix run mends (templates/fix-build.md). */
   fix_build: z.string().optional(),
   /** When it last landed (checks passed): the review timer counts from it, across hub restarts. */

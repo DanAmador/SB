@@ -182,8 +182,9 @@ function QueueActions({ itemKey }: { itemKey: string }): React.JSX.Element | nul
   const t = ix.byKey.get(itemKey);
   const i = state.queue.items.find((x) => x.key === itemKey);
   const off = down || busy;
-  if (i?.state === "running") return <RunningActions itemKey={itemKey} />;
-  if (i?.kind === "job" || i?.state === "recheck" || i?.state === "unclean" || t === undefined) return null; // waiting checks: queuing would rerun the worker
+  if (i?.state === "running") return <RunningActions itemKey={itemKey} waiting={false} />;
+  if (i?.state === "recheck") return <RunningActions itemKey={itemKey} waiting={true} />; // its only way out of the queue
+  if (i?.kind === "job" || i?.state === "unclean" || t === undefined) return null; // waiting checks: queuing would rerun the worker
   const queued = i?.state === "queued";
   const at = qv.queuedKeys.indexOf(itemKey);
   if (!queued && (qv.live.has(itemKey) || !addable(t, ix))) return null;
@@ -218,8 +219,9 @@ function QueueActions({ itemKey }: { itemKey: string }): React.JSX.Element | nul
 }
 
 /** The worker's Message and Stop. Stop asks why, confirms, and the hub kills the worker's whole process group within
- * seconds: the ticket ends "stopped by you" with the reason, its work stays where it is, the queue moves on. */
-function RunningActions({ itemKey }: { itemKey: string }): React.JSX.Element {
+ * seconds: the ticket ends "stopped by you" with the reason, its work stays where it is, the queue moves on.
+ * `waiting`: a ticket waiting to recheck has no worker, so only Stop shows, and it takes the ticket out of the queue. */
+function RunningActions({ itemKey, waiting }: { itemKey: string; waiting: boolean }): React.JSX.Element {
   const { state, queueWrite, openMessage, down, busy } = useBoard();
   const asked = state.queue.items.find((x) => x.key === itemKey)?.stop_asked;
   const [open, setOpen] = useState(false);
@@ -243,9 +245,9 @@ function RunningActions({ itemKey }: { itemKey: string }): React.JSX.Element {
     } else setErr(out.words);
   };
   return (
-    <Block title="Its worker">
+    <Block title={waiting ? "Waiting to land" : "Its worker"}>
       <div className="flex flex-wrap items-center gap-2">
-        <Button
+        {!waiting && <Button
           size="sm"
           variant="outline"
           disabled={down}
@@ -255,7 +257,7 @@ function RunningActions({ itemKey }: { itemKey: string }): React.JSX.Element {
         >
           <IconMail aria-hidden />
           Message
-        </Button>
+        </Button>}
         {asked === undefined && (
           <Button
             size="sm"
@@ -303,7 +305,9 @@ function RunningActions({ itemKey }: { itemKey: string }): React.JSX.Element {
           {sure ? (
             <div role="alert" className="flex flex-col gap-2 rounded-md bg-warn-soft p-2.5 text-sm">
               <span className="break-words">
-                Stop this worker now: “{reason.trim()}”? Its process ends within seconds; what it changed stays where it is, and the ticket is released with your reason.
+                {waiting
+                  ? <>Take it out of the queue: “{reason.trim()}”? It never lands; its work stays on its branch, and the ticket is released with your reason.</>
+                  : <>Stop this worker now: “{reason.trim()}”? Its process ends within seconds; what it changed stays where it is, and the ticket is released with your reason.</>}
               </span>
               <div className="flex gap-2">
                 <Button type="button" size="xs" variant="destructive" disabled={working || down || busy} autoFocus onClick={() => void stop()}>

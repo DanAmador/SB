@@ -142,7 +142,8 @@ class RunnerCase(unittest.TestCase):
         self.vault = self.root / "Vault"
         (self.root / "home").mkdir()
         env = {"SB_VAULT": str(self.vault), "PATH": "{}:/usr/bin:/bin".format(self.root / "bin"),
-               "HOME": str(self.root / "home"), "SB_HUB_NOTIFY": "0", "FAKE_WORKER_PIDS": str(self.root / "pids")}
+               "HOME": str(self.root / "home"), "SB_HUB_NOTIFY": "0", "FAKE_WORKER_PIDS": str(self.root / "pids"),
+               "SB_HUB_OWNER_WAIT": "0"}  # landings never wait on what is in front on this Mac
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -287,6 +288,22 @@ class DirtyMainFolderTest(RunnerCase):
     def tick_later(self, secs):
         self.clock.t += secs
         self.sup.tick()
+
+    def test_stop_takes_a_ticket_waiting_to_recheck_out_of_the_queue(self):
+        # 2026-12-07: a ticket that froze Unity waited to land again, and nothing could take it out of the queue
+        item = self.refused()
+        self.assertEqual(item["state"], "recheck")
+        got = self.hub.queue_stop("repo/one#1", "it freezes Unity", self.hub.state()["queue"]["version"])
+        self.assertTrue(got["ok"], got)
+        self.sup.tick()
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "skipped")
+        self.assertTrue(item["note"].startswith("stopped by you: it freezes Unity"), item["note"])
+        self.assertIn(item["branch"], item["note"])  # where its work stays
+        self.assertNotEqual(self.open_tickets()[1]["status"], "claimed")  # released: the owner's again
+        self.tick_later(sbhub.RECHECK_EVERY + 1)
+        self.assertEqual(self.items()["repo/one#1"]["state"], "skipped")  # it never lands again
+        self.assertEqual((self.repo / "one" / "done.txt").read_text(), "the owner's unsaved line\n")
 
     def test_a_landing_refused_over_unsaved_files_rechecks_naming_them_and_touches_nothing(self):
         item = self.refused()
@@ -2571,7 +2588,7 @@ class OwnerStopTest(RunnerCase):
     def test_only_a_running_item_can_be_stopped_and_only_with_a_reason(self):
         self.tick_all()
         v = self.hub.state()["queue"]["version"]
-        with self.assertRaisesRegex(ValueError, "not a running item"):
+        with self.assertRaisesRegex(ValueError, "not a running or rechecking item"):
             self.hub.queue_stop("repo/one#1", "why", v)
         with self.assertRaisesRegex(ValueError, "say why"):
             self.hub.queue_stop("repo/one#1", "  ", v)
@@ -3472,7 +3489,9 @@ class SavedChecksTest(RunnerCase):
     def test_stop_on_a_running_item_takes_effect_while_another_items_checks_run(self):
         gate = self.root / "gate"
         wait = self.root / "wait.sh"
-        wait.write_text("while [ ! -f {} ]; do sleep 0.05; done\n".format(shlex.quote(str(gate))))
+        # ends when the gate appears, the test's folder is gone, or after 2 minutes: never a loop left running forever
+        wait.write_text("i=0; while [ ! -f {} ] && [ -d {} ] && [ $i -lt 2400 ]; do sleep 0.05; i=$((i+1)); done\n".format(
+            shlex.quote(str(gate)), shlex.quote(str(self.root))))
         self.sb("set", "repo/one", "001", "checks=sh " + str(wait), "--no-sync")
         self.modes = {"repo/two#3": "hang"}
         self.sup.check_async = True

@@ -520,6 +520,14 @@ def cmd_queue(a: argparse.Namespace) -> int:
                          timeout=60)  # it reads every night it may copy a ticket from
         if out.get("ok"):
             print("queued for a Unity pass: " + ", ".join(out["queued"]))
+    elif act == "stop":  # the owner's Stop: a running ticket, or one waiting to recheck, leaves the queue
+        if len(rest) < 3:
+            print("usage: queue stop <map> <NNN> <why...>", file=sys.stderr)
+            return 1
+        key = "{}#{}".format(rest[0], int(rest[1]))
+        code, out = call(port, "/api/queue/stop", {"key": key, "reason": " ".join(rest[2:]), "version": q["version"]})
+        if out.get("ok"):
+            print("stopping {}: it ends at the hub's next tick, its work left on its branch".format(key))
     elif act in ("pause", "resume"):
         code, out = call(port, "/api/queue/pause", {"paused": act == "pause"})
     elif act == "job":
@@ -543,7 +551,8 @@ def cmd_queue(a: argparse.Namespace) -> int:
     elif act == "agents" and rest:
         code, out = call(port, "/api/queue/agents", {"names": rest, "version": q["version"]})
     else:
-        print("usage: queue [add|rm <map> <NNN>...|pause|resume|agent <name>|agents <name>...]", file=sys.stderr)
+        print("usage: queue [add|rm <map> <NNN>...|stop <map> <NNN> <why...>|pause|resume|agent <name>|agents <name>...]",
+              file=sys.stderr)
         return 1
     if out.get("ok"):
         return 0

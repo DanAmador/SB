@@ -337,6 +337,7 @@ class Supervisor:
         step(self.hub.tickets, name="tickets")  # keeps the page's ticket cache fresh and seeds the queue (both cached)
         step(self._watch)
         step(self._reap)
+        step(self._stop_rechecks)  # before _rechecks, so a stopped ticket never lands again
         step(self._resume_checks)  # a check or landing an earlier hub left goes on, with no worker
         step(self._reviews)  # a review that ended is judged before the night's end is looked for
         step(self._final_review)
@@ -1020,6 +1021,15 @@ class Supervisor:
                 continue
             self._check(item, run, over)  # saved as `checking` first: a restart from here runs no worker again
 
+    def _stop_rechecks(self) -> None:
+        """The owner's Stop on a ticket waiting to recheck: no worker runs, so it ends at once as stopped by you, its
+        claim released and its work left on its branch (_stop_asked)."""
+        with self.hub._lock:
+            asked = [dict(i) for i in self.hub._data["queue"]["items"]
+                     if i["state"] == "recheck" and i.get("stop_asked")]
+        for item in asked:
+            self._stop_asked({**item, "pid": None})
+
     def _stopped_in_checks(self, key: str) -> None:
         """Stop ended a ticket's checks (hub_base.StopAsked): it ends as stopped by you, its work where it is; its worker
         ended already, so only its checks ran."""
@@ -1311,10 +1321,22 @@ class Supervisor:
         if repo and hub_unity.is_unity(repo) and hub_unity.unity_unjudged(res.get("note")):  # Unity was not reached: is it there at all?
             self._unity_ask(repo)
         down = self.runner.unity_down(repo) if state == "recheck" else None
+        hung = bool(down) and hub_unity.NO_UNITY in (res.get("note") or "")  # its own Unity stage lost the Editor
+        hangs = (item.get("unity_hangs") or 0) + 1 if hung else item.get("unity_hangs")
+        if hung and hangs >= hub_unity.UNITY_HANGS_MAX:  # its Play froze Unity again: the owner looks, no third freeze
+            self._release(key)
+            self._end(key, "failed", commit=res["commit"] or item.get("commit"), recheck_at=None, unity_hangs=hangs,
+                      note="{} ({} times in a row: Unity stopped answering during its Unity stage each time, so "
+                           "playing it may freeze the Editor). It was backed out each time; it waits for you: press "
+                           "Recheck to try again".format(hub_base.firstline(res.get("note") or ""), hangs))
+            threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: Unity stopped "
+                             "answering during its Unity stage {} times; it waits for you".format(key, hangs))).start()
+            return
         if down:  # not a try: it waits, unrechecked, until Unity answers (_unity_watch frees it)
             first = hub_base.firstline(res.get("note") or "")
             self._update(key, state="recheck", ended=None, commit=res["commit"] or item.get("commit"), pid=None,
                          pid_start=None, started=None, recheck_at=None, checked=None, unity_down=str(repo),
+                         **({"unity_hangs": hangs} if hung else {}),
                          note="{}; it lands when Unity answers, with no try spent{}".format(
                              hub_unity.unity_down_note(down), "" if hub_unity.UNITY_WAIT in first else " ({})".format(first)))
             return
@@ -1346,7 +1368,7 @@ class Supervisor:
             # its compile and its play, each kept only when this landing had one: an earlier landing's never lingers
             got = cast("Mapping[str, Any]", res)  # cast: two optional keys read by name
             kept = {k: got[k] for k in ("compiled", "played") if got.get(k)}
-            self._update(key, drop=("unplayed",) + tuple(k for k in ("compiled", "played") if k not in kept),
+            self._update(key, drop=("unplayed", "unity_hangs") + tuple(k for k in ("compiled", "played") if k not in kept),
                          state="landed", ended=None, landed_at=self.hub.now(), commit=res["commit"], **kept,
                          checked=res["checked"], pid=None,
                          pid_start=None, rechecks=None, recheck_at=None, verdict=None, review=None, note=res["note"])
@@ -1568,6 +1590,10 @@ class Supervisor:
         head = hub_git._git(repo, "rev-parse", "HEAD")
         landing = {"key": key, "repo": str(repo), "before": head, "sha": head, "tree": None, "branch": "",
                    "only": True}
+        busy = hub_unity.owner_in_unity(self.unity_cmd)
+        if busy:  # the owner is at the Editor: the pass waits in the queue as for a busy one
+            self._update(key, state="queued", started=None, note=busy)
+            return
         got = self.hub.lock(hub_unity.unity_lock(repo), hub_git._landing_by(landing), landing=landing) if head else {
             "ok": False, "held_by": "nobody (the checkout has no commit)"}
         if not got.get("ok"):

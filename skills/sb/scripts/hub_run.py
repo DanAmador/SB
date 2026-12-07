@@ -1277,6 +1277,9 @@ class TicketRun:
             down = None if nothing else self.unity_down(t["repo"])  # research with no commit lands nothing (ticket 193)
             if down:  # no landing while the repo's Unity does not answer (ticket 189)
                 return None, "could not land yet: " + hub_unity.unity_down_note(down), hub_git._git(tree, "rev-parse", "HEAD") or None, checks
+            busy = "" if nothing or not hub_unity.is_unity(t["repo"]) else hub_unity.owner_in_unity()
+            if busy:  # the owner is at the Editor: it waits as for a busy one, no try spent (hub_unity.OWNER_IN_UNITY)
+                return None, "could not land yet: " + busy, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
             wrong = hub_git.session_branch_wait(t["repo"])
             if wrong:  # the repo lands only on its session branch: it waits, no try spent
                 return None, "could not land yet: " + wrong, hub_git._git(tree, "rev-parse", "HEAD") or None, checks

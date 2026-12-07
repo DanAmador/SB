@@ -82,7 +82,13 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
      - **`no unity`:** the stage is backed out, and the ticket lands again at its recheck.
 
   **While a stage runs**, every other ticket of that repo waits for the Editor (`waits for Unity`). Waiting costs
-  it no try and no recheck. **After a hub restart**, a live integrator is adopted. A stage whose integrator died
+  it no try and no recheck. **While the owner works in Unity** (Unity is the front app and they touched the keyboard or
+  mouse in the last 5 minutes), nothing lands in that repo and no Unity pass starts: the ticket `waits for Unity: you
+  are working in Unity`, rechecked every 2 minutes with no try spent. Away, or in another app, it lands as before, so
+  a night never needs the owner (`SB_HUB_OWNER_WAIT=0` turns it off). **A ticket whose own stage leaves Unity not
+  answering twice in a row** (its Play froze the Editor) fails for the owner instead of waiting to land a third time.
+  **Stop** (the page, or `sbhub queue stop <map> <NNN> <why>`) also takes a ticket waiting to recheck out of the
+  queue: it never lands, its claim is released, its work stays on its branch. **After a hub restart**, a live integrator is adopted. A stage whose integrator died
   is backed out and lands again. **Stop** on a ticket in its stage backs the stage out.
   **A Unity pass** (`sbhub queue integrate <map> <NNN>...`) is for a failed ticket whose work is already in the
   checkout, for example one judged short because nobody could play it. No worker runs: the integrator takes the

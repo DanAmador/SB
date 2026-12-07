@@ -2256,7 +2256,8 @@ class Hub:
         return self._queue_write(version, change)
 
     def queue_stop(self, key: str, reason: str | None, version: int | None) -> QueueReply:
-        """The owner's Stop: a running item is marked `stop_asked` with the reason; the supervisor's next tick (at
+        """The owner's Stop: a running item, or one waiting to recheck (2026-12-07: a ticket whose Play froze Unity
+        waited to land again with no way out), is marked `stop_asked` with the reason; the supervisor's next tick (at
         once: the write kicks it) sends the worker STOP_MESSAGE, and STOP_WRAPUP seconds later kills its worker's whole process group and ends it as stopped by you (_stop_asked).
         Its work is never stashed, reset or deleted."""
         words = " ".join(str(reason or "").split())
@@ -2265,8 +2266,9 @@ class Hub:
 
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
             item = next((i for i in q["items"] if i["key"] == key), None)
-            if item is None or item["state"] not in hub_base.BUSY:  # its checks or landing too: Stop ends them (stop_checks)
-                raise ValueError("not a running item: {}".format(key))
+            # its checks or landing too: Stop ends them (stop_checks); a ticket waiting to recheck leaves the queue
+            if item is None or item["state"] not in hub_base.BUSY + ("recheck",):
+                raise ValueError("not a running or rechecking item: {}".format(key))
             item["stop_asked"] = {"reason": words, "at": self.now()}
             item["note"] = "stopping, by you: " + words
         got = self._queue_write(version, change)

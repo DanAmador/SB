@@ -15,6 +15,7 @@ from unittest import mock
 from test_hub_runner import TEMPLATES, RunnerCase, git, go
 from test_hub_unity_checks import fake_unity_on_path
 from test_hub_worktrees import FAKE_COMPILE, SK4TE_CHECKS
+import hub_unity
 import sbhub
 import sbqueue
 
@@ -70,6 +71,43 @@ class EditorAnswersTest(unittest.TestCase):
         self.assertFalse(sbhub.unity_unjudged(failed))  # a real finding is broken code, not a missing Editor
         self.assertFalse(sbhub.unity_unjudged(sbqueue.NOT_RUN + ": python3 .sb/checks-compile.py"))  # a shell line
         self.assertTrue(sbhub.unity_unjudged(sbhub.NO_UNITY + "; backed out, it lands again"))
+
+
+class OwnerInUnityTest(unittest.TestCase):
+    """owner_in_unity (2026-12-07): the owner at the Editor means Unity in front and a key or mouse touch in the last
+    OWNER_IN_UNITY. Anything else, unknown included, is away: a night never waits on it."""
+
+    def run_fake(self, idle_s, front, rc=0):
+        def run(cmd, **kw):
+            if cmd[0] == "ioreg":
+                out = "" if idle_s is None else '    |   "HIDIdleTime" = {}\n'.format(int(idle_s * 1e9))
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            return subprocess.CompletedProcess(cmd, rc, front + "\n", "")
+        return run
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("SB_HUB_OWNER_WAIT", None)
+        plat = mock.patch.object(hub_unity.sys, "platform", "darwin")
+        plat.start()
+        self.addCleanup(plat.stop)
+
+    def test_unity_in_front_and_a_recent_touch_waits(self):
+        note = hub_unity.owner_in_unity(self.run_fake(30, "Unity"))
+        self.assertEqual(note, "waits for Unity: you are working in Unity")
+        self.assertIn(hub_unity.UNITY_WAIT, note)  # the supervisor's busy-Editor recheck: no try spent
+
+    def test_another_app_in_front_an_idle_owner_or_an_unknown_mac_does_not_wait(self):
+        self.assertEqual(hub_unity.owner_in_unity(self.run_fake(30, "Firefox")), "")
+        self.assertEqual(hub_unity.owner_in_unity(self.run_fake(hub_unity.OWNER_IN_UNITY + 1, "Unity")), "")
+        self.assertEqual(hub_unity.owner_in_unity(self.run_fake(None, "Unity")), "")
+        self.assertEqual(hub_unity.owner_in_unity(self.run_fake(30, "Unity", rc=1)), "")
+
+    def test_sb_hub_owner_wait_0_turns_it_off(self):
+        os.environ["SB_HUB_OWNER_WAIT"] = "0"
+        self.assertEqual(hub_unity.owner_in_unity(self.run_fake(30, "Unity")), "")
 
 
 class UnityDownTest(RunnerCase):
@@ -201,6 +239,61 @@ class UnityDownTest(RunnerCase):
         os.environ["FAKE_UNITY_STATUS"] = ""
         self.clock.t += sbhub.UNITY_DOWN_POLL
         self.until(lambda: len(self.stages()) == stages + 1, timeout=120)
+
+    def test_a_ticket_whose_unity_stage_loses_unity_twice_fails_for_the_owner(self):
+        # 2026-12-07, sk4te/dots#1885: its Play hung Unity at 14:21 and 15:32; each time it was "Unity is not
+        # answering", no try spent, and it waited to land a third time as soon as Unity answered
+        os.environ.update(FAKE_UNITY_STATUS="down", FAKE_INTEGRATE="no unity", FAKE_INTEGRATE_SLEEP="2")
+        before = git(self.repo, "rev-parse", "HEAD")
+        self.only(1)
+        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
+        self.assertEqual(self.items()["repo/one#1"].get("unity_hangs"), 1)
+        os.environ["FAKE_UNITY_STATUS"] = ""  # Unity answers again: it lands and plays a second time...
+        self.clock.t += sbhub.UNITY_DOWN_POLL
+        self.until(lambda: self.items()["repo/one#1"].get("integrate") and self.state_of("repo/one#1") == "running",
+                   timeout=180)
+        os.environ["FAKE_UNITY_STATUS"] = "down"  # ...and that Play hangs Unity again
+        self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=180)
+        item = self.items()["repo/one#1"]
+        self.assertIn("2 times in a row", item["note"])
+        self.assertIn("press Recheck", item["note"])
+        self.assertEqual(item["unity_hangs"], 2)
+        self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # backed out both times
+        self.assertNotEqual(self.open_tickets()[1]["status"], "claimed")  # its claim is released: the owner's again
+        self.assertEqual(self.hub.state()["locks"], {})
+        self.assertTrue(any("2 times" in t for t in self.told), self.told)
+
+    def test_one_lost_unity_then_a_landing_that_works_clears_the_count(self):
+        os.environ.update(FAKE_UNITY_STATUS="down", FAKE_INTEGRATE="no unity")
+        self.only(1)
+        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
+        os.environ.update(FAKE_UNITY_STATUS="", FAKE_INTEGRATE="works")
+        self.clock.t += sbhub.UNITY_DOWN_POLL
+        self.until(lambda: self.state_of("repo/one#1") == "done", timeout=240)
+        self.assertNotIn("unity_hangs", self.items()["repo/one#1"])
+
+    def test_nothing_lands_while_the_owner_works_in_unity_and_it_lands_once_they_leave(self):
+        # 2026-12-07: about 100 landings a day reloaded and played in the Editor the owner was using, which read as
+        # Unity freezing
+        before = git(self.repo, "rev-parse", "HEAD")
+        at_unity = mock.patch.object(hub_unity, "owner_in_unity",
+                                     lambda run=None: "{}: {}".format(sbhub.UNITY_WAIT, hub_unity.OWNER_IN_UNITY_NOTE))
+        at_unity.start()
+        self.only(1)
+        self.until(lambda: "you are working in Unity" in (self.items().get("repo/one#1", {}).get("note") or ""),
+                   timeout=180)
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "recheck")
+        self.assertIn("with no try spent", item["note"])
+        self.assertFalse(item.get("rechecks"))
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)  # the main folder is untouched
+        self.assertEqual(self.stages(), [])  # no integrator played anything
+        self.assertEqual(self.hub.state()["locks"], {})
+        at_unity.stop()
+        self.clock.t += sbhub.UNITY_POLL + 1
+        self.until(lambda: self.state_of("repo/one#1") == "done", timeout=240)
+        self.assertEqual(len(self.stages()), 1)
+        self.assertLessEqual(self.items()["repo/one#1"].get("tries") or 0, 1)
 
     def test_a_research_ticket_is_judged_while_unity_is_down_and_a_task_ticket_still_waits(self):
         self.sb("new", "repo/one", "--title", "Sales figures", "--why", "Because.", "--done-when", "1. Command: A note.",

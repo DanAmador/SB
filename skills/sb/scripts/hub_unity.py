@@ -279,6 +279,7 @@ UNITY_POLL = 2 * 60
 # one message, and every UNITY_DOWN_POLL editor_status is asked again; the first answer frees them all.
 NO_UNITY = "the integrator could not reach the Unity Editor"
 UNITY_DOWN_POLL = 2 * 60
+UNITY_HANGS_MAX = 2  # a ticket whose own Unity stage left Unity not answering this many times fails for the owner
 UNITY_PROBE = 30  # seconds `unity command editor_status` may take before the Editor counts as not answering
 UNITY_WORKER = ("\n\n## Unity is the last stage, not yours\n\nThis is a Unity project, and you work in your own folder. "
                 "The one Unity Editor has the main folder open, so it never sees your code: any `unity` command is "
@@ -427,6 +428,39 @@ def owner_idle(run: RunFn = subprocess.run) -> float | None:
         return None
     m = re.search(r'"HIDIdleTime" = (\d+)', r.stdout or "")
     return int(m.group(1)) / 1e9 if m else None
+
+
+# ---- the owner working in Unity (2026-12-07): a landing in a Unity project reloads, recompiles and plays in the one
+# Editor the owner has open, about 100 times a day on sk4te, and to the owner at it that reads as Unity freezing. So
+# nothing lands and no Unity pass starts while Unity is the front app and the owner touched the keyboard or mouse in
+# the last OWNER_IN_UNITY: the ticket waits as for a busy Editor (`waits for Unity`, rechecked every UNITY_POLL, no
+# try spent). Away from the Mac, or in another app, everything lands as before, so a night never needs the owner.
+# SB_HUB_OWNER_WAIT=0 turns it off (the tests, whose landings must not depend on what is in front on this Mac).
+OWNER_IN_UNITY = 5 * 60
+OWNER_IN_UNITY_NOTE = "you are working in Unity"
+FRONT_APP_JS = "ObjC.import('AppKit');$.NSWorkspace.sharedWorkspace.frontmostApplication.localizedName.js"
+
+
+def front_app(run: RunFn = subprocess.run) -> str | None:
+    """The name of the app in front on macOS (NSWorkspace; needs no Accessibility permission), or None when unknown."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        r = run(["osascript", "-l", "JavaScript", "-e", FRONT_APP_JS], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (r.stdout or "").strip() or None if r.returncode == 0 else None
+
+
+def owner_in_unity(run: RunFn = subprocess.run) -> str:
+    """'waits for Unity: you are working in Unity' while Unity is in front and the owner touched the keyboard or
+    mouse in the last OWNER_IN_UNITY, else ''. Unknown counts as away: a Mac the hub cannot read never stops a night."""
+    if os.environ.get("SB_HUB_OWNER_WAIT") == "0":
+        return ""
+    idle = owner_idle(run)
+    if idle is None or idle >= OWNER_IN_UNITY:
+        return ""
+    return "{}: {}".format(UNITY_WAIT, OWNER_IN_UNITY_NOTE) if front_app(run) == "Unity" else ""
 
 
 def unity_editor(repo: str | Path, run: RunFn = subprocess.run) -> dict[str, Any] | None:

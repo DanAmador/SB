@@ -479,6 +479,7 @@ SAMPLES = {
     "digested": True,  # hub_supervisor: its report was read
     "held": "repo",
     "unity_down": "/repo/one",
+    "unity_hangs": 1,  # hub_supervisor._apply: its own Unity stage left Unity not answering (2026-12-07)
     "fix_build": "/repo/one",
     "look": {"lines": ["- plays the level"], "note": None},
     # hub_supervisor._apply, a Unity stage's landing (ticket 257): the compile and the play apart, each with its commit
