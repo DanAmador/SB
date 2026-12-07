@@ -50,8 +50,7 @@ describe("the board's first state read", () => {
     watch.observe(document.body, { childList: true, subtree: true, characterData: true });
     await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
     watch.disconnect();
-    // At least the failed read and one more: at load 45 the board's poll had already read a third time (2026-12-07).
-    expect(states).toBeGreaterThanOrEqual(2);
+    expect(states).toBe(2);
     expect(offline).not.toHaveBeenCalled();
     expect(screen.queryByText(/The hub is not answering/)).toBeNull();
   });

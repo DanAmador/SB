@@ -10,10 +10,6 @@ const hub = process.env.SB_HUB_URL ?? `http://127.0.0.1:${process.env.SB_HUB_POR
 // Built with relative asset paths: the same files are served at /next/ by the hub and under /v/<token>/ on the phone page.
 export default defineConfig(({ command }) => ({
   base: command === "build" ? "./" : "/next/",
-  // this folder's own pre-bundled deps, not node_modules/.vite: a work folder's node_modules links the main checkout's,
-  // so every folder's dev server shared one cache, and one rewriting it served another's page "504 Outdated Optimize
-  // Dep" (2026-12-07: answers.spec's first card never drew while a second checkout's e2e ran)
-  cacheDir: path.resolve(import.meta.dirname, ".vite"),
   plugins: [
     react(),
     // the compiler on every component and hook of this package's source, and the build fails on anything it cannot

@@ -28,8 +28,6 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    - `--paths`: the files or folders it will change, when the code already says. `sbmap lanes` runs
      tickets with disjoint paths in parallel; a ticket without paths runs alone.
    - Structural decisions are `architecture` tickets.
-     One resolves only with a written `## Contract` (`--contract`, or `sbmap set ... contract=...`): the
-     names, shapes and files it decided, which every ticket it blocks gets in its brief.
    - **A `grilling` or `architecture` ticket is a question the owner answers from the hub page.**
      `--question` holds the context in 1–4 plain sentences ending with the question; each choice is an
      `--option "<what the owner will see or get, effort>"` (2–4 of them), and `--default <N>` names
