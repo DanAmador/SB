@@ -2004,6 +2004,15 @@ def commit_stamp(m, commit, root, paths):
     return stamp
 
 
+def contract_text(body):
+    """A ticket's written Contract: its `## Contract` section without <!-- comments --> and without the template's
+    still-unfilled lines (a bullet whose text is only `<...>`); "" when nothing real is left (ticket 272)."""
+    text = re.sub(r"<!--.*?-->", "", sections(body).get("Contract", ""), flags=re.S)
+    keep = [ln for ln in text.splitlines()
+            if ln.strip() and not re.fullmatch(r"(?:[-*]\s*)?(?:[^:<>]{1,40}:\s*)?<[^<>]*>", ln.strip())]
+    return "\n".join(keep).strip()
+
+
 def cmd_resolve(args):
     m = load(args[0])
     t = m.ticket(args[1])
@@ -2017,6 +2026,10 @@ def cmd_resolve(args):
     # first, so an unknown sha is an error before anything is written
     stamp = commit_stamp(m, commit, opt(args, "--repo-root"),
                          split_list(opt(args, "--paths")) if "--paths" in args else None) if commit else {}
+    if t.type == "architecture" and not contract_text(t.body):  # before anything is written, --answer included
+        sys.exit(f"sbmap: {t.id} is an architecture ticket and has no written '## Contract' (a section of comments or "
+                 f"<placeholders> is none): write the names, shapes and files it decided with "
+                 f"`sbmap set {args[0]} {args[1]} contract=...`, then resolve it")
     answer = opt(args, "--answer")
     if answer:
         ans_text = answer.replace("\\n", "\n").strip()
@@ -2039,9 +2052,6 @@ def cmd_resolve(args):
 
     if not re.search(r"^## Answer\b", t.text, re.M):
         sys.exit(f"sbmap: {t.id} has no '## Answer' yet; provide --answer or write it first")
-    if t.type == "architecture" and not sections(t.body).get("Contract"):
-        sys.exit(f"sbmap: {t.id} is an architecture ticket and has no '## Contract': write the names, shapes and "
-                 f"files it decided with `sbmap set {args[0]} {args[1]} contract=...`, then resolve it")
 
     cmd_set([args[0], args[1], "status=resolved", "--no-sync"])
     m = load(args[0])
@@ -3231,7 +3241,7 @@ def cmd_settle(args):
     for m in maps:
         for t in m.order():
             if t.status == "open" and is_ruled(t):
-                if t.type == "architecture" and not sections(t.body).get("Contract"):
+                if t.type == "architecture" and not contract_text(t.body):
                     print(f"{m.rel_name} {t.num}: ruled, but an architecture ticket needs a '## Contract' first")
                     continue
                 ruling = str(t.props["ruling"]).strip()
@@ -3282,9 +3292,9 @@ def cmd_tickets(args):
                 "question": sec.get("Question", ""), "out": sec.get("Not this ticket", ""),
                 "options": options_of(t.body), "ruling": str(t.props.get("ruling") or "") or None,
                 "checks": checks, "checks_from": checks_from if checks else "",
-                "contracts": [{"title": t_b.title, "text": sections(t_b.body)["Contract"]}
+                "contracts": [{"title": t_b.title, "text": contract_text(t_b.body)}
                               for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]
-                              if t_b and cleared and t_b.status == "resolved" and sections(t_b.body).get("Contract")],
+                              if t_b and cleared and t_b.status == "resolved" and contract_text(t_b.body)],
                 "repo": str(m.props.get("repo", "")), "file": str(t.path),
                 "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
                 "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),

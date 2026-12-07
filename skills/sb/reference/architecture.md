@@ -44,6 +44,10 @@ runnable check behind.
 4. `sbmap verify <map>`: the diagram parses in Obsidian's own renderer, or it is not done.
 5. The diagram is the one source of truth for that structure: a later change edits this ticket's
    Answer (dated), never a rival copy.
+6. Write its **Contract** (`sbmap set <map> <N> contract=...`): the names, shapes and files it
+   decided, in a few bullets. `sbmap resolve` refuses an architecture ticket without one (comments and
+   `<placeholders>` left from the template count as none), and each ticket it blocks gets the
+   Contract in its brief under "Contracts you build on".
 
 The body comes from [templates/architecture-ticket.md](../templates/architecture-ticket.md).
 
