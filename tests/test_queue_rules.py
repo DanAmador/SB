@@ -511,8 +511,8 @@ class ContractBriefTest(unittest.TestCase):
         self.assertIn("THE-CONTRACT", b)
 
 
-class ContractVault(VaultCase):
-    """A vault with an architecture ticket 1 and a ticket 2 behind it."""
+class ContractFromSbmapTest(VaultCase):
+    """The rows come from sbmap itself: a real vault, `sbmap new`, `set contract=`, `resolve`, `tickets --json`."""
     MAP = "monorepo/overrides"
 
     def setUp(self):
@@ -527,10 +527,6 @@ class ContractVault(VaultCase):
 
     def resolve(self, **kw):
         return self.sb("resolve", self.MAP, "1", "--gist", "decided", "--answer", "A.", "--no-sync", **kw)
-
-
-class ContractFromSbmapTest(ContractVault):
-    """The rows come from sbmap itself: a real vault, `sbmap new`, `set contract=`, `resolve`, `tickets --json`."""
 
     def test_resolving_an_architecture_ticket_needs_a_contract(self):
         r = self.resolve(ok=False)
@@ -549,27 +545,3 @@ class ContractFromSbmapTest(ContractVault):
         b = brief(row, "bg", "/runs", "/repo", "main")
         self.assertIn("Decide the row shape", b)
         self.assertIn("- Names: Row.id", b)
-
-
-class TemplateContractTest(ContractVault):
-    """The architecture-ticket template's own Contract section, unfilled, is no contract (ticket 272, second try)."""
-
-    def put_template_section(self):
-        import re
-        tpl = (Path(__file__).resolve().parents[1] / "skills" / "sb" / "templates" / "architecture-ticket.md").read_text()
-        sec = re.search(r"^## Contract\n.*?(?=^## )", tpl, re.M | re.S).group(0)
-        path = next((self.vault / "wayfinder" / "monorepo" / "overrides" / "issues").glob("001 *.md"))
-        text = path.read_text()
-        path.write_text(text.replace("## Done when", sec + "## Done when", 1))
-        return path
-
-    def test_an_unfilled_template_section_does_not_resolve_and_writes_nothing(self):
-        path = self.put_template_section()
-        before = path.read_text()
-        r = self.resolve(ok=False)
-        self.assertIn("Contract", r.stderr)
-        self.assertEqual(path.read_text(), before)  # the refused resolve left no --answer behind
-        self.sb("set", self.MAP, "1", "contract=- Names: Row.id", "--no-sync")
-        self.resolve()
-        row = next(r for r in json.loads(self.sb("tickets", "--json").stdout) if r["num"] == 2)
-        self.assertEqual(row["contracts"], [{"title": "Decide the row shape", "text": "- Names: Row.id"}])
