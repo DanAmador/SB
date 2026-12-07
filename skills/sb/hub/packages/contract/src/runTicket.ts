@@ -36,8 +36,11 @@ export const RunTicketResult = z.strictObject({
   checks: z.array(CheckRun),
   /** Names of the pictures and clips in <run>/<num>-media. */
   media: z.array(z.string()),
-  /** retry: the model of its next try, this try's whole reason, and every failed try so far (this one last). */
-  retry: z.strictObject({ model: z.string(), reason: z.string(), fails: z.array(Fail) }).nullable(),
+  /** retry: the model of its next try, this try's whole reason, every failed try so far (this one last), and the
+   * accounts its next tries never run on, each having left its work unsaved (not_on, ticket 270). */
+  retry: z
+    .strictObject({ model: z.string(), reason: z.string(), fails: z.array(Fail), not_on: z.array(z.string()) })
+    .nullable(),
   stop: RunTicketStop.nullable(),
   agent: z.string().nullable(),
   model: z.string().nullable(),

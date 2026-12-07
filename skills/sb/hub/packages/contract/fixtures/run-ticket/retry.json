@@ -20,6 +20,7 @@
    }
   ],
   "model": "sonnet",
+  "not_on": [],
   "reason": "no commit after 000000000"
  },
  "review": null,
