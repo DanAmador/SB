@@ -207,6 +207,22 @@ def shared_path(a: Iterable[str] | None, b: Iterable[str] | None) -> str | None:
     return "any path" if not a or not b else None
 
 
+PARKED = ("recheck",)  # its work is made and not in the checkout yet: it waits for a check, a clean folder or the owner
+
+
+def parked_hold(items: Iterable[Mapping[str, Any]], key_: str, paths: Iterable[str] | None) -> tuple[str, str] | None:
+    """(parked key, shared path) when queued ticket `key_`'s `paths` meet the unlanded files of a parked ticket (one in
+    PARKED with a worktree and no landing): it waits for that one, named (ticket 209). None when nothing holds it.
+    A parked ticket holds nothing else: not its map, not its repo."""
+    for i in items:
+        if (i.get("kind") == "ticket" and i.get("state") in PARKED and i.get("tree") and not i.get("landed_at")
+                and i["key"] != key_ and i.get("paths") and paths):
+            shared = shared_path(i["paths"], paths)
+            if shared:
+                return i["key"], shared
+    return None
+
+
 def side_by_side(paths: Sequence[Iterable[str] | None]) -> int:
     """The most tickets (each a list of paths) of which no two overlap: exact up to 24 of them, else a greedy count."""
     n = len(paths)

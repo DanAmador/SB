@@ -11,8 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import VaultCase  # noqa: E402
-from sbqueue import (brief, chains, classify, current_maps, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
-                     stuck_on, verdict)
+from sbqueue import (brief, chains, classify, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
+                     stuck_maps, stuck_on, verdict)
 
 
 def T(num, **kw):
@@ -35,35 +35,41 @@ class MapsTest(unittest.TestCase):
                    T(1, map="r/b"), T(1, map="r/c", repo="/y")]
         self.by = {key(t): t for t in self.ts}
 
-    def test_the_first_map_with_work_or_a_start_is_current_per_repo(self):
+    def test_no_map_waits_for_another_and_a_map_at_work_is_not_stuck(self):
         items = [item("r/a#1", "running"), item("r/a#2"), item("r/a#3"), item("r/b#1"), item("r/c#1")]
         live = live_keys(items)  # the queue's own live set, never a hand-built one
-        self.assertEqual(current_maps(items, self.by, ["r/a", "r/b", "r/c"], live),
-                         ({"/x": "r/a", "/y": "r/c"}, {}))
+        self.assertEqual(stuck_maps(items, self.by, live), {})
 
     def test_a_map_with_nothing_to_start_and_nothing_at_work_is_stuck(self):
         items = [item("r/a#1", "failed"), item("r/a#2"), item("r/a#3"), item("r/b#1")]
         live = live_keys(items)
         self.assertEqual(live, {"r/a#2", "r/a#3", "r/b#1"})  # a failed ticket is not live
-        current, stuck = current_maps(items, self.by, ["r/a", "r/b"], live)
-        self.assertEqual((current, stuck), ({"/x": "r/b"}, {"r/a": ["r/a#2", "r/a#3"]}))
+        self.assertEqual(stuck_maps(items, self.by, live), {"r/a": ["r/a#2", "r/a#3"]})
         self.assertEqual(stuck_on("r/a#3", self.by, live, items), ("r/a#1", "failed"))
         self.assertEqual(stuck_on("r/a#2", self.by, live, []), ("r/a#1", "not queued"))
 
-    def test_a_recheck_or_review_holds_its_map(self):
+    def test_a_stuck_map_is_stuck_wherever_it_stands_in_the_order(self):
+        items = [item("r/b#1", "running"), item("r/a#1", "failed"), item("r/a#2"), item("r/a#3")]
+        self.assertEqual(stuck_maps(items, self.by, live_keys(items)), {"r/a": ["r/a#2", "r/a#3"]})
+
+    def test_what_waits_on_a_recheck_or_review_is_not_stuck(self):
         for state in ("landed", "review", "recheck"):
             items = [item("r/a#1", state), item("r/a#2"), item("r/b#1")]
             live = live_keys(items)
             self.assertEqual(live, {"r/a#1", "r/a#2", "r/b#1"}, state)
-            self.assertEqual(current_maps(items, self.by, ["r/a", "r/b"], live), ({"/x": "r/a"}, {}), state)
+            self.assertEqual(stuck_maps(items, self.by, live), {}, state)
             # what waits on it is not stuck: it waits its turn (ticket 103: it was skipped while its blocker rechecked)
             self.assertEqual(classify(self.by["r/a#2"], live, self.ts)[0], "ready", state)
 
-    def test_a_recheck_that_failed_frees_its_map_and_the_next_map_is_current(self):
-        items = [item("r/a#1", "failed"), item("r/a#2"), item("r/a#3"), item("r/b#1")]
-        live = live_keys(items)
-        self.assertEqual(current_maps(items, self.by, ["r/a", "r/b"], live),
-                         ({"/x": "r/b"}, {"r/a": ["r/a#2", "r/a#3"]}))
+    def test_a_queued_ticket_that_left_the_open_list_is_never_named_stuck_and_breaks_nothing(self):
+        items = [item("r/a#1", "failed"), item("r/a#2"), item("r/a#9")]  # 9 was resolved by hand: it has no row
+        self.assertEqual(stuck_maps(items, self.by, live_keys(items)), {"r/a": ["r/a#2"]})  # 9 is the hub's to skip
+
+    def test_a_ticket_waiting_on_a_live_ticket_of_another_map_is_not_stuck(self):
+        ts = self.ts + [T(7, map="r/d", blocked_by_open=["r/a#1"])]
+        by = {key(t): t for t in ts}
+        items = [item("r/a#1", "running"), item("r/d#7")]
+        self.assertEqual(stuck_maps(items, by, live_keys(items)), {})
 
     def test_a_bundles_members_each_count_as_live(self):
         bundle = {**item("r/a#1", "recheck"), "bundle": {"name": "x", "keys": ["r/a#1", "r/a#2"]}}

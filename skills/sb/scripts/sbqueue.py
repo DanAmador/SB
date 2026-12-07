@@ -339,16 +339,17 @@ def stuck_on(k, by, live, items=None):
     return k, "a dependency cycle"
 
 
-def current_maps(items, by, maps, live, repo_of=None):
-    """({repo: map}, {map: [stuck queued keys]}): in each repo, the first map in `maps` order with a ticket at work
-    (running, in review or waiting on a recheck) or a queued one the hub can act on now: one that starts, or one it
-    skips (gone, claimed, not ready). A queued ticket waiting on a queued ticket of its map is neither; one waiting
-    on what is neither queued nor at work is stuck. The maps before a repo's current one, and every map of a repo
-    with no current one, give their queued tickets as stuck. Repos are independent. `by`: key -> fresh row."""
+def stuck_maps(items, by, live, repo_of=None):
+    """{map: [stuck queued keys]}: the queued tickets no start will ever reach. A map has work when a ticket of it is
+    at work (running, in review, waiting on a recheck) or a queued one is something the hub can act on now: one that
+    starts, or one it skips (gone, claimed, not ready). In a map with none, a queued ticket whose blockers lead,
+    through queued tickets, to one that is neither queued nor at work is stuck; one that waits on a live ticket of
+    another map is not. No map waits for another (ticket 209): the order of maps only orders the queue's list, so
+    of two tickets that could start, the earlier map's goes first. `by`: key -> fresh row."""
     repo_of = repo_of or (lambda i: (by.get(i["key"]) or {}).get("repo") or i.get("repo"))
     tickets, rows = [i for i in items if i["kind"] == "ticket" and "#" in i["key"]], list(by.values())
-    order_ = map_list(maps, [i["key"] for i in tickets])
-    acting, queued = {}, {}  # (repo, map) -> True when it has work or something to act on; its queued keys
+    acting, queued, dead = {}, {}, set()
+    blockers = lambda t: [_blocker_key(t, b, rows) for b in t["blocked_by_open"]]
     for i in tickets:
         rm = (repo_of(i), map_of(i["key"]))
         if i["state"] in HOLDING:
@@ -356,18 +357,24 @@ def current_maps(items, by, maps, live, repo_of=None):
         elif i["state"] == "queued":
             queued.setdefault(rm, []).append(i["key"])
             t = by.get(i["key"])
-            waits = t is not None and any(_blocker_key(t, b, rows) not in live for b in t["blocked_by_open"])  # stuck
+            waits = t is not None and any(b not in live for b in blockers(t))
+            if waits:
+                dead.add(i["key"])
             if t is None or not waits and (not t["blocked_by_open"] or classify(t, live, rows)[0] != "ready"):
                 acting[rm] = True
-    current, stuck = {}, {}
-    for repo in dict.fromkeys(r for r, _ in list(acting) + list(queued)):
-        for m in order_:
-            if acting.get((repo, m)):
-                current[repo] = m
-                break
-            if queued.get((repo, m)):
-                stuck.setdefault(m, []).extend(queued[(repo, m)])
-    return current, stuck
+    more = True
+    while more:  # what waits on a stuck queued ticket is stuck with it
+        more = False
+        for ks in queued.values():
+            for k in ks:
+                if k not in dead and k in by and any(b in dead for b in blockers(by[k])):  # no row: it left the open list
+                    dead.add(k)
+                    more = True
+    stuck = {}
+    for (repo, m), ks in queued.items():
+        if not acting.get((repo, m)) and any(k in dead for k in ks):
+            stuck.setdefault(m, []).extend(k for k in ks if k in dead)
+    return stuck
 
 
 def move(order_keys, k, to_index, tickets):

@@ -368,31 +368,6 @@ def short_chat(chat: object) -> str:
     return chat[:8] + "…" if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{20,}", chat) else chat
 
 
-MAP_WAIT_SHOWN = 4  # a map-order note names at most this many of the blocking map's items
-
-
-def map_wait_note(items: Iterable[Mapping[str, Any]], repo: object, mp: str,
-                  repo_of: Callable[[Mapping[str, Any]], object]) -> str:
-    """The note of a queued ticket that waits for an earlier map of its repo: the map and what of it is unfinished,
-    each with its state, e.g. `waits: build-mode first (1390 handed to qt-1308, 1401 queued)`."""
-    order = {"handed": 0, "running": 2, "asks": 2, "checking": 2, "landing": 2, "recheck": 3,
-             "landed": 4, "review": 4, "queued": 5}
-    left = sorted((i for i in items if i["kind"] == "ticket" and sbqueue.map_of(i["key"]) == mp
-                   and repo_of(i) == repo and i["state"] in order), key=lambda i: order[i["state"]])
-
-    def says(i: Mapping[str, Any]) -> str:
-        num, st = i["key"].rsplit("#", 1)[-1], i["state"]
-        return num + " " + {"handed": "handed to " + short_chat((i.get("handed") or {}).get("to")),
-                            "running": "running", "checking": "being checked",
-                            "landing": "landing", "recheck": "checking again", "asks": "waits for your answer",
-                            "landed": "in review", "review": "in review",
-                            "queued": "queued"}[st]
-    shown = [says(i) for i in left[:MAP_WAIT_SHOWN]]
-    if len(left) > MAP_WAIT_SHOWN:
-        shown.append("{} more".format(len(left) - MAP_WAIT_SHOWN))
-    return "waits: {} first{}".format(mp.rsplit("/", 1)[-1], " ({})".format(", ".join(shown)) if shown else "")
-
-
 def closed_note(key: object) -> tuple[str | None, str]:
     """(title, words) of a ticket that left the open list: how it closed and its last comment, so a run skipped for
     it says why (dropped and merged into another, resolved elsewhere) and not only that it closed. (None, "") when

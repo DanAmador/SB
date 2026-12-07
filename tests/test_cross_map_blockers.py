@@ -153,13 +153,7 @@ class Restart(unittest.TestCase):
                         i["state"] = "landed"
             rows[1]["blocked_by_open"] = []
             again.tickets(fresh=True)
-            sup._start()
-            self.assertEqual(started, ["r/hub#10"])  # landed, its map still in review: the map order is unchanged
-            with again._lock:  # the review passed: the map is done
-                for i in again._data["queue"]["items"]:
-                    if i["key"] == "r/hub#10":
-                        i["state"] = "done"
-            sup._start()
+            sup._start()  # landed, its map still in review: its waiter starts, no map waits for another (ticket 209)
             self.assertEqual(started, ["r/hub#10", "r/graph#11"])
 
 

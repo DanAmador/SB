@@ -1065,8 +1065,8 @@ class PinTest(unittest.TestCase):
 
 
 class WholeMapsTest(unittest.TestCase):
-    """Whole maps first: in a repo the hub starts tickets only from the first queued map that has work or something
-    to start; repos run side by side. The workers are not launched: a start is recorded and the item stays running."""
+    """Maps in the owner's order: of the tickets that could start, the earlier map's goes first, and no map waits for
+    another (ticket 209); a map with no work and nothing to start is skipped; repos run side by side. The workers are not launched: a start is recorded and the item stays running."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1223,14 +1223,15 @@ class WholeMapsTest(unittest.TestCase):
             self.sup._start()
         items = self.items()
         self.assertEqual({k: items[k]["state"] for k in ("r/a#2", "r/a#3", "r/b#1", "r/b#2")},
-                         dict.fromkeys(("r/a#2", "r/a#3", "r/b#1", "r/b#2"), "queued"))
+                         {"r/a#2": "queued", "r/a#3": "queued", "r/b#1": "running", "r/b#2": "queued"})
         self.assertNotIn("stuck", items["r/a#2"].get("note") or "")
         self.assertEqual({t["num"]: t["state"] for t in self.h.tickets() if t["map"] == "r/a"}[2], "ready")
-        self.assertEqual(self.started, ["r/a#1"])  # r/b waits its turn behind the recheck's map
+        self.assertEqual(self.started, ["r/a#1", "r/b#1"])  # ticket 209: r/b does not wait behind the recheck's map
+        self.land("r/b#1")
         self.land("r/a#1")  # the recheck passed: it landed and resolved
-        self.assertEqual(self.run_all(), ["r/a#1", "r/a#2", "r/a#3", "r/b#1", "r/b#2"])
+        self.assertEqual(self.run_all(), ["r/a#1", "r/b#1", "r/a#2", "r/a#3", "r/b#2"])
 
-    def test_a_recheck_with_no_tries_left_ends_failed_and_the_next_map_in_the_repo_starts(self):
+    def test_a_recheck_with_no_tries_left_ends_failed_and_what_waited_on_it_is_skipped(self):
         self.h.queue_map("r/a", self.v())
         self.h.queue_map("r/b", self.v())
         self.sup._start()
@@ -1238,17 +1239,77 @@ class WholeMapsTest(unittest.TestCase):
             self.recheck("r/a#1")
             self.assertEqual(self.items()["r/a#1"]["state"], "recheck")
             self.sup._start()
-            self.assertEqual(self.started, ["r/a#1"])
+            self.assertEqual(self.started, ["r/a#1", "r/b#1"])  # ticket 209: the next map never waited for it
         self.recheck("r/a#1")  # its last recheck could not run either: it waits for the owner
         a1 = self.items()["r/a#1"]
         self.assertEqual((a1["state"], a1["rechecks"], a1["recheck_at"]), ("failed", sbhub.RECHECKS_MAX, None))
         self.assertIn("it waits for you", a1["note"])
         self.assertNotIn("r/a#1", self.h._live_keys())
         self.sup._start()
-        self.assertEqual(self.started, ["r/a#1", "r/b#1"])  # its map is freed: the repo's next map starts
+        self.assertEqual(self.started, ["r/a#1", "r/b#1"])
         items = self.items()
         self.assertEqual({k: items[k]["state"] for k in ("r/a#2", "r/a#3")}, {"r/a#2": "skipped", "r/a#3": "skipped"})
         self.assertEqual(self.h.state()["queue"]["maps"], ["r/b"])
+
+    def park(self, key, **kw):
+        """The ticket's work is made and waits outside the checkout (a recheck): parked."""
+        with self.h._lock:
+            next(i for i in self.h._data["queue"]["items"] if i["key"] == key).update(state="recheck", **kw)
+
+    def test_a_parked_ticket_lets_a_ready_ticket_of_its_own_map_start(self):  # ticket 209, Done when 1
+        self.rows.append(tk(4, map="r/a", title="r/a 4", repo=str(self.r1)))
+        self.h.tickets(fresh=True)
+        self.h.queue_map("r/a", self.v())
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1"])
+        self.park("r/a#1")
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1", "r/a#4"])  # 4 has no path to 1: it starts
+
+    def test_a_parked_ticket_lets_a_later_map_of_its_repo_start(self):  # Done when 2
+        self.h.queue_map("r/a", self.v())
+        self.h.queue_map("r/b", self.v())
+        self.sup._start()
+        self.park("r/a#1")
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1", "r/b#1"])
+
+    def test_every_descendant_of_a_parked_ticket_waits_and_names_it(self):  # Done when 3
+        self.h.queue_map("r/a", self.v())
+        self.h.queue_map("r/b", self.v())
+        self.sup._start()
+        self.park("r/a#1")
+        for _ in range(3):
+            self.sup._start()
+        self.sup._set_waits()
+        items = self.items()
+        self.assertEqual({k: items[k]["state"] for k in ("r/a#2", "r/a#3")}, {"r/a#2": "queued", "r/a#3": "queued"})
+        self.assertEqual(items["r/a#2"]["waits"]["with"], "r/a#1")
+        self.assertIn("r/a#1", items["r/a#2"]["waits"]["text"])
+        self.assertEqual(items["r/a#3"]["waits"]["with"], "r/a#2")  # behind 2, which is behind 1
+        self.assertNotIn("r/a#2", self.started)
+        self.assertNotIn("r/a#3", self.started)
+
+    def test_map_order_decides_between_two_ready_tickets(self):  # Done when 4
+        self.h.queue_map("r/b", self.v())  # the owner queued r/b first, though r/a is first by name
+        self.h.queue_map("r/a", self.v())
+        self.sup._start()
+        self.assertEqual(self.started, ["r/b#1"])
+
+    def test_a_ticket_whose_files_meet_a_parked_tickets_unlanded_work_waits_and_says_so(self):
+        for t in self.rows:
+            if t["map"] == "r/b":
+                t["paths"] = ["src/x.py"] if t["num"] == 1 else ["docs"]
+        self.h.queue_map("r/a", self.v())
+        self.h.queue_map("r/b", self.v())
+        self.sup._start()
+        self.park("r/a#1", tree="/t/a1", paths=["src"])
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1", "r/b#2"])  # b#1 touches src/, b#2 does not
+        self.sup._set_waits()
+        w = self.items()["r/b#1"]["waits"]
+        self.assertEqual((w["kind"], w["with"]), ("files", "r/a#1"))
+        self.assertEqual(w["text"], "shares src/x.py with r/a#1, which is parked: its work has not landed")
 
     def test_two_repos_run_side_by_side(self):
         self.h.queue_map("r/a", self.v())

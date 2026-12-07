@@ -2374,19 +2374,13 @@ class Supervisor:
 
     @staticmethod
     def _stall_blocker(items: Sequence[Item], queued: Sequence[Item]) -> tuple[str, str]:
-        """(key, why) of what holds the first queued item back: an earlier map's first unfinished ticket (a hand-off
-        first), the ticket it comes after, or the item itself; `why` is its note or what it waits for."""
+        """(key, why) of what holds the first queued item back: the ticket it comes after or shares files with, or
+        the item itself; `why` is its note or what it waits for."""
         first = queued[0]
         w, note = first.get("waits") or {}, str(first.get("note") or "")
         why = note if note.startswith("waits: ") else w.get("text") or note or "nothing says why"
         held, key = w.get("with"), first["key"]
-        if w.get("kind") == "after" and held and "#" not in held:  # a map: its first unfinished ticket
-            order = ("handed", "running", "asks", "checking", "landing", "recheck", "landed", "review",
-                     "queued")
-            left = [i for i in items if i["kind"] == "ticket" and sbqueue.map_of(i["key"]) == held and i["state"] in order]
-            if left:
-                key = min(left, key=lambda i: order.index(i["state"]))["key"]
-        elif held and "#" in held:
+        if held and "#" in held:
             key = held
         return key, "{} {}".format(first["key"], why)
 
@@ -2654,7 +2648,8 @@ class Supervisor:
                 m, st = sbqueue.map_of(i["key"]), i["state"]
                 if st in ("landed", "review") and i["key"] not in covered and not i.get("done_when_changed"):
                     groups.setdefault(m, []).append(dict(i))
-                elif st in ("asks", "handed") + hub_base.BUSY or st == "queued" and not q["paused"] and i.get("night") or st == "recheck" and i.get("checked") is None:
+                elif st in ("asks", "handed") + hub_base.BUSY or st == "queued" and not q["paused"] and i.get("night") or (st == "recheck" and i.get("checked") is None
+                                    and not i.get("done_when_changed")):  # parked for the owner: it holds no review (ticket 209)
                     busy.add(m)
             # a ticket left in `review` (its review was running when the hub stopped) has its review started again;
             # a landed research or gate ticket is judged at once: what waits on it starts only after its verdict
@@ -3023,10 +3018,6 @@ class Supervisor:
             load = self._load([i for i in q["items"] if i["state"] == "running"])
             startable, noted = [], False
             repo_of = lambda i: (cached.get(i["key"]) or {}).get("repo") or i.get("repo")
-            try:  # the map each repo is on now, from the cached tickets: what waits its map's turn says for whom
-                current, _ = sbqueue.current_maps(q["items"], cached, q.get("maps") or [], self.hub._live_keys())
-            except (KeyError, TypeError, ValueError):
-                current = {}
             for i in q["items"]:
                 if i["state"] != "queued":
                     continue
@@ -3038,14 +3029,7 @@ class Supervisor:
                         i["note"], noted = why, True
                     continue
                 name, inst, why = self._pick(q, i, cached.get(i["key"]), load, now)
-                repo = repo_of(i)
-                if i["kind"] == "ticket" and repo in current and current[repo] != sbqueue.map_of(i["key"]):
-                    why = hub_run.map_wait_note(q["items"], repo, current[repo], repo_of)  # it waits its map's turn, first
-                    if i.get("note") != why:
-                        i["note"], noted = why, True
-                    if name:  # the fresh tickets below judge it again
-                        startable.append(i)
-                elif name:
+                if name:
                     startable.append(i)
                     if str(i.get("note") or "").startswith("waits: "):  # what it waited for went
                         i["note"], noted = "", True
@@ -3073,10 +3057,11 @@ class Supervisor:
                 return
             live = self.hub._live_keys()
             self.hub._sync_maps(q)
-            # whole maps first: in each repo only the first queued map with work or something to start runs; a map
-            # with neither is stuck, and what is left of it is skipped naming the ticket it is stuck on
-            # a map whose landing could not be backed out waits whole, and is not its repo's current map (ticket 192)
-            current, stuck = sbqueue.current_maps(hub_undo.undo_free(q, q["items"]), mine, q["maps"], live)
+            # no map waits for another (ticket 209): the list is in map order, so of two tickets that could start the
+            # earlier map's goes first. A map with no work and nothing to start is stuck, and what is left of it is
+            # skipped naming the ticket it is stuck on. A map whose landing could not be backed out waits whole and
+            # is not judged (ticket 192)
+            stuck = sbqueue.stuck_maps(hub_undo.undo_free(q, q["items"]), mine, live)
             downs = q.get("unity_down") or {}
 
             def unity_held(k: str, repo: str | None) -> bool:  # its repo's Unity does not answer and the ticket it waits on did not really fail
@@ -3144,8 +3129,8 @@ class Supervisor:
                     continue
                 t = by.get(item["key"])
                 repo = (t or {}).get("repo") or item.get("repo")
-                if repo in current and current[repo] != sbqueue.map_of(item["key"]):
-                    continue  # an earlier map of its repo is not finished: it waits its map's turn
+                if t is not None and hub_git.parked_hold(q["items"], item["key"], t.get("paths")):
+                    continue  # its files meet a parked ticket's unlanded work: it waits for that one, and only it does
                 if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
                     continue  # its repo's build is broken outside any ticket: nothing new starts on it
                 if hub_undo.undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
@@ -3286,10 +3271,6 @@ class Supervisor:
                     par[repo] = known[repo] if repo in known else (
                         hub_git.parallel_of(repo) if repo and hub_providers.usable_project(repo) else 1)
                 return par[repo]
-            try:
-                current, _ = sbqueue.current_maps(hub_undo.undo_free(q, items), by, q.get("maps") or [], self.hub._live_keys())
-            except (KeyError, TypeError, ValueError):
-                current = {}
             queued_paths = {}
             changed = False
             keys = {x["key"] for x in items}
@@ -3326,8 +3307,9 @@ class Supervisor:
                     w = ("unity", None, hub_unity.unity_down_note(q["unity_down"][str(repo)]))
                 elif t is not None and ahead(t):
                     w = ("after", ahead(t), "comes after {}, which has not landed".format(ahead(t)))
-                elif repo in current and current[repo] != sbqueue.map_of(i["key"]):
-                    w = ("after", current[repo], "comes after the map {}".format(current[repo]))
+                elif t is not None and hub_git.parked_hold(items, i["key"], t.get("paths")):
+                    pk, shared = hub_git.parked_hold(items, i["key"], t.get("paths"))  # pyright: ignore[reportGeneralTypeIssues]  # parked_hold is truthy on the test just above
+                    w = ("files", pk, "shares {} with {}, which is parked: its work has not landed".format(shared, pk))
                 elif i["kind"] == "ticket" and first.get(repo, i["key"]) != i["key"]:
                     w = ("after", first[repo], "comes after the next try of {}, which its map waits on".format(first[repo]))
                 elif t is not None and sbqueue.layer_of(t):

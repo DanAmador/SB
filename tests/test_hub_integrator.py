@@ -139,7 +139,7 @@ class IntegratorTest(RunnerCase):
 
 
 class TwoMapsTest(RunnerCase):
-    """Two maps of one repo, in turn: what the first map's hand-off holds back, and how a dead chat lets go."""
+    """Two maps of one repo: a hand-off holds back only what comes after it, and how a dead chat lets go."""
     MAPS = (("repo/one", "repoA", ("A", "one/")),
             ("repo/two", "repoT", ("C", "three/")))
 
@@ -162,23 +162,16 @@ class TwoMapsTest(RunnerCase):
         self.hub.join(to, "integrator")
         self.until(lambda: self.state_of("repo/one#1") == "handed")
 
-    def test_a_ticket_waiting_its_maps_turn_names_the_map_and_what_holds_it(self):
+    def one_holds_two(self):
+        """repo/one#1 handed to chat-a, with repo/two#2 queued behind it as its blocker: the one thing it holds."""
+        self.sb("block", "repo/two", "002", "1", "--no-sync")
+        self.hub.tickets(fresh=True)
         self.one_handed()
-        for _ in range(3):
-            self.sup.tick()
-        self.assertEqual(self.state_of("repo/two#2"), "queued")
-        self.assertEqual(self.items()["repo/two#2"]["note"], "waits: one first (1 handed to chat-a)")
-        self.hub.integrate("repo/one#1", "chat-a", "land")
-        self.until(lambda: self.state_of("repo/two#2") not in ("queued",))
-        self.assertFalse(self.items()["repo/two#2"]["note"].startswith("waits: "))
 
-    def test_the_map_note_names_a_sessions_id_short_and_counts_what_it_does_not_show(self):
-        items = [{"key": "r/a#{}".format(n), "kind": "ticket", "state": s, "handed": {"to": to}}
-                 for n, s, to in ((1, "queued", None), (2, "handed", "25108735-1a2b-4c3d-8e9f-001122334455"),
-                                  (3, "running", None), (4, "recheck", None), (5, "queued", None), (6, "done", None))]
-        self.assertEqual(sbhub.map_wait_note(items, "/r", "r/a", lambda i: "/r"),
-                         "waits: a first (2 handed to 25108735…, 3 running, 4 checking again, 1 queued, 1 more)")
-
+    def test_a_ticket_of_another_map_does_not_wait_for_one_handed_to_a_chat(self):
+        self.one_handed()  # ticket 209: a ticket that waits for its chat holds only what comes after it
+        self.until(lambda: self.state_of("repo/two#2") != "queued")
+        self.assertEqual(self.state_of("repo/one#1"), "handed")
 
     def test_a_chat_that_ended_lets_go_at_once_and_the_hub_lands_it_so_the_next_map_starts(self):
         self.one_handed()
@@ -248,8 +241,9 @@ class TwoMapsTest(RunnerCase):
         with self.hub._lock:
             self.hub._remove("chat-a")
         self.hub.integrate("repo/one#1", sbhub.OWNER, "back", "name the file after the ticket")
-        self.until(lambda: len(self.launched) >= 2)
-        self.assertIn("sent back by owner: name the file after the ticket", self.launched[-1]["brief"])
+        ones = lambda: [l for l in self.launched if l["key"] == "repo/one#1"]  # repo/two#2 starts beside it (ticket 209)
+        self.until(lambda: len(ones()) >= 2)
+        self.assertIn("sent back by owner: name the file after the ticket", ones()[-1]["brief"])
 
     def test_leaving_as_a_chat_that_never_joined_still_lets_go_of_what_was_handed_to_it(self):
         self.one_handed()
@@ -263,7 +257,7 @@ class TwoMapsTest(RunnerCase):
 
 
     def test_an_hour_with_nothing_started_or_ended_asks_the_owner_once_naming_what_holds_the_queue(self):
-        self.one_handed()
+        self.one_holds_two()
         for _ in range(3):  # chat-a stays alive (it reports) but never lands it: 75 min of nothing
             self.clock.t += 25 * 60
             self.hub.report({"agent": "chat-a", "state": "working", "note": "elsewhere"})
@@ -272,7 +266,7 @@ class TwoMapsTest(RunnerCase):
         self.assertEqual(len(asked), 1, asked)
         self.assertEqual((asked[0]["default"], asked[0]["options"]), ("carry on", ["carry on", "pause the queue"]))
         self.assertIn("nothing for 75 min with 1 item queued", asked[0]["q"])
-        self.assertIn("held by repo/one#1: repo/two#2 waits: one first (1 handed to chat-a)", asked[0]["q"])
+        self.assertIn("held by repo/one#1: repo/two#2 comes after repo/one#1, which has not landed", asked[0]["q"])
         stall = self.hub.state()["queue"]["stall"]
         self.assertEqual((stall["key"], stall["queued"]), ("repo/one#1", 1))
         self.clock.t += 10 * 60
@@ -286,7 +280,7 @@ class TwoMapsTest(RunnerCase):
         self.assertNotIn("stall", self.hub.state()["queue"])  # a paused queue is not a stall
 
     def test_a_stall_question_left_open_takes_carry_on_once_the_queue_moves(self):
-        self.one_handed()
+        self.one_holds_two()
         for _ in range(3):
             self.clock.t += 25 * 60
             self.hub.report({"agent": "chat-a", "state": "working"})
@@ -300,7 +294,7 @@ class TwoMapsTest(RunnerCase):
         self.assertFalse([x for x in self.hub.state()["questions"].values() if x["answer"] is None])
 
     def test_a_paused_queue_or_one_that_moves_is_no_stall(self):
-        self.one_handed()
+        self.one_holds_two()
         self.hub.queue_pause(True)
         for _ in range(3):
             self.clock.t += 25 * 60
@@ -310,17 +304,14 @@ class TwoMapsTest(RunnerCase):
         self.assertNotIn("stall", self.hub.state()["queue"])
 
 
-    def test_a_ticket_refused_over_unsaved_files_holds_its_maps_turn_as_a_recheck(self):
+    def test_a_ticket_refused_over_unsaved_files_is_a_recheck_and_holds_no_other_map(self):
         (self.repo / "one").mkdir(exist_ok=True)
         (self.repo / "one" / "done.txt").write_text("the owner's unsaved line\n")  # the file ticket 1's commit adds
         self.queue("repo/one#1", "repo/two#2")
         go(self.hub)
         self.until(lambda: self.state_of("repo/one#1") == "recheck")
-        for _ in range(3):  # the later map waits for it, whatever its paths (three/ here)
-            self.sup.tick()
-        self.assertEqual(self.state_of("repo/two#2"), "queued")
-        self.assertEqual(self.items()["repo/two#2"]["note"], "waits: one first (1 checking again)")
-
+        self.until(lambda: self.state_of("repo/two#2") != "queued")  # ticket 209: the later map does not wait for it
+        self.assertEqual(self.state_of("repo/one#1"), "recheck")
 
 if __name__ == "__main__":
     unittest.main()
