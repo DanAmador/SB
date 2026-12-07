@@ -10,6 +10,7 @@ Read the ticket first: {sbmap} show {map} {num3}
 Why: {why}
 Do: {question}
 Leave alone: {out}
+Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}
 Files you own: {paths}. Start there, and change another file when the ticket truly needs it (a caller,
 a registry, a shared type, a test): name each one under `## Files` in your report with why. Do not stop
 only because a file is not on the list.
@@ -63,6 +64,7 @@ To compare with a clean tree (before and after, say), never `git stash`, `checko
 Why: {why}
 Do: {question}
 Leave alone: {out}
+Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}
 Files you own: {paths}. Start there, and change another file when the ticket truly needs it (a caller,
 a registry, a shared type, a test): name each one under `## Files` in its report with why. Do not stop
 only because a file is not on the list.

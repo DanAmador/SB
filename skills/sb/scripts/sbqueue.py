@@ -444,6 +444,7 @@ def _ticket_values(t, run_folder):
         "question": t["question"], "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
         "done_when": t["done_when"], "checks": "\n".join(f"- {c}" for c in t["checks"]) or NO_CHECKS_BRIEF,
         "run_folder": str(run_folder),
+        "contracts": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("contracts") or []),
         "play": "\n".join([PLAY_BRIEF] + ["- " + p for p in play_lines(t["done_when"])])
         if play_lines(t["done_when"]) else "",
     }

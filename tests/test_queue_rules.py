@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from helpers import VaultCase  # noqa: E402
 from sbqueue import (brief, chains, classify, current_maps, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
                      stuck_on, verdict)
 
@@ -487,3 +489,59 @@ class VerdictTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContractBriefTest(unittest.TestCase):
+    def test_a_brief_holds_the_contract_of_a_resolved_blocker_under_its_title(self):
+        t = T(5, contracts=[{"title": "The shape of rows", "text": "- Names: Row.id, Row.title"}])
+        b = brief(t, "bg", "/runs", "/repo", "main")
+        self.assertIn("Contracts you build on", b)
+        self.assertIn("The shape of rows", b)
+        self.assertIn("- Names: Row.id, Row.title", b)
+        self.assertLess(b.index("The shape of rows"), b.index("- Names: Row.id, Row.title"))
+
+    def test_a_brief_without_such_a_blocker_has_no_contracts_line(self):
+        self.assertNotIn("Contracts you build on", brief(T(5), "bg", "/runs", "/repo", "main"))
+        self.assertNotIn("Contracts you build on", brief(T(5, contracts=[]), "bg", "/runs", "/repo", "main"))
+
+    def test_a_bundle_brief_carries_each_tickets_contracts(self):
+        from sbqueue import bundle_brief
+        b = bundle_brief([T(5, contracts=[{"title": "Arch", "text": "THE-CONTRACT"}]), T(6)], "bg", "/runs", "/repo", "main")
+        self.assertEqual(b.count("Contracts you build on"), 1)
+        self.assertIn("THE-CONTRACT", b)
+
+
+class ContractFromSbmapTest(VaultCase):
+    """The rows come from sbmap itself: a real vault, `sbmap new`, `set contract=`, `resolve`, `tickets --json`."""
+    MAP = "monorepo/overrides"
+
+    def setUp(self):
+        super().setUp()
+        self.sb("init", self.MAP, "--why", "Because.", "--title", "Overrides", "--destination", "Somewhere.",
+                "--repo", "/code/monorepo")
+        self.sb("new", self.MAP, "--why", "Rows lie.", "--title", "Decide the row shape", "--type", "architecture",
+                "--question", "Which shape?", "--option", "➡️ A", "--option", "B", "--default", "1",
+                "--done-when", "1. Command: true", "--no-sync")
+        self.sb("new", self.MAP, "--why", "Uses rows.", "--title", "Build on rows", "--blocked-by", "1",
+                "--question", "Build.", "--done-when", "1. Command: true", "--no-sync")
+
+    def resolve(self, **kw):
+        return self.sb("resolve", self.MAP, "1", "--gist", "decided", "--answer", "A.", "--no-sync", **kw)
+
+    def test_resolving_an_architecture_ticket_needs_a_contract(self):
+        r = self.resolve(ok=False)
+        self.assertIn("Contract", r.stderr)
+        self.sb("set", self.MAP, "1", "contract=- Names: Row.id\\n- Files: rows.py", "--no-sync")
+        self.resolve()
+        self.assertIn("- Files: rows.py", self.read("wayfinder/monorepo/overrides/issues/done/001 Decide the row shape.md"))
+
+    def test_the_brief_of_the_ticket_behind_it_holds_the_contract(self):
+        self.sb("set", self.MAP, "1", "contract=- Names: Row.id", "--no-sync")
+        rows = {r["num"]: r for r in json.loads(self.sb("tickets", "--json").stdout)}
+        self.assertEqual(rows[2]["contracts"], [])  # the blocker is not resolved yet: nothing to build on
+        self.resolve()
+        row = next(r for r in json.loads(self.sb("tickets", "--json").stdout) if r["num"] == 2)
+        self.assertEqual(row["contracts"], [{"title": "Decide the row shape", "text": "- Names: Row.id"}])
+        b = brief(row, "bg", "/runs", "/repo", "main")
+        self.assertIn("Decide the row shape", b)
+        self.assertIn("- Names: Row.id", b)

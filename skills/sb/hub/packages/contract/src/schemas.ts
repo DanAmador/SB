@@ -806,6 +806,9 @@ export const TicketRow = z.strictObject({
   checks: z.array(z.string()),
   /** Where its checks came from: its own, its map's, the repo's .sb/checks, or "" when it has none. */
   checks_from: z.enum(["ticket", "map", "repo", ""]).optional(),
+  /** The Contract of each resolved ticket this one is blocked by (direct blockers), with its title; they go in the
+   * worker's brief (ticket 272). Optional while an older sbmap runs. */
+  contracts: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
   repo: z.string(),
   file: z.string(),
   map_title: z.string(),

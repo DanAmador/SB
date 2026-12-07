@@ -1057,7 +1057,7 @@ def cmd_show(args):
     if curr_sec:
         sections[curr_sec] = "\n".join(curr_lines).strip()
 
-    for sec in ["Not this ticket", "Question", "Done when", "Answer", "Comments"]:
+    for sec in ["Not this ticket", "Question", "Contract", "Done when", "Answer", "Comments"]:
         if sec in sections and sections[sec]:
             print(f"\n## {sec}\n{sections[sec]}")
 
@@ -1613,6 +1613,8 @@ def cmd_new(args):
     body += f"## Options\n\n{options_md(options, default)}\n\n" if options else ""
     undecided = [" ".join(x.replace("\\n", " ").split()) for x in opt_all(args, "--not-decided")]
     body += f"## Not decided\n\n{not_decided_md(chr(10).join(x for x in undecided if x))}\n\n" if any(undecided) else ""
+    contract = (opt(args, "--contract") or "").replace("\\n", "\n").strip()
+    body += f"## Contract\n\n{contract}\n\n" if contract else ""
     body += f"## Done when\n\n{dw_text}\n\n## Comments\n"
     if comments:
         c_text = comments.replace("\\n", "\n").strip()
@@ -1750,6 +1752,15 @@ def cmd_set(args):
         k, _, v = kv.partition("=")
         if k == "not_decided":  # the open questions a ruling has to settle first, one a line (ticket 245)
             body = put_not_decided(body if body is not None else t.body, not_decided_md(v.replace("\\n", "\n")))
+            continue
+        if k == "contract":  # the names, shapes and files an architecture ticket decided (ticket 272)
+            text = v.replace("\\n", "\n").strip()
+            body = replace_section(body if body is not None else t.body, "Contract", text)
+            if "## Contract" not in t.body and "## Done when" in body:  # keep it above Done when
+                sec = re.search(r"^## Contract[ \t]*\n.*?(?=^## |\Z)", body, re.M | re.S)
+                body = body[:sec.start()] + body[sec.end():]  # pyright: ignore[reportOptionalMemberAccess]
+                at = re.search(r"^## Done when", body, re.M).start()  # pyright: ignore[reportOptionalMemberAccess]
+                body = body[:at] + sec.group(0).rstrip() + "\n\n" + body[at:]  # pyright: ignore[reportOptionalMemberAccess]
             continue
         if k in ("done_when", "question", "options"):
             text = v.replace("\\n", "\n").strip()
@@ -2028,6 +2039,9 @@ def cmd_resolve(args):
 
     if not re.search(r"^## Answer\b", t.text, re.M):
         sys.exit(f"sbmap: {t.id} has no '## Answer' yet; provide --answer or write it first")
+    if t.type == "architecture" and not sections(t.body).get("Contract"):
+        sys.exit(f"sbmap: {t.id} is an architecture ticket and has no '## Contract': write the names, shapes and "
+                 f"files it decided with `sbmap set {args[0]} {args[1]} contract=...`, then resolve it")
 
     cmd_set([args[0], args[1], "status=resolved", "--no-sync"])
     m = load(args[0])
@@ -3217,6 +3231,9 @@ def cmd_settle(args):
     for m in maps:
         for t in m.order():
             if t.status == "open" and is_ruled(t):
+                if t.type == "architecture" and not sections(t.body).get("Contract"):
+                    print(f"{m.rel_name} {t.num}: ruled, but an architecture ticket needs a '## Contract' first")
+                    continue
                 ruling = str(t.props["ruling"]).strip()
                 print(f"{m.rel_name} {t.num}: {ruling}")
                 n += 1
@@ -3265,6 +3282,9 @@ def cmd_tickets(args):
                 "question": sec.get("Question", ""), "out": sec.get("Not this ticket", ""),
                 "options": options_of(t.body), "ruling": str(t.props.get("ruling") or "") or None,
                 "checks": checks, "checks_from": checks_from if checks else "",
+                "contracts": [{"title": t_b.title, "text": sections(t_b.body)["Contract"]}
+                              for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]
+                              if t_b and cleared and t_b.status == "resolved" and sections(t_b.body).get("Contract")],
                 "repo": str(m.props.get("repo", "")), "file": str(t.path),
                 "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
                 "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),

@@ -12,6 +12,15 @@ flowchart LR
     %% the structure as the code has it now, real names only
 ```
 
+## Contract
+
+<!-- Required to resolve (`sbmap set <map> <n> contract=...`). Every ticket this one blocks reads it in its
+     brief, so write only what they must not rediscover: -->
+
+- Names: <the types, functions, files and properties, spelled as the code will have them>
+- Shapes: <the fields and formats that pass between parts>
+- Files: <which file owns what>
+
 ## Answer
 
 <!-- appended on resolution, dated -->
