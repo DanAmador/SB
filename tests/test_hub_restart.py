@@ -59,13 +59,16 @@ class HubRestartTest(unittest.TestCase):
         (self.home / ".claude" / ".claude.json").write_text('{"oauthAccount": {"emailAddress": "t@example.com"}}')
 
         # A fake claude worker that stays alive until gate file appears, then writes a commit and exits.
+        # It also ends when the test's folder is gone or after 2 minutes: cleanup writes the gate and deletes the
+        # folder a moment later, and a loop that missed that gap ran forever (96 of them on 2026-12-07, ~1000
+        # `sleep` starts a second, enough to freeze the owner's Unity).
         self.gate = self.root / "worker.go"
         self.launches = self.root / "launches.log"
         fake_claude = self.binp / "claude"
         fake_claude.write_text(
             f"#!/bin/sh\n"
             f"case \"$*\" in *--session-id*) echo $$ >> {self.launches} ;; esac\n"
-            f"while [ ! -f {self.gate} ]; do sleep 0.1; done\n"
+            f"i=0; while [ ! -f {self.gate} ] && [ -d {self.root} ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n"
             f"exit 0\n",
             encoding="utf-8",
         )
