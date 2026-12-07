@@ -24,7 +24,7 @@ Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a
 ## Checks (`.sb/checks`, run in this order)
 - `pnpm --dir skills/sb/hub install --frozen-lockfile`: after any change to a package.json or the lockfile.
 - `pnpm --dir skills/sb/hub typecheck`, `lint`, `test`, `build`: after any change under `skills/sb/hub/`.
-- `python3 tests/run_parallel.py [pattern]`: the whole Python suite (~2 min); run one file with `python3 tests/test_x.py`.
+- `python3 tests/run_parallel.py [pattern]`: the whole Python suite (~2 min); run one file with `python3 tests/test_agents_page.py`.
 - Python-only change: run the one test file, then `run_parallel.py` once before you commit.
 
 ## Traps
