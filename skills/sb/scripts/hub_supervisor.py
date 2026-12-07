@@ -2390,6 +2390,13 @@ class Supervisor:
             key = held
         return key, "{} {}".format(first["key"], why)
 
+    def _stall_ask_moot(self, qid: str | None, now: float) -> None:
+        """(the lock is held) A stall's question still open once its stall ended takes its default (carry on), so
+        the page shows only the current stall's card, not one card for every stall of the night."""
+        a = self.hub._data["questions"].get(qid or "")
+        if a is not None and a.get("answer") is None:
+            a["answer"], a["by"], a["answered"] = a["default"], "the hub: the queue moved", now
+
     def _stall(self) -> None:
         """A stall is loud: the queue is not paused, items are queued for the live run, and nothing started or ended
         for STALL_AFTER. The owner is asked once per stall (default: carry on), naming what holds it, and
@@ -2405,6 +2412,7 @@ class Supervisor:
             s: StallRecord | None = q.get("stall")
             if q["paused"] or not queued or night is None or night.get("state") != "live" or now - last < hub_state.STALL_AFTER:
                 if s is not None:
+                    self._stall_ask_moot(s.get("asked"), now)
                     q.pop("stall")
                     q["version"] += 1
                     self.hub._save()
@@ -2417,6 +2425,8 @@ class Supervisor:
                 else:
                     return
             else:
+                if s is not None:  # an older stall the tick never saw end: its card goes before the new one
+                    self._stall_ask_moot(s.get("asked"), now)
                 key, why = self._stall_blocker(q["items"], queued)
                 s = q["stall"] = StallRecord(since=last, at=now, key=key, text=why, queued=len(queued))
                 q["version"] += 1
@@ -2433,7 +2443,9 @@ class Supervisor:
             if cur and cur.get("since") == last:
                 cur["asked"] = got["id"]
                 self.hub._data["queue"]["version"] += 1
-                self.hub._save()
+            else:  # the queue moved while the card was being made: nobody would close it later
+                self._stall_ask_moot(got["id"], self.hub.now())
+            self.hub._save()
         threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: the queue has stalled",
                          "nothing started for {} min: {}".format(int((now - last) // 60), s["key"]))).start()
 

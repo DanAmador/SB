@@ -285,6 +285,20 @@ class TwoMapsTest(RunnerCase):
         self.sup.tick()
         self.assertNotIn("stall", self.hub.state()["queue"])  # a paused queue is not a stall
 
+    def test_a_stall_question_left_open_takes_carry_on_once_the_queue_moves(self):
+        self.one_handed()
+        for _ in range(3):
+            self.clock.t += 25 * 60
+            self.hub.report({"agent": "chat-a", "state": "working"})
+            self.sup.tick()
+        qid = self.hub.state()["queue"]["stall"]["asked"]
+        self.assertIsNone(self.hub.state()["questions"][qid]["answer"])
+        self.hub.queue_pause(True)  # the stall ends
+        self.sup.tick()
+        q = self.hub.state()["questions"][qid]
+        self.assertEqual((q["answer"], q["by"]), ("carry on", "the hub: the queue moved"))
+        self.assertFalse([x for x in self.hub.state()["questions"].values() if x["answer"] is None])
+
     def test_a_paused_queue_or_one_that_moves_is_no_stall(self):
         self.one_handed()
         self.hub.queue_pause(True)
