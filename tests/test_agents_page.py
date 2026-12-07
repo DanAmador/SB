@@ -27,11 +27,8 @@ class AgentsPage(unittest.TestCase):
     def test_a_renamed_section_fails_in_a_copy(self):
         with tempfile.TemporaryDirectory() as d:
             copy = Path(d)
-            (copy / "tools").mkdir()
-            (copy / "skills/sb").mkdir(parents=True)
-            shutil.copytree(ROOT / "skills/sb/scripts", copy / "skills/sb/scripts", ignore=shutil.ignore_patterns("__pycache__"))
-            shutil.copy(PAGE, copy / "AGENTS.md")
-            shutil.copy(ROOT / "tools/layout.py", copy / "tools/layout.py")
+            shutil.copytree(ROOT, copy, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__", "dist"))
             run = lambda: subprocess.run([sys.executable, str(copy / "tools/layout.py"), "--check"], capture_output=True, text=True)
             self.assertEqual(run().returncode, 0)
             sb = copy / "skills/sb/scripts/sbqueue.py"
@@ -39,6 +36,27 @@ class AgentsPage(unittest.TestCase):
             r = run()
             self.assertEqual(r.returncode, 1)
             self.assertIn("bundles", r.stdout)
+
+    def test_named_paths_all_exist(self):
+        self.assertEqual(layout.missing_paths(PAGE.read_text()), [])
+        for want in ("sbhub.py", "guard_git.py", "skills/sb/scripts/sbhub_service.sh", "tests/run_parallel.py", "tools/layout.py"):
+            self.assertIn(want, PAGE.read_text())
+
+    def test_a_renamed_non_section_path_fails_in_a_copy(self):
+        for victim in ("skills/sb/scripts/sbhub.py", "skills/sb/hooks/guard_git.py", "skills/sb/scripts/sbhub_service.sh",
+                       "tests/run_parallel.py", "tools/layout.py"):
+            with self.subTest(victim=victim), tempfile.TemporaryDirectory() as d:
+                copy = Path(d)
+                shutil.copytree(ROOT, copy, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__", "dist"))
+                src = copy / victim
+                src.rename(src.with_name("renamed_" + src.name))
+                lay = copy / "tools/layout.py"
+                if not lay.exists():
+                    lay = copy / "tools/renamed_layout.py"
+                r = subprocess.run([sys.executable, str(lay), "--check"], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(Path(victim).name, r.stdout)
 
     def test_a_missing_script_fails(self):
         self.assertEqual(layout.missing("- `nope.py`: x 1-2"), ["nope.py"])

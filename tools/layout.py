@@ -7,6 +7,7 @@
 A section is a `# ---- title` banner (to the next banner), a top-level class or def of 70+ lines, or a
 method of 70+ lines (named Class.method). A banner's name is its first words, up to a `:` or `(`.
 """
+import os
 import re
 import sys
 from pathlib import Path
@@ -75,6 +76,37 @@ def layout():
     return result
 
 
+PATHISH = re.compile(r"^\.?[\w.-]+(?:/[\w.-]+)*/?$")
+
+
+def repo_paths():
+    """Every file and folder in the repo as a '/'-joined relative path, without .git and node_modules."""
+    found = set()
+    for base, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__", "dist")]
+        for name in dirs + files:
+            found.add(os.path.relpath(os.path.join(base, name), ROOT).replace(os.sep, "/"))
+    return found
+
+
+def missing_paths(page_text):
+    """Each backticked name on the page that looks like a file or folder (each word of a backticked span; a `/`, or ending in
+    .py .sh .md .mjs .js .json) and that no path in the repo equals or ends with. Placeholders (`*`, `{`, `[`,
+    `<`, `$`) are skipped."""
+    paths = repo_paths()
+    gone = []
+    words = [w for span in re.findall(r"`([^`\n]+)`", page_text) for w in span.split()]
+    for tok in dict.fromkeys(w.rstrip(",:;.") if not w.endswith(("/",)) else w for w in words):
+        if not PATHISH.match(tok):
+            continue
+        if "/" not in tok and not tok.endswith((".py", ".sh", ".md", ".mjs", ".js", ".json")):
+            continue
+        t = tok.rstrip("/")
+        if t not in paths and not any(p.endswith("/" + t) for p in paths):
+            gone.append(tok)
+    return gone
+
+
 def missing(page_text):
     """Each `script.py` named in the page's script lines, and each `name first-last` section there that the
     script no longer has, as strings. A script line reads: `- script.py: name a-b, name a-b`."""
@@ -92,7 +124,7 @@ def missing(page_text):
             name = re.sub(r"\s+\d+-\d+\.?$", "", part.strip())
             if name and name not in have:
                 gone.append("{}: {}".format(m.group(1), name))
-    return gone
+    return gone + [g for g in missing_paths(page_text) if g not in gone]
 
 
 def main(argv):
