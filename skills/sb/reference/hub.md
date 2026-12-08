@@ -105,7 +105,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   names them in the ticket's answer (tests beside owned files are not named). A research ticket that
   made no commit passes on its written report. Workers test in the shared checkout with the editor or
   dev server already running, never a second copy. A check that fails while the repo holds someone else's uncommitted work runs once more on a
-  clean copy of the commit (a detached worktree, installed `node_modules` linked in), and passes if it passes there;
+  clean copy of the commit (a detached worktree with packages of its own: an offline `pnpm install` from the store,
+  else the main folder's linked in), and passes if it passes there;
   a clean folder never pays for this. Then `sbmap resolve`. Anything else stays open with the reason
   as a comment; the commit is left in place; the repo's next ticket still runs.
 - **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails. A new queue
@@ -305,8 +306,12 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
     its PR's layer, and the ticket says so. `--dry-run` files nothing, `--json` prints the comments and their
     layers. It posts, replies, resolves and pushes nothing; a map with no stack does nothing. CodeRabbit's
     review-body items (nitpicks, outside-diff) are not threads and are not read.
-- **Hub worktrees are ready to build** (any worktree ticket, layer or not): the main folder's `node_modules` (up to
-  two levels down) are linked in, so checks and git hooks run with no install (a monorepo's install may need a
+- **Hub worktrees are ready to build** (any worktree ticket, layer or not): each pnpm workspace (a folder with a
+  `pnpm-lock.yaml`) whose packages the main folder has installed gets its own `pnpm install --offline
+  --frozen-lockfile` from pnpm's store (about 15 s for the hub's), so an install the worker or a check line runs
+  there stays in the tree (ticket 287: through a link it rewrote the main folder's links into the tree, and they
+  broke when it went). Where that fails, and for every other `node_modules` (up to two levels down), the main
+  folder's are linked in, so checks and git hooks run with no install (a monorepo's online install may need a
   package token). When the main folder's branch needs other packages than the worktrees' (a stack built beside
   it), name a checkout that has the right ones: `git -C <repo> config sb.nodeModules <checkout or its
   node_modules>`; a path with no `node_modules` falls back to the main folder's. A link the repo's `.gitignore` does not ignore (`node_modules/` with a slash does not match a
@@ -448,6 +453,13 @@ notifications use `notify-send`.
 - `status` prints each service's state; `uninstall` stops the hub normally, which ends its running
   workers, and removes both.
 - Logs: `$SB_HUB_HOME/com.sb.hub.log` and `com.sb.hub-lan.log`.
+- **The start checks the hub's own packages** (ticket 287): the service starts the server through
+  `sbhub_service.sh run`, which first checks every package link under the hub's `node_modules` (and each
+  package's). One that is broken or leads under `$SB_HUB_HOME/worktrees` gets `pnpm install --frozen-lockfile` in
+  the checkout first, with one log line; `restart` runs the same repair (a service installed before this has no
+  `run` step until install runs again). When the server still cannot run (the repair failed, or it stopped 3 times
+  in 2 minutes) the log says `sb hub: hub down: <why>` and the phone page's `/api/state` answers 502 with
+  `hub down: <why>` (else the last error the server logged), which the page shows under its offline line.
 - **The hub's own code switches on between runs** (ticket 135). A landed ticket that changes the page only
   rebuilds it at once. One that changes the hub (its server, the scripts `sbhub.py` imports, the templates it
   fills) waits until nothing a restart would cut runs: a ticket landing or rechecking, or its checks or hand-off

@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 PRIORITY = "SABCDEF"
@@ -1095,6 +1096,7 @@ def _clean_copy(repo, sha, run):
             capture_output=True, text=True)
     if r.returncode != 0:
         return None
+    own_modules(repo, d)  # a check line that installs (pnpm install) stays in the copy (ticket 287)
     link_modules(repo, d)
     return d
 
@@ -1110,6 +1112,50 @@ def _package_dirs(tree):
     if r.returncode != 0:
         return []
     return [Path(f).parent for f in r.stdout.split("\0") if f and Path(f).name == "package.json"]
+
+
+OWN_INSTALL_S = 300
+
+
+def own_modules(src, dst, skip=()):
+    """Give the tree `dst` its own installed packages wherever an install there would otherwise write through a link
+    (ticket 287): each pnpm workspace of `dst` (a folder holding a pnpm-lock.yaml) whose node_modules `src` has
+    installed, and `dst` has nothing at yet, gets `pnpm install --offline --frozen-lockfile` from pnpm's store.
+    A linked node_modules is the main folder's own: a `pnpm install` run through it (a worker's, or a check line's)
+    rewrote the main folder's links to point into the tree, and they broke when the tree went. A workspace whose
+    install fails is left with no node_modules of its own, for link_modules to link as before; `skip` names
+    workspaces (relative, "." for the top) the caller installs itself. The workspaces installed, relative."""
+    src, dst, done = Path(src), Path(dst), []
+    found = [src / "node_modules", *src.glob("*/node_modules"), *src.glob("*/*/node_modules")]
+    found += [src / d / "node_modules" for d in _package_dirs(dst)]
+    roots = []
+    for nm in dict.fromkeys(found):
+        rel = nm.relative_to(src)
+        root = rel.parent.as_posix()
+        if ("node_modules" in rel.parts[:-1] or root in skip or root in roots or not nm.is_dir()
+                or not (dst / root / "pnpm-lock.yaml").is_file() or os.path.lexists(dst / rel)):
+            continue
+        roots.append(root)
+    for root in roots:
+        where = dst / root
+        try:
+            r = subprocess.run(["pnpm", "install", "--offline", "--frozen-lockfile"], cwd=str(where),
+                               capture_output=True, text=True, timeout=OWN_INSTALL_S, stdin=subprocess.DEVNULL,
+                               env={**os.environ, "CI": "1"})
+            ok, why = r.returncode == 0, (r.stdout + r.stderr).strip().splitlines()[-1:]
+        except (OSError, subprocess.SubprocessError) as e:
+            ok, why = False, [str(e)]
+        if ok:
+            done.append(root)
+            continue
+        print("sb hub: the offline install in {} of {} failed, so its packages are linked from {}: {}".format(
+            root, dst, src, " ".join(why)), file=sys.stderr, flush=True)
+        prefix = Path(root)
+        for d in [prefix, *[p for p in _package_dirs(dst) if p == prefix or prefix in p.parents]]:
+            nm = dst / d / "node_modules"
+            if nm.is_dir() and not nm.is_symlink():
+                shutil.rmtree(nm, ignore_errors=True)  # a half install of the tree's own; never the main folder's
+    return done
 
 
 def link_modules(src, dst):

@@ -67,6 +67,24 @@ describe("the board's first state read", () => {
   }, 20000);
 });
 
+describe("a hub that is down (ticket 287)", () => {
+  it("shows why when the phone page's server says it: its 502 answer's 'hub down: <why>'", async () => {
+    // the answer sbhub_lan.py gives when the hub does not answer (tests/test_hub_runner.py HubDownTest)
+    const why = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'hono' imported from /hub/packages/server/src/app.ts";
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ ok: false, down: true, error: `hub down: ${why}` }, 502))));
+    app();
+    await screen.findByText(/The hub is not answering/, undefined, { timeout: 4000 });
+    expect(await screen.findByText(`Hub down: ${why}`, undefined, { timeout: 4000 })).not.toBeNull();
+  });
+
+  it("says nothing more when the answer gives no reason", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({ ok: false }, 503))));
+    app();
+    await screen.findByText(/The hub is not answering/, undefined, { timeout: 4000 });
+    expect(screen.queryByText(/Hub down:/)).toBeNull();
+  });
+});
+
 describe("a field the page does not expect", () => {
   /** The hub's own recorded state with one lock's holder changed to null, as the server passes it on. */
   const odd = (): unknown => {

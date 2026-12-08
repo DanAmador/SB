@@ -3686,5 +3686,173 @@ class BundleTest(RunnerCase):
                                      "Ticket: repo/one/00{}".format(n)).split()), 1)
 
 
+
+HUB_PKG = "skills/sb/hub"
+REAL_HUB = Path(__file__).resolve().parents[1] / HUB_PKG
+SERVICE = Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts" / "sbhub_service.sh"
+LAN = Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts" / "sbhub_lan.py"
+
+
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _hub_links(root):
+    """{link: where it points} of every installed-package link of the hub in `root` (top level and a scope's), and
+    the .modules.yaml texts: what a worker's install must never change in the main checkout."""
+    hub, seen = Path(root) / HUB_PKG, {}
+    for nm in [hub / "node_modules", *sorted(hub.glob("packages/*/node_modules"))]:
+        for e in sorted(nm.glob("*")) + sorted(nm.glob("@*/*")):
+            if e.is_symlink():
+                seen[str(e.relative_to(root))] = os.readlink(e)
+        if (nm / ".modules.yaml").is_file():
+            seen[str((nm / ".modules.yaml").relative_to(root))] = (nm / ".modules.yaml").read_text()
+    return seen
+
+
+@unittest.skipUnless(shutil.which("pnpm") and (REAL_HUB / "pnpm-lock.yaml").is_file(), "needs pnpm and the hub's lock")
+class HubPackagesTest(unittest.TestCase):
+    """Ticket 287, with real pnpm and this repo's real lock file: a worker's (or a check line's) install in its worktree
+    or clean copy leaves the main checkout's package links alone, and the service's start check repairs a link left
+    pointing into a removed worktree, with one log line."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.tmp = Path(os.path.realpath(cls._tmp.name))
+        cls.home = cls.tmp / "home"
+        cls.repo = cls.tmp / "main"
+        files = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+                 *[str(p.relative_to(REAL_HUB)) for p in sorted(REAL_HUB.glob("packages/*/package.json"))]]
+        for f in files:
+            dst = cls.repo / HUB_PKG / f
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REAL_HUB / f, dst)
+        (cls.repo / ".gitignore").write_text(HUB_PKG + "/node_modules/\n" + HUB_PKG + "/packages/*/node_modules/\n")
+        _git(cls.tmp, "init", "-q", str(cls.repo))
+        _git(cls.repo, "config", "user.email", "t@t")
+        _git(cls.repo, "config", "user.name", "t")
+        _git(cls.repo, "add", "-A")
+        _git(cls.repo, "commit", "-qm", "c")
+        cls.head = _git(cls.repo, "rev-parse", "HEAD")
+        r = subprocess.run(["pnpm", "install", "--offline", "--frozen-lockfile"], cwd=str(cls.repo / HUB_PKG),
+                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        if r.returncode != 0:
+            cls._tmp.cleanup()
+            raise unittest.SkipTest("pnpm could not install the hub's lock file offline (no store copy)")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def check_line_install(self, where):
+        """What .sb/check.py runs for a hub change, and what a worker runs: pnpm install in the hub workspace."""
+        r = subprocess.run(["pnpm", "--dir", HUB_PKG, "install", "--frozen-lockfile", "--offline"], cwd=str(where),
+                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_install_in_a_worker_worktree_leaves_the_main_links_unchanged(self):
+        import hub_git
+        before = _hub_links(self.repo)
+        self.assertTrue([k for k in before if not k.endswith(".modules.yaml")])
+        tree = self.home / "worktrees" / "t287"
+        self.assertIsNone(hub_git.make_tree(self.repo, tree, "sb/t287", self.head))  # no paths: a plain ticket
+        nm = tree / HUB_PKG / "node_modules"
+        self.assertTrue(nm.is_dir() and not nm.is_symlink(), "the worktree has packages of its own, not a link")
+        self.check_line_install(tree)
+        _git(self.repo, "worktree", "remove", "--force", str(tree))
+        shutil.rmtree(tree, ignore_errors=True)
+        copy = sbqueue._clean_copy(self.repo, self.head, subprocess.run)  # the check before a landing
+        self.assertIsNotNone(copy)
+        self.check_line_install(copy)
+        sbqueue._drop_clean_copy(self.repo, copy, subprocess.run)
+        self.assertEqual(_hub_links(self.repo), before)
+        self.assertEqual(hub_git.bad_hub_links(self.repo, self.home), [])
+
+    def test_the_start_check_repairs_a_link_into_a_deleted_worktree_with_one_line(self):
+        import io
+        import hub_git
+        link = self.repo / HUB_PKG / "node_modules" / "typescript"
+        good = os.readlink(link)
+        gone = self.home / "worktrees" / "sb-workflow-gone-291" / HUB_PKG / "node_modules" / good
+        link.unlink()
+        link.symlink_to(gone, target_is_directory=True)
+        self.assertEqual(hub_git.bad_hub_links(self.repo, self.home),
+                         [(HUB_PKG + "/node_modules/typescript", str(gone))])
+        out = io.StringIO()
+        self.assertIsNone(hub_git.prestart(self.repo, self.home, out))
+        lines = out.getvalue().splitlines()
+        self.assertEqual([l for l in lines if "pnpm install --frozen-lockfile" in l and "typescript" in l], lines[:1])
+        self.assertEqual(lines, [lines[0], hub_git.START_MARK])  # one line for the repair, then the start mark
+        self.assertTrue(os.path.exists(link))
+        self.assertFalse(str(self.home) in os.path.realpath(link))
+        self.assertEqual(hub_git.bad_hub_links(self.repo, self.home), [])
+        self.assertFalse((self.home / hub_git.DOWN_FILE).exists())
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class HubDownTest(unittest.TestCase):
+    """Ticket 287: a server that cannot load a package is not a silent restart loop. The service's start writes the
+    node error to the log as launchd does; the phone page's /api/state says 'hub down' and the error."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(os.path.realpath(self._tmp.name))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        (self.tmp / "checkout").mkdir()
+        self.server = self.tmp / "server.mjs"
+        self.server.write_text('import { Hono } from "sb-hub-missing-package";\nconsole.log(Hono);\n')
+        self.env = {**os.environ, "SB_HUB_HOME": str(self.home), "SB_HUB_CHECKOUT": str(self.tmp / "checkout")}
+        for k in ("SB_HUB_PORT", "SB_HUB_AGENT", "SB_HUB_PARENT"):
+            self.env.pop(k, None)
+
+    def start_once(self):
+        """One start by the service, its output appended to the log as the LaunchAgent's StandardErrorPath does."""
+        with open(self.home / "com.sb.hub.log", "a") as log:
+            r = subprocess.run(["bash", str(SERVICE), "run", shutil.which("node"), str(self.server)], stdout=log,
+                               stderr=subprocess.STDOUT, env=self.env, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+
+    def lan_state(self):
+        hub_port, lan_port = free_port(), free_port()  # nothing listens on hub_port: the hub is down
+        p = subprocess.Popen([sys.executable, str(LAN), "serve", "--port", str(lan_port), "--hub-port", str(hub_port),
+                              "--bind", "127.0.0.1"], stdout=subprocess.PIPE, text=True, env=self.env)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout and p.stdout.close()))
+        self.assertIn("phone page", p.stdout.readline())
+        token = (self.home / "lan-token").read_text().strip()
+        import urllib.error
+        import urllib.request
+        try:
+            urllib.request.urlopen("http://127.0.0.1:{}/v/{}/api/state".format(lan_port, token), timeout=10)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+        self.fail("the LAN server answered 200 with no hub")
+
+    def test_hub_down_and_the_error_are_in_the_lan_state_answer(self):
+        self.start_once()
+        log = (self.home / "com.sb.hub.log").read_text()
+        self.assertIn("Cannot find package 'sb-hub-missing-package'", log)  # node's own words, not a fixture
+        code, body = self.lan_state()
+        self.assertEqual(code, 502)
+        self.assertTrue(body["down"])
+        self.assertTrue(body["error"].startswith("hub down: "), body)
+        self.assertIn("Cannot find package 'sb-hub-missing-package'", body["error"])
+        self.assertIn("ERR_MODULE_NOT_FOUND", body["error"])
+
+    def test_a_restart_loop_says_hub_down_in_the_log(self):
+        for _ in range(3):
+            self.start_once()
+        log = (self.home / "com.sb.hub.log").read_text()
+        down = [l for l in log.splitlines() if l.startswith("sb hub: hub down: ")]
+        self.assertEqual(len(down), 1, log)
+        self.assertIn("the server stopped 2 times", down[0])
+        self.assertIn("Cannot find package 'sb-hub-missing-package'", down[0])
+        code, body = self.lan_state()
+        self.assertEqual((code, body["error"]), (502, "hub down: " + down[0][len("sb hub: hub down: "):]))
+
+
 if __name__ == "__main__":
     unittest.main()

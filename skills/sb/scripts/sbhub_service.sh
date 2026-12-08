@@ -7,6 +7,7 @@
 #   sbhub_service.sh status
 #   sbhub_service.sh restart
 #   sbhub_service.sh plist [--ts]     print the hub's LaunchAgent without installing it
+#   sbhub_service.sh run <server...>  the service's start: check the hub's package links, then exec the server
 #
 # --ts runs the TypeScript server (skills/sb/hub/packages/server) on the port instead of sbhub.py serve;
 # it starts sbhub.py as its child on a port of its own. install --ts first installs the workspace's
@@ -32,6 +33,11 @@
 # stops the hub normally, which ends its running workers. restart loads new hub code and keeps the workers:
 # it SIGKILLs only the hub's own process and launchd (systemd on Linux) starts it again; never `launchctl kickstart -k`, whose
 # SIGTERM makes the hub end its workers. Logs: $SB_HUB_HOME/com.sb.hub.log and com.sb.hub-lan.log.
+#
+# Before each start (`run`) every package link under the hub's node_modules is checked: one that is broken or leads
+# into a worktree under $SB_HUB_HOME/worktrees gets `pnpm install --frozen-lockfile` in this checkout first, with
+# one log line. When the server still cannot run (the repair failed, or it stopped 3 times in 2 minutes), the log
+# says `sb hub: hub down: <why>` and the phone page's /api/state answers with it (ticket 287).
 set -euo pipefail
 
 OS="$(uname)"
@@ -58,6 +64,7 @@ need_node() { # --ts flag
 
 hub_args() { # --ts flag: the hub service's program arguments, one per line (macOS: under caffeinate)
   [ "$OS" = Darwin ] && printf '%s\n' /usr/bin/caffeinate -i
+  printf '%s\n' /bin/bash "$SCRIPTS/sbhub_service.sh" run  # the start check, then the server itself (exec)
   if [ "$1" = 1 ]; then
     printf '%s\n' "$(command -v node)" "$HUB/packages/server/src/index.ts" --port $HUB_PORT
   else
@@ -275,8 +282,16 @@ case "${1:-}" in
       systemctl --user daemon-reload
     fi
     ;;
+  run)
+    # The service's start (ticket 287): the hub's package links checked and repaired, a restart loop named in the
+    # log and on the phone page ("hub down"), then the server in this process's place.
+    shift
+    "$PY" "$SCRIPTS/hub_git.py" prestart "${SB_HUB_CHECKOUT:-$REPO}" || true  # SB_HUB_CHECKOUT: tests only
+    exec "$@"
+    ;;
   restart)
     loaded com.sb.hub || { echo "sbhub_service: com.sb.hub is not installed; run install"; exit 1; }
+    "$PY" "$SCRIPTS/hub_git.py" repair-links "$REPO" || true  # a service installed before ticket 287 has no run step
     pid="$(listener $HUB_PORT)"
     [ -n "$pid" ] && kill -9 "$pid"  # SIGKILL: the hub cannot end its workers; they live on and are adopted
     for _ in $(seq 1 30); do
@@ -313,7 +328,7 @@ case "${1:-}" in
     done
     ;;
   *)
-    sed -n '5,9p' "$0" | sed 's/^# *//'
+    sed -n '5,10p' "$0" | sed 's/^# *//'
     exit 2
     ;;
 esac

@@ -59,13 +59,15 @@ export function Board(): React.JSX.Element {
   // finished items cleared off the list come from history.db, on a route of their own (ticket 243)
   const state = stateQ.data === undefined ? undefined : withCleared(stateQ.data, clearedQ.data?.items);
   const down = stateQ.isError;
+  // the phone page's server says why the hub is down when it knows (ticket 287): "hub down: <why>"
+  const why = down && stateQ.error.message.startsWith("hub down: ") ? stateQ.error.message.slice("hub down: ".length) : undefined;
   if (state === undefined) {
-    return down ? <Offline first /> : <BoardSkeleton />;
+    return down ? <Offline first why={why} /> : <BoardSkeleton />;
   }
-  return <Loaded state={state} tickets={ticketsQ.data ?? null} down={down} lastOk={stateQ.dataUpdatedAt} />;
+  return <Loaded state={state} tickets={ticketsQ.data ?? null} down={down} why={why} lastOk={stateQ.dataUpdatedAt} />;
 }
 
-function Loaded({ state, tickets, down, lastOk }: { state: State; tickets: BoardData["tickets"]; down: boolean; lastOk: number }): React.JSX.Element {
+function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: BoardData["tickets"]; down: boolean; why?: string | undefined; lastOk: number }): React.JSX.Element {
   const link = useLink();
   const writes = useWrites();
   const [busy, setBusy] = useState(false);
@@ -231,7 +233,7 @@ function Loaded({ state, tickets, down, lastOk }: { state: State; tickets: Board
         <SidebarColumn tree={tree} scope={scope} />
         <main className={cn("flex min-w-0 flex-1 flex-col gap-6 px-4 py-5 sm:px-6", down && "opacity-60")}>
           <Breadcrumb scope={scope} items={state.queue.items} />
-          {down && <Offline lastOk={lastOk} />}
+          {down && <Offline lastOk={lastOk} why={why} />}
           <NowPanel at="top" />
           {state.queue_lock?.mine === false && (
             <div role="alert" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
@@ -264,12 +266,15 @@ function Loaded({ state, tickets, down, lastOk }: { state: State; tickets: Board
   );
 }
 
-function Offline({ first, lastOk }: { first?: boolean; lastOk?: number }): React.JSX.Element {
+function Offline({ first, lastOk, why }: { first?: boolean; lastOk?: number; why?: string | undefined }): React.JSX.Element {
   const at = lastOk !== undefined && lastOk > 0 ? new Date(lastOk).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   return (
     <div role="alert" className={cn("flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn", first === true && "m-6")}>
       <IconWifiOff className="size-4 shrink-0" aria-hidden />
-      {first === true ? "The hub is not answering. The board appears once it does." : `The hub is not answering. Showing the board as it was at ${at}; every change waits until it is back.`}
+      <span className="min-w-0 break-words">
+        {first === true ? "The hub is not answering. The board appears once it does." : `The hub is not answering. Showing the board as it was at ${at}; every change waits until it is back.`}
+        {why !== undefined && <span className="block font-medium">Hub down: {why}</span>}
+      </span>
     </div>
   );
 }
