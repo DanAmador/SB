@@ -180,6 +180,9 @@ class UndoFailsTest(RunnerCase):
             rec = self.hub.state()["queue"]["undo_failed"]["repo/one#1"]
             self.assertEqual(rec["map"], "repo/one")
             self.assertTrue(any(f.startswith("one/") for f in rec["files"]), rec["files"])
+            # an integrator's Play verdict is not a broken build: the board names no build as broken
+            build = self.hub.state()["queue"].get("builds", {}).get(str(self.repo), {})
+            self.assertNotIn("broken", build, build)
 
             # the other map of the same repo goes on: C lands, D (under one/) waits, and so does A's map-mate B
             self.until(lambda: self.state_of("repo/two#3") in ("landed", "review", "done"), timeout=240)
@@ -207,6 +210,22 @@ class UndoFailsTest(RunnerCase):
                        or None, timeout=240)
             self.assertNotIn("undo_failed", self.hub.state()["queue"])
             self.assertEqual(len(self.questions()), 1)
+
+
+class StaleBrokenTest(unittest.TestCase):
+    """A state an older hub saved: a failed undo flagged the build broken with no file to name (sk4te, 2026-12-08)."""
+
+    def test_a_broken_flag_with_no_errors_and_no_hold_is_dropped_on_load_and_a_real_one_stays(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            builds = {"/r/stale": {"green": "abc", "broken": True},
+                      "/r/real": {"green": "abc", "broken": True, "errors": ["A.cs(1,1): error CS1002"]},
+                      "/r/held": {"broken": True, "held": {"cmd": "unity: compile", "files": ["B.cs"]}}}
+            (home / "state.json").write_text(json.dumps({"queue": {"items": [], "version": 1, "builds": builds}}))
+            got = sbhub.Hub(home).state()["queue"]["builds"]
+            self.assertEqual(got["/r/stale"], {"green": "abc"})
+            self.assertTrue(got["/r/real"]["broken"])
+            self.assertTrue(got["/r/held"]["broken"])
 
 
 class UndoHoldTest(unittest.TestCase):

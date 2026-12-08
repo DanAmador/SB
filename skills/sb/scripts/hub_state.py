@@ -593,6 +593,9 @@ class Hub:
         self._history_retry_at = 0.0  # a failed write to history.db is tried again from then on
         self._history_backup = isinstance(saved, dict) and self._history_due(force=True) != ([], [], {})
         self._migrate_nights()
+        for b in (self._data["queue"].get("builds") or {}).values():  # a flag an older hub set on a failed undo:
+            if isinstance(b, dict) and b.get("broken") and not b.get("errors") and not b.get("held"):  # no file to name
+                b.pop("broken", None)
         for a in self._data["agents"].values():  # a row saved with a state the board does not know
             if isinstance(a, dict) and a.get("state") not in (None, *AGENT_STATES):
                 a.update(agent_state(a))
