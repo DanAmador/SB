@@ -3403,7 +3403,6 @@ class Supervisor:
             load = self._load([i for i in q["items"] if i["state"] == "running"])
             startable, noted = [], False
             repo_of = lambda i: (cached.get(i["key"]) or {}).get("repo") or i.get("repo")
-            paths_of = lambda i: (cached.get(i["key"]) or {}).get("paths")
             for i in q["items"]:
                 if i["state"] != "queued":
                     continue
@@ -3517,8 +3516,6 @@ class Supervisor:
                 repo = (t or {}).get("repo") or item.get("repo")
                 if t is not None and hub_git.parked_hold(q["items"], item["key"], t.get("paths")):
                     continue  # its files meet a parked ticket's unlanded work: it waits for that one, and only it does
-                if t is not None and hub_git.chained_ahead(q["items"], item["key"], repo, t.get("paths"), repo_of, paths_of):
-                    continue  # a ticket queued before it names one of its files: it starts after that one lands or fails (ticket 278)
                 if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
                     continue  # its repo's build is broken outside any ticket: nothing new starts on it
                 if hub_undo.undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
@@ -3665,10 +3662,6 @@ class Supervisor:
 
             first = self._retry_first(items, by)
 
-            def chained_ahead(k: str, repo: str | None, paths: Iterable[str] | None) -> tuple[str, str] | None:
-                return hub_git.chained_ahead(items, k, repo, paths, lambda x: (by.get(x["key"]) or {}).get("repo") or x.get("repo"),
-                                             lambda x: (by.get(x["key"]) or {}).get("paths"))
-
             def ahead(t: Row) -> str | None:  # a blocker still in the queue that has not landed
                 return next((k for k in (sbqueue._blocker_key(t, b, list(by.values())) for b in t["blocked_by_open"])
                              if k in keys and k not in landed), None)
@@ -3702,9 +3695,6 @@ class Supervisor:
                 elif t is not None and hub_git.parked_hold(items, i["key"], t.get("paths")):
                     pk, shared = hub_git.parked_hold(items, i["key"], t.get("paths"))  # pyright: ignore[reportGeneralTypeIssues]  # parked_hold is truthy on the test just above
                     w = ("files", pk, "shares {} with {}, which is parked: its work has not landed".format(shared, pk))
-                elif t is not None and chained_ahead(i["key"], repo, t.get("paths")):
-                    ck, shared = chained_ahead(i["key"], repo, t.get("paths"))  # pyright: ignore[reportGeneralTypeIssues]  # truthy on the test just above
-                    w = ("files", ck, "shares {} with {}, which is queued ahead of it".format(shared, ck))
                 elif i["kind"] == "ticket" and first.get(repo, i["key"]) != i["key"]:
                     w = ("after", first[repo], "comes after the next try of {}, which its map waits on".format(first[repo]))
                 elif t is not None and sbqueue.layer_of(t):
