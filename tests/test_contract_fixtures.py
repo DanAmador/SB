@@ -111,6 +111,7 @@ class ContractFixturesTest(unittest.TestCase):
             self.hub._data["installed"] = {n: {"kind": "claude", "dir": str(self.root / (".claude-" + n)), "model": None,
                                                "limited_until": None} for n in ("main", "spare")}
             self.hub._data["queue"]["agent"] = "main"
+        self.addCleanup(self.hub.stop_inbox)
         self.sup = Supervisor(self.hub, port=4321)
         self.sup.close_off = False
         self.addCleanup(self.sup.stop)
@@ -476,6 +477,21 @@ class ContractFixturesTest(unittest.TestCase):
         r("agents_dismiss", {"agent": "sess-3"})
         r("agents_clear-quiet", {})
         self.assertEqual(r("review_now", {}), {"ok": True, "started": []})  # the queue was stopped: none starts
+        # ticket 136: a write through the inbox, its row, and queue rm taking out a ticket waiting in recheck
+        paused = self.hub.state()["queue"]["paused"]
+        ev = self.record("events", "/api/events", {"kind": "queue/pause", "payload": {"paused": paused},
+                                                   "source_id": "fixture-1", "wait": 5})["event"]
+        self.assertEqual(ev["status"], "done")
+        self.record("event", "/api/event?id={}".format(ev["id"]))
+        self.record("event-unknown", "/api/event?id=999999", status=404)
+        self.record("events-unknown-kind", "/api/events", {"kind": "queue/explode", "payload": {}}, 400)
+        added = r("queue_add", {"keys": ["repo/one#4"]})["added"]
+        self.assertEqual(added, ["repo/one#4"])
+        with self.hub._lock:
+            item = next(i for i in self.hub._data["queue"]["items"] if i["key"] == "repo/one#4")
+            item.update(state="recheck", recheck_at=None, rechecks=sbhub.hub_base.RECHECKS_MAX, note="checks could not run")
+        out = r("queue_remove", {"keys": ["repo/one#4"]})
+        self.assertEqual((out["removed"], out["was"]), (["repo/one#4"], {"repo/one#4": "recheck"}))
         self.record("missing-field", "/api/lock", {"key": "x"}, 400)
         self.record("bad-value", "/api/ask", {"agent": "a", "q": "?", "options": ["one"], "default": "one", "wait": 1}, 400)
         for action, text in (("comment", "Checked from the fixture."), ("tier", "opus"), ("checks", "true")):
@@ -511,7 +527,7 @@ class ContractFixturesTest(unittest.TestCase):
                     i.update(state="done", started=self.clock.t, ended=self.clock.t, note="done")
         self.hub._queue_write(None, finish)
         self.assertNotIn("cleared", self.hub.state()["queue"])
-        self.assertEqual([i["key"] for i in self.record("history", "/api/history")["items"]], [tidy])
+        self.assertEqual([i["key"] for i in self.record("history", "/api/history")["items"]], [tidy, "repo/one#4"])  # #4 taken out above
         self.record("history-page", "/api/history?limit=1&offset=1&since={}".format(int(START)))
         self.record("history-refused", "/api/history?limit=many", status=400)
 

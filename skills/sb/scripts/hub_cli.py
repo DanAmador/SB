@@ -13,10 +13,12 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, TypedDict, cast
 
+import sbinbox
 import sbqueue
 import hub_base
 
@@ -460,8 +462,82 @@ def cmd_trust(a: argparse.Namespace, yes: bool) -> int:
     return 0
 
 
+CLI_EVENT_WAIT = 600  # the CLI reads its row's status this long before it says the hub applies it later
+
+
+def cli_event(port: int, kind: str, payload: Mapping[str, Any], wait: float | None = None) -> tuple[int, Any]:
+    """(status, answer) of one write asked through the hub's inbox (ticket 136); (0, {}) when the hub is down.
+
+    The row is added under an id this call makes, so a request that timed out while the hub was busy is sent again
+    and finds the row it added; the answer is then read from the row's status, never from a reply that came late."""
+    sid = "cli-" + uuid.uuid4().hex
+    row: dict[str, Any] | None = None
+    for _ in range(5):
+        code, out = call(port, "/api/events", {"kind": kind, "payload": dict(payload), "source_id": sid, "wait": 5},
+                         timeout=15)
+        if code == 200 and isinstance(out.get("event"), dict):
+            row = out["event"]
+            break
+        if code != 0:
+            return code, out
+        if call(port, "/api/state")[0] == 0:
+            return 0, {}
+        time.sleep(1)
+    if row is None:
+        return 0, {}
+    got: dict[str, Any] = row
+    end = time.monotonic() + (CLI_EVENT_WAIT if wait is None else wait)
+    while got["status"] not in sbinbox.ENDED:
+        if time.monotonic() > end:
+            return 202, {"ok": False, "error": "event {} is still {}: the hub applies it when it gets to it "
+                         "(sbhub queue event {})".format(got["id"], got["status"], got["id"])}
+        time.sleep(0.3)
+        code, out = call(port, "/api/event?id={}".format(got["id"]), timeout=10)
+        if code == 200 and isinstance(out.get("event"), dict):
+            got = out["event"]
+    return got["code"] or 500, got["answer"] or {}
+
+
 def cmd_queue(a: argparse.Namespace) -> int:
     port, act, rest = a.port, a.action, a.rest
+    if act == "event" and len(rest) == 1 and rest[0].isdigit():  # one inbox row: what was asked and what came of it
+        code, out = call(port, "/api/event?id={}".format(int(rest[0])), timeout=10)
+        if code == 0:
+            print("sbhub: not running", file=sys.stderr)
+            return 2
+        if code != 200:
+            print(out.get("error") or "no such event", file=sys.stderr)
+            return 1
+        e = out["event"]
+        print("event {id}: {kind} from {source}, {status}".format(**e))
+        if e["answer"]:
+            print(e["answer"].get("error") or "ok")
+        return 0
+    if act == "rm":  # never reads the tickets first: it answers from its row alone (ticket 136)
+        if rest and all("#" in k or k.startswith("job:") for k in rest):  # whole keys: a job has no map and number
+            keys = sorted(set(rest))
+        elif len(rest) >= 2 and all(n.isdigit() for n in rest[1:]):
+            keys = sorted({"{}#{}".format(rest[0], int(n)) for n in rest[1:]})
+        else:
+            print("usage: queue rm <map> <NNN>... | queue rm <key>... (map#N or job:...)", file=sys.stderr)
+            return 1
+        code, out = cli_event(port, "queue/remove", {"keys": keys})
+        if code == 0:
+            print("sbhub: not running", file=sys.stderr)
+            return 2
+        if not out.get("ok"):
+            print(out.get("error") or "not done (hub answered {})".format(code), file=sys.stderr)
+            return 1
+        was = out.get("was") or {}
+        print("took out {}".format(", ".join("{} ({})".format(k, was.get(k, "?")) for k in out.get("removed") or [])
+                                   or "nothing"))
+        for k in out.get("kept") or []:
+            print("kept {}: {}".format(k["key"], k["reason"]))
+        for k in out.get("absent") or []:
+            print("{}: not in the queue (already so)".format(k))
+        for k in out.get("reopened") or []:
+            print("{}: its claim is let go, the ticket is open again".format(k))
+        return 0
     code, rows = call(port, "/api/tickets", timeout=70)  # first: it also seeds the queue
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
@@ -480,27 +556,19 @@ def cmd_queue(a: argparse.Namespace) -> int:
             if not t["queued"]:
                 print("    {}  {}: {}  {}".format(k, t["state"], t["reason"], t["title"]))
         return 0
-    if act in ("add", "rm"):
+    if act == "add":
         if len(rest) < 2:
-            print("usage: queue {} <map> <NNN>...".format(act), file=sys.stderr)
+            print("usage: queue add <map> <NNN>...", file=sys.stderr)
             return 1
         keys = {"{}#{}".format(rest[0], int(n)) for n in rest[1:]}
-        for _ in range(hub_git.QUEUE_TRIES):  # a write on a stale version is read again and tried again
-            have = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]
-            want = (have + [k for k in sorted(keys) if k not in have] if act == "add"
-                    else [k for k in have if k not in keys])
-            code, out = call(port, "/api/queue/set", {"keys": want, "version": q["version"],
-                                                      **({"agent": a.by} if act == "add" and a.by else {}),
-                                                      **({"account": a.agent} if act == "add" and a.agent else {})})
-            if not out.get("stale"):
-                break
-            q = out.get("queue") or call(port, "/api/state")[1]["queue"]
-        if out.get("ok") and act == "add":  # what the hub kept, not what was asked: a key it left out is named
+        # one inbox row, applied on the queue as it is when its turn comes: no version, never stale (ticket 136)
+        code, out = cli_event(port, "queue/add", {"keys": sorted(keys), **({"agent": a.by} if a.by else {}),
+                                                  **({"account": a.agent} if a.agent else {})})
+        if out.get("ok"):  # what the hub kept, not what was asked: a key it left out is named
             got = out.get("queue") or call(port, "/api/state")[1]["queue"]
             items = [i for i in got["items"] if i["kind"] == "ticket"]
-            now = {k for i in items if i["state"] == "queued" for k in sbqueue.item_keys(i)}
             held = {k for i in items if i["state"] in sbqueue.LIVE for k in sbqueue.item_keys(i)}
-            moved, lost = sorted(k for k in keys if k in now and k not in have), sorted(keys - held)
+            moved, lost = list(out.get("added") or []), sorted(keys - held)
             if moved or not lost:
                 print("queued {}".format(", ".join(moved) or "nothing new (already so)"))
             why = {sbqueue.key(t): t.get("reason") for t in rows if isinstance(t, dict)} if isinstance(rows, list) else {}
@@ -509,15 +577,11 @@ def cmd_queue(a: argparse.Namespace) -> int:
                 print("sbhub: not queued: {} ({})".format(k, why.get(k) or "not an open ticket"), file=sys.stderr)
             if lost:
                 return 1
-        elif out.get("ok"):
-            moved = sorted(set(have) - set(want))
-            print("unqueued {}".format(", ".join(moved) or "nothing new (already so)"))
     elif act == "integrate":
         if len(rest) < 2:
             print("usage: queue integrate <map> <NNN>...", file=sys.stderr)
             return 1
-        code, out = call(port, "/api/queue/integrate", {"keys": ["{}#{}".format(rest[0], int(n)) for n in rest[1:]]},
-                         timeout=60)  # it reads every night it may copy a ticket from
+        code, out = cli_event(port, "queue/integrate", {"keys": ["{}#{}".format(rest[0], int(n)) for n in rest[1:]]})
         if out.get("ok"):
             print("queued for a Unity pass: " + ", ".join(out["queued"]))
     elif act == "stop":  # the owner's Stop: a running ticket, or one waiting to recheck, leaves the queue
@@ -525,11 +589,11 @@ def cmd_queue(a: argparse.Namespace) -> int:
             print("usage: queue stop <map> <NNN> <why...>", file=sys.stderr)
             return 1
         key = "{}#{}".format(rest[0], int(rest[1]))
-        code, out = call(port, "/api/queue/stop", {"key": key, "reason": " ".join(rest[2:]), "version": q["version"]})
+        code, out = cli_event(port, "queue/stop", {"key": key, "reason": " ".join(rest[2:]), "version": None})
         if out.get("ok"):
             print("stopping {}: it ends at the hub's next tick, its work left on its branch".format(key))
     elif act in ("pause", "resume"):
-        code, out = call(port, "/api/queue/pause", {"paused": act == "pause"})
+        code, out = cli_event(port, "queue/pause", {"paused": act == "pause"})
     elif act == "job":
         prompt = a.prompt
         if a.prompt_file:
@@ -542,22 +606,26 @@ def cmd_queue(a: argparse.Namespace) -> int:
             print("usage: queue job --project P --agent A [--model M] [--name N] [--at HH:MM] (--prompt TEXT | --prompt-file F)",
                   file=sys.stderr)
             return 1
-        code, out = call(port, "/api/queue/job", {"project": a.project, "prompt": prompt, "agent": a.agent, "at": a.at,
+        code, out = cli_event(port, "queue/job", {"project": a.project, "prompt": prompt, "agent": a.agent, "at": a.at,
                                                   "model": a.model, "name": a.name})
         if out.get("ok"):
             print(out["key"])
     elif act == "agent" and rest:
-        code, out = call(port, "/api/queue/agent", {"name": rest[0]})
+        code, out = cli_event(port, "queue/agent", {"name": rest[0]})
     elif act == "agents" and rest:
-        code, out = call(port, "/api/queue/agents", {"names": rest, "version": q["version"]})
+        code, out = cli_event(port, "queue/agents", {"names": rest, "version": None})
     else:
-        print("usage: queue [add|rm <map> <NNN>...|stop <map> <NNN> <why...>|pause|resume|agent <name>|agents <name>...]",
+        print("usage: queue [add|rm <map> <NNN>...|stop <map> <NNN> <why...>|pause|resume|agent <name>|agents <name>...|"
+              "event <id>]",
               file=sys.stderr)
         return 1
+    if code == 0:
+        print("sbhub: not running", file=sys.stderr)
+        return 2
     if out.get("ok"):
         return 0
-    print("the queue kept changing, {} tries failed: try again".format(hub_git.QUEUE_TRIES) if out.get("stale")
-          else out.get("error") or "not done (hub answered {})".format(code), file=sys.stderr)
+    print(out.get("error") or ("the queue changed meanwhile: try again" if out.get("stale")
+                               else "not done (hub answered {})".format(code)), file=sys.stderr)
     return 1
 
 
@@ -581,12 +649,12 @@ def cmd_night(a: argparse.Namespace) -> int:
               else "{} left the run".format(agent))
         return 0
     if a.action == "start":
-        code, out = call(a.port, "/api/night/start", {"name": a.name, "by": a.by or os.environ.get("SB_HUB_AGENT"),
+        code, out = cli_event(a.port, "night/start", {"name": a.name, "by": a.by or os.environ.get("SB_HUB_AGENT"),
                                                     "drain": bool(a.drain)})
     elif a.action == "stop":
-        code, out = call(a.port, "/api/night/stop", {"mode": a.mode})
+        code, out = cli_event(a.port, "night/stop", {"mode": a.mode})
     elif a.action == "fresh":
-        code, out = call(a.port, "/api/night/fresh", {"name": a.name, "by": a.by or os.environ.get("SB_HUB_AGENT")})
+        code, out = cli_event(a.port, "night/fresh", {"name": a.name, "by": a.by or os.environ.get("SB_HUB_AGENT")})
         if code == 200:
             e = out["ended"]
             print("{} ended (fresh): {} done, {} failed, {} skipped kept in History".format(
@@ -694,7 +762,7 @@ def cmd_integrate(a: argparse.Namespace) -> int:
         print("sbhub: say which chat with --agent", file=sys.stderr)
         return 1
     body = {"agent": agent, "key": a.key, "action": a.action, **({"note": a.note} if a.note else {})}
-    code, out = call(a.port, "/api/run/integrate", body)
+    code, out = cli_event(a.port, "run/integrate", body)
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2
@@ -712,7 +780,7 @@ def cmd_take(a: argparse.Namespace) -> int:
     if not agent:
         print("sbhub: say which chat with --agent", file=sys.stderr)
         return 1
-    code, out = call(a.port, "/api/run/take", {"agent": agent, "key": a.key})
+    code, out = cli_event(a.port, "run/take", {"agent": agent, "key": a.key})
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2
@@ -734,7 +802,7 @@ def cmd_done(a: argparse.Namespace) -> int:
     if not agent:
         print("sbhub: say which chat with --agent", file=sys.stderr)
         return 1
-    code, out = call(a.port, "/api/run/done", {"agent": agent, "key": a.key, **({"note": a.note} if a.note else {})})
+    code, out = cli_event(a.port, "run/done", {"agent": agent, "key": a.key, **({"note": a.note} if a.note else {})})
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2

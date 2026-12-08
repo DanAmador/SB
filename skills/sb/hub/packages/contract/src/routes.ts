@@ -31,6 +31,7 @@ export const ROUTES = {
   "GET /api/item/feed": json({ 200: s.ItemFeed, 404: s.ApiError }),
   "GET /api/media": { kind: "media" as const, answers: { 200: s.MediaType, 206: s.MediaType, 404: z.literal(""), 416: z.literal("") } },
   "GET /api/question/:id": json({ 200: s.Question, 404: s.ApiError }),
+  "GET /api/event": json({ 200: s.EventAnswer, 404: s.ApiError }),
 
   "POST /api/answer/defaults": post(s.AnswerDefaultsBody, { 200: s.AnswerDefaultsOut }),
   "POST /api/report": post(s.ReportBody, { 200: s.ReportAnswer }),
@@ -54,6 +55,9 @@ export const ROUTES = {
   "POST /api/queue/integrate": post(s.QueueIntegrateBody, { 200: s.QueueIntegrateAnswer }),
   "POST /api/queue/remove_job": post(s.QueueRemoveJobBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/stop": post(s.QueueStopBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/add": post(s.QueueAddBody, { 200: s.QueueAddAnswer }),
+  "POST /api/queue/remove": post(s.QueueRemoveBody, { 200: s.QueueRemoveAnswer }),
+  "POST /api/events": post(s.EventBody, { 200: s.EventAnswer }),
   "POST /api/night/start": post(s.NightStartBody, { 200: s.NightAnswer }),
   "POST /api/night/stop": post(s.NightStopBody, { 200: s.NightAnswer }),
   "POST /api/night/rename": post(s.NightRenameBody, { 200: s.NightAnswer }),

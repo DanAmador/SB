@@ -23,7 +23,8 @@ and never fail a session when it is down.
                                       delivers it (mid-turn, at the end of its turn, or with
                                       the next prompt)
   sbhub.py queue                      tonight's ticket queue in run order, with each ticket's state
-  sbhub.py queue add|rm <map> <NNN>...   tick or untick tickets (running and finished items stay)
+  sbhub.py queue add|rm <map> <NNN>...   tick or untick tickets (busy and finished items stay;
+                                         rm also takes whole keys: map#N or job:...)
   sbhub.py night start [--name N] [--drain]
                                       Start: open a run, take in what is queued and resume the queue; a second
                                       start is refused. Queueing never opens a run: with none live, work waits for

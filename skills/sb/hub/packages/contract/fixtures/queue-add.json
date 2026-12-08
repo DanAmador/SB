@@ -1,0 +1,56 @@
+{
+  "body": {
+    "added": [
+      "repo/one#4"
+    ],
+    "ok": true,
+    "queue": {
+      "agent": "main",
+      "agents": [
+        "main",
+        "spare"
+      ],
+      "bases": {},
+      "final_review": true,
+      "items": [
+        {
+          "agent": null,
+          "commit": null,
+          "ended": null,
+          "key": "repo/one#4",
+          "kind": "ticket",
+          "night": "night-fixture-2",
+          "note": "",
+          "started": null,
+          "state": "queued",
+          "title": "D",
+          "tries": 0
+        }
+      ],
+      "maps": [
+        "repo/one"
+      ],
+      "night": "night-fixture-2",
+      "paused": false,
+      "repos": {
+        "/fixture/repo": {
+          "at_once": 2,
+          "running": 0,
+          "side_by_side": 3
+        }
+      },
+      "runs": {},
+      "seeded": true,
+      "stop_at": 1794549600.0,
+      "version": 44
+    }
+  },
+  "contentType": "application/json",
+  "request": {
+    "keys": [
+      "repo/one#4"
+    ]
+  },
+  "route": "POST /api/queue/add",
+  "status": 200
+}

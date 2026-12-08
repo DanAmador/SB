@@ -1,9 +1,27 @@
 {
   "body": {
-    "items": [],
+    "items": [
+      {
+        "agent": null,
+        "commit": null,
+        "ended": 1794528060.0,
+        "key": "repo/one#4",
+        "kind": "ticket",
+        "night": "night-fixture-2",
+        "note": "taken out of the queue by you (it was recheck)",
+        "pid": null,
+        "pid_start": null,
+        "recheck_at": null,
+        "rechecks": 6,
+        "started": null,
+        "state": "skipped",
+        "title": "D",
+        "tries": 0
+      }
+    ],
     "limit": 1,
     "offset": 1,
-    "total": 1
+    "total": 2
   },
   "contentType": "application/json",
   "route": "GET /api/history",
