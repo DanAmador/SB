@@ -1768,7 +1768,8 @@ class TicketRun:
                 report_text = report.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 report_text = ""
-            integ = folder / "{}-integrate.md".format(int(t["num"]))  # what the integrator played and fixed on main
+            played_report = (item.get("played") or {}).get("report")
+            integ = Path(played_report) if played_report else folder / "{}-integrate.md".format(int(t["num"]))  # what the integrator played and fixed on main
             try:
                 integ_text = integ.read_text(encoding="utf-8", errors="replace") if integ.is_file() else ""
             except OSError:

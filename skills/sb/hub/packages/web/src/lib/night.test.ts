@@ -205,7 +205,10 @@ describe("repoLines, accountLines, poolWith", () => {
   });
   it("reads each account's two windows only while they last, and who is in the pool", () => {
     const st = { now: NOW, queue: { agent: "main", agents: ["main"] }, installed: { main: { usage: { five_hour: 0.4, five_hour_resets: NOW + 60, seven_day: 0.2, seven_day_resets: NOW - 1, at: NOW } }, spare: {} } } as never;
-    expect(accountLines(st)).toEqual([{ name: "main", inPool: true, five: 40, fiveResets: NOW + 60, week: null, weekResets: null }, { name: "spare", inPool: false, five: null, fiveResets: null, week: null, weekResets: null }]);
+    expect(accountLines(st)).toEqual([
+      { name: "main", inPool: true, five: 40, fiveResets: NOW + 60, week: null, weekResets: null, limitedUntil: null },
+      { name: "spare", inPool: false, five: null, fiveResets: null, week: null, weekResets: null, limitedUntil: null },
+    ]);
   });
   it("will not empty the pool", () => {
     expect(poolWith(["main"], "main", false)).toBeNull();

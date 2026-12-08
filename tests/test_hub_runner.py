@@ -832,6 +832,42 @@ class AgyRunTest(RunnerCase):
         self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertNotIn("tokens", self.hub.state()["installed"]["agy"])
 
+    def test_agy_quota_reading_parses_usage_json_and_unparks_stale_limit(self):
+        payload = json.dumps({"command": {"name": "usage", "data": {"groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.975, "reset_time": "2026-12-14T21:23:22Z"},
+                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.92, "reset_time": "2026-12-08T02:23:22Z"},
+            ]},
+            {"name": "Claude and GPT models", "buckets": [
+                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"},
+                {"id": "3p-5h", "window": "5h", "remaining_fraction": 0.0, "reset_time": "2026-12-08T05:00:00Z"},
+            ]},
+        ]}}})
+        got = sbhub.hub_usage.agy_quota_reading("AGY_USAGE_OK\n" + payload, "gemini-4-neon-medium")
+        self.assertIsNotNone(got)
+        reading, rejected = got
+        self.assertAlmostEqual(reading["five_hour"], 0.08, places=4)
+        self.assertAlmostEqual(reading["seven_day"], 0.025, places=4)
+        self.assertIsNotNone(reading["five_hour_resets"])
+        self.assertIsNotNone(reading["seven_day_resets"])
+        self.assertIsNone(rejected)
+        got_3p = sbhub.hub_usage.agy_quota_reading(payload, "claude-opus-5-5-high")
+        self.assertIsNotNone(got_3p)
+        self.assertEqual(got_3p[0]["five_hour"], 1.0)
+        self.assertIsNone(got_3p[0]["seven_day_resets"])  # epoch 0 -> None
+        self.assertIsNotNone(got_3p[1])  # 0 remaining -> rejected until reset
+        # A stale limited_until on agy is cleared once the quota probe reports free quota
+        with self.hub._lock:
+            self.hub._data["installed"]["agy"]["limited_until"] = self.clock.t + 36000
+            self.hub._data["installed"]["agy"]["probed"] = 0
+            self.hub._save()
+        self.sup.probe = lambda agent, cwd: "AGY_USAGE_OK\n" + payload
+        self.sup._probe()
+        inst = self.hub.state()["installed"]["agy"]
+        self.assertIsNone(inst["limited_until"])
+        self.assertAlmostEqual(inst["usage"]["five_hour"], 0.08, places=4)
+        self.assertAlmostEqual(inst["usage"]["seven_day"], 0.025, places=4)
+
 
 class TicketLoopTest(RunnerCase):
     def test_a_new_queue_starts_nothing_until_the_owner_resumes_it(self):

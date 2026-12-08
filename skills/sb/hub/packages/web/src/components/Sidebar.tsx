@@ -182,9 +182,9 @@ export function Breadcrumb({ scope, items }: { scope: Scope; items: readonly Que
   const what = scope.map === "" ? "one project" : "one map";
   const parts = [hidden.running > 0 && `${String(hidden.running)} running`, hidden.queued > 0 && `${String(hidden.queued)} queued`].filter(Boolean);
   return (
-    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
+    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-foreground">
       <span className="flex items-center gap-2 font-medium">
-        <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
+        <IconAlertTriangle className="size-4 shrink-0 text-warn" aria-hidden />
         Showing {what} only{parts.length > 0 ? `: ${parts.join(" and ")} elsewhere ${hidden.running + hidden.queued === 1 ? "is" : "are"} hidden` : ""}
       </span>
     <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm">

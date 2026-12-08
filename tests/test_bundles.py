@@ -89,5 +89,36 @@ class Bundles(VaultCase):
         again = json.loads(self.sb("bundle", real, "--suggest", "--json").stdout)
         self.assertTrue(all(not set(first) & set(g["tickets"]) for g in again))
 
+    def test_unity_project_bundles_queue_as_one_item_while_stack_layer_stays_single(self):
+        import sys
+        scripts = str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import hub_state
+        from sbhub import Hub
+        unity_repo = Path(self._tmp.name) / "unity-game"
+        (unity_repo / "ProjectSettings").mkdir(parents=True)
+        (unity_repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
+        umap = "unity/dots"
+        self.sb("init", umap, "--why", "Because.", "--title", "Dots", "--destination", "Play.", "--repo", str(unity_repo))
+        for n in ("a", "b", "c", "d", "e"):
+            self.sb("new", umap, "--title", n, "--why", "Because.", "--question", "Do " + n,
+                    "--done-when", "1. In Play: " + n + " works", "--no-sync")
+        self.sb("bundle", umap, "1,2", "--name", "first")
+        self.sb("bundle", umap, "3,4,5", "--name", "second")
+        raw = self.sb("tickets", "--json").stdout
+        rows = [r for r in json.loads(raw) if r["map"] == umap]
+        self.assertEqual({r["bundle"] for r in rows}, {"first", "second"})
+        self.assertTrue(all(not hub_state.bundle_single(r) for r in rows))
+        self.assertTrue(hub_state.bundle_single({**rows[0], "layer": "L1"}))
+        hub = Hub(Path(self._tmp.name) / "hub", run=lambda: raw)
+        hub.tickets()
+        hub.queue_map(umap, hub.state()["queue"]["version"])
+        items = hub.state()["queue"]["items"]
+        self.assertEqual([(i["key"], i.get("bundle")) for i in items], [
+            (umap + "#1", {"name": "first", "keys": [umap + "#1", umap + "#2"]}),
+            (umap + "#3", {"name": "second", "keys": [umap + "#3", umap + "#4", umap + "#5"]}),
+        ])
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,23 +80,36 @@ describe("an account's five hours", () => {
     expect(p.five?.fits).toEqual({ haiku: 0, sonnet: 0, opus: 0 });
     expect(p.five?.old).toBe(true);
   });
-  it("has no reading for an account never read, or an agy one", () => {
+  it("has no reading for an account never read, and shows agy's quota when present without pacing it", () => {
     const s = state({ a: account(), g: account({ kind: "agy" }) });
     expect(accountPace("a", account(), s).five).toBeNull();
-    expect(accountPace("g", account({ kind: "agy", usage: usage(0.3) }), s).five).toBeNull();
+    expect(accountPace("g", account({ kind: "agy" }), s).five).toBeNull();
     expect(accountPace("g", account({ kind: "agy" }), s).inPool).toBe(false);
+    const gWithUsage = account({ kind: "agy", usage: usage(0.08, 0.025) });
+    const gp = accountPace("g", gWithUsage, state({ g: gWithUsage }));
+    expect(gp.five?.used).toBe(0.08);
+    expect(gp.week?.used).toBe(0.025);
+    // agy is left out of the Claude pool's sums
+    const claude = account({ usage: usage(0.3) });
+    const pool = poolPace(state({ a: claude, g: gWithUsage }, [], ["a", "g"]));
+    expect(pool.inUse).toBe(1);
+    expect(pool.top).toBe(0.3);
   });
   it("shows an agy agent's tokens of today and per ticket, and none of another day", () => {
     const d = new Date(NOW * 1000);
     const day = `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const tokens = { day, tokens_in: 25157, tokens_out: 20, cache_read: 0, runs: 1, at: NOW - 60, per_ticket: { avg: 25177, n: 1 } };
     const g = account({ kind: "agy", tokens });
-    expect(accountPace("g", g, state({ g })).tokens).toEqual({ tokensIn: 25157, tokensOut: 20, runs: 1, perTicket: 25177, at: NOW - 60 });
-    expect(agyPace(account({ kind: "agy", tokens: { ...tokens, day: "2000-01-01" } }), NOW)).toMatchObject({ runs: 0, tokensIn: 0, perTicket: 25177 });
-    expect(agyPace(account({ kind: "agy" }), NOW)).toEqual({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null });
+    expect(accountPace("g", g, state({ g })).tokens).toEqual({ tokensIn: 25157, tokensOut: 20, runs: 1, perTicket: 25177, at: NOW - 60, limitedUntil: null });
+    expect(agyPace(account({ kind: "agy", tokens: { ...tokens, day: "2000-01-01" } }), NOW)).toMatchObject({ runs: 0, tokensIn: 0, perTicket: 25177, limitedUntil: null });
+    expect(agyPace(account({ kind: "agy" }), NOW)).toEqual({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null, limitedUntil: null });
+    expect(agyPace(account({ kind: "agy", limited_until: NOW + HOUR }), NOW)?.limitedUntil).toBe(NOW + HOUR);
+    expect(agyPace(account({ kind: "agy", limited_until: NOW - 1 }), NOW)?.limitedUntil).toBeNull();
     expect(accountPace("a", account(), state({ a: account() })).tokens).toBeNull();
-    expect(agyLine({ tokensIn: 1_250_000, tokensOut: 41_000, runs: 3, perTicket: null, at: null })).toBe("Today 1.3M tokens over 3 runs · no quota share, not paced");
-    expect(agyLine({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null })).toBe("No run today · no quota share, not paced");
+    expect(agyLine({ tokensIn: 1_250_000, tokensOut: 41_000, runs: 3, perTicket: null, at: null, limitedUntil: null })).toBe("Today 1.3M tokens over 3 runs · no quota share, not paced");
+    expect(agyLine({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null, limitedUntil: null })).toBe("No run today · no quota share, not paced");
+    expect(agyLine({ tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null, limitedUntil: NOW + HOUR }, NOW)).toMatch(/^Quota limit · resets .+ · No run today$/);
+    expect(agyLine({ tokensIn: 1_250_000, tokensOut: 41_000, runs: 3, perTicket: null, at: null, limitedUntil: NOW + 2 * 86400 }, NOW)).toMatch(/^Quota limit · resets \S+ .+ · Today 1\.3M tokens over 3 runs$/);
   });
   it("shows a Codex account's reading, with no ticket estimate until a Codex cost is learned", () => {
     const e = account({ kind: "codex", usage: usage(0.04, 0.21) });

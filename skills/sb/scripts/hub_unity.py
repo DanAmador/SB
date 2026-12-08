@@ -533,6 +533,80 @@ def is_unity(repo: str | Path | None) -> bool:
     return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
 
 
+def bundle_integrate_brief(name: str, members: Sequence[Mapping[str, Any]], repo: str | Path,
+                           before: str, sha: str, folder: str | Path, out: str | Path, sbmap: str) -> str:
+    """The integrator's prompt for a Unity bundle (templates/integrate.md, its `bundle` and `bundle ticket` forms):
+    every ticket's In Play lines and report in bundle order, played in one Play session on `repo`."""
+    parts: list[str] = []
+    folder_p = Path(folder)
+    for n, m in enumerate(members, 1):
+        t = m["t"]
+        num = int(t["num"])
+        nnn = "{:03d}".format(num)
+        plays = sbqueue.play_lines(t.get("done_when"))
+        play_text = "\n".join("  - " + p for p in plays) if plays else "  - (no In Play lines; verify its Play checks from the worker's report)"
+        parts.append(sbqueue._fill(INTEGRATE, {
+            "position": str(n), "title": t["title"], "ticket": "{}/{}".format(t["map"], nnn),
+            "sbmap": sbmap, "map": t["map"], "num3": nnn, "commit": str(m["sha"])[:12],
+            "report": str(folder_p / "{}.md".format(num)),
+            "done_when": t.get("done_when") or "(none written)", "play_lines": play_text,
+        }, form="bundle ticket").rstrip("\n"))
+    first_t = members[0]["t"]
+    return sbqueue._fill(INTEGRATE, {
+        "name": name, "count": str(len(members)), "repo_name": Path(str(repo)).name, "repo": str(repo),
+        "before": before[:12], "sha": sha[:12], "lock": unity_lock(repo), "tickets": "\n\n".join(parts),
+        "minutes": str(INTEGRATE_MINUTES), "map": first_t["map"], "out": str(out),
+    }, form="bundle")
+
+
+_VERDICT_RE = re.compile(r"^\s*VERDICT:\s*(works|broken|no unity)\s*$", re.M | re.I)
+
+
+def bundle_stage_verdicts(report: str | Path, keys: Sequence[str]) -> tuple[str | None, dict[str, tuple[str | None, str]]]:
+    """Parse a bundle integrator's report into `(whole_verdict, {key: (verdict, finding)})`.
+    Each ticket gets its own `## <map>/<num3>` section's last `VERDICT:` line and its section text (excluding the
+    heading and verdict line). A whole-report `VERDICT: no unity` (or any section saying `no unity`) returns
+    `whole_verdict == 'no unity'`."""
+    out: dict[str, tuple[str | None, str]] = {k: (None, "") for k in keys}
+    try:
+        text = Path(report).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, out
+    if not text.strip():
+        return None, out
+    # Split into level-2 sections; match headings to bundle keys (`map/0*num` or `map#num`)
+    chunks = re.split(r"(?m)^(?=## )", text)
+    matched: set[str] = set()
+    for chunk in chunks:
+        if not chunk.startswith("## "):
+            continue
+        head, _, body = chunk.partition("\n")
+        for k in keys:
+            m_name, _, num_s = k.rpartition("#")
+            num = int(num_s)
+            pat = re.compile(r"(?:{}[/#]0*{})\b".format(re.escape(m_name), num), re.I)
+            if pat.search(head):
+                found = _VERDICT_RE.findall(body)
+                v = found[-1].lower() if found else None
+                finding = _VERDICT_RE.sub("", body).strip()
+                out[k] = (v, finding)
+                matched.add(k)
+                break
+    all_v = [v.lower() for v in _VERDICT_RE.findall(text)]
+    if any(v == "no unity" for v, _ in out.values()) or (not matched and all_v and all_v[-1] == "no unity"):
+        return "no unity", out
+    if not matched and all_v:
+        last = all_v[-1]
+        if last == "works":
+            for k in keys:
+                out[k] = ("works", "")
+        elif last == "broken" and keys:
+            body = _VERDICT_RE.sub("", text).strip()
+            out[keys[0]] = ("broken", body)
+        return last, out
+    return (all_v[-1] if all_v else None), out
+
+
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
 import hub_base  # noqa: E402

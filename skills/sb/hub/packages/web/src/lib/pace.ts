@@ -4,7 +4,7 @@
  * (GATE_5H, GATE_7D, DEFAULT_COST, _cost), which stays the one place that decides what starts.
  */
 import type { Installed, State } from "@sb-hub/contract";
-import { poolOf } from "./board.ts";
+import { hm, poolOf } from "./board.ts";
 
 /** Nothing starts that would take an account's 5-hour window past this. */
 export const GATE_5H = 0.9;
@@ -96,6 +96,8 @@ export interface AgyPace {
   perTicket: number | null;
   /** When a worker's use was last added; null when none was. */
   at: number | null;
+  /** When a quota stop (429) clears; null when not limited. */
+  limitedUntil: number | null;
 }
 
 const localDay = (ts: number): string => {
@@ -103,17 +105,25 @@ const localDay = (ts: number): string => {
   return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+/** Reset clock time, prefixed with the short weekday when it falls on another local day than `now`. */
+export const resetAt = (ts: number, now: number): string =>
+  localDay(ts) === localDay(now) ? hm(ts) : `${new Date(ts * 1000).toLocaleDateString(undefined, { weekday: "short" })} ${hm(ts)}`;
+
 /** A count as people say it: 25k, 1.2M. */
 export const count = (n: number): string =>
   n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${String(Math.round(n / 1e3))}k` : String(n);
 
 /** An agy agent's row in the account list, in place of the two bars it has no reading for. */
-export function agyLine(t: AgyPace): string {
+export function agyLine(t: AgyPace, now?: number): string {
   const today = t.runs === 0 ? "No run today" : `Today ${count(t.tokensIn + t.tokensOut)} tokens over ${String(t.runs)} run${t.runs === 1 ? "" : "s"}`;
+  if (t.limitedUntil !== null) {
+    const when = now === undefined ? hm(t.limitedUntil) : resetAt(t.limitedUntil, now);
+    return `Quota limit · resets ${when} · ${today}`;
+  }
   return `${today} · no quota share, not paced`;
 }
 
-/** An agy agent's tokens for the board: today's totals and what a ticket takes (sbhub.py _agy_tokens). */
+/** An agy agent's tokens and quota-limit state for the board (sbhub.py _agy_tokens, limited_until). */
 export function agyPace(e: Installed, now: number): AgyPace | null {
   if (e.kind !== "agy") return null;
   const t = e.tokens ?? {};
@@ -124,6 +134,7 @@ export function agyPace(e: Installed, now: number): AgyPace | null {
     runs: today ? (t.runs ?? 0) : 0,
     perTicket: t.per_ticket ? t.per_ticket.avg : null,
     at: t.at ?? null,
+    limitedUntil: (e.limited_until ?? 0) > now ? (e.limited_until ?? null) : null,
   };
 }
 
@@ -131,15 +142,17 @@ export function accountPace(name: string, e: Installed, state: State): AccountPa
   const now = state.now;
   const mine = state.queue.items.filter((i) => i.state === "running" && i.runner === name);
   const codex = e.kind === "codex";
+  const agy = e.kind === "agy";
+  const unpaced = codex || agy;
   const base = { name, inPool: poolOf(state).includes(name), running: mine.length, codex, tokens: agyPace(e, now) };
-  const u = e.kind === "agy" ? undefined : e.usage; // Claude streams it; Codex is read from its session files
+  const u = e.usage; // Claude streams it; Codex is read from session files; agy from `agy usage --json`
   if (!u) return { ...base, five: null, week: null };
   const live = (u.five_hour_resets ?? 0) > now;
   const used = live ? u.five_hour : 0;
   const each = codex ? codexCost(e) : null;
-  const held = codex ? mine.length * (each ?? 0) : mine.reduce((n, i) => n + costOf(e, tierOf(i.model)), 0);
+  const held = unpaced ? mine.length * (each ?? 0) : mine.reduce((n, i) => n + costOf(e, tierOf(i.model)), 0);
   const free = Math.max(0, GATE_5H - used - held);
-  const fits = codex
+  const fits = unpaced
     ? { tickets: each === null ? null : Math.floor(free / each + 1e-9) }
     : { haiku: Math.floor(free / costOf(e, "haiku") + 1e-9), sonnet: Math.floor(free / costOf(e, "sonnet") + 1e-9), opus: Math.floor(free / costOf(e, "opus") + 1e-9) };
   const five = { used, held, free, resets: live ? u.five_hour_resets : null, fits, old: now - u.at > READING_OLD, at: u.at };
@@ -181,7 +194,7 @@ export interface PoolPace {
 export function poolPace(state: State): PoolPace {
   const accounts = Object.entries(state.installed).map(([n, e]) => accountPace(n, e, state));
   // tonight's accounts, and any other one that is running work now (an item pinned to it, or a changed pool)
-  const pool = accounts.filter((a) => (a.inPool || a.running > 0) && a.five !== null && !a.codex);
+  const pool = accounts.filter((a) => (a.inPool || a.running > 0) && a.five !== null && !a.codex && a.tokens === null);
   const busiest = [...pool].sort((x, y) => y.running - x.running)[0];
   const first = busiest ? state.installed[busiest.name] : poolOf(state).map((n) => state.installed[n]).find((e) => e !== undefined);
   const line = state.queue.items.filter((i) => i.state === "queued");

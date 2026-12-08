@@ -335,3 +335,135 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(guard_git.refusal("grep -rn unity Assets", ".", main=lambda d: False, env=off))
         for env in ({}, {"SB_HUB_UNITY": "integrator"}):
             self.assertIsNone(guard_git.refusal("unity command recompile", ".", main=lambda d: False, env=env))
+
+
+class UnityBundleStageTest(RunnerCase):
+    """Ticket 284: a Unity project's tickets run as bundles, with one compile of the last commit and one integrate
+    run playing every ticket's In Play lines in bundle order."""
+    MAPS = (("repo/one", "game", ("First", "one/"), ("Second", "two/"), ("Third", "three/")),)
+    KEYS = ["repo/one#1", "repo/one#2", "repo/one#3"]
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.repos["repo/one"]
+        git(self.repo, "config", "sb.parallel", "2")
+        self.sb("mapset", "repo/one", "checks=")  # the repo's .sb/checks decides, as in sk4te
+        (self.repo / ".sb").mkdir(exist_ok=True)
+        (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
+        (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
+        (self.repo / "ProjectSettings").mkdir()
+        (self.repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
+        (self.repo / "Player.prefab").write_text("prefab\n")
+        git(self.repo, "add", ".sb", "ProjectSettings", "Player.prefab")
+        git(self.repo, "commit", "-q", "-m", "a unity project")
+        self.log, self.calls = self.root / "compile.jsonl", self.root / "integrate.jsonl"
+        env = mock.patch.dict(os.environ, FAKE_COMPILE_LOG=str(self.log), FAKE_INTEGRATE_CALLS=str(self.calls),
+                              FAKE_COMPILE_STATE=str(self.root / "hub" / "state.json"))
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("FAKE_INTEGRATE", "FAKE_INTEGRATE_DIRTY", "FAKE_INTEGRATE_SLEEP", "FAKE_COMPILE"):
+            os.environ.pop(k, None)
+        patcher = mock.patch.multiple(sbhub, LAND_LOCK_POLL=0.05, LAND_LOCK_WAIT=30, UNITY_POLL=0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.lock = "unity:" + self.repo.name
+        for num, line in ((1, "1. In Play: First moves cleanly"),
+                          (2, "1. In Play: Second jumps 2m"),
+                          (3, "1. In Play: Third lands smoothly")):
+            self.sb("set", "repo/one", "{:03d}".format(num), "done_when=" + line, "--no-sync")
+        self.sb("bundle", "repo/one", "1,2,3", "--name", "trio")
+        self.hub.tickets(fresh=True)
+
+    def stages(self):
+        return [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def compiles(self):
+        return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def workers(self):
+        return [l for l in self.launched if not l["brief"].startswith("# Bring ")]
+
+    def test_a_unity_bundle_of_three_runs_one_worker_one_compile_one_integrate_and_lands_all_three(self):
+        before = git(self.repo, "rev-parse", "HEAD")
+        self.only(1)
+        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS), timeout=180)
+        # One worker for all three tickets
+        self.assertEqual([w["key"] for w in self.workers()], ["repo/one#1"])
+        # Three commits landed on main
+        commits = git(self.repo, "log", "--format=%H", before + "..HEAD").split()
+        self.assertEqual(len(commits), 3)
+        # One compile (of the bundle's last commit) and one integrate run
+        compiles = self.compiles()
+        self.assertEqual(len(compiles), 1)
+        self.assertEqual(compiles[0]["head"], commits[0])
+        stages = self.stages()
+        self.assertEqual(len(stages), 1)
+        self.assertTrue(stages[0].get("bundle"))
+        self.assertEqual(stages[0]["tickets"], ["repo/one/001", "repo/one/002", "repo/one/003"])
+        self.assertEqual(stages[0]["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
+        # The integrator's brief listed every ticket's In Play line in bundle order
+        [integ_launch] = [l for l in self.launched if l["brief"].startswith("# Bring ")]
+        brief = integ_launch["brief"]
+        i1 = brief.index("In Play: First moves cleanly")
+        i2 = brief.index("In Play: Second jumps 2m")
+        i3 = brief.index("In Play: Third lands smoothly")
+        self.assertTrue(i1 < i2 < i3)
+        # All three tickets are played, landed, and resolved by one Opus review
+        items = self.items()
+        for k in self.KEYS:
+            self.assertEqual(items[k].get("from_bundle"), "trio")
+            self.assertNotIn("bundle", items[k])
+            self.assertTrue(items[k].get("compiled"))
+            self.assertTrue(items[k].get("played"))
+        self.assertEqual(self.hub.state()["locks"], {})
+        self.assertEqual([r["keys"] for r in self.reviewed], [self.KEYS])
+        self.assertEqual(self.open_tickets(), {})
+
+    def test_when_the_second_tickets_play_line_fails_first_stays_landed_and_rest_go_back_as_single_items(self):
+        finding = "Second jump height was 0.4m instead of 2m"
+        os.environ["FAKE_INTEGRATE"] = json.dumps({"2": "broken: " + finding})
+        self.modes = {"repo/one#2": "hang", "repo/one#3": "hang"}
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done")
+                   and self.state_of("repo/one#2") == "running", timeout=180)
+        items = self.items()
+        # Ticket 1 stays played and landed on main
+        self.assertTrue(items["repo/one#1"].get("played"))
+        self.assertTrue(items["repo/one#1"].get("compiled"))
+        self.assertTrue((self.repo / "one" / "done.txt").exists())
+        # Tickets 2 and 3 were backed out of main and went back as single items
+        self.assertFalse((self.repo / "two" / "done.txt").exists())
+        self.assertFalse((self.repo / "three" / "done.txt").exists())
+        self.assertNotIn("bundle", items["repo/one#2"])
+        self.assertNotIn("bundle", items["repo/one#3"])
+        self.assertEqual(items["repo/one#2"].get("from_bundle"), "trio")
+        self.assertEqual(items["repo/one#3"].get("from_bundle"), "trio")
+        self.assertEqual(items["repo/one#3"]["state"], "queued")
+        self.assertEqual(items["repo/one#3"]["tries"], 0)
+        # Ticket 2's retry brief names the integrator's finding
+        retry_workers = [w for w in self.workers() if w["key"] == "repo/one#2"]
+        self.assertEqual(len(retry_workers), 1)
+        self.assertIn(finding, retry_workers[0]["brief"])
+        self.assertIn("1-integrate.md", retry_workers[0]["brief"])
+        # One compile, one integrate, lock freed
+        self.assertEqual(len(self.compiles()), 1)
+        self.assertEqual(len(self.stages()), 1)
+        self.assertEqual(self.hub.state()["locks"], {})
+
+    def test_when_the_bundle_compile_fails_all_tickets_go_back_as_single_items_with_no_try_spent(self):
+        os.environ["FAKE_COMPILE"] = "fail"
+        self.modes = {"repo/one#1": "hang", "repo/one#2": "hang", "repo/one#3": "hang"}
+        self.only(1)
+        self.until(lambda: "repo/one#2" in self.items() and "repo/one#3" in self.items()
+                   and "bundle" not in self.items()["repo/one#1"], timeout=180)
+        items = self.items()
+        for k in self.KEYS:
+            self.assertNotIn("bundle", items[k])
+            self.assertEqual(items[k].get("from_bundle"), "trio")
+            self.assertEqual(items[k]["tries"], 0)
+        self.assertEqual(len(self.compiles()), 1)
+        self.assertEqual(len(self.stages()), 0)
+        self.assertFalse((self.repo / "one" / "done.txt").exists())
+        self.assertFalse((self.repo / "two" / "done.txt").exists())
+        self.assertFalse((self.repo / "three" / "done.txt").exists())
+        self.assertEqual(self.hub.state()["locks"], {})

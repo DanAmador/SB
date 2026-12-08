@@ -27,8 +27,9 @@ def tidy_stage(repo: str | Path, stage: Mapping[str, Any], patch: str | Path) ->
     """The files the stage itself changed (its landing's and its integrator's commits') that the Unity stage left with
     unsaved changes and that were clean when it began: their changes saved to `patch`, then the files restored, so a
     back-out or the next landing meets them clean. Any other file is left as it is. The files restored."""
+    keys: str | list[str] = [m["key"] for m in stage["members"]] if stage.get("members") else stage["key"]
     mine = set(hub_git._git(repo, "diff", "--name-only", stage["before"], stage["sha"]).splitlines()) | {
-        f for c in stage_commits(repo, stage["sha"], stage["key"])
+        f for c in stage_commits(repo, stage["sha"], keys)
         for f in hub_git._git(repo, "show", "--name-only", "--format=", c).splitlines()}
     left = [f for f in dirty_files(repo) if f in mine and f not in set(stage.get("dirty") or ())]
     if left:
@@ -52,14 +53,15 @@ def stage_verdict(report: str | Path) -> str | None:
     return found[-1].lower() if found else None
 
 
-def stage_commits(repo: str | Path, sha: str, key: str) -> list[str]:
-    """The commits after the landing `sha` whose Ticket line names the ticket `key` (map#num): its Unity stage's own
-    fixes, newest first. Whatever anyone else committed meanwhile is not among them."""
+def stage_commits(repo: str | Path, sha: str, key: str | Iterable[str]) -> list[str]:
+    """The commits after the landing `sha` whose Ticket line names `key` (one map#num key or several, for a bundle):
+    its Unity stage's own fixes, newest first. Whatever anyone else committed meanwhile is not among them."""
+    want = {key} if isinstance(key, str) else set(key)
     own: list[str] = []
     for row in hub_git._git(repo, "log", "--format=%H\x1f%B\x1e", "{}..HEAD".format(sha)).split("\x1e"):
         h, _, body = row.partition("\x1f")
         m = re.fullmatch(r"(.+)/0*(\d+)", (re.findall(r"^Ticket: *(\S+) *$", body, re.M) or [""])[-1])
-        if h.strip() and m and "{}#{}".format(m.group(1), int(m.group(2))) == key:
+        if h.strip() and m and "{}#{}".format(m.group(1), int(m.group(2))) in want:
             own.append(h.strip())
     return own
 

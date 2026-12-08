@@ -42,6 +42,10 @@ export const AgentRow = z.strictObject({
   /** A queue worker's row: why it looks stuck and since when (the same command 3 times in a row, 3 failed tool calls
    * in a row, no file changed for 15 minutes, context past 70%), else null (ticket 195). */
   stuck: z.strictObject({ why: z.string(), since: Seconds }).nullable().optional(),
+  /** A queue worker whose turn ended while its process lives (ticket 252): since when it waits on a background job,
+   * and the pid of that process; the row leaves once the item stops running or that process ends. */
+  bg_since: Seconds.optional(),
+  bg_pid: z.number().int().optional(),
   state: AgentState.optional(),
   note: z.string().optional(),
   done: Count.optional(),

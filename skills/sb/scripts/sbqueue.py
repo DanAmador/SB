@@ -527,8 +527,7 @@ def bundle_mates(rows, keys, live=(), alone=()):
 
 def bundle_groups(rows, keys, alone=(), single=lambda t: False):
     """{lead key: [member keys in bundle order]} for each bundle with two or more of `keys`; the lead is its first.
-    `alone`: keys that run as single items; `single(row)`: a ticket that never bundles (a stack layer's, a Unity
-    project's: its landing has stages a bundle does not run)."""
+    `alone`: keys that run as single items; `single(row)`: a ticket that never bundles (a stack layer's)."""
     want = set(keys) - set(alone)
     groups = {}
     for t in rows:
