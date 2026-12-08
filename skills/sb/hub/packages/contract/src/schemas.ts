@@ -815,6 +815,7 @@ export const TicketRow = z.strictObject({
   /** The Contract of each resolved ticket this one is blocked by (direct blockers), with its title; they go in the
    * worker's brief (ticket 272). Optional while an older sbmap runs. */
   contracts: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
+  after: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
   repo: z.string(),
   file: z.string(),
   map_title: z.string(),

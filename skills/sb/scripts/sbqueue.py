@@ -453,6 +453,7 @@ def _ticket_values(t, run_folder):
         "done_when": t["done_when"], "checks": "\n".join(f"- {c}" for c in t["checks"]) or NO_CHECKS_BRIEF,
         "run_folder": str(run_folder),
         "contracts": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("contracts") or []),
+        "after": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("after") or [] if c.get("text")),
         "play": "\n".join([PLAY_BRIEF] + ["- " + p for p in play_lines(t["done_when"])])
         if play_lines(t["done_when"]) else "",
     }

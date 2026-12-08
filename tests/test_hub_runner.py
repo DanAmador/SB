@@ -864,6 +864,76 @@ class AgyRunTest(RunnerCase):
         self.assertAlmostEqual(inst["usage"]["seven_day"], 0.025, places=4)
 
 
+REAL_VAULT = Path(os.path.expanduser("~")) / "Documents" / "Second Brain"  # before a test points HOME elsewhere
+
+
+def real_report():
+    """The text of a real worker report from wayfinder/sk4te/runs/ (the first with a body, not a review or a log)."""
+    for p in sorted((REAL_VAULT / "wayfinder" / "sk4te" / "runs").glob("*/[0-9]*.md"), reverse=True):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        text = text.split("\n## Hub checks")[0].rstrip("\n") + "\n"  # the hub appends its own checks to a report
+        if re.fullmatch(r"\d+\.md", p.name) and "## In plain words" in text and len(text) > 800:
+            return text
+    return ""
+
+
+class NotesForTheNextTest(RunnerCase):
+    """Ticket 285: a finished ticket's `## For the tickets after this` goes into the brief of the ticket it blocked."""
+    SECTION = "## For the tickets after this\n\n{}\n"
+
+    def run_a_then_b(self, report):
+        """B waits on A; A's fake worker writes `report`; returns B's brief once B has started."""
+        self.sb("block", "repo/one", "002", "1", "--no-sync")
+        os.environ["FAKE_REPORT"] = report
+        self.addCleanup(os.environ.pop, "FAKE_REPORT", None)
+        self.only(1, 2)
+        self.until(lambda: self.launched)  # A's worker has started with the report in its environment
+        os.environ.pop("FAKE_REPORT")
+        self.until(lambda: any(x["key"] == "repo/one#2" for x in self.launched))
+        return next(x["brief"] for x in self.launched if x["key"] == "repo/one#2")
+
+    def test_a_blockers_lines_reach_the_next_brief_under_its_title(self):
+        brief = self.run_a_then_b("## In plain words\n\nDone.\n\n" + self.SECTION.format("- added one/lib.py: parse()\n- trap: run from the root"))
+        self.assertIn("### A\n- added one/lib.py: parse()\n- trap: run from the root", brief)
+        self.assertIn("For the tickets after this (", brief)
+
+    def test_a_blocker_with_no_section_adds_no_heading(self):
+        brief = self.run_a_then_b("## In plain words\n\nDone.\n")
+        self.assertNotIn("For the tickets after this (", brief)
+        self.assertNotIn("### A", brief)
+
+    def test_a_section_of_twenty_lines_is_cut_at_eight(self):
+        lines = "\n".join("- line {}".format(n) for n in range(1, 21))
+        brief = self.run_a_then_b("## In plain words\n\nDone.\n\n" + self.SECTION.format(lines))
+        self.assertIn("- line 8", brief)
+        self.assertNotIn("- line 9", brief)
+        self.assertEqual(len(re.findall(r"^- line \d+$", brief, re.M)), 8)
+
+    def test_a_real_report_with_the_section_added(self):
+        real = real_report()
+        if not real:
+            self.skipTest("no real report under wayfinder/sk4te/runs/")
+        brief = self.run_a_then_b(real.rstrip("\n") + "\n\n" + self.SECTION.format("- real-data line one\n- real-data line two"))
+        self.assertIn("### A\n- real-data line one\n- real-data line two", brief)
+        self.assertEqual(brief.count("For the tickets after this ("), 1)  # the report's other headings add nothing
+
+    def test_a_real_report_without_the_section_adds_nothing(self):
+        real = real_report()
+        if not real or "For the tickets after this" in real:
+            self.skipTest("no real report without the section")
+        brief = self.run_a_then_b(real)
+        self.assertNotIn("For the tickets after this (", brief)
+
+
+class AfterSectionTest(unittest.TestCase):
+    def test_the_section_stops_at_the_next_heading_and_skips_blanks_and_comments(self):
+        import sbmap
+        text = "# R\n\n### For the tickets after this:\n<!-- fill -->\n- a\n\n- b\n## Next\n- c\n"
+        self.assertEqual(sbmap.after_section(text), "- a\n- b")
+        self.assertEqual(sbmap.after_section("## For the tickets after this\n\n<!-- none -->\n## X\n"), "")
+        self.assertEqual(sbmap.after_section("## Self-checks\n- ok\n"), "")
+
+
 class TicketLoopTest(RunnerCase):
     def test_a_new_queue_starts_nothing_until_the_owner_resumes_it(self):
         self.sup.tick()

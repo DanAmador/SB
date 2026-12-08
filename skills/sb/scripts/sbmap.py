@@ -3254,6 +3254,57 @@ def cmd_settle(args):
     print(f"{n} ruled decision ticket(s) " + ("found" if "--dry" in args else "resolved"))
 
 
+AFTER_HEAD = re.compile(r"^#{1,6}\s*For the tickets after this\s*:?\s*$", re.I | re.M)
+AFTER_MAX = 8  # lines of a report's `For the tickets after this` a brief carries (ticket 285)
+
+
+def after_section(report_text, limit=AFTER_MAX):
+    """The lines under a report's `## For the tickets after this` (to the next heading), blank lines and
+    <!-- comments --> left out, cut at `limit`; "" when the report has no such section or it is empty."""
+    m = AFTER_HEAD.search(report_text or "")
+    if not m:
+        return ""
+    rest = re.sub(r"<!--.*?-->", "", report_text[m.end():], flags=re.S)
+    nxt = re.search(r"^#{1,6}\s", rest, re.M)
+    lines = [ln.rstrip() for ln in (rest[:nxt.start()] if nxt else rest).splitlines() if ln.strip()]
+    return "\n".join(lines[:limit])
+
+
+def blocker_report(t_b, map_name):
+    """The text of a ticket's worker report, `<project>/runs/<run>/<num>.md` beside its map's folder, newest run
+    first. A project's maps number their tickets alone, so a report counts only when it names the ticket's
+    commit or `<map>/<num>`; with neither to match, the only candidate is taken. "" when there is none."""
+    folder = t_b.path.parent.parent if t_b.path.parent.name == "done" else t_b.path.parent
+    cands = sorted(folder.parent.parent.glob(f"runs/*/{t_b.num}.md"), key=lambda p: p.parent.name, reverse=True)
+    texts = [p.read_text(encoding="utf-8", errors="replace") for p in cands]
+    sha = str(t_b.props.get("commit") or "")[:7]
+    tag = f"{map_name}/{t_b.num:03d}"
+    for text in texts:
+        if tag in text or (sha and sha in text):
+            return text
+    return texts[0] if len(texts) == 1 else ""
+
+
+def after_notes(m, t):
+    """[{title, text}] for each resolved or landed blocker of `t` (of this map or another) whose report has a
+    `For the tickets after this` section (ticket 285). A blocker still claimed counts: it landed, and its report is
+    the only place its lines are."""
+    out = []
+    for ref in t.blocked_by:
+        _, _, t_b = m.blocker(ref)
+        # resolved, or claimed: the hub starts what waits on a ticket once it landed, before the review resolves it
+        if not (t_b and t_b.status in ("resolved", "claimed")):
+            continue
+        folder = t_b.path.parent.parent if t_b.path.parent.name == "done" else t_b.path.parent
+        try:
+            text = after_section(blocker_report(t_b, str(folder.relative_to(WAYFINDER))))
+        except OSError:
+            text = ""
+        if text:
+            out.append({"title": t_b.title, "text": text})
+    return out
+
+
 def cmd_tickets(args):
     """Every open or claimed ticket of every open map, as the facts a queue decides on; with --map, one map
     (closed or not) with all its tickets, resolved and out of scope included."""
@@ -3297,6 +3348,7 @@ def cmd_tickets(args):
                 "contracts": [{"title": t_b.title, "text": contract_text(t_b.body)}
                               for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]
                               if t_b and cleared and t_b.status == "resolved" and contract_text(t_b.body)],
+                "after": after_notes(m, t),
                 "repo": str(m.props.get("repo", "")), "file": str(t.path),
                 "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
                 "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),
