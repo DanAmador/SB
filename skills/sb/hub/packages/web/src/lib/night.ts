@@ -347,6 +347,8 @@ export interface AccountLine {
   readonly fiveResets: number | null;
   readonly week: number | null;
   readonly weekResets: number | null;
+  /** Epoch seconds until a quota limit clears, or null when not limited. */
+  readonly limitedUntil: number | null;
 }
 
 export function accountLines(state: Pick<State, "queue" | "installed" | "now">): AccountLine[] {
@@ -362,6 +364,7 @@ export function accountLines(state: Pick<State, "queue" | "installed" | "now">):
       fiveResets: five?.five_hour_resets ?? null,
       week: week && week.seven_day !== null ? Math.round(100 * week.seven_day) : null,
       weekResets: week?.seven_day_resets ?? null,
+      limitedUntil: (e.limited_until ?? 0) > state.now ? (e.limited_until ?? null) : null,
     };
   });
 }

@@ -518,7 +518,12 @@ export function endsAt(state: State, ix: TicketIndex | null): number {
 export function accountState(name: string, e: Installed, state: State): { tone: "out" | "run" | "lim" | "ok"; words: string } {
   if (e.login === "expired") return { tone: "out", words: "signed out" };
   if (state.queue.items.some((i) => i.state === "running" && i.runner === name)) return { tone: "run", words: "running" };
-  if ((e.limited_until ?? 0) > state.now) return { tone: "lim", words: `limited until ${hm(e.limited_until ?? 0)}` };
+  if ((e.limited_until ?? 0) > state.now) {
+    const until = e.limited_until ?? 0;
+    const sameDay = new Date(until * 1000).toDateString() === new Date(state.now * 1000).toDateString();
+    const when = sameDay ? hm(until) : `${new Date(until * 1000).toLocaleDateString(undefined, { weekday: "short" })} ${hm(until)}`;
+    return { tone: "lim", words: `limited until ${when}` };
+  }
   return { tone: "ok", words: "signed in" };
 }
 /** The share of its 5-hour window an account has used, while that window lasts. */

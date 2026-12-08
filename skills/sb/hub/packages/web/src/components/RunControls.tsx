@@ -11,7 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { say } from "@/lib/notice.ts";
 import { hm, itemTitle, mapTitle, plural, poolOf } from "@/lib/board.ts";
 import { accountLines, poolWith, repoLines, waitWords, type AccountLine } from "@/lib/night.ts";
-import { agyLine, agyPace } from "@/lib/pace.ts";
+import { agyLine, agyPace, count, resetAt } from "@/lib/pace.ts";
 import { Store } from "@/lib/store.ts";
 import { cn } from "@/lib/utils";
 import { SectionTitle } from "./bits.tsx";
@@ -278,6 +278,7 @@ type Entry = State["installed"][string];
 
 function AccountRow({ a, entry, kind, models, now, disabled, onSwitch }: { a: AccountLine; entry: Entry | undefined; kind: Entry["kind"] | undefined; models: Entry["models"] | undefined; now: number; disabled: boolean; onSwitch: () => void }): React.JSX.Element {
   const tiers = models ? `${models.haiku ? `Haiku-tier tickets: ${models.haiku}\n` : ""}Sonnet-tier tickets: ${models.sonnet}\nOpus-tier tickets and retries: ${models.opus}` : undefined;
+  const agy = kind === "agy" && entry !== undefined ? (agyPace(entry, now) ?? { tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null, limitedUntil: null }) : null;
   return (
     <div data-testid="account-line" data-account={a.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-sm">
       <span className="inline-flex min-w-0 flex-[0_0_6rem] flex-col" title={tiers}>
@@ -287,8 +288,21 @@ function AccountRow({ a, entry, kind, models, now, disabled, onSwitch }: { a: Ac
         </span>
         {(kind === "agy" || kind === "codex") && <span className="text-xs text-muted-foreground">{kind === "agy" ? "Antigravity" : "Codex"}</span>}
       </span>
-      {kind === "agy" && entry !== undefined ? (
-        <p data-testid="agy-tokens" className="min-w-0 flex-[1_1_14rem] text-xs text-muted-foreground">{agyLine(agyPace(entry, now) ?? { tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null })}</p>
+      {agy !== null && agy.limitedUntil !== null ? (
+        <div className="min-w-0 flex-[1_1_14rem]" data-testid="agy-limit">
+          <div className="flex items-baseline justify-between gap-2 text-xs">
+            <span className="font-medium text-warn">Quota limit</span>
+            <span data-testid="agy-tokens" className="tabular-nums text-warn">
+              {`resets ${resetAt(agy.limitedUntil, now)}`}
+              {agy.runs > 0 ? ` · Today ${count(agy.tokensIn + agy.tokensOut)} tokens` : ""}
+            </span>
+          </div>
+          <div role="progressbar" aria-label="Antigravity quota limit" aria-valuemin={0} aria-valuemax={100} aria-valuenow={100} className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
+            <div className="h-full w-full rounded-full bg-warn" />
+          </div>
+        </div>
+      ) : agy !== null && a.five === null && a.week === null ? (
+        <p data-testid="agy-tokens" className="min-w-0 flex-[1_1_14rem] text-xs text-muted-foreground">{agyLine(agy, now)}</p>
       ) : (
         <div className="flex min-w-0 flex-[1_1_14rem] flex-wrap gap-x-4 gap-y-1.5">
           <Bar label="5 hours" pct={a.five} resets={a.fiveResets} now={now} />
