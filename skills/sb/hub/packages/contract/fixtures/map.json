@@ -4,6 +4,7 @@
       "true"
     ],
     "map": "repo/one",
+    "repo_checks": [],
     "status": "open",
     "tickets": [
       {

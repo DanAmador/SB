@@ -3212,7 +3212,8 @@ def queue_ref(m, ref, t_b):
 
 
 def map_tickets(m):
-    """One map as the page draws it: its words, checks and link, and every ticket in map order, closed ones too."""
+    """One map as the page draws it: its words, checks (its own, and the repo's .sb/checks its tickets fall back to)
+    and link, and every ticket in map order, closed ones too."""
     rows = []
     for t in m.order():
         rows.append({
@@ -3221,7 +3222,8 @@ def map_tickets(m):
             "blocked_by": [blocker_ref(m, ref) for ref in t.blocked_by], "file": str(t.path),
             "bundle": t.bundle, "position": t.position})
     return {"map": m.rel_name, "title": m.title, "status": m.status, "words": short(" ".join(l for l in plain_words(m).splitlines() if not l.startswith(">")).strip(), 300),
-            "checks": m.props.get("checks") or [], "uri": obsidian_uri(m.md_path), "tickets": rows}
+            "checks": m.props.get("checks") or [], "repo_checks": repo_checks(m.props.get("repo", "")),
+            "uri": obsidian_uri(m.md_path), "tickets": rows}
 
 
 def repo_checks(repo):

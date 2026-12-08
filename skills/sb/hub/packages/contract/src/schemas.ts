@@ -870,7 +870,10 @@ export const MapRoute = z.strictObject({
   status: z.string(),
   /** The first sentence of the map's plain words. */
   words: z.string(),
+  /** The map's own checks. */
   checks: z.array(z.string()),
+  /** The repo's .sb/checks: what a ticket runs when neither it nor its map has checks. Optional while an older sbmap runs. */
+  repo_checks: z.array(z.string()).optional(),
   uri: z.string(),
   tickets: z.array(MapTicket),
 });

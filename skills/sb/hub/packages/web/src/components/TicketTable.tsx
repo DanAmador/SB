@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { chipCounts, filterRows, liveOf, nextSort, NO_PRIORITY, pageOf, parseSort, plural, rowOfMapTicket, rowOfTicket, ROW_STATES, SORTS, sortRows, ticketInScope, type Facet, type RowState, type Sort, type TableFilter, type TableRow } from "@/lib/board.ts";
 import { useMapRoute } from "@/lib/hub.ts";
+import { runChecks } from "@/lib/map.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { clickRow, tick, useSelection } from "@/lib/select.ts";
 import { cn } from "@/lib/utils";
@@ -56,7 +57,7 @@ function useRows(): TableRow[] | null {
   if (scope.map !== "" && !(q.isError && q.data?.map !== scope.map)) {
     const route = q.data;
     if (route?.map !== scope.map) return null;
-    return route.tickets.map((t) => rowOfMapTicket(route.map, route.title, route.checks.length > 0, t, ix, live));
+    return route.tickets.map((t) => rowOfMapTicket(route.map, route.title, runChecks(route).length > 0, t, ix, live));
   }
   if (tickets === null) return null;
   return tickets.filter((t) => ticketInScope(scope, t)).map((t) => rowOfTicket(t, ix, live));

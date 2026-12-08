@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MapRoute, MapTicket } from "@sb-hub/contract";
-import { countsLine, queueable, ranToday, MAP_STATES, type MapState, dimmed, layoutMap, reachKeys, mapState, minutesOf, pickedState, stateCounts } from "./map.ts";
+import { countsLine, queueable, ranToday, MAP_STATES, type MapState, dimmed, layoutMap, reachKeys, mapState, minutesOf, pickedState, runChecks, stateCounts } from "./map.ts";
 
 const t = (num: number, after: number[] = [], more: Partial<MapTicket> = {}): MapTicket => ({
   num, title: `Ticket ${String(num)}`, type: "task", status: "open", state: "ready", why: "", priority: null, tier: "sonnet", place: null,
@@ -142,6 +142,17 @@ describe("the map head's counts", () => {
     const c = stateCounts(layoutMap({ ...fixture, checks: [] }).nodes);
     expect(c["no checks"]).toBe(3);
     expect(c["can run"]).toBe(0);
+  });
+  it("a map without checks of its own runs the repo's .sb/checks, so its tickets can run", () => {
+    const bare = { ...fixture, checks: [], repo_checks: ["tools/compile-here"] };
+    expect(runChecks(bare)).toEqual(["tools/compile-here"]);
+    const c = stateCounts(layoutMap(bare).nodes);
+    expect(c["no checks"]).toBe(0);
+    expect(c["can run"]).toBe(3);
+  });
+  it("the map's own checks win over the repo's", () => {
+    expect(runChecks({ checks: ["a"], repo_checks: ["b"] })).toEqual(["a"]);
+    expect(runChecks({ checks: [], repo_checks: [] })).toEqual([]);
   });
   it("queueable is what can run plus what waits on a ticket of the map", () => {
     expect(queueable({ ...none, "can run": 2, stuck: 1, decision: 4 })).toBe(3);

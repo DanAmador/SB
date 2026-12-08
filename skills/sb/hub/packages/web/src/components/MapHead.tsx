@@ -9,7 +9,7 @@ import type * as React from "react";
 import type { MapRoute } from "@sb-hub/contract";
 import { plural } from "@/lib/board.ts";
 import { say } from "@/lib/notice.ts";
-import { countsLine, queueable, ranToday, type MapState } from "@/lib/map.ts";
+import { countsLine, queueable, ranToday, runChecks, type MapState } from "@/lib/map.ts";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { useBoard } from "./context.tsx";
@@ -67,7 +67,9 @@ export function MapHead({ map, route, counts }: { map: string; route: MapRoute; 
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [result, setResult] = useState<string | null>(null);
-  const noChecks = route.checks.length === 0;
+  const checks = runChecks(route);
+  const fromRepo = route.checks.length === 0 && checks.length > 0;
+  const noChecks = checks.length === 0;
   const can = queueable(counts);
   const today = ranToday(route.tickets, state.now);
   const board = obsidian(route.tickets.find((t) => obsidian(t.links.board) !== null)?.links.board);
@@ -122,10 +124,10 @@ export function MapHead({ map, route, counts }: { map: string; route: MapRoute; 
           <summary className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
             <IconChevronRight className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
             <IconTerminal2 className="size-3.5" aria-hidden />
-            {`Checks (${String(route.checks.length)})`}
+            {fromRepo ? `Checks (${String(checks.length)}, the repo's .sb/checks)` : `Checks (${String(checks.length)})`}
           </summary>
           <ul className="mt-1.5 flex flex-col gap-1">
-            {route.checks.map((c) => (
+            {checks.map((c) => (
               <li key={c} className="rounded bg-muted px-2 py-1 font-mono text-xs break-all">{c}</li>
             ))}
           </ul>

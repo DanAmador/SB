@@ -17,7 +17,12 @@ export const MAP_STATE_WORDS: Readonly<Record<MapState, string>> = {
   "out of scope": "Out of scope",
 };
 
-/** The one state a ticket shows, from the hub's words and the map's checks. */
+/** The checks a map's tickets run: the map's own, else the repo's .sb/checks. [] means nothing here can be queued. */
+export function runChecks(route: Pick<MapRoute, "checks" | "repo_checks">): readonly string[] {
+  return route.checks.length > 0 ? route.checks : (route.repo_checks ?? []);
+}
+
+/** The one state a ticket shows, from the hub's words and the checks it runs (its map's or its repo's). */
 export function mapState(t: Pick<MapTicket, "state" | "status" | "place">, hasChecks: boolean): MapState {
   if (t.state === "done" || t.status === "resolved") return "done";
   if (t.state === "out of scope" || t.status === "out-of-scope") return "out of scope";
@@ -75,9 +80,9 @@ export interface MapLayout {
 }
 
 /** Nodes at their top-left corner, in layers from the first tickets down; one arrow per "after". */
-export function layoutMap(route: Pick<MapRoute, "map" | "checks" | "tickets">, across = false): MapLayout {
+export function layoutMap(route: Pick<MapRoute, "map" | "checks" | "repo_checks" | "tickets">, across = false): MapLayout {
   const own = new Set(route.tickets.map((t) => t.num));
-  const hasChecks = route.checks.length > 0;
+  const hasChecks = runChecks(route).length > 0;
   const nodes = new Map<string, MapNode>();
   const edges: MapEdge[] = [];
   const put = (n: Omit<MapNode, "x" | "y" | "w" | "h">): void => {
