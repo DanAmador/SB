@@ -3367,6 +3367,24 @@ class Supervisor:
         return None
 
     @staticmethod
+    def _waits_for(items: Sequence[Item], by: Mapping[str, Row], first: Mapping[str | None, str]) -> Any:
+        """key -> the queued keys that queued item waits on: its open blockers, and the failed ticket of its repo that goes
+        again first. Same-file chaining (ticket 278) never makes a ticket wait on one that waits on it."""
+        rows = list(by.values())
+        queued = {i["key"] for i in items if i["state"] == "queued"}
+
+        def waits_for(k: str) -> set[str]:
+            t = by.get(k)
+            if t is None:
+                return set()
+            out = {sbqueue._blocker_key(t, b, rows) for b in t["blocked_by_open"]}
+            f = first.get(t.get("repo"))
+            if f and f != k:
+                out.add(f)
+            return {w for w in out if w in queued}
+        return waits_for
+
+    @staticmethod
     def _retry_first(items: Sequence[Item], by: Mapping[str, Row]) -> dict[str | None, str]:
         """{repo: key} of the first queued ticket on a later try that a queued ticket of its map waits on: nothing
         else of its repo starts before it goes again."""
@@ -3498,6 +3516,7 @@ class Supervisor:
                 row = by.get(i["key"]) or cached.get(i["key"])
                 return hub_git.bundle_paths(i, row, by or cached) if row is not None else i.get("paths")
 
+            waits_for = self._waits_for(q["items"], by, first)
             split = []  # (bundle item, key, why): a bundle's ticket that cannot run with it goes back alone
             for item in q["items"]:
                 if item["state"] != "queued" or (item.get("not_before") or 0) > now or self.hub._waits_start(item):
@@ -3521,7 +3540,7 @@ class Supervisor:
                 if t is not None and hub_git.parked_hold(q["items"], item["key"], t.get("paths")):
                     continue  # its files meet a parked ticket's unlanded work: it waits for that one, and only it does
                 if t is not None and hub_git.chained_ahead(q["items"], item["key"], repo, hub_git.bundle_paths(item, t, by),
-                                                           fresh_repo, fresh_paths):
+                                                           fresh_repo, fresh_paths, waits_for):
                     continue  # a ticket queued before it names one of its files: it starts after that one lands or fails (ticket 278)
                 if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
                     continue  # its repo's build is broken outside any ticket: nothing new starts on it
@@ -3668,12 +3687,14 @@ class Supervisor:
             keys = {x["key"] for x in items}
 
             first = self._retry_first(items, by)
+            waits_for = self._waits_for(items, by, first)
 
             def chained_ahead(k: str, repo: str | None, paths: Iterable[str] | None) -> tuple[str, str] | None:
                 return hub_git.chained_ahead(
                     items, k, repo, paths,
                     lambda x: (by.get(x["key"]) or {}).get("repo") or x.get("repo"),
-                    lambda x: hub_git.bundle_paths(x, by.get(x["key"]), by) if by.get(x["key"]) is not None else x.get("paths"))
+                    lambda x: hub_git.bundle_paths(x, by.get(x["key"]), by) if by.get(x["key"]) is not None else x.get("paths"),
+                    waits_for)
 
             def ahead(t: Row) -> str | None:  # a blocker still in the queue that has not landed
                 return next((k for k in (sbqueue._blocker_key(t, b, list(by.values())) for b in t["blocked_by_open"])
