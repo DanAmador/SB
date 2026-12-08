@@ -470,11 +470,29 @@ def _codegraph(t, repo):
     return ""
 
 
+def _search_rule(t, repo):
+    """The one 'to find or read code' line: sem first when it is on PATH (`{sem}` is empty otherwise and the step is
+    left out), CodeGraph when the repo has an index (see _codegraph), grep last, read once. Same order as the rule
+    hub_agents appends to every brief."""
+    sem, cg = (shutil.which("sem") or ""), _codegraph(t, repo)
+    steps = []
+    if sem:
+        steps.append("`sem find NAME --context` when you know a name (code, callers and callees in one call; "
+                     "`--callers`, `--refs`, `--in PATH`; it reads your own edits)")
+    if cg:
+        steps.append(f"`codegraph explore -p {cg} \"SYMBOL NAMES or a question\"` when you have a question but no "
+                     "name" + (", or when sem marks callers INCOMPLETE" if sem else "") +
+                     " (it is the main checkout's index: your own edits are not in it)")
+    steps.append("grep only for text that is not a code name, or when the above came back empty")
+    return ("; ".join(f"{n}. {x}" if len(steps) > 1 else x for n, x in enumerate(steps, 1)) +
+            ". Read by line range, once: never reread a file or range already in your context.")
+
+
 def brief(t, map_plain_words, run_folder, repo, branch):
     """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
     A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
-              "codegraph": _codegraph(t, repo), **_ticket_values(t, run_folder)}
+              "search_rule": _search_rule(t, repo), **_ticket_values(t, run_folder)}
     return _fill(BRIEF_TEMPLATE, values)
 
 
@@ -489,7 +507,8 @@ def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
                            form="bundle ticket").rstrip("\n"))
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
               "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
-              "codegraph": _codegraph(tickets[0], repo),
+              "search_rule": _search_rule(tickets[0], repo),
+              "reread": " What you read for an earlier ticket is still in your context; don't read it again.",
               "tickets": "\n\n".join(parts)}
     return _fill(BRIEF_TEMPLATE, values, form="bundle")
 
