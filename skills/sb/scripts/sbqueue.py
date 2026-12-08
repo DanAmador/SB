@@ -724,6 +724,9 @@ PLAY_BUSY = """## The In Play lines: not played yet
 Some tickets list In Play lines, but {why}, so the Editor is not yours: do not touch it. Write each In Play line as
 `{not_played}`, never `not met`, and judge every other item as usual."""
 
+# the review's line naming who built the work and who judges it (ticket 290)
+PROGRAMS = "Who built it and who judges it: {}. Read the work for what its builder could not see in its own work."
+
 PLAY_LABEL = "- `In Play:`: played as the In Play lines above say; one you could not play is `{}`.".format(NOT_PLAYED)
 
 PLAY_VERDICT = ("A line `{}` counts neither for nor against the ticket: when every other item is met, the verdict is "
@@ -772,18 +775,20 @@ def is_unity_repo(repo):
     return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
 
 
-def review_brief(sections, repo, unity=None, fit=None):
+def review_brief(sections, repo, unity=None, fit=None, programs=None):
     """The second pass's prompt for one map's run: templates/review-brief.md with each landed ticket's
     `review_section` in it, one review file per ticket. `unity`: {lock, by, hold} when a ticket has In Play lines and
     the review plays them one held command at a time (`hold`, the `sbhub.py hold` line each Editor command goes after,
     under the holder `by`; ticket 255); {lock, held, who} from an older hub: `held`, the hub holds the repo's Unity
     lock for the whole review, which plays them; else `who` holds it, and the review
     marks them not played yet (no `who`: it runs outside the hub's queue and holds no lock). `fit`: the file the
-    review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more)."""
+    review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more). `programs`: the
+    hub's note naming the program that built the work and the one this review runs on (ticket 290). A `unity` with
+    `why` (and no `hold`): the review does not play, for that reason."""
     sections = list(sections)
     play = ""
     if unity:
-        why = ("the repo's Unity lock `{}` has been held by {} for over ten minutes".format(unity.get("lock"),
+        why = unity["why"] if unity.get("why") else ("the repo's Unity lock `{}` has been held by {} for over ten minutes".format(unity.get("lock"),
                                                                                           unity["who"])
                if unity.get("who") else "this review runs outside the hub's queue, without the repo's Unity lock")
         text = PLAY_SESSIONS if unity.get("hold") else PLAY_HELD if unity.get("held") else PLAY_BUSY
@@ -793,7 +798,8 @@ def review_brief(sections, repo, unity=None, fit=None):
               "tickets": "\n\n".join(sections), "play": play, "play_verdict": PLAY_VERDICT if unity else "",
               "play_label": PLAY_LABEL if unity else "",
               "fit": FIT.format(count=len(sections), path=fit) if fit else "",
-              "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else ""}
+              "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else "",
+              "programs": PROGRAMS.format(programs) if programs else ""}
     return _fill(REVIEW_TEMPLATE, values)
 
 

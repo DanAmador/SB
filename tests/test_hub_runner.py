@@ -147,6 +147,10 @@ class RunnerCase(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # a review whose work no other program can judge runs at once here; CounterReviewTest measures the wait
+        waits = mock.patch.object(sbhub.hub_agents, "COUNTER_WAIT", 0)
+        waits.start()
+        self.addCleanup(waits.stop)
         for k in ("SB_HUB_PORT", "SB_HUB_AGENT", "SB_HUB_PARENT", "FAKE_WORKER_MODE", "CLAUDE_CONFIG_DIR", "FAKE_REVIEW",
                   "FAKE_REVIEW_CALLS"):
             os.environ.pop(k, None)
@@ -765,12 +769,13 @@ class AgyRunTest(RunnerCase):
         self.only(1)
         self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertEqual(self.launched[0]["agent"]["kind"], "agy")
-        # the second pass ran on agy too: today's totals count both runs, the ticket's average the worker alone
-        self.assertEqual([x["agent"]["kind"] for x in self.reviewed], ["agy"])
+        # the second pass ran on Claude, another program than the one that built it (ticket 290): agy's totals count
+        # its worker's run alone
+        self.assertEqual([x["agent"]["kind"] for x in self.reviewed], ["claude"])
         t = self.api_state()["installed"]["agy"]["tokens"]
         self.assertEqual({k: t[k] for k in ("day", "tokens_in", "tokens_out", "cache_read", "runs", "at", "per_ticket", "last")},
-                         {"day": datetime.fromtimestamp(START).strftime("%Y-%m-%d"), "tokens_in": 50314, "tokens_out": 40,
-                          "cache_read": 0, "runs": 2, "at": START, "per_ticket": {"avg": 25177, "n": 1},
+                         {"day": datetime.fromtimestamp(START).strftime("%Y-%m-%d"), "tokens_in": 25157, "tokens_out": 20,
+                          "cache_read": 0, "runs": 1, "at": START, "per_ticket": {"avg": 25177, "n": 1},
                           "last": {"tokens_in": 25157, "tokens_out": 20, "cache_read": 0}})
         self.assertNotIn("usage", self.hub.state()["installed"]["agy"])  # no window share: never paced
         f = next((self.vault / "wayfinder" / "repo/one" / "issues").glob("**/001*.md"))
@@ -780,7 +785,7 @@ class AgyRunTest(RunnerCase):
         self.only(2)
         self.until(lambda: self.state_of("repo/one#2") == "done")
         t = self.hub.state()["installed"]["agy"]["tokens"]
-        self.assertEqual((t["runs"], t["tokens_in"], t["per_ticket"]), (2, 50314, {"avg": 25177, "n": 2}))
+        self.assertEqual((t["runs"], t["tokens_in"], t["per_ticket"]), (1, 25157, {"avg": 25177, "n": 2}))
 
     def test_an_agy_quota_stop_parks_agy_until_its_reset_and_the_ticket_lands_on_another_account(self):
         os.environ["FAKE_AGY_MODE"] = "limit"
@@ -1073,7 +1078,7 @@ class ReviewTest(RunnerCase):
         self.assertTrue((Path(item["run"]) / "1-review.log").is_file())
         done = next(self.vault.glob("wayfinder/repo/one/issues/done/001*.md")).read_text(encoding="utf-8")
         self.assertIn(sha, done)
-        self.assertIn("The Opus review judged it finished: " + item["review"], done)
+        self.assertIn("The review judged it finished: " + item["review"], done)
         self.assertIn("review: met\n", done)  # the verdict and the review are properties a board shows
         self.assertIn("review_note: ", done)
         # the review is briefed with the ticket, the commit's diff and the worker's report, and told to change nothing
@@ -1096,7 +1101,7 @@ class ReviewTest(RunnerCase):
                 "judged {} by the Opus review after its second try: It works.".format(verdict)), item["note"])
             self.assertEqual((tickets[num]["status"], tickets[num]["claimed_by"]), ("open", None))
             text = self.ticket_text(num)
-            self.assertIn("Opus review judged this ticket {} against its Done when".format(verdict), text)
+            self.assertIn("review judged this ticket {} against its Done when".format(verdict), text)
             self.assertIn("- It works.: not met: the fake reviewer found no test for it", text)
             self.assertIn("review: {}\n".format(verdict), text)
             first = item["redo"]["commit"]
@@ -1261,11 +1266,11 @@ class ReviewTest(RunnerCase):
         rb, repo = self.own_rebuild()
         real, tries = self.sup.runner.review_start, []
 
-        def review_start(entries):
+        def review_start(entries, **kw):
             tries.append(1)
             if len(tries) == 1:
                 raise KeyError("review-brief.md names diff_max, which the hub cannot fill")
-            return real(entries)
+            return real(entries, **kw)
         self.sup.runner.review_start = review_start
         self.only(1)
         self.until(lambda: self.calls == ["build", "restart"])
@@ -1519,6 +1524,114 @@ class MapReviewTest(RunnerCase):
         self.assertEqual((item["state"], item["verdict"], item["commit"]), ("done", "finished", self.shas(1)[0]))
         self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#1"]])
         self.assertNotIn(1, self.open_tickets())
+
+
+class CounterReviewTest(RunnerCase):
+    """Ticket 290: a map's review runs on another program than the one that built its work: Claude's on Codex
+    (gpt-6.2-sol), then agy (its Neon); Codex's on Claude Opus; with no other program, after COUNTER_WAIT, where it
+    can, its note saying it is not a counter-review. The builder is read from the items the hub's own runs leave."""
+    MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "three/")),)
+
+    def setUp(self):
+        super().setUp()
+        with self.hub._lock:
+            inst = self.hub._data["installed"]
+            inst["codex"] = {"kind": "codex", "dir": str(self.root / ".codex"), "model": None, "limited_until": None}
+            inst["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None,
+                           "models": dict(sbhub.MODELS["agy"])}
+            self.hub._data["queue"]["agent"] = "main"  # the work is built on Claude
+        self.sup.sandbox_ok = lambda e: (True, "")
+
+    def ticket_text(self, num):
+        f = next(iter(sorted((self.vault / "wayfinder" / "repo/one" / "issues").glob("**/{:03d}*.md".format(num)))))
+        return f.read_text(encoding="utf-8")
+
+    def notes_while_reviewed(self):
+        """Each item's note the moment its review starts, recorded as the hub sets it."""
+        seen = {}
+        real = self.sup._update
+
+        def update(key, **f):
+            if f.get("state") == "review":
+                seen[key] = f.get("note")
+            return real(key, **f)
+        self.sup._update = update
+        return seen
+
+    def test_three_tickets_built_on_claude_are_reviewed_on_codex_with_gpt_6_2_sol(self):
+        seen = self.notes_while_reviewed()
+        self.resume()
+        self.until(lambda: all(self.state_of("repo/one#{}".format(n)) == "done" for n in (1, 2, 3)))
+        self.assertEqual({x["agent"]["kind"] for x in self.launched}, {"claude"})  # who builds stays as it was
+        self.assertEqual({self.items()["repo/one#{}".format(n)]["runner"] for n in (1, 2, 3)}, {"main"})
+        self.assertEqual(len(self.reviewed), 1)
+        rv = self.reviewed[0]
+        self.assertEqual((rv["agent"]["kind"], rv["model"], rv["keys"]),
+                         ("codex", "gpt-6.2-sol", ["repo/one#1", "repo/one#2", "repo/one#3"]))
+        want = "the review runs on codex (Codex, gpt-6.2-sol): Claude built the work, Codex reviews it"
+        self.assertEqual(set(seen.values()), {want})
+        self.assertIn("Who built it and who judges it: " + want, rv["brief"])
+        self.assertIn(want[:1].upper() + want[1:], self.ticket_text(1))  # the verdict's comment names both
+
+    def test_with_codex_at_its_limit_claudes_work_is_reviewed_on_agy_with_its_neon(self):
+        with self.hub._lock:
+            self.hub._data["installed"]["codex"]["limited_until"] = START + 3600
+        seen = self.notes_while_reviewed()
+        self.resume()
+        self.until(lambda: all(self.state_of("repo/one#{}".format(n)) == "done" for n in (1, 2, 3)))
+        rv = self.reviewed[0]
+        self.assertEqual((rv["agent"]["kind"], rv["model"]), ("agy", "gemini-4-neon-medium"))
+        self.assertEqual(set(seen.values()),
+                         {"the review runs on agy (agy, gemini-4-neon-medium): Claude built the work, agy reviews it"})
+
+    def test_work_built_on_codex_is_reviewed_on_claude_with_opus(self):
+        with self.hub._lock:
+            self.hub._data["queue"]["agent"] = "codex"
+        seen = self.notes_while_reviewed()
+        self.resume()
+        self.until(lambda: all(self.state_of("repo/one#{}".format(n)) == "done" for n in (1, 2, 3)))
+        self.assertEqual({x["agent"]["kind"] for x in self.launched}, {"codex"})
+        rv = self.reviewed[0]
+        self.assertEqual((rv["agent"]["kind"], rv["model"]), ("claude", "opus"))
+        self.assertEqual(set(seen.values()),
+                         {"the review runs on main (Claude, opus): Codex built the work, Claude reviews it"})
+
+    def test_with_only_claude_installed_the_review_waits_thirty_minutes_then_runs_and_says_it_is_no_counter_review(self):
+        with self.hub._lock:
+            for n in ("codex", "agy"):
+                del self.hub._data["installed"][n]
+        waits = mock.patch.object(sbhub.hub_agents, "COUNTER_WAIT", 30 * 60)
+        waits.start()
+        self.addCleanup(waits.stop)
+        seen = self.notes_while_reviewed()
+        self.resume()
+        self.until(lambda: all(self.state_of("repo/one#{}".format(n)) == "landed" for n in (1, 2, 3))
+                   and "waits for another program" in (self.items()["repo/one#1"].get("note") or ""))
+        for _ in range(5):
+            self.sup.tick()
+        self.assertEqual(self.reviewed, [])
+        self.assertIn("no other program than Claude is installed", self.items()["repo/one#1"]["note"])
+        self.clock.t += 29 * 60  # still within the wait
+        self.sup.tick()
+        self.assertEqual(self.reviewed, [])
+        self.clock.t += 60
+        self.until(lambda: all(self.state_of("repo/one#{}".format(n)) == "done" for n in (1, 2, 3)))
+        rv = self.reviewed[0]
+        self.assertEqual((rv["agent"]["kind"], rv["model"]), ("claude", "opus"))
+        note = seen["repo/one#1"]
+        self.assertTrue(note.startswith("the review runs on main (Claude, opus): Claude built the work, Claude reviews "
+                                        "it; not a counter-review: no other program than Claude is installed; it "
+                                        "waited 30 minutes"), note)
+        self.assertIn("not a counter-review", self.ticket_text(1))
+
+    def test_a_run_built_by_two_programs_goes_to_the_one_that_built_fewest(self):
+        order = sbhub.hub_agents.counter_order
+        self.assertEqual(order({"claude": 3}), ["codex", "agy"])
+        self.assertEqual(order({"codex": 2}), ["claude", "agy"])
+        self.assertEqual(order({"claude": 2, "codex": 1}), ["agy", "codex"])  # agy built none: first
+        self.assertEqual(order({"claude": 2, "codex": 1, "agy": 1}), ["codex", "agy"])
+        self.assertEqual(order({"claude": 1, "codex": 1}), ["agy", "codex", "claude"])  # a tie: either is fewest
+        self.assertEqual(sbhub.hub_agents.program_of("gone", {}), "claude")
 
 
 class OncePerMapReviewTest(RunnerCase):

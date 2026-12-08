@@ -161,6 +161,7 @@ class Supervisor:
         self.procs: dict[str, Run] = {}
         self.judging = set()  # item keys the tick lands or hands now, inline (a hub restart waits for them, ticket 135)
         self.reviews: dict[str, Review] = {}  # map -> its second pass's {p, agent, inst, log, start, files, keys, limit, at}, while it runs
+        self.counter_waits: dict[str, float] = {}  # map -> since when its review waits for another program's room (ticket 290)
         self.review_lock = threading.Lock()  # the tick's reviews and POST /api/review/now never start one map twice
         hub.supervisor = self  # POST /api/review/now reaches the reviews through it
         self.streak = (None, 0)  # the failure class of the last failed items in a row, and how many
@@ -1322,7 +1323,7 @@ class Supervisor:
             self._unity_ask(repo)
         down = self.runner.unity_down(repo) if state == "recheck" else None
         hung = bool(down) and hub_unity.NO_UNITY in (res.get("note") or "")  # its own Unity stage lost the Editor
-        hangs = (item.get("unity_hangs") or 0) + 1 if hung else item.get("unity_hangs")
+        hangs: int = (item.get("unity_hangs") or 0) + (1 if hung else 0)  # written back only when hung
         if hung and hangs >= hub_unity.UNITY_HANGS_MAX:  # its Play froze Unity again: the owner looks, no third freeze
             self._release(key)
             self._end(key, "failed", commit=res["commit"] or item.get("commit"), recheck_at=None, unity_hangs=hangs,
@@ -1336,7 +1337,7 @@ class Supervisor:
             first = hub_base.firstline(res.get("note") or "")
             self._update(key, state="recheck", ended=None, commit=res["commit"] or item.get("commit"), pid=None,
                          pid_start=None, started=None, recheck_at=None, checked=None, unity_down=str(repo),
-                         **({"unity_hangs": hangs} if hung else {}),
+                         **cast(dict[str, Any], {"unity_hangs": hangs} if hung else {}),
                          note="{}; it lands when Unity answers, with no try spent{}".format(
                              hub_unity.unity_down_note(down), "" if hub_unity.UNITY_WAIT in first else " ({})".format(first)))
             return
@@ -2537,7 +2538,7 @@ class Supervisor:
         with self.hub._lock:
             holder = (self.hub._data["locks"].get(unity["lock"]) or {}).get("by")
             refused = self.hub.lock_refused.get(unity["by"])
-        runs = "the Opus review runs on {}".format(rv.get("agent"))
+        runs = rv.get("note") or "the review runs on {}".format(rv.get("agent"))
         if holder == unity["by"]:
             note = "{}, playing its In Play lines in Unity ({})".format(runs, unity["lock"])
         elif refused and refused[0] == unity["lock"] and holder:
@@ -2548,7 +2549,7 @@ class Supervisor:
             with self.hub._lock:
                 item = next((i for i in self.hub._data["queue"]["items"] if i["key"] == key and i["state"] == "review"), None)
                 old = item.get("note") if item else None
-            if item and old != note and (old or "").startswith("the Opus review runs on") and (
+            if item and old != note and (old or "").startswith(("the review runs on", "the Opus review runs on")) and (
                     note != runs or "Unity" in (old or "")):  # nothing to say on Unity: an older note stays
                 self._update(key, note=note)
 
@@ -2631,9 +2632,12 @@ class Supervisor:
                                # an older hub's whole-review lock stays its; else its plays' holder, freed if left
                                "unity": {"lock": lock[0], "by": lock[1], "held": True} if lock else
                                {"lock": hub_unity.unity_lock(repo), "by": hub_run.PLAY_BY + m} if repo else None}
+            was = str(items[0].get("note") or "")  # it names who built the work and who reviews it (ticket 290)
+            was = was.split(", started before the hub restarted")[0] if was.startswith("the review runs on") else \
+                "the review runs on {}".format(r.get("agent"))
+            self.reviews[m]["note"] = was
             for i in items:
-                self._update(i["key"], note="the Opus review runs on {}, started before the hub restarted".format(
-                    r.get("agent")))
+                self._update(i["key"], note=was + ", started before the hub restarted")
 
     def _start_reviews_locked(self, now: bool) -> list[str]:
         self._adopt_reviews()
@@ -2657,6 +2661,8 @@ class Supervisor:
             groups = {m: g for m, g in groups.items() if m not in self.reviews and (
                 now or m not in busy or any(i["state"] == "review" or i["state"] == "landed"
                                             and not sbqueue.frees_on_landing(types.get(i["key"])) for i in g))}
+        for m in [m for m in self.counter_waits if m not in groups]:  # its review started, or its map is busy again
+            del self.counter_waits[m]
         started = []
         if not groups:
             return started
@@ -2680,9 +2686,16 @@ class Supervisor:
                 entries.append((item, self._review_run(item, row), item.get("commit")))
             if not entries:
                 continue
+            pick = self._review_pick(m, entries, now)
+            if pick is None:
+                continue  # it waits for another program than the one that built the work (ticket 290)
             unity = self._play_plan(m, entries)  # takes no lock: each of its plays does, for that play alone
+            if unity and pick["kind"] != "claude":  # ruling on 290: only the reading moves; Claude plays the build
+                unity = {"lock": unity["lock"], "why": "this review runs on {}, which reads and judges the code; Claude "
+                         "plays the build in the Editor (the integrator's report under each ticket says what it "
+                         "played)".format(hub_agents.PROGRAM_NAMES.get(pick["kind"], pick["kind"]))}
             try:
-                rv = self.runner.review_start(entries, **({"unity": unity} if unity else {}))
+                rv = self.runner.review_start(entries, **({"unity": unity} if unity else {}), agent=pick)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
                 self._play_free({"unity": unity})
                 repo = entries[0][1]["t"]["repo"]
@@ -2696,6 +2709,8 @@ class Supervisor:
                 continue
             rv["at"] = self.hub.now()
             rv["unity"] = unity
+            rv["note"] = pick["note"]
+            self.counter_waits.pop(m, None)
             self.reviews[m] = rv
             started.append(m)
             # its process on record, as a worker's: a hub that restarts while it runs adopts it (_adopt_reviews)
@@ -2705,8 +2720,80 @@ class Supervisor:
                       "at": rv["at"], "tree": rv.get("tree"), "repo": rv.get("repo")}
             for item, _, _ in entries:
                 self._update(item["key"], state="review", review=rv["files"][item["key"]], review_run=record,
-                             note="the Opus review runs on {}".format(rv["agent"]))
+                             note=pick["note"])
         return sorted(started)
+
+    def _review_pick(self, m: str, entries: Sequence[tuple[Item, Run, str | None]], now: bool) -> dict[str, Any] | None:
+        """The agent a map's review starts on (ticket 290): an installed agent of another program than the one that
+        built its tickets (each item's runner, read through the installed agents' kinds), with room for it as the
+        queue measures room. Claude's work goes to Codex on its Opus model first, then agy on its Neon; Codex's or
+        agy's to Claude on Opus; a run built by more than one program to the program that built fewest of them.
+        None while no such agent has room: the review waits up to COUNTER_WAIT, then (or at once on the owner's
+        Review now) it runs where it can, its note saying it is not a counter-review. Returns {name, inst, kind,
+        model (a tier or a model id), counter, built, note}."""
+        with self.hub._lock:
+            installed = {k: dict(v) for k, v in (self.hub._data.get("installed") or {}).items()}
+            q = self.hub._data["queue"]
+            load = self._load([i for i in q["items"] if i["state"] == "running"])
+            pool = hub_usage.pool(q)
+        for rv in self.reviews.values():  # a running review takes a worker's place on its agent
+            load.setdefault(str(rv.get("agent") or ""), [0, 0.0])[0] += 1
+        built: dict[str, int] = {}
+        for item, _, _ in entries:
+            k = hub_agents.program_of(item.get("runner"), installed)
+            built[k] = built.get(k, 0) + 1
+        made = hub_agents.program_names(built)
+        clock = self.hub.now()
+        names = pool + [n for n in sorted(installed) if n not in pool]
+        whys: list[str] = []
+
+        def room(kind: str) -> tuple[str, dict[str, Any]] | None:
+            best = None
+            for n in names:
+                inst = installed.get(n)
+                if not inst or hub_agents.driver_for(inst).kind != kind or not hub_agents.driver_for(inst).can_review:
+                    continue
+                tier = hub_usage._tier(hub_usage.model_for(inst, hub_agents.REVIEW_TIER.get(kind, "opus")))
+                score, _, why = self._fit(n, inst, tier, load, clock)
+                if score is not None and (best is None or score > best[0]):
+                    best = (score, n, inst)
+                elif score is None:
+                    whys.append(str(why) if why else "{} is busy".format(n))
+            return (best[1], best[2]) if best else None
+
+        def chosen(name: str, inst: dict[str, Any], counter: bool, why: str = "") -> dict[str, Any]:
+            kind = hub_agents.driver_for(inst).kind
+            model = hub_usage.model_for(inst, hub_agents.REVIEW_TIER.get(kind, "opus"))
+            by = hub_agents.PROGRAM_NAMES.get(kind, kind)
+            note = "the review runs on {} ({}, {}): {} built the work, {} reviews it".format(name, by, model, made, by)
+            if not counter:
+                note += "; not a counter-review: " + (why or "{} built every ticket".format(by))
+            return {"name": name, "inst": inst, "kind": kind, "model": model, "counter": counter, "built": built,
+                    "note": note}
+
+        wanted = [k for k in hub_agents.counter_order(built) if any(
+            hub_agents.driver_for(e).kind == k for e in installed.values())]
+        for kind in wanted:
+            got = room(kind)
+            if got:
+                return chosen(*got, counter=True)
+        since = self.counter_waits.setdefault(m, clock)
+        others = ", ".join(hub_agents.PROGRAM_NAMES.get(k, k) for k in wanted)
+        why = ("no other program than {} is installed".format(made) if not wanted else
+               "{} had no room{}".format(others, ": " + "; ".join(dict.fromkeys(whys)) if whys else ""))
+        if not now and clock - since < hub_agents.COUNTER_WAIT:
+            note = "the review waits for another program than {}, which built the work: {}; from {} it runs where it " \
+                   "can, not a counter-review".format(made, why, hub_usage._hm(since + hub_agents.COUNTER_WAIT))
+            for item, _, _ in entries:
+                if item.get("note") != note:
+                    self._update(item["key"], note=note)
+            return None
+        if now and clock - since < hub_agents.COUNTER_WAIT:
+            why += "; the owner asked for the review now"
+        else:
+            why += "; it waited {} minutes".format(hub_agents.COUNTER_WAIT // 60)
+        name, inst = self.runner._review_agent({"agent": entries[0][0].get("runner")})
+        return chosen(name, inst, counter=hub_agents.driver_for(inst).kind in hub_agents.counter_order(built), why=why)
 
     def _restart_once(self, repo: str, error: str) -> bool:
         """True the first time `error` (a template naming a field the hub cannot fill) is seen for `repo`, and noted
