@@ -229,7 +229,8 @@ def chained_ahead(items: Iterable[Mapping[str, Any]], key_: str, repo: str | Non
     """(key, shared path) of the first ticket queued before `key_` in the same repo whose named paths meet `paths`
     (a file both name, or a folder holding the other's file), or None (ticket 278). The later one waits for the
     earlier to land or fail. A ticket naming no path is chained to none. `repo_of(item)` and `paths_of(item)` give an item's repo and paths."""
-    if not [p for p in paths or [] if str(p).strip().strip("/")]:
+    wanted = [p for p in paths or [] if str(p).strip().strip("/")]
+    if not repo or not wanted:
         return None
     of = repo_of or (lambda i: i.get("repo"))
     pof = paths_of or (lambda i: i.get("paths"))
@@ -239,7 +240,7 @@ def chained_ahead(items: Iterable[Mapping[str, Any]], key_: str, repo: str | Non
         if i.get("kind") != "ticket" or i.get("state") != "queued" or of(i) != repo:
             continue
         mine = [p for p in pof(i) or [] if str(p).strip().strip("/")]
-        if mine and (shared := shared_path(mine, paths)):
+        if mine and (shared := shared_path(mine, wanted)):
             return i["key"], shared
     return None
 
