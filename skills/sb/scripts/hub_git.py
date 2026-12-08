@@ -223,6 +223,26 @@ def parked_hold(items: Iterable[Mapping[str, Any]], key_: str, paths: Iterable[s
     return None
 
 
+def chained_ahead(items: Iterable[Mapping[str, Any]], key_: str, repo: str | None,
+                  paths: Iterable[str] | None, repo_of: Any = None, paths_of: Any = None) -> tuple[str, str] | None:
+    """(key, shared path) of the first ticket queued before `key_` in the same repo whose named paths meet `paths`
+    (a file both name, or a folder holding the other's file), or None (ticket 278). The later one waits for the
+    earlier to land or fail. A ticket naming no path is chained to none. `repo_of(item)` and `paths_of(item)` give an item's repo and paths."""
+    if not [p for p in paths or [] if str(p).strip().strip("/")]:
+        return None
+    of = repo_of or (lambda i: i.get("repo"))
+    pof = paths_of or (lambda i: i.get("paths"))
+    for i in items:
+        if i["key"] == key_:
+            return None
+        if i.get("kind") != "ticket" or i.get("state") != "queued" or of(i) != repo:
+            continue
+        mine = [p for p in pof(i) or [] if str(p).strip().strip("/")]
+        if mine and (shared := shared_path(mine, paths)):
+            return i["key"], shared
+    return None
+
+
 def side_by_side(paths: Sequence[Iterable[str] | None]) -> int:
     """The most tickets (each a list of paths) of which no two overlap: exact up to 24 of them, else a greedy count."""
     n = len(paths)

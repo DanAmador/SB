@@ -901,6 +901,52 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual((w["r/a#2"]["kind"], w["r/a#2"]["with"]), ("files", "r/a#1"))
         self.assertIn("one/sub/x.py", w["r/a#2"]["text"])
 
+    def _chain_rows(self, a, b):
+        self.rows[0]["paths"], self.rows[1]["paths"], self.rows[2]["paths"] = a, b, ["zzz/"]
+
+    def _hold_first(self):  # ticket 1 is queued but cannot start yet (a timed item): the later one must not pass it
+        with self.h._lock:
+            next(i for i in self.h._data["queue"]["items"] if i["key"] == "r/a#1")["not_before"] = self.h.now() + 3600
+
+    def test_a_later_ticket_naming_the_same_file_waits_for_the_earlier_one_queued_ahead(self):  # ticket 278, Done when 1
+        self.parallel(3)
+        self._chain_rows(["src/x.py"], ["src/x.py"])
+        self.queue(1, 2)
+        self._hold_first()
+        self.sup._start()
+        self.assertEqual(self.started, [])
+        w = self.waits()["r/a#2"]
+        self.assertEqual((w["kind"], w["with"]), ("files", "r/a#1"))
+        self.assertIn("src/x.py", w["text"])
+        self.assertIn("r/a#1", w["text"])
+
+    def test_a_folder_and_a_file_inside_it_chain_the_same_way(self):  # Done when 2
+        self.parallel(3)
+        self._chain_rows(["src/"], ["src/deep/y.py"])
+        self.queue(1, 2)
+        self._hold_first()
+        self.sup._start()
+        self.assertEqual(self.started, [])
+        w = self.waits()["r/a#2"]
+        self.assertEqual((w["kind"], w["with"]), ("files", "r/a#1"))
+        self.assertIn("src/deep/y.py", w["text"])
+
+    def test_tickets_with_no_shared_path_or_no_paths_both_start(self):  # Done when 3
+        self.parallel(3)
+        self._chain_rows(["src/x.py"], ["docs/"])
+        self.queue(1, 2)
+        self.sup._start()
+        self.assertEqual(sorted(self.started), ["r/a#1", "r/a#2"])
+        self.assertEqual(self.waits()["r/a#2"], None)
+
+    def test_a_ticket_with_no_paths_is_chained_to_none_while_the_first_is_held(self):
+        self.parallel(3)
+        self._chain_rows(["src/x.py"], [])
+        self.queue(1, 2)
+        self._hold_first()
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#2"])
+
     def test_a_repo_at_its_limit_gives_limit(self):
         self.parallel(2)
         self.rows[1]["paths"] = ["three/"]
