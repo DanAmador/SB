@@ -1044,6 +1044,84 @@ class WaitsTest(unittest.TestCase):
         self.sup._start()
         self.assertEqual(self.started, ["r/a#2"])
 
+    def test_same_file_second_does_not_start_while_first_runs(self):  # ticket 278, Done when 1 (first starts and runs)
+        self.parallel(3)
+        self._chain_rows(["src/x.py"], ["src/x.py"])
+        self.queue(1, 2)
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1"])
+        w = self.waits()["r/a#2"]
+        self.assertEqual((w["kind"], w["with"]), ("files", "r/a#1"))
+        self.assertIn("src/x.py", w["text"])
+        self.assertIn("r/a#1", w["text"])
+
+    def test_chained_paths_from_real_sbmap_tickets_json(self):  # real sbmap tickets --json producer (ticket 278)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        vault = Path(tmp.name) / "Vault"
+        (vault / "wayfinder").mkdir(parents=True)
+        repo = Path(tmp.name) / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "sb.parallel", "4"], check=True)
+        env = {**os.environ, "SB_VAULT": str(vault), "PATH": "/usr/bin:/bin", "SB_HUB_HOME": str(Path(tmp.name) / "no-hub")}
+
+        def sb(*args):
+            r = subprocess.run([sys.executable, str(SBMAP), *args], env=env, capture_output=True, text=True,
+                               cwd=vault, stdin=subprocess.DEVNULL)
+            self.assertEqual(r.returncode, 0, f"sbmap {' '.join(args)}\n{r.stdout}{r.stderr}")
+            return r.stdout
+
+        sb("init", "r/chain", "--title", "Chain", "--why", "Why.", "--destination", "Done.", "--repo", str(repo))
+        sb("mapset", "r/chain", "checks=true")
+        done = "1. Command: `true` passes."
+        for title, paths in (
+            ("First", ["skills/sb/scripts/sbmap.py"]),
+            ("Same file", ["skills/sb/scripts/sbmap.py"]),
+            ("Folder", ["skills/sb/scripts/"]),
+            ("Disjoint", ["docs/readme.md"]),
+            ("No paths", []),
+        ):
+            extra = ["--paths", ",".join(paths)] if paths else []
+            sb("new", "r/chain", "--title", title, "--why", "Why.", "--done-when", done, "--no-sync", *extra)
+
+        raw = sb("tickets", "--json")
+        h = Hub(Path(tmp.name) / "home", run=lambda: raw)
+        with h._lock:
+            h._data["installed"] = {n: {"kind": "claude", "dir": "/x", "model": None, "limited_until": None}
+                                    for n in ("a1", "a2", "a3", "a4")}
+            h._data["queue"].update(agents=["a1", "a2", "a3", "a4"], paused=False)
+        h.night_start()
+        h.tickets()
+        started = []
+        sup = Supervisor(h, port=4321)
+        sup._launch = lambda item, t, name, inst: started.append(item["key"])
+
+        h.queue_set([f"r/chain#{n}" for n in (1, 2, 3, 5)], h.state()["queue"]["version"])
+        with h._lock:
+            next(i for i in h._data["queue"]["items"] if i["key"] == "r/chain#1")["not_before"] = h.now() + 3600
+        sup._start()
+        # 1 is held by not_before; 2 (same file) and 3 (folder holding 1's file) wait on 1; 5 (no paths) is not chained
+        self.assertEqual(started, ["r/chain#5"])
+        sup._set_waits()
+        waits = {i["key"]: i.get("waits") for i in h.state()["queue"]["items"]}
+        self.assertEqual((waits["r/chain#2"]["kind"], waits["r/chain#2"]["with"]), ("files", "r/chain#1"))
+        self.assertIn("skills/sb/scripts/sbmap.py", waits["r/chain#2"]["text"])
+        self.assertEqual((waits["r/chain#3"]["kind"], waits["r/chain#3"]["with"]), ("files", "r/chain#1"))
+        self.assertIn("skills/sb/scripts/sbmap.py", waits["r/chain#3"]["text"])
+        # release 1 and queue 4 (disjoint): 1 and 4 start side by side, 2 and 3 still wait on 1
+        started.clear()
+        with h._lock:
+            next(i for i in h._data["queue"]["items"] if i["key"] == "r/chain#5")["state"] = "done"
+            next(i for i in h._data["queue"]["items"] if i["key"] == "r/chain#1").pop("not_before", None)
+        h.queue_set([f"r/chain#{n}" for n in (1, 2, 3, 4)], h.state()["queue"]["version"])
+        sup._start()
+        self.assertEqual(sorted(started), ["r/chain#1", "r/chain#4"])
+        sup._set_waits()
+        waits = {i["key"]: i.get("waits") for i in h.state()["queue"]["items"]}
+        self.assertEqual((waits["r/chain#2"]["kind"], waits["r/chain#2"]["with"]), ("files", "r/chain#1"))
+        self.assertIn("skills/sb/scripts/sbmap.py", waits["r/chain#2"]["text"])
+
     def test_a_repo_at_its_limit_gives_limit(self):
         self.parallel(2)
         self.rows[1]["paths"] = ["three/"]
