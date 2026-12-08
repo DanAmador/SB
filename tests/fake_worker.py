@@ -445,6 +445,10 @@ def main():
         else:
             subprocess.run(["git", "add", target], check=True)
             subprocess.run(["git", "commit", "-q", "-m", "feat: work\n\nTicket: " + ticket], check=True)
+        if os.environ.get("FAKE_REPORT"):  # the report this worker writes (ticket 285), text as given
+            report = re.search(r"^- Write your report to (\S+?):", brief, re.M).group(1)
+            with open(report, "w", encoding="utf-8") as f:
+                f.write(os.environ["FAKE_REPORT"])
         if mode == "slow":
             time.sleep(float(os.environ.get("FAKE_WORKER_SLEEP") or 2))
         if mode == "commit-done-when":  # the worker rewrites its own ticket's Done when (ticket 268), as sbmap lets it

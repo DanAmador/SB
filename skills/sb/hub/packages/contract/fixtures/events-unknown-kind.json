@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "unknown event kind: queue/explode",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "request": {
+    "kind": "queue/explode",
+    "payload": {}
+  },
+  "route": "POST /api/events",
+  "status": 400
+}

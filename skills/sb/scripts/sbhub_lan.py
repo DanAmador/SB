@@ -6,11 +6,13 @@
 
 The hub itself only listens on 127.0.0.1. This server sits beside it: it serves the built board (the same page
 as /next/; it sees /v/<token>/ in its address and turns every control off except Restart) and its assets from
-packages/web/dist, and forwards GET requests under /api/ and POST /api/restart to the hub. Every other POST answers 403. Every path without the token answers 404 with no body. The token is 32 random url-safe
+packages/web/dist, and forwards GET requests under /api/ and POST /api/restart to the hub; when the hub does not answer, an /api/ GET is a 502 whose error says `hub down:` and why
+(hub_git.down_reason). Every other POST answers 403. Every path without the token answers 404 with no body. The token is 32 random url-safe
 characters in $SB_HUB_HOME/lan-token (default ~/.sb-hub), made on the first run.
 """
 import argparse
 import hmac
+import json
 import mimetypes
 import os
 import secrets
@@ -23,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hub_git  # noqa: E402
 import sbhub  # noqa: E402
 
 LAN_PORT = 8766
@@ -111,7 +114,10 @@ def make_handler(secret, hub_port):
                 with e:
                     self.send(e.code, e.read(), e.headers.get("Content-Type", "application/json"), e.headers)
             except (OSError, ValueError):
-                self.send(502, b'{"ok": false, "error": "hub not reachable"}')
+                # the hub is down: say why, as its start wrote it or its log last said (ticket 287), not only that
+                why = hub_git.down_reason() or "it is not answering on 127.0.0.1:{} (see {})".format(
+                    hub_port, hub_git.hub_home() / "com.sb.hub.log")
+                self.send(502, json.dumps({"ok": False, "down": True, "error": "hub down: " + why}).encode())
 
         def do_GET(self):
             rest = self.rest()

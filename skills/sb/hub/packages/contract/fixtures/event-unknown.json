@@ -1,0 +1,9 @@
+{
+  "body": {
+    "error": "no such event",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "route": "GET /api/event",
+  "status": 404
+}

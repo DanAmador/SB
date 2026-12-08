@@ -15,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 import hub_git  # noqa: E402
 import hub_rebuild  # noqa: E402
+import sbqueue  # noqa: E402
 from sbhub import Hub, Rebuild, TicketRun  # noqa: E402
 
 HUB = "skills/sb/hub"
@@ -141,13 +142,24 @@ class WorktreeInstallTest(unittest.TestCase):
         self.assertFalse((Path(tree) / HUB / "node_modules").is_symlink())
         self.assertTrue((Path(tree) / HUB / "node_modules").is_dir())
 
-    def test_other_tickets_keep_the_shared_links_and_install_nothing(self):
+    def test_other_tickets_get_an_offline_install_of_their_own(self):
+        # ticket 287: a check line's `pnpm install` through the shared links rewrote the main checkout's
         pnpm = FakePnpm(self, self.tmp)
+        before = self.main_modules()
+        self.assertIsNone(hub_git.make_tree(self.repo, self.tree, "sb/t1", self.head, [HUB + "/packages/server/src/"]))
+        nm = self.tree / HUB / "node_modules"
+        self.assertTrue(nm.is_dir() and not nm.is_symlink())
+        self.assertEqual(pnpm.calls(), [(str(self.tree / HUB), "install --offline --frozen-lockfile")])
+        self.assertEqual(self.main_modules(), before)
+        self.assertEqual(hub_git.tree_unsaved(self.tree), [])
+
+    def test_other_tickets_keep_the_shared_links_when_the_offline_install_fails(self):
+        pnpm = FakePnpm(self, self.tmp, fail="offline")
         self.assertIsNone(hub_git.make_tree(self.repo, self.tree, "sb/t1", self.head, [HUB + "/packages/server/src/"]))
         nm = self.tree / HUB / "node_modules"
         self.assertTrue(nm.is_symlink())
         self.assertEqual(os.path.realpath(nm), os.path.realpath(self.repo / HUB / "node_modules"))
-        self.assertEqual(pnpm.calls(), [])
+        self.assertEqual([c[1] for c in pnpm.calls()], ["install --offline --frozen-lockfile"])  # never online
 
     def test_offline_failing_falls_back_to_online(self):
         pnpm = FakePnpm(self, self.tmp, fail="offline")
@@ -312,7 +324,8 @@ class RealPnpmTest(unittest.TestCase):
         self.assertEqual(hub_rebuild.links_outside(self.repo), [])
         self.assertEqual(hub_rebuild.repair_links(self.repo), ([], []))
         tree = self.tmp / "trees" / "t225"
-        self.assertIsNone(hub_git.make_tree(self.repo, tree, "sb/t225", self.head))  # the old way: links
+        git(self.repo, "worktree", "add", "-q", "-b", "sb/t225", str(tree), self.head)
+        sbqueue.link_modules(self.repo, tree)  # the old way, before ticket 287: links to the main checkout's
         self.assertTrue((tree / HUB / "node_modules").is_symlink())
         self.assertEqual(self.install(tree / HUB), 0)  # the worker's install, through the links
         git(self.repo, "worktree", "remove", "--force", str(tree))

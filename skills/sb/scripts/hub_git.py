@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence, TextIO, TypedDict, cast, overload
+from typing import Any, Callable, Iterable, Mapping, Sequence, TextIO, TypedDict, overload
 
 import sbqueue
 
@@ -275,19 +276,18 @@ def drop_review_tree(rv: dict[str, Any]) -> None:
         _git_run(repo, "worktree", "prune")
 
 
-def bundle_tree(home: str | Path, t: Mapping[str, Any] | None) -> tuple[str, str]:
+def bundle_tree(home: str | Path, t: Mapping[str, Any]) -> tuple[str, str]:
     """(folder, branch) of a bundle's one worktree (ticket 117): its first ticket's, with `-bundle`; each ticket
     then lands from a worktree of its own (tree_of) cut at its commit."""
-    t = cast(Mapping[str, Any], t)  # t is non-None when members is set; widened until hub_supervisor is typed
     tree, branch = tree_of(home, t["repo"], t["map"], t["num"])
     return tree + "-bundle", branch + "-bundle"
 
 
-def bundle_paths(item: Mapping[str, Any], t: Mapping[str, Any] | None,
+def bundle_paths(item: Mapping[str, Any], t: Mapping[str, Any],
                  by: Mapping[str, Mapping[str, Any]]) -> list[str] | None:
     """The paths a queue item holds while it runs: a bundle's, every member's (ticket 117); else its ticket's."""
     if not item.get("bundle"):
-        return cast(Mapping[str, Any], t).get("paths")  # t is non-None at runtime; widened until hub_supervisor is typed
+        return t.get("paths")
     rows = [by.get(k) or {} for k in sbqueue.item_keys(item)]
     return list(dict.fromkeys(p for r in rows for p in r.get("paths") or []))
 
@@ -329,14 +329,13 @@ def tree_unsaved(tree: str | Path) -> list[str]:
     return [l[3:] for l in out.splitlines() if len(l) > 3] if rc == 0 else ["(git status failed)"]
 
 
-def place_tree(repo: str | Path, tree: str, branch: str, base: str | Mapping[str, Any],
+def place_tree(repo: str | Path, tree: str, branch: str, base: str,
                paths: Iterable[str] | None = None) -> tuple[str, str, str, str | None, str | None]:
     """(tree, branch, base, note, why) for a ticket's first start. A branch that already has a worktree (an earlier
     try's, git's 'already used by worktree') is not an error: a clean one is reused as it is (`base` becomes its fork
     point from `base`), a dirty one (or the main folder) is kept and the try goes on in a new worktree on `branch-2`,
     `-3`, ... cut from `base`. `note` names both folders (None when there was no clash); `why`: it could not be made.
     `paths`: the ticket's paths, for make_tree."""
-    base = cast(str, base)  # always a sha string at runtime; widened until hub_run is typed (pyright infers str | dict there)
     found = checked_out(repo, branch)
     if found and Path(found).resolve() != Path(repo).resolve() and Path(found).is_dir():
         unsaved = tree_unsaved(found)
@@ -431,9 +430,14 @@ def ready_tree(repo: str | Path, tree: str | Path, paths: Iterable[str] | None =
     but a ticket whose `paths` name a package.json or pnpm-lock.yaml gets a real install of that workspace in its
     own tree instead of the links (ticket 240): an install run through a link wrote into the main folder's packages
     and pointed its workspace links into the ticket's tree. When that install fails the workspace is left with no
-    node_modules at all (never the links), so a worker's own install stays in its tree."""
-    made = sbqueue.link_modules(modules_source(repo), tree)
-    for root in install_roots(tree, paths):
+    node_modules at all (never the links), so a worker's own install stays in its tree. Every other pnpm workspace
+    gets an offline install of its own from pnpm's store too (sbqueue.own_modules, ticket 287), so a `pnpm install`
+    the worker or a check line runs there cannot rewrite the main folder's links; only where that fails are the
+    packages linked."""
+    src, named = modules_source(repo), install_roots(tree, paths)
+    sbqueue.own_modules(src, tree, skip=named)
+    made = sbqueue.link_modules(src, tree)
+    for root in named:
         prefix = "" if root == "." else root + "/"
         for m in made:
             link = Path(tree) / m
@@ -483,10 +487,9 @@ def unreviewed(item: Mapping[str, Any]) -> bool:
             and bool(item.get("commit")))
 
 
-def drop_tree(repo: str | Path | None, tree: str | Path, branch: str, onto: str = "HEAD") -> bool:
+def drop_tree(repo: str | Path, tree: str | Path, branch: str, onto: str = "HEAD") -> bool:
     """Remove a ticket's worktree and its branch, only once all its commits are on `onto` (the session branch: the
     checkout's, or a stack layer's), by id or by patch. Otherwise both stay. True when they went (ticket 162)."""
-    repo = cast("str | Path", repo)  # bundle rows always carry repo; widened until hub_supervisor is typed
     head = _git_run(tree, "rev-parse", "HEAD")[1] if Path(tree).is_dir() else ""
     for ref in (head, branch):
         if ref and commits_ahead(repo, ref, onto) not in (0, None):
@@ -881,9 +884,8 @@ LAYER_LOCK_WAIT = 600  # seconds a landing waits for another landing on its laye
 LAYER_LOCK_POLL = 0.5
 
 
-def layer_tip(repo: str | Path, branch: str | None) -> str | None:
+def layer_tip(repo: str | Path, branch: str) -> str | None:
     """The commit a local branch points at, or None when there is no such branch."""
-    branch = cast(str, branch)  # layer is non-None at runtime; widened until hub_run is typed
     return _git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch) or None
 
 
@@ -915,9 +917,9 @@ class layer_lock:
     `run-ticket`. `held` is False when another held it for LAYER_LOCK_WAIT seconds (the landing waits for a
     recheck)."""
 
-    def __init__(self, repo: str | Path, layer: str | None, wait: float | None = None) -> None:
+    def __init__(self, repo: str | Path, layer: str, wait: float | None = None) -> None:
         self.repo: str | Path = repo
-        self.layer: str = cast(str, layer)  # layer is non-None at runtime; widened until hub_run is typed
+        self.layer: str = layer
         self.f: TextIO | None = None
         self.wait: float = LAYER_LOCK_WAIT if wait is None else wait
 
@@ -945,12 +947,10 @@ class layer_lock:
         return False
 
 
-def move_layer(repo: str | Path, layer: str | None, old: str | None, sha: str) -> str | None:
+def move_layer(repo: str | Path, layer: str, old: str, sha: str) -> str | None:
     """Move the branch `layer` from `old` to `sha` (a descendant of it): None when done, MOVED when the layer gained
     commits since the rebase (rebase again), UNSAVED and the files when the worktree that has the layer checked out
     holds unsaved changes the move would touch, else why not. The main folder is never changed."""
-    layer = cast(str, layer)  # layer is non-None at runtime; widened until hub_run is typed
-    old = cast(str, old)  # old is guarded non-None by caller; widened until hub_run is typed
     tip = layer_tip(repo, layer)
     if tip != old:
         return MOVED if tip else "its layer branch {} is gone".format(layer)
@@ -1045,7 +1045,7 @@ def merge_fixed(repo: str | Path, low: str, up: str, lt: str, ut: str, files: li
         _git_run(repo, "worktree", "prune")
 
 
-def merge_up(repo: str | Path, branches: Sequence[str | None],
+def merge_up(repo: str | Path, branches: Sequence[str],
              fix: Callable[[str, str, str, str, list[str]], str | None] | None = None) -> tuple[list[str], str | None]:
     """Merge each branch of `branches` (bottom to top) into the next with a merge commit: ([upper branches it merged
     into], None), or (those, why) at the first that could not be merged, naming it. A branch that already holds the
@@ -1055,7 +1055,7 @@ def merge_up(repo: str | Path, branches: Sequence[str | None],
     `fix(low, up, lt, ut, files)` (ticket 200): a conflict goes to it instead of stopping, and so does every merge
     above one it made (with files []), since that merge carries its resolution; it answers None once `up` holds a
     merge commit of `lt` whose checks passed, else why not, which stops it as a conflict did."""
-    seq = cast("Sequence[str]", branches)  # layer is non-None at runtime; widened until hub_run is typed
+    seq = branches
     merged: list[str] = []
     root, fixed = project_root(repo), False
     for low, up in zip(seq, seq[1:]):
@@ -1114,8 +1114,7 @@ def merge_up(repo: str | Path, branches: Sequence[str | None],
     return merged, None
 
 
-def _landing_by(landing: Mapping[str, Any] | Sequence[Any]) -> str:
-    landing = cast(Mapping[str, Any], landing)  # always a landing dict here; widened until hub_run is typed (pyright joins a list into `locked`)
+def _landing_by(landing: Mapping[str, Any]) -> str:
     return "sb-hub landing " + landing["key"]
 
 
@@ -1130,7 +1129,170 @@ def landing_lock(repo: str | Path) -> str:
     return "land:" + Path(str(repo)).name
 
 
+# ---- the hub's own installed packages, checked before its server starts (ticket 287) ----
+# On 2026-12-08 a check's `pnpm install` in a worktree rewrote the main checkout's package links to point into it; the
+# worktree went, the links broke, the server could not load `hono` and launchd restarted it every 10 s for about 45
+# minutes with nothing saying so. `sbhub_service.sh run` (the service's start) calls prestart first.
+HUB_DIR = "skills/sb/hub"
+DOWN_FILE = "hub-down.json"
+STARTS_FILE = "hub-starts.json"
+START_MARK = "sb hub: starting the server"
+LOOP_STARTS, LOOP_S = 3, 120  # this many starts within LOOP_S seconds: the server is in a restart loop
+ERROR_LINE = re.compile(r"^[ \t]*[A-Za-z_.]*(?:Error|Exception)\b[^:\n]*:[^\n]*", re.M)
+
+
+def hub_home(home: str | Path | None = None) -> Path:
+    return Path(home or os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
+
+
+def _under(path: str, folder: Path) -> bool:
+    for p in {os.path.normpath(path), os.path.realpath(path)}:
+        for top in {os.path.normpath(folder), os.path.realpath(folder)}:
+            if p == top or p.startswith(top.rstrip(os.sep) + os.sep):
+                return True
+    return False
+
+
+def bad_hub_links(root: str | Path, home: str | Path | None = None) -> list[tuple[str, str]]:
+    """The hub's installed-package links in the checkout `root` that would stop its server: each link in its
+    node_modules and each package's (a scope's too) that does not resolve, or leads under the hub's worktrees folder
+    (it breaks when that worktree goes), and a .modules.yaml whose virtual store is under it. [(path relative to
+    `root`, where it leads)]. A node_modules that is itself a link (a worktree's) is not this checkout's: skipped."""
+    trees, hub, bad = hub_home(home) / "worktrees", Path(root) / HUB_DIR, []
+    for nm in [hub / "node_modules", *sorted((hub / "packages").glob("*/node_modules"))]:
+        if nm.is_symlink() or not nm.is_dir():
+            continue
+        entries: list[Path] = []
+        for e in sorted(nm.iterdir()):
+            if e.name.startswith("@") and e.is_dir() and not e.is_symlink():
+                entries += sorted(e.iterdir())
+            elif not e.name.startswith("."):
+                entries.append(e)
+        for e in entries:
+            if e.is_symlink():
+                target = os.path.normpath(os.path.join(e.parent, os.readlink(e)))
+                if not os.path.exists(e) or _under(target, trees):
+                    bad.append((os.path.relpath(e, root), target))
+        try:
+            text = (nm / ".modules.yaml").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        m = re.search(r"^virtualStoreDir:\s*['\"]?([^'\"\n]+)", text, re.M)
+        if m:
+            store = os.path.normpath(os.path.join(nm, m.group(1).strip()))
+            if _under(store, trees):
+                bad.append((os.path.relpath(nm / ".modules.yaml", root), store))
+    return bad
+
+
+def repair_hub_links(root: str | Path, home: str | Path | None = None, out: TextIO | None = None) -> str | None:
+    """bad_hub_links made right: `pnpm install --frozen-lockfile` in the checkout's hub (offline from the store
+    first), with one log line saying so. None when the links are right (or were made right), else why not."""
+    out = out or sys.stderr
+    bad = bad_hub_links(root, home)
+    if not bad:
+        return None
+    hub = Path(root) / HUB_DIR
+    print("sb hub: {} package link(s) under {} are broken or lead into a worktree ({} -> {}); running pnpm install "
+          "--frozen-lockfile there before the server starts".format(len(bad), hub, bad[0][0], bad[0][1]),
+          file=out, flush=True)
+    text = ""
+    for argv in (["pnpm", "install", "--offline", "--frozen-lockfile"], ["pnpm", "install", "--frozen-lockfile"]):
+        try:
+            r = subprocess.run(argv, cwd=str(hub), capture_output=True, text=True, timeout=900,
+                               stdin=subprocess.DEVNULL, env={**os.environ, "CI": "1"})
+        except (OSError, subprocess.SubprocessError) as e:
+            text = str(e)
+            continue
+        text = (r.stdout + r.stderr).strip()
+        if r.returncode == 0:
+            break
+    left = bad_hub_links(root, home)
+    if not left:
+        return None
+    last = text.splitlines()[-1] if text else "no output"
+    return "{} package link(s) under {} are still broken after pnpm install --frozen-lockfile ({} -> {}); pnpm " \
+           "said: {}".format(len(left), hub, left[0][0], left[0][1], last)
+
+
+def last_error(log: str | Path) -> str | None:
+    """The last error line (an `Error: ...`, `Error [ERR_...]: ...`, `ModuleNotFoundError: ...`) the server wrote
+    to the service's log since its newest start mark, or None."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 65536))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    text = text.rsplit(START_MARK, 1)[-1]
+    found = [m.group(0).strip() for m in ERROR_LINE.finditer(text)]
+    return found[-1][:400] if found else None
+
+
+def down_reason(home: str | Path | None = None) -> str | None:
+    """Why the hub's server is not running, as its start wrote it (DOWN_FILE), else the last error it logged since
+    it last started; None when neither says."""
+    h = hub_home(home)
+    try:
+        why = json.loads((h / DOWN_FILE).read_text(encoding="utf-8")).get("why")
+        if isinstance(why, str) and why:
+            return why
+    except (OSError, ValueError, AttributeError):
+        pass
+    return last_error(h / "com.sb.hub.log")
+
+
+def prestart(root: str | Path, home: str | Path | None = None, out: TextIO | None = None,
+             now: float | None = None) -> str | None:
+    """What the service runs just before it starts the server: the hub's package links checked and repaired
+    (repair_hub_links), and a restart loop noticed (LOOP_STARTS starts within LOOP_S seconds). When the hub cannot
+    run, one `sb hub: hub down: <why>` line in the log and DOWN_FILE for the phone page; else DOWN_FILE goes.
+    Ends with the start mark, after which last_error reads. Returns why the hub is down, or None."""
+    out, h, now = out or sys.stderr, hub_home(home), time.time() if now is None else now
+    why = repair_hub_links(root, h, out)
+    try:
+        starts = [float(t) for t in json.loads((h / STARTS_FILE).read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError):
+        starts = []
+    starts = [t for t in starts if now - LOOP_S < t <= now] + [now]
+    if why is None and len(starts) >= LOOP_STARTS:
+        err = last_error(h / "com.sb.hub.log")
+        why = "the server stopped {} times in {} s{}".format(
+            len(starts) - 1, int(now - starts[0]), "; its last error: " + err if err else "; its log names no error")
+    try:
+        h.mkdir(parents=True, exist_ok=True)
+        (h / STARTS_FILE).write_text(json.dumps(starts[-10:]) + "\n", encoding="utf-8")
+        if why:
+            (h / DOWN_FILE).write_text(json.dumps({"why": why, "at": now}) + "\n", encoding="utf-8")
+        else:
+            (h / DOWN_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+    if why:
+        print("sb hub: hub down: " + why, file=out, flush=True)
+    print(START_MARK, file=out, flush=True)
+    return why
+
+
+def _main(argv: Sequence[str]) -> int:
+    """`hub_git.py prestart <checkout>` (the service's start) and `hub_git.py repair-links <checkout>` (restart's)."""
+    if len(argv) == 2 and argv[0] == "prestart":
+        prestart(argv[1])
+        return 0  # the server starts either way: a running hub is better than a guess about why it might not
+    if len(argv) == 2 and argv[0] == "repair-links":
+        why = repair_hub_links(argv[1])
+        if why:
+            print("sb hub: " + why, file=sys.stderr, flush=True)
+        return 0
+    print("usage: hub_git.py prestart|repair-links <checkout>", file=sys.stderr)
+    return 2
+
+
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
 import hub_base  # noqa: E402
 import hub_unity  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

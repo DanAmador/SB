@@ -1345,8 +1345,8 @@ class TicketRun:
                 self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
                 return self.fail(item, run, "{}; {}{}".format(why, hub_undo.REPLAY_FAILED.format(
                     landing.get("tree") or "none kept", err, hub_unity.unity_lock(repo)), tell), head, checks)
-            if err:  # its map waits for the owner; the rest of the repo goes on (ticket 192)
-                self.build_mark(repo, broken=True, by=landing["key"])
+            if err:  # its map waits for the owner; the rest of the repo goes on (ticket 192). Not a broken build:
+                # the integrator judges Play, and hold_undo names the landing and its files.
                 hub_undo.hold_undo(self.hub, landing, err)
                 return self.fail(item, run, "{}, and {}: {}\n{}{}".format(why, hub_git.UNDO_FAILED, err, hub_undo.UNDO_HELD.format(
                     sbqueue.map_of(landing["key"]), hub_unity.unity_lock(repo)), tell), head, checks)

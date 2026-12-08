@@ -2055,8 +2055,7 @@ class Supervisor:
             if failed:
                 if failed.startswith(sbqueue.NOT_RUN):
                     err, _ = hub_undo.revert_landing(repo, head, tip, failed.splitlines()[0])
-                    if err:
-                        self.runner.build_mark(repo, broken=True, by=key)
+                    if err:  # the check did not run: nothing says the build is broken; hold_undo holds the map
                         hub_undo.hold_undo(self.hub, bundle_landing, err)
                     else:
                         self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(bundle_landing))
@@ -2168,8 +2167,7 @@ class Supervisor:
         if whole_v == "no unity":
             own_all = hub_undo.stage_commits(repo, stage["sha"], member_keys)
             err, _ = hub_undo.revert_landing(repo, stage["before"], stage["sha"], hub_unity.NO_UNITY, own_all)
-            if err:
-                self.runner.build_mark(repo, broken=True, by=key)
+            if err:  # Unity was out of reach: not a broken build; hold_undo holds the map
                 hub_undo.hold_undo(self.hub, {**stage, "own": own_all}, err)
             else:
                 self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(stage))
@@ -2195,8 +2193,7 @@ class Supervisor:
             why_bad = "the integrator could not make {} work in Unity{}".format(
                 bad["key"], ": " + hub_base.firstline(finding) if finding else "")
             undo_err, revert_sha = hub_undo.revert_landing(repo, bad["before"], stage["sha"], why_bad, own_bad)
-            if undo_err:
-                self.runner.build_mark(repo, broken=True, by=bad["key"])
+            if undo_err:  # a Play verdict, not a broken build; hold_undo holds the map
                 hub_undo.hold_undo(self.hub, {**stage, "key": bad["key"], "before": bad["before"], "own": own_bad}, undo_err)
             else:
                 self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(stage))

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -16,7 +17,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SBMAP, HubCase, VaultCase, free_port  # noqa: E402
+import hub_base  # noqa: E402
+import hub_history  # noqa: E402
 import sbhub  # noqa: E402
+import sbinbox  # noqa: E402
 import sbqueue  # noqa: E402
 from sbhub import Hub, Supervisor, make_handler  # noqa: E402
 
@@ -849,6 +853,99 @@ class QueueHttpTest(HubCase):
         bad = self.hub("queue", "agent", "nope")
         self.assertEqual(bad.returncode, 1)
 
+    def restart(self, prepare):
+        """Kill the served hub (SIGKILL: no clean stop), let `prepare(hub)` change its home, and serve again."""
+        self.server.kill()
+        self.server.wait()
+        self.server.stdout.close()
+        h = Hub(self._tmp.name)
+        try:
+            prepare(h)
+        finally:
+            h.stop_inbox()
+        self.server = self.popen("serve")
+        self.assertTrue(self.server.stdout.readline().startswith("sb hub on"))
+
+    def test_an_item_in_recheck_is_taken_out_by_queue_rm(self):
+        def recheck(h):
+            h.queue_set(["repo/one#1", "repo/one#2"], None)
+            sup = sbhub.Supervisor(h)
+            # as the supervisor leaves a ticket whose checks could not run, out of tries: it waits for the Recheck button
+            sup._update("repo/one#1", state="recheck", recheck_at=None, rechecks=hub_base.RECHECKS_MAX, pid=None,
+                        note="checks could not run: Unity did not answer")
+            sup._update("repo/one#2", state="running", started=h.now())
+        self.restart(recheck)
+        r = self.hub("queue", "rm", "repo/one", "1")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "took out repo/one#1 (recheck)"), r.stderr)
+        self.assertEqual([i["key"] for i in self.get("/api/state")["queue"]["items"]], ["repo/one#2"])
+        gone = hub_history.History(Path(self._tmp.name) / "history.db").find("repo/one#1")  # the cleared log
+        self.assertEqual(gone["state"], "skipped")
+        self.assertIn("it was recheck", gone["note"])
+        r = self.hub("queue", "rm", "repo/one", "2")  # running: refused, and the CLI says so
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, "repo/one#2 is running: Stop it first"))
+        self.assertEqual([i["key"] for i in self.get("/api/state")["queue"]["items"]], ["repo/one#2"])
+        r = self.hub("queue", "rm", "repo/one", "1")  # again: already out
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "took out nothing\nrepo/one#1: not in the queue (already so)"))
+
+    def test_queue_rm_takes_whole_keys_so_a_job_can_be_taken_out_too(self):
+        repo = Path(self._tmp2.name) / "repo"
+        (repo / ".git").mkdir(parents=True)
+        keys = {}
+
+        def queued(h):
+            keys["job"] = h._queue_job(str(repo), str(repo), "tidy", None, None, None)["key"]
+            h.queue_set(["repo/one#1"], None)
+        self.restart(queued)
+        r = self.hub("queue", "rm", keys["job"], "repo/one#1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(r.stdout.split("\n")[0].removeprefix("took out ").split(", ")),
+                         sorted(["{} (queued)".format(keys["job"]), "repo/one#1 (queued)"]))
+        self.assertEqual(self.get("/api/state")["queue"]["items"], [])
+        r = self.hub("queue", "rm", "repo/one", "x")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("usage: queue rm", r.stderr)
+
+    def test_a_hub_killed_mid_event_applies_it_once_after_its_restart(self):
+        repo = Path(self._tmp2.name) / "repo"
+        (repo / ".git").mkdir(parents=True)
+        rows = {}
+
+        def killed_mid_event(h):
+            job = {"project": str(repo), "prompt": "tidy"}
+            # a: applied and saved, then killed before the row was marked done
+            rows["a"] = h.inbox.add("cli", "queue/job", job, "a")["id"]
+            self.assertEqual(h.apply_event(h.inbox.claim())[0], 200)
+            # b: taken, then killed before anything changed
+            rows["b"] = h.inbox.add("cli", "queue/pause", {"paused": False}, "b")["id"]
+            h.inbox.claim()
+        self.restart(killed_mid_event)
+        now = {}
+        for k, rid in rows.items():
+            for _ in range(50):
+                now[k] = self.get("/api/event?id={}".format(rid))["event"]
+                if now[k]["status"] in sbinbox.ENDED:
+                    break
+                time.sleep(0.1)
+        self.assertEqual((now["a"]["status"], now["a"]["tries"]), ("done", 1))  # not twice: no second try
+        self.assertEqual(now["a"]["answer"]["note"], "applied before the hub restarted")
+        self.assertEqual((now["b"]["status"], now["b"]["tries"]), ("done", 2))  # and not never
+        q = self.get("/api/state")["queue"]
+        self.assertEqual(len([i for i in q["items"] if i["kind"] == "job"]), 1)
+        self.assertFalse(q["paused"])
+
+    def test_two_cli_writes_at_once_are_both_applied_in_order(self):
+        procs = [self.popen("queue", "add", "repo/one", n) for n in ("1", "2")]
+        for p in procs:
+            p.wait(30)
+            p.stdout.close()
+        self.assertEqual([p.returncode for p in procs], [0, 0])
+        self.assertEqual({i["key"] for i in self.get("/api/state")["queue"]["items"]}, {"repo/one#1", "repo/one#2"})
+        inbox = sbinbox.Inbox(Path(self._tmp.name) / "events.db")
+        self.addCleanup(inbox.close)
+        rows = sorted(inbox.rows(), key=lambda r: r["id"])
+        self.assertEqual([(r["kind"], r["status"]) for r in rows], [("queue/add", "done")] * 2)
+        self.assertLessEqual(rows[0]["ended"], rows[1]["started"])  # one at a time, the first first
+
     def test_cli_exits_2_when_the_hub_is_down(self):
         down = free_port()
         for args in (["queue"], ["queue", "add", "m", "1"], ["queue", "rm", "m", "1"], ["queue", "pause"],
@@ -976,39 +1073,49 @@ class WaitsTest(unittest.TestCase):
         self.assertTrue(self.h.queue_parallel(str(self.repo), 1, 0)["stale"])  # an old version writes nothing
         self.assertEqual(sbhub.parallel_of(str(self.repo)), 3)
 
-    def test_queue_add_reads_again_after_a_stale_version_and_says_what_it_queued(self):
-        q = {"version": 1, "items": [], "paused": True, "agents": []}
-        fresh = {**q, "version": 2, "items": [{"key": "r/a#1", "kind": "ticket", "state": "queued", "agent": None}]}
-        sent = []
+    def test_queue_add_is_one_event_sent_again_with_its_id_and_answered_from_the_rows_status(self):
+        sent, polls = [], []
+        pending = {"id": 7, "source": "cli", "source_id": None, "kind": "queue/add", "payload": {}, "status": "pending",
+                   "code": None, "answer": None, "tries": 0, "created": 1.0, "started": None, "ended": None}
+        queue = {"version": 2, "paused": True, "items": [{"key": "r/a#3", "kind": "ticket", "state": "queued"}]}
 
         def call(port, path, data=None, timeout=2):
             if path == "/api/tickets":
                 return 200, []
-            if path == "/api/queue/set":
+            if path == "/api/events":
                 sent.append(data)
-                done = {**fresh, "items": [{"key": k, "kind": "ticket", "state": "queued"} for k in data["keys"]]}
-                return (409, {"ok": False, "stale": True, "queue": fresh}) if data["version"] == 1 else (200, {"ok": True, "queue": done})
-            return 200, {"queue": q}
+                return (0, {}) if len(sent) == 1 else (200, {"ok": True, "event": pending})  # the first timed out
+            if path == "/api/event?id=7":
+                polls.append(path)
+                done = {**pending, "status": "done", "code": 200,
+                        "answer": {"ok": True, "added": ["r/a#3"], "queue": queue}}
+                return 200, {"ok": True, "event": pending if len(polls) == 1 else done}
+            return 200, {"queue": {"version": 1, "items": [], "paused": True}}
         args = mock.Mock(port=1, action="add", rest=["r/a", "3"], by=None, agent=None)
         out = mock.Mock()
-        with mock.patch.object(sbhub, "call", call), mock.patch("builtins.print", out):
+        with mock.patch.object(sbhub, "call", call), mock.patch("builtins.print", out), \
+                mock.patch.object(sbhub.time, "sleep", lambda s: None):
             self.assertEqual(sbhub.cmd_queue(args), 0)
-        self.assertEqual([(d["version"], d["keys"]) for d in sent], [(1, ["r/a#3"]), (2, ["r/a#1", "r/a#3"])])
+        self.assertEqual([(d["kind"], d["payload"]) for d in sent], [("queue/add", {"keys": ["r/a#3"]})] * 2)
+        self.assertEqual(sent[0]["source_id"], sent[1]["source_id"])  # the retry finds the row the first try added
+        self.assertNotIn("version", sent[0]["payload"])  # applied on the queue as it is when its turn comes
+        self.assertEqual(len(polls), 2)  # the answer is the row's status, read until it ended
         out.assert_called_with("queued r/a#3")
 
     def test_queue_add_agent_is_sent_as_the_account_not_the_session(self):
         sent = []
 
         def call(port, path, data=None, timeout=2):
-            if path == "/api/queue/set":
+            if path == "/api/events":
                 sent.append(data)
-                return 200, {"ok": True}  # an answer with no queue: what it kept is read from the state
+                answer = {"ok": True, "added": ["r/a#3"]}  # an answer with no queue: what it kept is read from the state
+                return 200, {"ok": True, "event": {"id": 1, "status": "done", "code": 200, "answer": answer}}
             items = [{"key": "r/a#3", "kind": "ticket", "state": "queued"}] if sent else []
             return 200, [] if path == "/api/tickets" else {"queue": {"version": 1, "items": items, "paused": True}}
         args = mock.Mock(port=1, action="add", rest=["r/a", "3"], by="sess", agent="personal")
         with mock.patch.object(sbhub, "call", call), mock.patch("builtins.print"):
             self.assertEqual(sbhub.cmd_queue(args), 0)
-        self.assertEqual((sent[0]["agent"], sent[0]["account"]), ("sess", "personal"))
+        self.assertEqual((sent[0]["payload"]["agent"], sent[0]["payload"]["account"]), ("sess", "personal"))
 
 
 class PinTest(unittest.TestCase):
@@ -1624,6 +1731,209 @@ class NightTest(unittest.TestCase):
         self.assertEqual((code, out["night"]["how"]), (200, "stopped"))
         self.assertEqual(call("/api/night/stop", {"mode": "now"})[0], 400)
         self.assertEqual(call("/api/night/rename", {"name": "x"})[0], 400)  # none is live now
+
+
+class InboxTest(unittest.TestCase):
+    """Ticket 136: every write is one row in a lasting inbox (events.db), applied one at a time by one loop."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name)
+        self.repo = self.home / "repo"
+        (self.repo / ".git").mkdir(parents=True)  # what queue_job takes for a checkout
+
+    def hub(self):
+        h = Hub(self.home, run=lambda: json.dumps(TICKETS))
+        self.addCleanup(h.stop_inbox)
+        return h
+
+    def saved(self):
+        return json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+
+    def counting(self):
+        """A kind that counts its applies in the hub's saved state, saved with its change as every queue write is."""
+        def apply(h, d):
+            with h._lock:
+                h._data["applied_n"] = h._data.get("applied_n", 0) + 1
+                h._data["applied_seq"] = h._data.get("applied_seq", []) + [d["n"]]
+                h._save()
+            return {"ok": True}
+        p = mock.patch.dict(sbhub.hub_state.EVENT_KINDS, {"test/count": apply})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def job(self, h, prompt="tidy"):
+        return h.inbox.add("cli", "queue/job", {"project": str(self.repo), "prompt": prompt}, prompt)
+
+    def jobs(self, h):
+        return [i["key"] for i in h.state()["queue"]["items"] if i["kind"] == "job"]
+
+    def keys(self, h):
+        return [i["key"] for i in h.state()["queue"]["items"]]
+
+    def test_a_hub_killed_after_saving_the_change_does_not_apply_it_again(self):
+        h = self.hub()
+        self.job(h)
+        row = h.inbox.claim()
+        self.assertEqual(h.apply_event(row)[0], 200)  # the job is queued and saved; the hub dies before marking the row
+        self.assertEqual(h.inbox.get(row["id"])["status"], "running")
+        h.inbox.close()
+        h2 = self.hub()
+        self.assertEqual(h2.inbox_drain(), 0)  # nothing applied again: a second apply would queue a second job
+        self.assertEqual(len(self.jobs(h2)), 1)
+        r = h2.inbox.get(row["id"])
+        self.assertEqual((r["status"], r["code"], r["tries"]), ("done", 200, 1))
+        self.assertEqual(r["answer"]["note"], "applied before the hub restarted")
+
+    def test_a_hub_killed_before_saving_the_change_applies_it_once_after_the_restart(self):
+        h = self.hub()
+        self.job(h)
+        row = h.inbox.claim()  # taken, and the hub dies before the change is made
+        h.inbox.close()
+        h2 = self.hub()
+        self.assertEqual(h2.inbox_drain(), 1)
+        self.assertEqual(len(self.jobs(h2)), 1)  # not never
+        r = h2.inbox.get(row["id"])
+        self.assertEqual((r["status"], r["tries"], r["answer"]["ok"]), ("done", 2, True))
+        self.assertEqual(self.saved()["inbox_applied"], row["id"])
+        self.assertNotIn("inbox_applied", h2.state())  # bookkeeping, not on the page
+
+    def test_a_row_is_marked_done_only_once_the_saver_thread_wrote_its_change(self):
+        h = self.hub()
+        h.save_async = True  # as serve runs it: state.json is written on a thread of its own
+        rid = self.job(h)["id"]
+        written = []
+        real = h._write_state
+
+        def slow(text):
+            time.sleep(0.3)
+            real(text)
+            written.append(h.inbox.get(rid)["status"])  # the row as it was the moment the change reached disk
+        h._write_state = slow
+        self.assertTrue(h.inbox_step())
+        self.assertEqual(written[-1], "running")  # not done before its change was on disk
+        self.assertEqual(h.inbox.get(rid)["status"], "done")
+        self.assertEqual(self.saved()["inbox_applied"], rid)
+
+    def test_the_counting_kind_shows_once_either_way(self):
+        self.counting()
+        h = self.hub()
+        h.inbox.add("cli", "test/count", {"n": 1})
+        h.apply_event(h.inbox.claim())  # saved, then killed
+        h.inbox.add("cli", "test/count", {"n": 2})
+        h.inbox.claim()  # taken, then killed
+        h.inbox.close()
+        self.hub().inbox_drain()
+        self.assertEqual((self.saved()["applied_n"], self.saved()["applied_seq"]), (2, [1, 2]))
+
+    def test_a_row_the_hub_died_on_three_times_fails_and_the_next_one_runs(self):
+        self.counting()
+        h = self.hub()
+        bad = h.inbox.add("cli", "test/count", {"n": 1})["id"]
+        h.inbox.add("cli", "test/count", {"n": 2})
+        for _ in range(sbinbox.MAX_TRIES):
+            h.inbox.recover(0)
+            self.assertEqual(h.inbox.claim()["id"], bad)
+        h.inbox.close()
+        h2 = self.hub()
+        h2.inbox_drain()
+        self.assertEqual(h2.inbox.get(bad)["status"], "failed")
+        self.assertEqual(self.saved()["applied_seq"], [2])
+
+    def test_the_same_source_id_twice_is_one_row(self):
+        h = self.hub()
+        a = self.job(h)
+        b = self.job(h)
+        self.assertEqual(a["id"], b["id"])
+        self.assertEqual(h.inbox.counts()["pending"], 1)
+        self.assertEqual(h.post_event("cli", "queue/pause", {"paused": False}, "x")["id"],
+                         h.post_event("cli", "queue/pause", {"paused": False}, "x")["id"])
+
+    def test_two_writes_at_once_are_applied_in_order_and_neither_is_lost(self):
+        self.counting()
+        h = self.hub()
+        go = threading.Barrier(20)
+        ids = {}
+
+        def write(n):
+            go.wait()
+            ids[n] = h.post_event("cli", "test/count", {"n": n})["id"]
+        threads = [threading.Thread(target=write, args=(n,)) for n in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        rows = [h.inbox.wait(i, 10) for i in sorted(ids.values())]
+        self.assertTrue(all(r["status"] == "done" for r in rows))
+        self.assertEqual(self.saved()["applied_seq"], [r["payload"]["n"] for r in rows])  # in the order they came
+        self.assertEqual(sorted(self.saved()["applied_seq"]), list(range(20)))  # none lost
+        self.assertEqual([r["id"] for r in sorted(rows, key=lambda r: r["started"])], sorted(ids.values()))
+
+    def test_two_queue_adds_at_once_both_land(self):
+        h = self.hub()
+        go = threading.Barrier(2)
+        rows = []
+
+        def add(k):
+            go.wait()
+            rows.append(h.post_event("cli", "queue/add", {"keys": [k]}))
+        threads = [threading.Thread(target=add, args=(k,)) for k in ("repo/one#1", "repo/one#4")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        got = [h.inbox.wait(r["id"], 10) for r in rows]
+        self.assertEqual([r["status"] for r in got], ["done", "done"])
+        self.assertEqual({i["key"] for i in h.state()["queue"]["items"]}, {"repo/one#1", "repo/one#4"})
+
+    def test_queue_rm_takes_out_any_item_that_is_not_busy(self):
+        h = self.hub()
+        h.queue_set(["repo/one#1", "repo/one#4"], None)
+        states = {"repo/one#2": "recheck", "repo/one#3": "failed", "r/x#1": "landed", "r/x#2": "review",
+                  "r/x#3": "unclean", "r/x#4": "handed", "r/x#5": "skipped", "r/x#8": "asks", "r/x#6": "running",
+                  "r/x#9": "checking", "r/x#7": "done"}
+        with h._lock:
+            for k, st in states.items():
+                h._data["queue"]["items"].append({**Hub._item(k), "state": st, "night": "n"})
+            h._data["queue"]["items"].append({**Hub._item("r/b#1"), "state": "recheck", "night": "n",
+                                              "bundle": {"name": "b", "keys": ["r/b#1", "r/b#2"]}})
+        for busy in ("r/x#6", "r/x#9"):
+            with self.assertRaises(ValueError) as c:
+                h.queue_remove(["repo/one#2", busy])  # one busy: nothing changes
+            self.assertIn("Stop it first", str(c.exception))
+        self.assertTrue({"repo/one#2", "r/x#6", "r/x#9"} <= set(self.keys(h)))
+        h.supervisor = mock.Mock(judging={"r/x#4"}, reviews={})  # the supervisor lands or hands it this moment
+        with self.assertRaises(ValueError):
+            h.queue_remove(["r/x#4"])
+        h.supervisor = None
+        gone = ["repo/one#1", "repo/one#2", "repo/one#3", "r/x#1", "r/x#2", "r/x#3", "r/x#4", "r/x#5", "r/x#8"]
+        out = h.queue_remove(gone + ["r/x#7", "r/x#99", "r/b#2"])
+        self.assertEqual(sorted(out["removed"]), sorted(gone + ["r/b#1", "r/b#2"]))  # a bundle member takes the bundle
+        self.assertEqual((out["was"]["repo/one#2"], out["was"]["r/b#2"]), ("recheck", "recheck"))
+        self.assertEqual(out["kept"], [{"key": "r/x#7", "reason": "done: it stays in the night's record"}])
+        self.assertEqual(out["absent"], ["r/x#99"])
+        self.assertEqual(sorted(self.keys(h)), ["r/x#6", "r/x#7", "r/x#9", "repo/one#4"])
+        cleared = h.history.find("repo/one#2")
+        self.assertEqual(cleared["state"], "skipped")
+        self.assertIn("it was recheck", cleared["note"])
+
+    def test_a_recheck_found_due_and_taken_out_meanwhile_is_not_run(self):
+        h = self.hub()
+        with h._lock:
+            h._data["queue"]["items"].append({**Hub._item("repo/one#2"), "state": "recheck", "recheck_at": 0,
+                                              "base_sha": "abc", "log": str(self.home / "x.log"), "night": "n"})
+        sup = Supervisor(h)
+        sup.check_async = False
+        row = next(t for t in TICKETS if t["num"] == 2)
+
+        def row_after_rm(key):  # queue rm lands between the due list and the recheck
+            h.queue_remove([key])
+            return True, row
+        sup._row = row_after_rm
+        sup._rechecks()
+        self.assertEqual(self.keys(h), [])
+        self.assertEqual(sup.checkers, {})  # no check started for an item no longer in the queue
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast, overload
 
 import hub_history
+import sbinbox
 import sbqueue
 import sbruns
 
@@ -188,6 +189,18 @@ class LeftOut(TypedDict):
 
 class QueueMapReply(QueueReply):
     left_out: NotRequired[list[LeftOut]]
+
+
+class QueueAddReply(QueueMapReply):
+    added: list[str]  # the keys `queue add` queued that were not queued before
+
+
+class QueueRemoveReply(QueueReply):
+    removed: list[str]  # every ticket key taken out (a bundle's members with it)
+    was: dict[str, str]  # each removed key -> the state its item was in
+    kept: list[LeftOut]  # a done item: it stays in the night's record
+    absent: list[str]  # asked for, not in the queue
+    reopened: list[str]  # tickets whose claim the hub held, open again
 
 
 class JobReply(QueueReply):
@@ -568,6 +581,14 @@ class Hub:
         # Held in memory only, and kept out of api/state (only the `stuck` it reads goes there)
         self._trails: dict[str, Trail] = {}
         self.queue_kick = threading.Event()  # set by every queue write: the supervisor ticks at once
+        # the event inbox (ticket 136): every write the page, the CLI or a chat asks of the queue, the night or a
+        # ticket is a row in events.db first, applied one at a time by one loop (inbox_loop); `_ev.id` is the row
+        # this thread applies now, saved with its change as `inbox_applied` so a restart never applies it twice
+        self.inbox = sbinbox.Inbox(self.home / "events.db", now=now)
+        self.inbox_wake = threading.Event()
+        self._inbox_thread: threading.Thread | None = None
+        self._inbox_stop = threading.Event()
+        self._ev = threading.local()
         # aliases: session id -> the agent id that session reports as (`report --agent X`)
         self._data = {"agents": {}, "locks": {}, "questions": {}, "aliases": {}, "messages": {},
                       # a new queue waits paused until the owner resumes it: nothing runs on its own
@@ -593,6 +614,9 @@ class Hub:
         self._history_retry_at = 0.0  # a failed write to history.db is tried again from then on
         self._history_backup = isinstance(saved, dict) and self._history_due(force=True) != ([], [], {})
         self._migrate_nights()
+        for b in (self._data["queue"].get("builds") or {}).values():  # a flag an older hub set on a failed undo:
+            if isinstance(b, dict) and b.get("broken") and not b.get("errors") and not b.get("held"):  # no file to name
+                b.pop("broken", None)
         for a in self._data["agents"].values():  # a row saved with a state the board does not know
             if isinstance(a, dict) and a.get("state") not in (None, *AGENT_STATES):
                 a.update(agent_state(a))
@@ -621,6 +645,9 @@ class Hub:
             return False
         if self.sole_writer:
             self._to_history()
+        eid = getattr(self._ev, "id", None)
+        if eid is not None:  # saved with the change it made: a restart never applies this row again (sbinbox)
+            self._data["inbox_applied"] = max(eid, self._data.get("inbox_applied") or 0)
         text = json.dumps(self._data)
         if self.save_async and self.sole_writer:
             with self._save_cv:
@@ -1517,7 +1544,7 @@ class Hub:
                 t = time.monotonic()
                 # finished history is not live work: nights and cleared items have routes of their own (ticket 243)
                 out = json.loads(json.dumps({k: v if k != "queue" else {f: x for f, x in v.items() if f != "cleared"}
-                                             for k, v in self._data.items() if k != "nights"}))
+                                             for k, v in self._data.items() if k not in ("nights", "inbox_applied")}))
                 charge = out.setdefault("charge", {})
                 for k, v in out["agents"].items():
                     v["agent"] = k
@@ -2176,13 +2203,39 @@ class Hub:
         that adds tickets is in charge of their maps, unless another live session already is. An installed
         `account` pins the tickets this adds to it, over their front matter's agent. A ticket new to the queue that
         is not ready is not queued: the answer's `left_out` names each with its reasons (ticket 246)."""
+        keys = list(keys)
+        return self._queue_select(lambda have: keys, version, agent, account)
+
+    def queue_add(self, keys: Iterable[str], agent: str | None = None, account: str | None = None) -> QueueAddReply:
+        """Queue these tickets beside what is queued (`sbhub queue add`, ticket 136). It takes no version: the inbox
+        applies writes one at a time, each on the queue as the one before left it, so two adds at once both land.
+        `added`: the keys this queued that were not queued before."""
+        keys = sorted(dict.fromkeys(keys or []))
+        if not keys:
+            raise ValueError("name the tickets to queue")
+        have: list[str] = []
+
+        def want(queued: list[str]) -> list[str]:
+            have[:] = queued
+            return queued + [k for k in keys if k not in queued]
+        out = self._queue_select(want, None, agent, account)
+        now = {k for i in out.get("queue", {}).get("items", []) if i["kind"] == "ticket" and i["state"] == "queued"
+               for k in sbqueue.item_keys(i)}
+        return cast(QueueAddReply, {**out, "added": [k for k in keys if k in now and k not in have]})
+
+    def _queue_select(self, want: Callable[[list[str]], list[str]], version: int | None, agent: str | None,
+                      account: str | None) -> QueueMapReply | QueueReply:
+        """queue_set and queue_add: the selection becomes `want(the keys queued now)`, read under the lock."""
         left: list[dict[str, str]] = []
+        asked: list[str] = []
 
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
             if account and account not in self._data["installed"]:
                 raise ValueError("unknown agent: {}".format(account))
             queued = {i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"}
             del left[:]  # a stale write runs `change` again
+            asked[:] = want([i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"])
+            keys = asked
             self._apply_selection(q, list(keys), rows, left)
             for i in q["items"]:
                 if account and i["kind"] == "ticket" and i["state"] == "queued" and i["key"] not in queued:
@@ -2253,6 +2306,170 @@ class Hub:
                 raise ValueError("only a queued job can be removed; this one is {}".format(item["state"]))
             q["items"].remove(item)
         return self._queue_write(version, change)
+
+    def queue_remove(self, keys: Iterable[str] | str) -> QueueRemoveReply:
+        """Take items out of the queue whatever they wait in: queued, asks, recheck, failed, skipped, landed or in
+        review (waiting to land), unclean or handed (`sbhub queue rm`, ticket 136). A running, checking or landing
+        item is refused (Stop it), as is one the supervisor lands or hands this moment or a map review judges; a
+        refusal changes nothing. A done item stays in the night's record. A key in a bundle takes the whole bundle
+        out. What is taken out goes to the cleared log as skipped, a ticket whose claim the hub holds is reopened,
+        and its branch and worktree stay where they are."""
+        asked = [keys] if isinstance(keys, str) else list(keys or [])
+        keys = list(dict.fromkeys(self._moved(k) for k in asked))
+        if not keys:
+            raise ValueError("name the items to take out")
+        took: list[tuple[str, str]] = []
+        kept: list[LeftOut] = []
+        absent: list[str] = []
+
+        def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            del took[:], kept[:], absent[:]
+            sup = self.supervisor
+            judging = set(getattr(sup, "judging", ()) or ())
+            reviewing = {k for rv in list((getattr(sup, "reviews", None) or {}).values()) for k in rv.get("keys") or ()}
+            mine: list[QueueItem] = []
+            for k in keys:
+                found = [i for i in q["items"] if i["key"] == k or k in sbqueue.item_keys(i)]
+                if not found:
+                    absent.append(k)
+                for i in found:
+                    if i["state"] in hub_base.BUSY:
+                        raise ValueError("{} is {}: Stop it first".format(k, i["state"]))
+                    if set(sbqueue.item_keys(i)) & judging or (set(sbqueue.item_keys(i)) & reviewing
+                                                                and i["state"] in ("landed", "review")):
+                        raise ValueError("{} is being landed or reviewed this moment: try again once that ends".format(k))
+                    if i not in mine:
+                        mine.append(i)
+            now = self.now()
+            for i in mine:
+                if i["state"] == "done":
+                    kept.append({"key": i["key"], "reason": "done: it stays in the night's record"})
+                    continue
+                q["items"].remove(i)
+                was = i["state"]
+                took.extend((k, was) for k in sbqueue.item_keys(i))
+                i.update(state="skipped", ended=now, pid=None, pid_start=None, recheck_at=None,
+                         note="taken out of the queue by you (it was {})".format(was))
+                q["cleared"] = (q.get("cleared") or []) + [i]  # to history.db on this save (_to_history)
+        out = self._queue_write(None, change)
+        held = [k for k, was in took if was in sbqueue.HOLDING]
+        return cast(QueueRemoveReply, {**out, "removed": [k for k, _ in took], "was": dict(took), "kept": kept,
+                                       "absent": absent, "reopened": self._reopen_held(held) if held else []})
+
+    def _reopen_held(self, keys: list[str]) -> list[str]:
+        """Reopen each of these tickets whose claim the hub holds (`hub <agent>`); a session's claim is left alone."""
+        out: list[str] = []
+        for t in self._open_tickets(fresh=True) or []:
+            if sbqueue.key(t) in keys and hub_run._hub_holds(t):
+                rc, _, err = hub_base.sbmap_call("set", t["map"], "{:03d}".format(int(t["num"])), "status=open")
+                if rc == 0:
+                    out.append(sbqueue.key(t))
+                else:
+                    print("sb hub: could not reopen {}: {}".format(sbqueue.key(t), err.strip()), file=sys.stderr, flush=True)
+        return out
+
+    # ---- the event inbox (ticket 136): one lasting list of asks, applied one at a time by one loop ----
+
+    def inbox_on(self) -> bool:
+        """This hub applies the inbox: it holds the queue lock, or runs outside serve (a test)."""
+        return self.queue_lock is None or bool(self.queue_lock["mine"])
+
+    def post_event(self, source: str, kind: str, payload: object, source_id: object = None) -> sbinbox.Event:
+        """Add one ask to the inbox and wake its loop; the row (pending, or the one this source id added before)."""
+        if kind not in EVENT_KINDS:
+            raise ValueError("unknown event kind: {}".format(kind))
+        if not isinstance(payload, dict):
+            raise ValueError("the payload must be a JSON object")
+        if source_id is not None and not isinstance(source_id, str):
+            raise ValueError("source_id must be a string")
+        row = self.inbox.add(str(source), kind, cast(dict[str, Any], payload), source_id)
+        if self.inbox_on():
+            self.start_inbox()
+        self.inbox_wake.set()
+        return row
+
+    def start_inbox(self) -> None:
+        """The inbox's one loop, started once; it first settles rows a hub that died left running."""
+        with self._lock:
+            if self._inbox_thread is not None:
+                return
+            self._inbox_thread = threading.Thread(target=self.inbox_loop, name="sb hub inbox", daemon=True)
+        self._inbox_thread.start()
+
+    def stop_inbox(self, wait: float = 5) -> None:
+        """Stop the loop after the row it is applying, and close the database (a stopping hub, a test's end)."""
+        self._inbox_stop.set()
+        self.inbox_wake.set()
+        t = self._inbox_thread
+        if t is not None and t is not threading.current_thread():
+            t.join(wait)
+        self.inbox.close()
+
+    def inbox_recover(self) -> dict[str, int]:
+        with self._lock:
+            applied = self._data.get("inbox_applied") or 0
+        got = self.inbox.recover(applied)
+        if any(got.values()):
+            print("sb hub: events left by the last hub: {done} done already, {pending} applied again, {failed} failed"
+                  .format(**got), file=sys.stderr, flush=True)
+        return got
+
+    def inbox_loop(self, idle: float | None = None) -> None:
+        self.inbox_recover()
+        while not self._inbox_stop.is_set():
+            try:
+                if not self.inbox_step():
+                    self.inbox_wake.wait(INBOX_IDLE if idle is None else idle)
+                    self.inbox_wake.clear()
+            except Exception as e:  # the database could not be read: logged, and tried again
+                if self._inbox_stop.is_set():
+                    break
+                print("sb hub: the event inbox: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
+                time.sleep(1)
+
+    def inbox_drain(self) -> int:
+        """Settle what a dead hub left, then apply every pending row here and now (tests; the loop does this)."""
+        self.inbox_recover()
+        n = 0
+        while self.inbox_step():
+            n += 1
+        return n
+
+    def inbox_step(self) -> bool:
+        """Apply the oldest pending row; False when none waits. The row is marked done only once its change is on
+        disk (the saver thread wrote it): a hub killed before that applies it again, never not at all."""
+        row = self.inbox.claim()
+        if row is None:
+            return False
+        code, answer = self.apply_event(row)
+        self.flush()
+        self.inbox.finish(row["id"], "done" if code == 200 else "failed", code, answer)
+        return True
+
+    def apply_event(self, row: sbinbox.Event) -> tuple[int, dict[str, Any]]:
+        """(status, answer) of one row, as the route it stands for would answer. Whatever it changed is saved with
+        the row's id, so a hub killed before the row is marked done knows at its restart that it was applied."""
+        fn = EVENT_KINDS.get(row["kind"])
+        if fn is None:
+            return 400, {"ok": False, "error": "unknown event kind: {}".format(row["kind"])}
+        self._ev.id = row["id"]
+        try:
+            try:
+                out = dict(fn(self, row["payload"]))
+                code = 409 if out.get("stale") else 200
+            except KeyError as e:
+                code, out = 400, {"ok": False, "error": "missing field {}".format(e.args[0] if e.args else "")}
+            except (ValueError, TypeError) as e:
+                code, out = 400, {"ok": False, "error": str(e)}
+            if code == 200:
+                with self._lock:
+                    if self._data.get("inbox_applied") != row["id"]:
+                        self._save()  # the row's id is on record even when its change wrote nothing (a vault write)
+            return code, out
+        except Exception as e:
+            return 500, {"ok": False, "error": "{}: {}".format(type(e).__name__, e)}
+        finally:
+            self._ev.id = None
 
     def queue_stop(self, key: str, reason: str | None, version: int | None) -> QueueReply:
         """The owner's Stop: a running item, or one waiting to recheck (2026-12-07: a ticket whose Play froze Unity
@@ -2967,3 +3184,42 @@ import hub_providers  # noqa: E402
 import hub_run  # noqa: E402
 import hub_unity  # noqa: E402
 import hub_usage  # noqa: E402
+
+
+INBOX_IDLE = 1.0  # the inbox loop looks for a row this often when nothing woke it (another process may add one)
+
+
+def _ticket_event(action: str) -> Callable[[Hub, dict[str, Any]], Mapping[str, Any]]:
+    return lambda h, d: h.ticket_action(action, d["key"], d.get("text"), d.get("commit"), d.get("question"))
+
+
+# Every write that goes through the inbox (ticket 136): kind (the route after /api/) -> how the loop applies its body.
+# The contract's EventKind lists the same names.
+EVENT_KINDS: dict[str, Callable[[Hub, dict[str, Any]], Mapping[str, Any]]] = {
+    "queue/set": lambda h, d: h.queue_set(d["keys"], d["version"], d.get("agent"), d.get("account")),
+    "queue/add": lambda h, d: h.queue_add(d["keys"], d.get("agent"), d.get("account")),
+    "queue/remove": lambda h, d: h.queue_remove(d["keys"]),
+    "queue/move": lambda h, d: h.queue_move(d["key"], d["to"], d["version"]),
+    "queue/map": lambda h, d: h.queue_map(d["map"], d["version"], d.get("agent")),
+    "queue/move_map": lambda h, d: h.queue_move_map(d["map"], d["to"], d["version"]),
+    "queue/pause": lambda h, d: h.queue_pause(d["paused"]),
+    "queue/parallel": lambda h, d: h.queue_parallel(d["repo"], d["n"], d["version"]),
+    "queue/agent": lambda h, d: h.queue_agent(d["name"]),
+    "queue/agents": lambda h, d: h.queue_agents(d["names"], d["version"]),
+    "queue/options": lambda h, d: h.queue_options(d.get("stop_at"), d.get("final_review", False), d["version"]),
+    "queue/job": lambda h, d: h.queue_job(d["project"], d["prompt"], d.get("agent"), d.get("model"), d.get("name"),
+                                          d.get("at") or None),
+    "queue/integrate": lambda h, d: h.queue_integrate(d["keys"]),
+    "queue/remove_job": lambda h, d: h.queue_remove_job(d["key"], d["version"]),
+    "queue/stop": lambda h, d: h.queue_stop(d["key"], d["reason"], d["version"]),
+    "queue/item_agent": lambda h, d: h.queue_item_agent(d["key"], d["name"] if "name" in d else _KEEP,
+                                                        d["model"] if "model" in d else _KEEP),
+    "night/start": lambda h, d: h.night_start(d.get("name"), d.get("by"), bool(d.get("drain"))),
+    "night/stop": lambda h, d: h.night_stop(d["mode"]),
+    "night/rename": lambda h, d: h.night_rename(d["name"]),
+    "night/fresh": lambda h, d: h.night_fresh(d.get("name"), d.get("by")),
+    "run/integrate": lambda h, d: h.integrate(d["key"], d["agent"], d["action"], d.get("note") or ""),
+    "run/take": lambda h, d: h.take_ticket(d["agent"], d["key"]),
+    "run/done": lambda h, d: h.ticket_done(d["agent"], d["key"], d.get("note") or ""),
+    **{"ticket/" + a: _ticket_event(a) for a in hub_base.TICKET_ACTIONS},
+}

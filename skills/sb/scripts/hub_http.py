@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Sequence, TextIO, TypedDict
 
+import sbinbox
 import sbruns
 
 
@@ -65,6 +66,10 @@ def _exit_for_restart() -> None:
     except OSError:
         pass
     os._exit(1)
+
+
+EVENT_WAIT = 600  # a page write waits this long for its row to be applied before it answers "still applying"
+EVENT_ANSWER_WAIT = 10  # the most POST /api/events waits before it answers with the row as it is
 
 
 def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = None) -> type[BaseHTTPRequestHandler]:
@@ -118,6 +123,16 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
             path = self.path.split("?", 1)[0]
             if path == "/api/state":
                 self.send(200, hub.state())
+            elif path == "/api/event":
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    row = hub.inbox.get(int((parse_qs(urlsplit(self.path).query).get("id") or [""])[0]))
+                except ValueError:
+                    row = None
+                if row is None:
+                    self.send(404, {"ok": False, "error": "no such event"})
+                else:
+                    self.send(200, {"ok": True, "event": row})
             elif path == "/api/trail":
                 from urllib.parse import parse_qs, urlsplit
                 try:
@@ -225,7 +240,9 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
             if not self.from_the_page_or_a_program():
                 self.send(403, {"ok": False, "error": "forbidden"})
                 return
-            if path.startswith("/api/queue/") and hub.queue_lock and not hub.queue_lock["mine"]:
+            kind = path[len("/api/"):]
+            if ((path.startswith("/api/queue/") or path == "/api/events" or kind in hub_state.EVENT_KINDS)
+                    and hub.queue_lock and not hub.queue_lock["mine"]):
                 self.send(409, {"ok": False, "error": "this hub is read-only: {} holds the queue lock".format(
                     hub.queue_lock["holder"])})
                 return
@@ -235,7 +252,20 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                 if not isinstance(d, dict):
                     raise ValueError("the body must be a JSON object")
                 code, out, alert, restart = 200, None, None, False
-                if path == "/api/report":
+                if kind in hub_state.EVENT_KINDS:  # a write: one row in the inbox, answered once the loop applied it
+                    row = hub.inbox.wait(hub.post_event("page", kind, d)["id"], EVENT_WAIT)
+                    if row is not None and row["status"] in sbinbox.ENDED:
+                        code, out = row["code"] or 500, row["answer"] or {"ok": False, "error": "no answer recorded"}
+                    else:
+                        rid = row["id"] if row is not None else "?"
+                        code, out = 500, {"ok": False, "error": "still applying: event {} is {}; GET /api/event?id={}".format(
+                            rid, row["status"] if row is not None else "gone", rid)}
+                elif path == "/api/events":  # the CLI's way in: the row comes back at once; its status is the answer
+                    row = hub.post_event(str(d.get("source") or "cli"), str(d["kind"]), d.get("payload") or {},
+                                         d.get("source_id"))
+                    wait = min(max(float(d.get("wait") or 0), 0.0), EVENT_ANSWER_WAIT)
+                    out = {"ok": True, "event": (hub.inbox.wait(row["id"], wait) or row) if wait else row}
+                elif path == "/api/report":
                     out = hub.report(d)
                     if out["needs_you"]:
                         alert = ("sb hub: needs you", "{}: {}".format(out["agent"], d.get("note") or d.get("state")))
@@ -257,51 +287,10 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     out = hub.unsend(d["id"])
                 elif path == "/api/take":
                     out = hub.take(d["agent"], d.get("how"))
-                elif path == "/api/queue/set":
-                    out = hub.queue_set(d["keys"], d["version"], d.get("agent"), d.get("account"))
-                elif path == "/api/queue/move":
-                    out = hub.queue_move(d["key"], d["to"], d["version"])
-                elif path == "/api/queue/map":
-                    out = hub.queue_map(d["map"], d["version"], d.get("agent"))
-                elif path == "/api/queue/move_map":
-                    out = hub.queue_move_map(d["map"], d["to"], d["version"])
-                elif path == "/api/queue/pause":
-                    out = hub.queue_pause(d["paused"])
-                elif path == "/api/queue/parallel":
-                    out = hub.queue_parallel(d["repo"], d["n"], d["version"])
-                elif path == "/api/queue/agent":
-                    out = hub.queue_agent(d["name"])
-                elif path == "/api/queue/agents":
-                    out = hub.queue_agents(d["names"], d["version"])
-                elif path == "/api/queue/options":
-                    out = hub.queue_options(d.get("stop_at"), d.get("final_review", False), d["version"])
-                elif path == "/api/queue/job":
-                    out = hub.queue_job(d["project"], d["prompt"], d.get("agent"), d.get("model"), d.get("name"),
-                                        d.get("at") or None)
-                elif path == "/api/queue/integrate":
-                    out = hub.queue_integrate(d["keys"])
-                elif path == "/api/queue/remove_job":
-                    out = hub.queue_remove_job(d["key"], d["version"])
-                elif path == "/api/queue/stop":
-                    out = hub.queue_stop(d["key"], d["reason"], d["version"])
-                elif path == "/api/night/start":
-                    out = hub.night_start(d.get("name"), d.get("by"), bool(d.get("drain")))
-                elif path == "/api/night/stop":
-                    out = hub.night_stop(d["mode"])
-                elif path == "/api/night/rename":
-                    out = hub.night_rename(d["name"])
-                elif path == "/api/night/fresh":
-                    out = hub.night_fresh(d.get("name"), d.get("by"))
                 elif path == "/api/run/join":
                     out = hub.join(d["agent"], d["role"])
                 elif path == "/api/run/leave":
                     out = hub.leave(d["agent"])
-                elif path == "/api/run/integrate":
-                    out = hub.integrate(d["key"], d["agent"], d["action"], d.get("note") or "")
-                elif path == "/api/run/take":
-                    out = hub.take_ticket(d["agent"], d["key"])
-                elif path == "/api/run/done":
-                    out = hub.ticket_done(d["agent"], d["key"], d.get("note") or "")
                 elif path == "/api/run/seen":
                     out = hub.run_seen(d["key"])
                 elif path == "/api/agents/dismiss":
@@ -310,10 +299,6 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     out = hub.agents_clear_quiet()
                 elif path == "/api/review/now":
                     out = hub.review_now()
-                elif path.startswith("/api/ticket/") and path[len("/api/ticket/"):] in hub_base.TICKET_ACTIONS:
-                    out = hub.ticket_action(path[len("/api/ticket/"):], d["key"], d.get("text"), d.get("commit"), d.get("question"))
-                elif path == "/api/queue/item_agent":
-                    out = hub.queue_item_agent(d["key"], d["name"] if "name" in d else hub_state._KEEP, d["model"] if "model" in d else hub_state._KEEP)
                 elif path == "/api/agents/scan":
                     out = {"ok": True, "installed": hub.agents_scan()}
                 elif path == "/api/agents/model":
@@ -428,6 +413,7 @@ def serve(port: int) -> int:
     threading.Thread(target=hub.state, daemon=True).start()  # the first scan of git starts now, not on the first poll
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hub))
     hub_port_file(home).write_text("{}\n".format(server.server_address[1]), encoding="utf-8")
+    hub.start_inbox()  # rows a hub that died left are settled before anything new is asked (ticket 136)
     threading.Thread(target=hub_providers.refresh_loop, args=(hub,), daemon=True).start()
     supervisor = None
     if os.environ.get("SB_HUB_QUEUE") != "0":
@@ -449,6 +435,7 @@ def serve(port: int) -> int:
         server.server_close()
         if supervisor:
             supervisor.stop()
+        hub.stop_inbox()
         hub.flush()
         try:
             hub_port_file(home).unlink()

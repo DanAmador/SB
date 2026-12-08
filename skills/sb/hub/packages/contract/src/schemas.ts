@@ -815,6 +815,7 @@ export const TicketRow = z.strictObject({
   /** The Contract of each resolved ticket this one is blocked by (direct blockers), with its title; they go in the
    * worker's brief (ticket 272). Optional while an older sbmap runs. */
   contracts: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
+  after: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
   repo: z.string(),
   file: z.string(),
   map_title: z.string(),
@@ -1090,6 +1091,65 @@ export const QueueMapAnswer = QueueAnswer.extend({
 export const QueueSetAnswer = QueueAnswer.extend({
   left_out: z.array(z.strictObject({ key: z.string(), reason: z.string() })).optional(),
 });
+/** `sbhub queue add`: tickets queued beside what is queued; no version, the inbox applies writes one at a time. */
+export const QueueAddBody = z.strictObject({
+  keys: z.array(z.string()).min(1),
+  agent: z.string().nullable().optional(),
+  account: z.string().nullable().optional(),
+});
+/** `added`: the keys this queued that were not queued before; `left_out` as for queue/set. */
+export const QueueAddAnswer = QueueSetAnswer.extend({ added: z.array(z.string()) });
+/** `sbhub queue rm` (ticket 136): take out items in any state but running, checking or landing (queued, asks,
+ * recheck, failed, landed, review, unclean, handed, skipped); a busy one refuses the whole ask with a 400. A key in a
+ * bundle takes the whole bundle out. A done item is kept, a key not queued is absent. */
+export const QueueRemoveBody = z.strictObject({ keys: z.array(z.string()).min(1) });
+export const QueueRemoveAnswer = QueueAnswer.extend({
+  removed: z.array(z.string()),
+  /** Each removed key and the state its item was in. */
+  was: z.record(z.string(), ItemState),
+  kept: z.array(z.strictObject({ key: z.string(), reason: z.string() })),
+  absent: z.array(z.string()),
+  /** Tickets whose claim the hub held, open again. */
+  reopened: z.array(z.string()),
+});
+
+/** One row of the hub's event inbox (ticket 136): a write the page, the CLI or a chat asked for, applied one at a
+ * time by one loop. `code` and `answer` are the status and body the write's own route answers with, once it ended. */
+export const EventStatus = z.enum(["pending", "running", "done", "failed"]);
+export const EventRow = z.strictObject({
+  id: z.number().int(),
+  source: z.string(),
+  source_id: z.string().nullable(),
+  /** The route after /api/ the write stands for: "queue/remove", "ticket/recheck", ... */
+  kind: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  status: EventStatus,
+  code: z.number().int().nullable(),
+  answer: z.record(z.string(), z.unknown()).nullable(),
+  tries: z.number().int(),
+  created: z.number(),
+  started: z.number().nullable(),
+  ended: z.number().nullable(),
+});
+export type EventRow = z.infer<typeof EventRow>;
+const EVENT_KINDS: readonly string[] = [
+  "queue/set", "queue/add", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
+  "queue/agent", "queue/agents", "queue/options", "queue/job", "queue/integrate", "queue/remove_job", "queue/stop",
+  "queue/item_agent", "night/start", "night/stop", "night/rename", "night/fresh", "run/integrate", "run/take", "run/done",
+  ...TicketAction.options.map((a) => `ticket/${a}`),
+];
+/** The writes that go through the inbox: hub_state.py's EVENT_KINDS. */
+export const EventKind = z.string().refine((k) => EVENT_KINDS.includes(k), { message: "unknown event kind" });
+/** POST /api/events: add a row; `source_id` makes a retry find the row it added; `wait` (at most 10 s) answers once
+ * the row ended or the time is up, with the row as it is. */
+export const EventBody = z.strictObject({
+  kind: EventKind,
+  payload: z.record(z.string(), z.unknown()).optional(),
+  source: z.string().optional(),
+  source_id: z.string().nullable().optional(),
+  wait: z.number().min(0).optional(),
+});
+export const EventAnswer = z.strictObject({ ok: z.literal(true), event: EventRow });
 export const ClearQuietAnswer = z.strictObject({ ok: z.literal(true), cleared: z.number().int() });
 /** POST /api/review/now: the maps whose review it started (none while each already runs one). */
 export const ReviewNowAnswer = z.strictObject({ ok: z.literal(true), started: z.array(z.string()) });

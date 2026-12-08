@@ -1,5 +1,5 @@
 You are implementing one ticket in `<repo path>`, branch `<branch>`. The standing rules (rulings,
-cheap code search, build the least, git, the report) live in the `implementer` agent.
+cheap code search (`sem find <name>` first, CodeGraph for a question, grep last; read once), build the least, git, the report) live in the `implementer` agent.
 
 ## The ticket
 
@@ -34,6 +34,10 @@ answer, build the cheapest neutral part, and name the entry in the report.
 
 End the report with `## Decided without you`: one line per behaviour you changed that the ticket did
 not name (or "none"). The reviewer reads it first.
+
+Then end it with `## For the tickets after this`: at most 8 lines, what a ticket building on this one needs
+(files and names it added, a trap it hit, a command that proves it). The hub puts them in the brief of each
+ticket this one blocked.
 
 ## Agent id
 

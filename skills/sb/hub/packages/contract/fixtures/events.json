@@ -1,0 +1,58 @@
+{
+  "body": {
+    "event": {
+      "answer": {
+        "ok": true,
+        "queue": {
+          "agent": "main",
+          "agents": [
+            "main",
+            "spare"
+          ],
+          "bases": {},
+          "final_review": true,
+          "items": [],
+          "maps": [],
+          "night": "night-fixture-2",
+          "paused": false,
+          "repos": {
+            "/fixture/repo": {
+              "at_once": 2,
+              "running": 0,
+              "side_by_side": 3
+            }
+          },
+          "runs": {},
+          "seeded": true,
+          "stop_at": 1794549600.0,
+          "version": 43
+        }
+      },
+      "code": 200,
+      "created": 1794528060.0,
+      "ended": 1794528060.0,
+      "id": 33,
+      "kind": "queue/pause",
+      "payload": {
+        "paused": false
+      },
+      "source": "cli",
+      "source_id": "fixture-1",
+      "started": 1794528060.0,
+      "status": "done",
+      "tries": 1
+    },
+    "ok": true
+  },
+  "contentType": "application/json",
+  "request": {
+    "kind": "queue/pause",
+    "payload": {
+      "paused": false
+    },
+    "source_id": "fixture-1",
+    "wait": 5
+  },
+  "route": "POST /api/events",
+  "status": 200
+}

@@ -11,6 +11,7 @@ Why: {why}
 Do: {question}
 Leave alone: {out}
 Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}
+For the tickets after this (what each ticket this one waited on left for it; check before you rely on it):{after}
 Files you own: {paths}. Start there, and change another file when the ticket truly needs it (a caller,
 a registry, a shared type, a test): name each one under `## Files` in your report with why. Do not stop
 only because a file is not on the list.
@@ -34,7 +35,7 @@ These commands must all exit 0 when you finish:
   Ticket: {map}/{num3}
   Do not resolve the ticket; the operator does.
 - Write every ruling you make on the ticket: {sbmap} comment {map} {num3} --text "R: the ruling in plain words, cost if wrong: what it costs"
-- Write your report to {run_folder}/{num}.md: it opens with `## In plain words`: two to four sentences the owner can read on a phone, with no file, function or class names: what works now, what does not yet, and what they should look at or try. Then the detail: the commit, each check with its counts, what you could not verify, rulings, files. Say nothing along the way. Your last message, two lines: what works now and how to see it; the report's path.
+- Write your report to {run_folder}/{num}.md: it opens with `## In plain words`: two to four sentences the owner can read on a phone, with no file, function or class names: what works now, what does not yet, and what they should look at or try. Then the detail: the commit, each check with its counts, what you could not verify, rulings, files. End the report with `## For the tickets after this`: at most 8 lines, what a ticket building on this one needs (files and names it added, a trap it hit, a command that proves it); the hub puts them in the brief of each ticket this one blocked. Say nothing along the way. Your last message, two lines: what works now and how to see it; the report's path.
 <!-- form: bundle. The prompt of a bundle's one session (`sbqueue.bundle_brief`): 2 to 4 tickets of one map that
      one worker builds in order. {tickets} is one `bundle ticket` form per ticket, in bundle order. -->
 Background: {background}
@@ -57,7 +58,7 @@ To compare with a clean tree (before and after, say), never `git stash`, `checko
 - Never make an empty commit. When your honest result for a ticket is that nothing needs to change, commit nothing for it and say so in its report under a heading `## No change needed`, with the evidence; a second pass judges it against the Done when like any change.
 - Commit each ticket once by pathspec, with its own `Ticket:` line (shown under it above) as the last line of the message. Do not resolve the tickets; the operator does.
 - Write every ruling you make on the ticket it is about: {sbmap} comment {map} <its number> --text "R: the ruling in plain words, cost if wrong: what it costs"
-- Write one report per ticket, to the path shown under it: it opens with `## In plain words`: two to four sentences the owner can read on a phone, with no file, function or class names: what works now, what does not yet, and what they should look at or try. Then the detail: the commit, each check with its counts, what you could not verify, rulings, files. Say nothing along the way. Your last message, two lines: what works now and how to see it; the reports' folder.
+- Write one report per ticket, to the path shown under it: it opens with `## In plain words`: two to four sentences the owner can read on a phone, with no file, function or class names: what works now, what does not yet, and what they should look at or try. Then the detail: the commit, each check with its counts, what you could not verify, rulings, files. End each report with `## For the tickets after this`: at most 8 lines, what a ticket building on this one needs (files and names it added, a trap it hit, a command that proves it). Say nothing along the way. Your last message, two lines: what works now and how to see it; the reports' folder.
 <!-- form: bundle ticket. One ticket of a bundle's prompt, filled from that ticket alone; a line whose value is empty
      is dropped. -->
 ## {position}. {title} (ticket {num3})
@@ -65,6 +66,7 @@ Why: {why}
 Do: {question}
 Leave alone: {out}
 Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}
+For the tickets after this (what each ticket this one waited on left for it; check before you rely on it):{after}
 Files you own: {paths}. Start there, and change another file when the ticket truly needs it (a caller,
 a registry, a shared type, a test): name each one under `## Files` in its report with why. Do not stop
 only because a file is not on the list.

@@ -1,0 +1,46 @@
+{
+  "body": {
+    "absent": [],
+    "kept": [],
+    "ok": true,
+    "queue": {
+      "agent": "main",
+      "agents": [
+        "main",
+        "spare"
+      ],
+      "bases": {},
+      "final_review": true,
+      "items": [],
+      "maps": [],
+      "night": "night-fixture-2",
+      "paused": false,
+      "repos": {
+        "/fixture/repo": {
+          "at_once": 2,
+          "running": 0,
+          "side_by_side": 3
+        }
+      },
+      "runs": {},
+      "seeded": true,
+      "stop_at": 1794549600.0,
+      "version": 45
+    },
+    "removed": [
+      "repo/one#4"
+    ],
+    "reopened": [],
+    "was": {
+      "repo/one#4": "recheck"
+    }
+  },
+  "contentType": "application/json",
+  "request": {
+    "keys": [
+      "repo/one#4"
+    ]
+  },
+  "route": "POST /api/queue/remove",
+  "status": 200
+}
