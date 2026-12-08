@@ -40,8 +40,9 @@ Each is a ruling the owner has repeated, with its reason.
 - **Hand off at ~150k context**: finish the step in flight, `/sb handoff`, continue fresh; nearly
   all the owner's tokens were being spent past that mark. One ticket per implementer context. A
   run's operator starts from its board, not from the planning conversation.
-- **CodeGraph first.** In a repo with `.codegraph/`, `codegraph_explore` before grep, `cat` or Read,
-  and read by line range.
+- **sem first, CodeGraph second, grep last.** `sem find <name> --context` when you know a name;
+  `codegraph_explore` when you have a question but no name; grep only for text that is not a name.
+  Read by line range, once.
 - **Main tree, serial by default.** Worktrees only when the owner asks: changes in another folder
   are invisible to them. **Lanes** only on disjoint paths, as `sbmap lanes` splits them, **max 2
   agents at once, reviewers and researchers counted**: that is the token budget. Every session
