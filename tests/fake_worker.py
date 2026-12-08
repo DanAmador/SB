@@ -254,8 +254,42 @@ def integrator(brief):
     """The fake integrator (see the module's doc)."""
     start = time.time()
     time.sleep(float(os.environ.get("FAKE_INTEGRATE_SLEEP") or 0))
-    mode = os.environ.get("FAKE_INTEGRATE", "works")
+    raw = os.environ.get("FAKE_INTEGRATE", "works")
     out = re.search(r"Write it to `([^`]+)`", brief).group(1)
+    bundle_tickets = re.findall(r"^## \d+\. .+? \((\S+)\)$", brief, re.M)
+    if bundle_tickets:
+        try:
+            modes = json.loads(raw)
+        except ValueError:
+            modes = raw
+        if modes != "silent":
+            lines = ["## In plain words", "", "Played the bundle in one Play session.", ""]
+            if modes == "no unity":
+                lines.append("VERDICT: no unity")
+            else:
+                for t in bundle_tickets:
+                    num = str(int(t.rsplit("/", 1)[1]))
+                    m = modes.get(num, "works") if isinstance(modes, dict) else modes
+                    if m.startswith("broken"):
+                        finding = m.split(":", 1)[1].strip() if ":" in m else "Play check failed for " + t
+                        lines += ["## " + t, "", finding, "", "VERDICT: broken", ""]
+                    elif m == "no unity":
+                        lines += ["## " + t, "", "Could not reach Unity.", "", "VERDICT: no unity", ""]
+                    else:
+                        lines += ["## " + t, "", "Played and verified in Play.", "", "VERDICT: works", ""]
+            with open(out, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines).rstrip() + "\n")
+        calls = os.environ.get("FAKE_INTEGRATE_CALLS")
+        if calls:
+            state = os.environ.get("FAKE_COMPILE_STATE")
+            locks = json.load(open(state)).get("locks", {}) if state and os.path.exists(state) else {}
+            with open(calls, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"bundle": True, "tickets": bundle_tickets, "cwd": os.getcwd(),
+                                    "unity": os.environ.get("SB_HUB_UNITY"), "locks": locks,
+                                    "start": start, "end": time.time()}) + "\n")
+        result({"type": "result", "subtype": "success", "is_error": False, "result": "integrated bundle"})
+        return 0
+    mode = raw
     ticket = re.search(r"^# Bring (\S+) into", brief).group(1)
     if mode in ("works", "tried"):
         with open("fix.txt", "a", encoding="utf-8") as f:

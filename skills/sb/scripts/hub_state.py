@@ -486,9 +486,8 @@ def talk_asks(text: str, comments: Sequence[str]) -> list[TalkAsk]:
 
 
 def bundle_single(t: TicketRow) -> bool:
-    """A ticket that never runs in a bundle (ticket 117): one of a stack layer (its landing moves a layer branch) or
-    of a Unity project (its landing has a Unity stage per ticket, which a bundle does not run)."""
-    return bool(sbqueue.layer_of(t)) or hub_unity.is_unity(t.get("repo") or "")
+    """A ticket that never runs in a bundle (ticket 117): one of a stack layer (its landing moves a layer branch)."""
+    return bool(sbqueue.layer_of(t))
 
 
 class TimedLock:
@@ -1778,8 +1777,8 @@ class Hub:
         running or done one is never queued twice.
         Bundles (ticket 117): ticking any ticket of a bundle queues its mates that can run too, and the bundle's
         queued tickets become one item, keyed by its first, with `bundle` {name, keys} in bundle order. A ticket that
-        came back from a bundle (`from_bundle`) runs alone from then on, as does one of a stack layer or a Unity
-        project (bundle_single)."""
+        came back from a bundle (`from_bundle`) runs alone from then on, as does one of a stack layer
+        (bundle_single)."""
         alone = {i["key"] for i in q["items"] if i["kind"] == "ticket" and i.get("from_bundle")}
         at_work = {k for i in q["items"] if i["kind"] == "ticket" and i["state"] in sbqueue.HOLDING
                    for k in sbqueue.item_keys(i)}
