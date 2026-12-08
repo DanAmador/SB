@@ -1345,7 +1345,7 @@ test.describe("Ticket table", () => {
     // nothing ticked is queued yet, so Unqueue has nothing to do
     await expect(bar(page).getByRole("button", { name: /^Unqueue 0/ })).toBeDisabled();
     await bar(page).getByRole("button", { name: /^Queue 3/ }).click();
-    await expect(page.getByRole("status")).toContainText("Queued 3 tickets.");
+    await expect(page.getByRole("status").last()).toContainText("Queued 3 tickets.");
     expect(await queuedKeys(page)).toEqual(expect.arrayContaining(["demo/batch#1", "demo/batch#2", "demo/batch#3"]));
     await expect(rowsOf(page).filter({ hasText: "Batch A" })).toContainText("queued, number");
   });
