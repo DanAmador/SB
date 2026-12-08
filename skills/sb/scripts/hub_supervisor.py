@@ -638,6 +638,9 @@ class Supervisor:
             inst["usage"] = {**u, "at": now}
             if rejected and rejected > now:
                 inst["limited_until"] = rejected
+            elif (inst.get("kind") == "agy" and (inst.get("limited_until") or 0) > now
+                  and u["five_hour"] < 1.0 and (u.get("seven_day") or 0.0) < 1.0):
+                inst["limited_until"] = None
             wait = inst.pop("pending", None)
             if wait and hub_usage._same_window(wait["u0"], u):
                 self._add_cost(inst, wait["tier"], u["five_hour"] - wait["u0"]["five_hour"])
@@ -731,11 +734,14 @@ class Supervisor:
             todo = []
             for n in names:
                 inst = self.hub._data["installed"].get(n)
-                if inst is None or n in busy or (inst.get("limited_until") or 0) > now:
+                if inst is None or n in busy:
                     continue
                 drv = hub_agents.driver_for(inst)
+                agy_quota = drv.kind == "agy" and self.agy_usage
+                if (inst.get("limited_until") or 0) > now and not agy_quota:
+                    continue
                 expired = inst.get("login") == "expired"
-                if not drv.has_usage_readings and not expired:
+                if not drv.has_usage_readings and not expired and not agy_quota:
                     continue
                 u = inst.get("usage")
                 fresh = u and now - u.get("at", 0) < every and not inst.get("pending")
@@ -838,7 +844,11 @@ class Supervisor:
             try:
                 drv = hub_agents.driver_for(inst)
                 text = self.probe(inst, str(self.hub.home / "probe"))
-                got = hub_usage.readings(text) if drv.has_usage_readings else []
+                if drv.kind == "agy" and self.agy_usage:
+                    q = hub_usage.agy_quota_reading(text, hub_usage.model_for(inst, "sonnet"))
+                    got = [q] if q else []
+                else:
+                    got = hub_usage.readings(text) if drv.has_usage_readings else []
                 if hub_usage.logged_out(hub_usage._said(text)):
                     self._signed_out(n)
                 elif got or drv.probe_ok(text):

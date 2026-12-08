@@ -439,13 +439,21 @@ class AgyDriver(AgentDriver):
                 int(u.get("cache_read_tokens") or 0), 0.0)
 
     def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
-        """Check whether `agy` is signed in by listing models (zero LLM tokens)."""
+        """Check `agy` auth and quota via `agy usage --json` (zero LLM tokens), falling back to `agy models`."""
         env = {**os.environ, "SB_HUB_PORT": "1"}
         for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
             env.pop(k, None)
+        exe = hub_usage._exe("agy", env)
         try:
             Path(cwd).mkdir(parents=True, exist_ok=True)
-            r = subprocess.run([hub_usage._exe("agy", env), "models"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            r = subprocess.run([exe, "usage", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, errors="replace", timeout=hub_usage.PROBE_TIMEOUT)
+            out = (r.stdout + "\n" + r.stderr).strip()
+            if r.returncode == 0 and hub_usage.agy_quota_reading(r.stdout, hub_usage.model_for(agent, "sonnet")):
+                return "AGY_USAGE_OK\n" + r.stdout.strip()
+            if hub_usage.logged_out(out):
+                return out
+            r = subprocess.run([exe, "models"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, errors="replace", timeout=hub_usage.PROBE_TIMEOUT)
         except (OSError, subprocess.SubprocessError):
             return ""
@@ -453,7 +461,7 @@ class AgyDriver(AgentDriver):
         return ("AGY_MODELS_OK\n" + out) if r.returncode == 0 and out else out
 
     def probe_ok(self, text: str) -> bool:
-        return isinstance(text, str) and text.startswith("AGY_MODELS_OK\n")
+        return isinstance(text, str) and (text.startswith("AGY_USAGE_OK\n") or text.startswith("AGY_MODELS_OK\n"))
 
     def sign_in_hint(self, name: str, agent: Mapping[str, Any]) -> str:
         return "Sign in to {}: run `agy` and sign in".format(name)

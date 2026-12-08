@@ -1,7 +1,7 @@
 /** Usage pace, inside the toolbar's Status: per account, what is used, held by running work and free, and whether the week lasts. */
 import type * as React from "react";
 import { hm } from "@/lib/board.ts";
-import { count, GATE_5H, GATE_7D, poolPace, type AccountPace, type AgyPace, type PoolPace, type WeekPace } from "@/lib/pace.ts";
+import { count, GATE_5H, GATE_7D, poolPace, resetAt, type AccountPace, type AgyPace, type PoolPace, type WeekPace } from "@/lib/pace.ts";
 import { cn } from "@/lib/utils";
 import { useBoard } from "./context.tsx";
 
@@ -65,11 +65,7 @@ function Account({ a, now }: { a: AccountPace; now: number }): React.JSX.Element
         <span className="text-xs text-muted-foreground">{a.inPool ? "in the run" : a.running > 0 ? "not one of the run's, but running" : "not in the run's accounts"}</span>
         {a.running > 0 && <span className="ml-auto text-xs text-brand">{String(a.running)} running</span>}
       </div>
-      {a.tokens !== null ? (
-        <Tokens t={a.tokens} />
-      ) : f === null ? (
-        <p className="text-xs text-muted-foreground">No usage reading.</p>
-      ) : (
+      {f !== null ? (
         <>
           <Bar
             label={`Five hours: ${pct(f.used)} used, ${pct(f.held)} held by running work, ${pct(f.free)} free`}
@@ -83,21 +79,36 @@ function Account({ a, now }: { a: AccountPace; now: number }): React.JSX.Element
             <span className="text-foreground">{pct(f.used)} used</span>
             {f.held >= 0.005 && <> · {pct(f.held)} held by running work</>} · {pct(f.free)} free · {f.resets !== null ? `resets ${hm(f.resets)}` : "a new five hours"}
           </p>
-          <p className="text-xs text-muted-foreground">
-            {fitsWords(f.fits)}
-          </p>
+          {a.tokens === null && (
+            <p className="text-xs text-muted-foreground">
+              {fitsWords(f.fits)}
+            </p>
+          )}
           {f.old && <p className="text-xs text-warn">Last read {hm(f.at)}: too old to go by, so only one worker starts here until a new reading.</p>}
           {a.week && <Week w={a.week} now={now} />}
+          {a.tokens !== null && <Tokens t={a.tokens} now={now} hasQuota />}
         </>
+      ) : a.tokens !== null ? (
+        <Tokens t={a.tokens} now={now} hasQuota={false} />
+      ) : (
+        <p className="text-xs text-muted-foreground">No usage reading.</p>
       )}
     </div>
   );
 }
 
 
-function Tokens({ t }: { t: AgyPace }): React.JSX.Element {
+function Tokens({ t, now, hasQuota }: { t: AgyPace; now: number; hasQuota: boolean }): React.JSX.Element {
   return (
     <>
+      {t.limitedUntil !== null && (
+        <>
+          {!hasQuota && <Bar label={`Quota limit: parked until ${resetAt(t.limitedUntil, now)}`} parts={[[1, "bg-warn"]]} gate={1} />}
+          <p data-testid="agy-usage-limit" className="text-xs text-warn">
+            At its quota limit: nothing starts here until {resetAt(t.limitedUntil, now)}.
+          </p>
+        </>
+      )}
       <p className="text-xs text-muted-foreground">
         {t.runs === 0 ? (
           "No run today."
@@ -109,7 +120,9 @@ function Tokens({ t }: { t: AgyPace }): React.JSX.Element {
         )}{" "}
         {t.perTicket === null ? "No ticket estimate yet." : `About ${count(t.perTicket)} tokens a ticket.`}
       </p>
-      <p className="text-xs text-muted-foreground">Antigravity shows no quota share, so it is not paced: a quota stop parks it until the reset its message names.</p>
+      {!hasQuota && t.limitedUntil === null && (
+        <p className="text-xs text-muted-foreground">Antigravity shows no quota share, so it is not paced: a quota stop parks it until the reset its message names.</p>
+      )}
     </>
   );
 }

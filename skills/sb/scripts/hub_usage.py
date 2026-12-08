@@ -387,9 +387,7 @@ AGY_TOKENS = ("tokens_in", "tokens_out", "cache_read")
 
 def agy_usage(text: str) -> AgyUsage | None:
     """What the agy runs in a stream-json log slice used: {tokens_in, tokens_out, cache_read, runs} summed over their
-    `result` events (one per `agy -p` run, read by AgyDriver.parse_spend), or None with none. That is all agy 1.5
-    exposes: it prints no quota share and no reset time (its quota is fetched inside the CLI and never written out,
-    and `agy models` lists names only); its 429 names the reset alone (limited_until)."""
+    `result` events (one per `agy -p` run, read by AgyDriver.parse_spend), or None with none."""
     out, runs, drv = dict.fromkeys(AGY_TOKENS, 0), 0, hub_agents.DRIVERS["agy"]
     for line in text.splitlines():
         if '"result"' not in line:
@@ -405,6 +403,79 @@ def agy_usage(text: str) -> AgyUsage | None:
                 out[k] += v  # pyright: ignore[reportArgumentType]  # parse_spend returns ints for the 3 AGY_TOKENS slots
     return {"tokens_in": out["tokens_in"], "tokens_out": out["tokens_out"],
             "cache_read": out["cache_read"], "runs": runs} if runs else None
+
+
+def _iso_ts(value: Any) -> float | None:
+    """Parse an ISO-8601 timestamp (e.g. `2026-12-08T02:23:22Z`) to epoch seconds; None when missing or epoch 0."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        ts = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+    return ts if ts > 0 else None
+
+
+def agy_quota_reading(text: str, model: str | None = None) -> tuple[UsageReading, float | None] | None:
+    """Parse `agy usage --json` output into (UsageReading, rejected_until). Picks the quota group matching `model`
+    (3p Claude/GPT vs Gemini Models, defaulting to Gemini Models / first group)."""
+    if not isinstance(text, str) or not text:
+        return None
+    raw = text[len("AGY_USAGE_OK\n"):] if text.startswith("AGY_USAGE_OK\n") else text
+    start = raw.find("{")
+    if start < 0:
+        return None
+    try:
+        data = json.loads(raw[start:])
+    except ValueError:
+        return None
+    groups = (((data.get("command") or {}).get("data") or {}).get("groups")
+              if isinstance(data, dict) else None)
+    if not isinstance(groups, list) or not groups:
+        return None
+    want_3p = any(k in str(model or "").lower() for k in ("claude", "gpt"))
+    picked = None
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        name = str(g.get("name") or "").lower()
+        is_3p = "claude" in name or "gpt" in name
+        if is_3p == want_3p:
+            picked = g
+            break
+    picked = picked or (groups[0] if isinstance(groups[0], dict) else None)
+    buckets = (picked or {}).get("buckets")
+    if not isinstance(buckets, list):
+        return None
+    five = seven = None
+    five_resets = seven_resets = None
+    for b in buckets:
+        if not isinstance(b, dict):
+            continue
+        rem = b.get("remaining_fraction")
+        if not isinstance(rem, (int, float)):
+            continue
+        used = round(min(1.0, max(0.0, 1.0 - float(rem))), 4)
+        resets = _iso_ts(b.get("reset_time"))
+        win = str(b.get("window") or "").lower()
+        if win == "5h":
+            five, five_resets = used, resets
+        elif win == "weekly":
+            seven, seven_resets = used, resets
+    if five is None and seven is None:
+        return None
+    reading: UsageReading = {
+        "five_hour": five if five is not None else 0.0,
+        "five_hour_resets": five_resets,
+        "seven_day": seven,
+        "seven_day_resets": seven_resets,
+    }
+    rejected: float | None = None
+    if five is not None and five >= 1.0 and five_resets:
+        rejected = five_resets
+    elif seven is not None and seven >= 1.0 and seven_resets:
+        rejected = seven_resets
+    return reading, rejected
 
 
 def logged_out(said: str) -> bool:

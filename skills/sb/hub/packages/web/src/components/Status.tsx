@@ -23,7 +23,7 @@ export function Status(): React.JSX.Element {
   const end = state.queue.night === null ? 0 : endsAt(state, ix);
   const n = nowNext(state.queue.items);
   const pace = poolPace(state);
-  const low = accountLines(state).some((a) => a.inPool && ((a.five ?? 0) >= 85 || (a.week ?? 0) >= 85));
+  const low = accountLines(state).some((a) => a.inPool && ((a.five ?? 0) >= 85 || (a.week ?? 0) >= 85 || a.limitedUntil !== null));
   const warn = pace.tight || low;
   const counts = [`${String(n.running.length)} running`, n.queued.length > 0 ? `${String(n.queued.length)} queued` : ""].filter(Boolean).join(" · ");
   const label = end > 0 ? `Done ~${hm(end)}` : counts;
