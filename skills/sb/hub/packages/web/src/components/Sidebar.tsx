@@ -1,9 +1,10 @@
 /** The sidebar: Everything, then each project with its maps (collapsible, one list, busiest first), each row with can-run and queued counts. On a phone it is a sheet. */
-import { IconChevronDown, IconChevronRight, IconFilter, IconMenu2, IconX } from "@tabler/icons-react";
+import { IconAlertTriangle, IconChevronDown, IconChevronRight, IconFilter, IconMenu2, IconX } from "@tabler/icons-react";
+import type { QueueItem } from "@sb-hub/contract";
 import { useState } from "react";
 import type * as React from "react";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { isScoped, type Scope } from "@/lib/board.ts";
+import { isScoped, itemInScope, type Scope } from "@/lib/board.ts";
 import { activeOnly, type Counts, type Sidebar as Tree, type SidebarMap } from "@/lib/sidebar.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { cn } from "@/lib/utils";
@@ -164,36 +165,54 @@ export function MenuButton({ onClick }: { onClick: () => void }): React.JSX.Elem
   );
 }
 
-/** The breadcrumb on top: Everything / project / map, with an x that clears it. Nothing when nothing is picked. */
-export function Breadcrumb({ scope }: { scope: Scope }): React.JSX.Element | null {
+/** What the filter hides: the running and queued items outside the pick. */
+export function hiddenByScope(scope: Scope, items: readonly QueueItem[]): { running: number; queued: number } {
+  const out = items.filter((i) => !itemInScope(scope, i));
+  return { running: out.filter((i) => i.state === "running").length, queued: out.filter((i) => i.state === "queued").length };
+}
+
+/**
+ * The breadcrumb on top, as a warning: Everything / project / map, with an x that clears it, and what the filter
+ * hides, so a picked map never reads as the other maps' tickets being gone. Nothing when nothing is picked.
+ */
+export function Breadcrumb({ scope, items }: { scope: Scope; items: readonly QueueItem[] }): React.JSX.Element | null {
   if (!isScoped(scope)) return null;
   const crumb = "rounded px-1 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
+  const hidden = hiddenByScope(scope, items);
+  const what = scope.map === "" ? "one project" : "one map";
+  const parts = [hidden.running > 0 && `${String(hidden.running)} running`, hidden.queued > 0 && `${String(hidden.queued)} queued`].filter(Boolean);
   return (
-    <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm text-muted-foreground">
+    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
+      <span className="flex items-center gap-2 font-medium">
+        <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
+        Showing {what} only{parts.length > 0 ? `: ${parts.join(" and ")} elsewhere ${hidden.running + hidden.queued === 1 ? "is" : "are"} hidden` : ""}
+      </span>
+    <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm">
       <button type="button" className={crumb} onClick={() => { setLink({ project: "", map: "" }); }}>
         Everything
       </button>
       <span aria-hidden>/</span>
       {scope.map === "" ? (
-        <span className="px-1 font-medium text-foreground" aria-current="location">{scope.project}</span>
+        <span className="px-1 font-medium" aria-current="location">{scope.project}</span>
       ) : (
         <>
           <button type="button" className={crumb} onClick={() => { setLink({ project: scope.project, map: "" }); }}>
             {scope.project}
           </button>
           <span aria-hidden>/</span>
-          <span className="px-1 font-medium text-foreground" aria-current="location">{scope.map.split("/").pop()}</span>
+          <span className="px-1 font-medium" aria-current="location">{scope.map.split("/").pop()}</span>
         </>
       )}
       <button
         type="button"
         aria-label="Clear the filter"
         title="Clear the filter"
-        className="ml-1 inline-flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="ml-1 inline-flex size-6 items-center justify-center rounded-md hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         onClick={() => { setLink({ project: "", map: "" }); }}
       >
         <IconX className="size-3.5" aria-hidden />
       </button>
     </nav>
+    </div>
   );
 }

@@ -230,7 +230,7 @@ function Loaded({ state, tickets, down, lastOk }: { state: State; tickets: Board
         <div className="flex w-full">
         <SidebarColumn tree={tree} scope={scope} />
         <main className={cn("flex min-w-0 flex-1 flex-col gap-6 px-4 py-5 sm:px-6", down && "opacity-60")}>
-          <Breadcrumb scope={scope} />
+          <Breadcrumb scope={scope} items={state.queue.items} />
           {down && <Offline lastOk={lastOk} />}
           <NowPanel at="top" />
           {state.queue_lock?.mine === false && (
