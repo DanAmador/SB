@@ -103,6 +103,35 @@ GIT_RULE = ("\n\nGit rule: never run git stash, stash pop/apply, checkout or res
 # the owner reads a worker's log live on the page (Hub.feed): a sentence per step is what makes it readable
 NARRATE = ("\n\nThe owner can watch your run live and message you. Before each new step, write one short sentence: what "
            "you are about to do and why. A message from the owner comes first: answer it in one sentence, then act on it.\n")
+# ticket 292: one search-and-read rule on every brief for every driver (Claude, Agy, Codex), sem before CodeGraph before grep
+SEARCH_RULE_HEAD = "\n\nFinding and reading code (this order replaces any search advice above it):\n"
+SEARCH_RULE_SEM = ("- sem find <name> (--context for code, callers and callees; --callers; --refs; --in <path>) when you know a name. "
+                   "It reads the working tree, your own edits and worktrees included. Ambiguous name: add --file. "
+                   "sem impact --tests is not trusted to pick tests: it misses tests that drive a running hub.\n")
+SEARCH_RULE_GRAPH = ("- codegraph explore \"<symbols or question>\" when you have a question but no name{sem_part}. "
+                     "Its index is the main checkout's: it misses your edits.\n")
+SEARCH_RULE_GREP = ("- grep only for text that is not a name (a log line, a string, a config key, prose){last}. "
+                    "Say which tool came back empty.\n")
+SEARCH_RULE_READ = ("Read once: read by line range, never reread a file or range already in your context; after an edit read "
+                    "only git diff. In a bundle, what you read for an earlier ticket is still in your context. A retry starts "
+                    "from its progress file's files and facts, not a fresh search. A sub-agent you start gets the file:line "
+                    "facts you already have and answers in file:line, not file dumps.\n")
+
+
+def search_rule(repo: str | os.PathLike[str]) -> str:
+    """The search-and-read rule for a brief: names sem only when it is on PATH, codegraph only when the repo has .codegraph/."""
+    sem = shutil.which("sem") is not None
+    graph = (Path(repo) / ".codegraph").is_dir()
+    text = SEARCH_RULE_HEAD
+    if sem:
+        text += SEARCH_RULE_SEM
+    if graph:
+        text += SEARCH_RULE_GRAPH.format(sem_part=", or when sem marks callers INCOMPLETE" if sem else "")
+    last = ", or when {} came back empty".format("both" if sem and graph else "the one above") if sem or graph else ""
+    text += SEARCH_RULE_GREP.format(last=last)
+    return text + SEARCH_RULE_READ
+
+
 # a Codex worker gets no PreToolUse hook: the same rule, kept by the worker alone (its sandbox is the hard line)
 GIT_RULE_CODEX = GIT_RULE.replace("a hook refuses them, as it refuses", "these are not allowed, and neither are")
 # a sandboxed Codex worker cannot write its worktree's git folder (Codex keeps it read-only under every writable root,
@@ -558,7 +587,8 @@ def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], m
     drv = driver_for(agent)
     full = worker_env(repo, env)
     model = hub_usage.model_for(agent, model)  # the tier the hub picked, in this agent's own model
-    brief = brief + drv.git_rule + (HUB_COMMITS if drv.hub_commits(agent) else "") + NARRATE
+    brief = brief + drv.git_rule + (HUB_COMMITS if drv.hub_commits(agent) else "") + NARRATE \
+        + search_rule(repo)
     Path(log).parent.mkdir(parents=True, exist_ok=True)
     # The brief goes in on stdin from a file beside the log (never argv: Linux refuses one argv string over
     # MAX_ARG_STRLEN, 131072 bytes, E2BIG). The file is also kept as a record of what the worker was told.
