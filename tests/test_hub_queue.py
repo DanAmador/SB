@@ -1055,6 +1055,32 @@ class WaitsTest(unittest.TestCase):
         self.assertIn("src/x.py", w["text"])
         self.assertIn("r/a#1", w["text"])
 
+    def test_an_earlier_ticket_waiting_on_the_later_one_does_not_chain_it(self):  # no two tickets wait on each other
+        self.parallel(3)
+        self._chain_rows(["src/x.py"], ["src/x.py"])
+        self.rows[0]["blocked_by_open"] = [2]  # 1 is queued first but waits for 2 to land
+        self.queue(1, 2)
+        with self.h._lock:  # the owner's order: 1 ahead of 2
+            q = self.h._data["queue"]["items"]
+            q.sort(key=lambda i: i["key"])
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#2"])
+        w = self.waits()
+        self.assertIsNone(w["r/a#2"])
+        self.assertEqual(w["r/a#1"]["with"], "r/a#2")
+
+    def test_an_earlier_ticket_waiting_on_the_later_one_through_another_does_not_chain_it(self):
+        self.parallel(3)
+        self._chain_rows(["src/x.py"], ["src/x.py"])
+        self.rows[0]["blocked_by_open"] = [3]  # 1 waits for 3, which waits for 2
+        self.rows[2]["blocked_by_open"] = [2]
+        self.queue(1, 3, 2)
+        with self.h._lock:
+            self.h._data["queue"]["items"].sort(key=lambda i: i["key"])
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#2"])
+        self.assertIsNone(self.waits()["r/a#2"])
+
     def test_chained_paths_from_real_sbmap_tickets_json(self):  # real sbmap tickets --json producer (ticket 278)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
