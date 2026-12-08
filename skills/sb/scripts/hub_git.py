@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence, TextIO, TypedDict, cast, overload
+from typing import Any, Callable, Iterable, Mapping, Sequence, TextIO, TypedDict, overload
 
 import sbqueue
 
@@ -276,19 +276,18 @@ def drop_review_tree(rv: dict[str, Any]) -> None:
         _git_run(repo, "worktree", "prune")
 
 
-def bundle_tree(home: str | Path, t: Mapping[str, Any] | None) -> tuple[str, str]:
+def bundle_tree(home: str | Path, t: Mapping[str, Any]) -> tuple[str, str]:
     """(folder, branch) of a bundle's one worktree (ticket 117): its first ticket's, with `-bundle`; each ticket
     then lands from a worktree of its own (tree_of) cut at its commit."""
-    t = cast(Mapping[str, Any], t)  # t is non-None when members is set; widened until hub_supervisor is typed
     tree, branch = tree_of(home, t["repo"], t["map"], t["num"])
     return tree + "-bundle", branch + "-bundle"
 
 
-def bundle_paths(item: Mapping[str, Any], t: Mapping[str, Any] | None,
+def bundle_paths(item: Mapping[str, Any], t: Mapping[str, Any],
                  by: Mapping[str, Mapping[str, Any]]) -> list[str] | None:
     """The paths a queue item holds while it runs: a bundle's, every member's (ticket 117); else its ticket's."""
     if not item.get("bundle"):
-        return cast(Mapping[str, Any], t).get("paths")  # t is non-None at runtime; widened until hub_supervisor is typed
+        return t.get("paths")
     rows = [by.get(k) or {} for k in sbqueue.item_keys(item)]
     return list(dict.fromkeys(p for r in rows for p in r.get("paths") or []))
 
@@ -330,14 +329,13 @@ def tree_unsaved(tree: str | Path) -> list[str]:
     return [l[3:] for l in out.splitlines() if len(l) > 3] if rc == 0 else ["(git status failed)"]
 
 
-def place_tree(repo: str | Path, tree: str, branch: str, base: str | Mapping[str, Any],
+def place_tree(repo: str | Path, tree: str, branch: str, base: str,
                paths: Iterable[str] | None = None) -> tuple[str, str, str, str | None, str | None]:
     """(tree, branch, base, note, why) for a ticket's first start. A branch that already has a worktree (an earlier
     try's, git's 'already used by worktree') is not an error: a clean one is reused as it is (`base` becomes its fork
     point from `base`), a dirty one (or the main folder) is kept and the try goes on in a new worktree on `branch-2`,
     `-3`, ... cut from `base`. `note` names both folders (None when there was no clash); `why`: it could not be made.
     `paths`: the ticket's paths, for make_tree."""
-    base = cast(str, base)  # always a sha string at runtime; widened until hub_run is typed (pyright infers str | dict there)
     found = checked_out(repo, branch)
     if found and Path(found).resolve() != Path(repo).resolve() and Path(found).is_dir():
         unsaved = tree_unsaved(found)
@@ -489,10 +487,9 @@ def unreviewed(item: Mapping[str, Any]) -> bool:
             and bool(item.get("commit")))
 
 
-def drop_tree(repo: str | Path | None, tree: str | Path, branch: str, onto: str = "HEAD") -> bool:
+def drop_tree(repo: str | Path, tree: str | Path, branch: str, onto: str = "HEAD") -> bool:
     """Remove a ticket's worktree and its branch, only once all its commits are on `onto` (the session branch: the
     checkout's, or a stack layer's), by id or by patch. Otherwise both stay. True when they went (ticket 162)."""
-    repo = cast("str | Path", repo)  # bundle rows always carry repo; widened until hub_supervisor is typed
     head = _git_run(tree, "rev-parse", "HEAD")[1] if Path(tree).is_dir() else ""
     for ref in (head, branch):
         if ref and commits_ahead(repo, ref, onto) not in (0, None):
@@ -887,9 +884,8 @@ LAYER_LOCK_WAIT = 600  # seconds a landing waits for another landing on its laye
 LAYER_LOCK_POLL = 0.5
 
 
-def layer_tip(repo: str | Path, branch: str | None) -> str | None:
+def layer_tip(repo: str | Path, branch: str) -> str | None:
     """The commit a local branch points at, or None when there is no such branch."""
-    branch = cast(str, branch)  # layer is non-None at runtime; widened until hub_run is typed
     return _git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch) or None
 
 
@@ -921,9 +917,9 @@ class layer_lock:
     `run-ticket`. `held` is False when another held it for LAYER_LOCK_WAIT seconds (the landing waits for a
     recheck)."""
 
-    def __init__(self, repo: str | Path, layer: str | None, wait: float | None = None) -> None:
+    def __init__(self, repo: str | Path, layer: str, wait: float | None = None) -> None:
         self.repo: str | Path = repo
-        self.layer: str = cast(str, layer)  # layer is non-None at runtime; widened until hub_run is typed
+        self.layer: str = layer
         self.f: TextIO | None = None
         self.wait: float = LAYER_LOCK_WAIT if wait is None else wait
 
@@ -951,12 +947,10 @@ class layer_lock:
         return False
 
 
-def move_layer(repo: str | Path, layer: str | None, old: str | None, sha: str) -> str | None:
+def move_layer(repo: str | Path, layer: str, old: str, sha: str) -> str | None:
     """Move the branch `layer` from `old` to `sha` (a descendant of it): None when done, MOVED when the layer gained
     commits since the rebase (rebase again), UNSAVED and the files when the worktree that has the layer checked out
     holds unsaved changes the move would touch, else why not. The main folder is never changed."""
-    layer = cast(str, layer)  # layer is non-None at runtime; widened until hub_run is typed
-    old = cast(str, old)  # old is guarded non-None by caller; widened until hub_run is typed
     tip = layer_tip(repo, layer)
     if tip != old:
         return MOVED if tip else "its layer branch {} is gone".format(layer)
@@ -1051,7 +1045,7 @@ def merge_fixed(repo: str | Path, low: str, up: str, lt: str, ut: str, files: li
         _git_run(repo, "worktree", "prune")
 
 
-def merge_up(repo: str | Path, branches: Sequence[str | None],
+def merge_up(repo: str | Path, branches: Sequence[str],
              fix: Callable[[str, str, str, str, list[str]], str | None] | None = None) -> tuple[list[str], str | None]:
     """Merge each branch of `branches` (bottom to top) into the next with a merge commit: ([upper branches it merged
     into], None), or (those, why) at the first that could not be merged, naming it. A branch that already holds the
@@ -1061,7 +1055,7 @@ def merge_up(repo: str | Path, branches: Sequence[str | None],
     `fix(low, up, lt, ut, files)` (ticket 200): a conflict goes to it instead of stopping, and so does every merge
     above one it made (with files []), since that merge carries its resolution; it answers None once `up` holds a
     merge commit of `lt` whose checks passed, else why not, which stops it as a conflict did."""
-    seq = cast("Sequence[str]", branches)  # layer is non-None at runtime; widened until hub_run is typed
+    seq = branches
     merged: list[str] = []
     root, fixed = project_root(repo), False
     for low, up in zip(seq, seq[1:]):
@@ -1120,8 +1114,7 @@ def merge_up(repo: str | Path, branches: Sequence[str | None],
     return merged, None
 
 
-def _landing_by(landing: Mapping[str, Any] | Sequence[Any]) -> str:
-    landing = cast(Mapping[str, Any], landing)  # always a landing dict here; widened until hub_run is typed (pyright joins a list into `locked`)
+def _landing_by(landing: Mapping[str, Any]) -> str:
     return "sb-hub landing " + landing["key"]
 
 
