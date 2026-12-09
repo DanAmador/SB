@@ -384,13 +384,15 @@ export function brokenBuilds(builds: Readonly<Record<string, Build>> | undefined
 }
 
 /** The Run tab's lines about the hub itself: landed changes waiting to switch on and a switch that failed and left
- * the hub on the previous build (ticket 135), and each step of the queue loop that keeps failing (ticket 239). Its
- * fields are the contract's Queue.hub_update, Queue.hub_pinned and Queue.failing_steps, typed here too so the board
+ * the hub on the previous build (ticket 135), each step of the queue loop that keeps failing (ticket 239), and each
+ * repo held because one of its steps keeps failing (ticket 223). Its fields are the contract's Queue.hub_update,
+ * Queue.hub_pinned, Queue.failing_steps and Queue.repo_holds, typed here too so the board
  * builds against a contract package linked from an older checkout. */
 export interface HubFields {
   hub_update?: { changes: number; waits: string | null; since: number } | undefined;
   hub_pinned?: { sha: string; to: string | null; why: string; at: number } | undefined;
   failing_steps?: Record<string, { error: string; since: number; asked: string | null }> | undefined;
+  repo_holds?: Record<string, { step: string; error: string; since: number; key: string | null; asked: string | null }> | undefined;
   tick_error?: { error: string; passes: number; since: number } | undefined;
 }
 
@@ -419,6 +421,9 @@ export function hubLines(queue: HubFields): { text: string; bad: boolean }[] {
   }
   for (const [step, f] of Object.entries(queue.failing_steps ?? {})) {
     out.push({ text: `queue step ${step} keeps failing: ${f.error}. The other steps go on`, bad: true });
+  }
+  for (const [repo, h] of Object.entries(queue.repo_holds ?? {})) {
+    out.push({ text: `${repo.split("/").pop() ?? repo} is held: the hub could not ${h.step}: ${h.error}. The other repos go on; Retry is in Waits for you`, bad: true });
   }
   return out;
 }

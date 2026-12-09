@@ -135,6 +135,20 @@ class FailingStep(TypedDict):
     asked: str | None
 
 
+class RepoHold(TypedDict):
+    """queue["repo_holds"][repo] (_hold_repo, ticket 223): one repo's step (start, finish, check, recheck, land, review)
+    failed the same way TICK_FAILS passes in a row, so nothing new starts in that repo; the other repos go on. `key`:
+    the item it failed on last; `asked`: the owner's question (Retry lifts it; so does a hub restart)."""
+    step: str
+    error: str
+    since: float
+    key: str | None
+    asked: str | None
+
+
+HOLD_RETRY, HOLD_KEEP = "Retry", "Leave it held"  # the options of a held repo's question
+
+
 def _ran_on(name: str, model: str | None, item: Mapping[str, Any]) -> str:
     """An item's note while it runs; one that fell back from its pinned account says why."""
     if item.get("fell"):
@@ -187,6 +201,10 @@ class Supervisor:
         self.passes = 0  # the tick's passes so far: a step's failures count once a pass
         self.step_errors: dict[str, StepError] = {}  # step name -> its error while it keeps raising (_step)
         self.pass_steps: tuple[set[str], set[str]] = (set(), set())  # this pass's (failed, ran clean) steps
+        # (repo, step) -> its error while one repo's step keeps raising on its items (_repo_failed, ticket 223), and
+        # the (repo, step) pairs that failed this pass: one that did not is forgotten at the pass's end
+        self.repo_errors: dict[tuple[str, str], StepError] = {}
+        self.pass_repo_fails: set[tuple[str, str]] = set()
         self.unlanded = False  # the landings an earlier hub left half done are undone at the first tick
         # a worker's commit is judged (checks, landing, the wait for Unity) on a thread of its own, never in the tick,
         # so Stop and every other event go on meanwhile; `serve` turns it on, tests of other things judge inline
@@ -205,8 +223,10 @@ class Supervisor:
         self._hub_fields()
 
     def _hub_fields(self) -> None:
-        """A new hub's board: no hub update waits (an earlier process's line goes), and a failed switch that left this
-        hub on the previous build is named (queue["hub_pinned"], ticket 135)."""
+        """A new hub's board: no hub update waits (an earlier process's line goes), a failed switch that left this
+        hub on the previous build is named (queue["hub_pinned"], ticket 135), and no repo is held (ticket 223: a
+        restart lifts every hold, and its open question goes)."""
+        self._lift_holds(list(self._holds()), "the hub: it restarted")
         pin = hub_rebuild.pinned(self.hub.home)
         here = hub_git._git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel")
         if pin and here and os.path.realpath(pin["dir"]) != os.path.realpath(here):
@@ -368,6 +388,7 @@ class Supervisor:
         skipped for this pass when that one failed; each such call says why."""
         self.passes += 1
         self.pass_steps = (set(), set())
+        self.pass_repo_fails = set()
         step = self._step
         if not self.unlanded:
             step(self._unland)
@@ -409,6 +430,7 @@ class Supervisor:
         step(self._clear_quiet)
         step(self._tidy)
         self._steps_settled()
+        self._repos_settled()
 
     def _worker_rows(self) -> None:
         """A queue worker's row follows its item (Hub.worker_rows): the pid of each key whose worker process lives."""
@@ -504,6 +526,97 @@ class Supervisor:
                 del q["failing_steps"]
             q["version"] += 1
             self.hub._save()
+
+    def _repo_failed(self, repo: str | None, step: str, e: BaseException, key: str | None = None) -> None:
+        """One repo's step raised on one item (ticket 223: the night of 2026-12-02, one repo's start error ended every
+        pass for every repo). The caller already caught it, so the other items and repos go on in the same pass. A new
+        error prints once with its traceback; the same one TICK_FAILS passes in a row holds the repo (_hold_repo).
+        Call it with the hub's lock free (it may ask the owner). Never raises."""
+        if not repo:
+            return  # an item of no repo: its own step's handler already dealt with it
+        try:
+            sig, at = "{}: {}".format(type(e).__name__, e), (str(repo), step)
+            rec = self.repo_errors.get(at)
+            if rec is None or rec["error"] != sig:
+                rec = self.repo_errors[at] = StepError(error=sig, passes=0, since=self.hub.now(), seen=0)
+                print("sb hub queue: {} could not {} {} (the other repos go on): {}\n{}".format(
+                    Path(repo).name, step, key or "", sig, "".join(traceback.format_exception(e)).rstrip()),
+                    file=sys.stderr, flush=True)
+            self.pass_repo_fails.add(at)
+            if rec["seen"] == self.passes:
+                return  # several items of one repo failing in one pass count once
+            rec["seen"] = self.passes
+            rec["passes"] += 1
+            if rec["passes"] >= hub_base.TICK_FAILS:
+                self._hold_repo(str(repo), step, rec, key)
+        except Exception as e2:
+            print("sb hub queue: {} could not {}, and noting it raised too: {}: {}".format(
+                repo, step, type(e2).__name__, e2), file=sys.stderr, flush=True)
+
+    def _hold_repo(self, repo: str, step: str, rec: StepError, key: str | None) -> None:
+        """A repo's step failed the same way TICK_FAILS passes in a row: nothing new starts in it, its queued items say
+        why, and the owner is asked once (Retry lifts it; so does a hub restart). A repo already held is not asked
+        again."""
+        with self.hub._lock:
+            if str(repo) in (self.hub._data["queue"].get("repo_holds") or {}):
+                return
+        text = ("The hub could not {} {}in {} the same way {} passes in a row since {}: {}. Nothing new starts in {} "
+                "until it is fixed; the other repos go on. Retry tries again at the next pass; a hub restart does too."
+                ).format(step, key + " " if key else "", Path(repo).name, rec["passes"],
+                         time.strftime("%H:%M", time.localtime(rec["since"])), rec["error"], Path(repo).name)
+        asked = self.hub.ask("sb-hub", text, [HOLD_RETRY, HOLD_KEEP], HOLD_KEEP, 10 * 365 * 86400)["id"]
+        print("sb hub queue: {} is held: {} failed {} passes in a row: {}".format(
+            Path(repo).name, step, rec["passes"], rec["error"]), file=sys.stderr, flush=True)
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            q.setdefault("repo_holds", {})[repo] = RepoHold(step=step, error=rec["error"], since=rec["since"], key=key,
+                                                            asked=asked)
+            q["version"] += 1
+            self.hub._save()
+
+    def _holds(self) -> dict[str, RepoHold]:
+        """repo -> its hold (a copy), for the repos held now."""
+        with self.hub._lock:
+            return dict(cast(dict[str, RepoHold], self.hub._data["queue"].get("repo_holds") or {}))
+
+    @staticmethod
+    def hold_words(h: Mapping[str, Any]) -> str:
+        """What a held repo's queued items wait for, in words."""
+        return "the hub could not {}: {}".format(h["step"], h["error"])
+
+    def _lift_holds(self, repos: Sequence[str], by: str) -> None:
+        """These repos are held no more: their records go, the errors that held them are forgotten (the next pass tries
+        afresh, from no count), and a question still open is closed as answered `by`."""
+        if not repos:
+            return
+        now = self.hub.now()
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            holds = q.get("repo_holds") or {}
+            for repo in repos:
+                h = holds.pop(repo, None)
+                a = self.hub._data["questions"].get((h or {}).get("asked") or "")
+                if a is not None and a.get("answer") is None:
+                    a["answer"], a["by"], a["answered"] = HOLD_KEEP, by, now
+            if not holds:
+                q.pop("repo_holds", None)
+            q["version"] += 1
+            self.hub._save()
+        for at in [at for at in self.repo_errors if at[0] in repos]:
+            del self.repo_errors[at]
+
+    def _retry_holds(self) -> None:
+        """Each held repo whose question the owner answered Retry is held no more: its items start at this pass."""
+        holds = self._holds()
+        with self.hub._lock:
+            qs = self.hub._data["questions"]
+            go = [r for r, h in holds.items() if (qs.get(h.get("asked") or "") or {}).get("answer") == HOLD_RETRY]
+        self._lift_holds(go, "you")
+
+    def _repos_settled(self) -> None:
+        """After a pass: a repo's step that did not fail in it is forgotten (its count starts again). A hold stays."""
+        for at in [at for at in self.repo_errors if at not in self.pass_repo_fails]:
+            del self.repo_errors[at]
 
     def _settle_night(self, ending: bool = True) -> None:
         """A stopping night drops what is queued; with `ending`, a night whose items are all judged ends. The tick
@@ -1023,53 +1136,58 @@ class Supervisor:
         return wrote is not None and time.time() - max(wrote, seen) > hub_base.WORKER_SILENT
 
     def _reap(self) -> None:
+        """Each running item whose worker ended or ran over is judged. One whose judging raises is caught there: the
+        others, in every repo, go on in this pass, and the error counts against its repo (ticket 223)."""
         with self.hub._lock:
             running = [dict(i) for i in self.hub._data["queue"]["items"]
                        if i["state"] == "running"]
         for item in running:
-            if item.get("runner") == hub_state.CHAT_RUNNER:  # a chat builds it (ticket 173): no worker to watch or recover
-                if item.get("stop_asked"):  # the owner's Stop: it ends as stopped by you, its work left where it is
-                    self._release(item["key"])
-                    self._end(item["key"], "skipped", note="stopped by you: {}. {}".format(
-                        item["stop_asked"]["reason"], self._work_left(item)))
-                    hub_base._STOP_ASKED.discard(item["key"])
-                continue
-            if item.get("stop_asked"):  # the owner's Stop, before a restart's recovery could queue it again
-                if not self._wrapping_up(item):
-                    self._stop_asked(item)
-                continue
-            run = self.procs.get(item["key"])
-            if run is None:
-                self._recover(item)
-                continue
-            ended = run["p"].poll() is not None
-            over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self.limit
-            if not (ended or over) and self._silent(run):
-                over, run["over_why"] = True, "wrote nothing for {} minutes, so it was hung".format(hub_base.WORKER_SILENT // 60)
-            if not (ended or over):
-                continue
-            if not run.get("adopted") or over and run["p"].sure:  # an ended adopted pid may be reused: left alone
-                hub_agents._kill_group(run["p"], grace=3 if over else 0)  # also whatever it left running
-            del self.procs[item["key"]]
-            self._consume(run, final=True)
-            if item["kind"] == "job":
-                hub_base._CHECKING.key = item["key"]
-                try:
-                    self._finish_job(item, run, over)
-                except hub_base.StopAsked:  # Stop ended its checks: it ends as stopped by you
-                    self._stopped_in_checks(item["key"])
+            try:
+                if item.get("runner") == hub_state.CHAT_RUNNER:  # a chat builds it (ticket 173): no worker to watch or recover
+                    if item.get("stop_asked"):  # the owner's Stop: it ends as stopped by you, its work left where it is
+                        self._release(item["key"])
+                        self._end(item["key"], "skipped", note="stopped by you: {}. {}".format(
+                            item["stop_asked"]["reason"], self._work_left(item)))
+                        hub_base._STOP_ASKED.discard(item["key"])
                     continue
-                except Exception as e:  # the item still ends
-                    self._end(item["key"], "failed", note="the hub could not check it: {}: {}".format(
-                        type(e).__name__, e))
-                finally:
-                    hub_base._CHECKING.key = None
-                with self.hub._lock:
-                    now_item = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), {})
-                if now_item.get("state") == "done":  # only finished work says what an item costs
-                    self._learn(run, item.get("model") or "sonnet")
-                continue
-            self._check(item, run, over)  # saved as `checking` first: a restart from here runs no worker again
+                if item.get("stop_asked"):  # the owner's Stop, before a restart's recovery could queue it again
+                    if not self._wrapping_up(item):
+                        self._stop_asked(item)
+                    continue
+                run = self.procs.get(item["key"])
+                if run is None:
+                    self._recover(item)
+                    continue
+                ended = run["p"].poll() is not None
+                over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self.limit
+                if not (ended or over) and self._silent(run):
+                    over, run["over_why"] = True, "wrote nothing for {} minutes, so it was hung".format(hub_base.WORKER_SILENT // 60)
+                if not (ended or over):
+                    continue
+                if not run.get("adopted") or over and run["p"].sure:  # an ended adopted pid may be reused: left alone
+                    hub_agents._kill_group(run["p"], grace=3 if over else 0)  # also whatever it left running
+                del self.procs[item["key"]]
+                self._consume(run, final=True)
+                if item["kind"] == "job":
+                    hub_base._CHECKING.key = item["key"]
+                    try:
+                        self._finish_job(item, run, over)
+                    except hub_base.StopAsked:  # Stop ended its checks: it ends as stopped by you
+                        self._stopped_in_checks(item["key"])
+                        continue
+                    except Exception as e:  # the item still ends
+                        self._end(item["key"], "failed", note="the hub could not check it: {}: {}".format(
+                            type(e).__name__, e))
+                    finally:
+                        hub_base._CHECKING.key = None
+                    with self.hub._lock:
+                        now_item = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), {})
+                    if now_item.get("state") == "done":  # only finished work says what an item costs
+                        self._learn(run, item.get("model") or "sonnet")
+                    continue
+                self._check(item, run, over)  # saved as `checking` first: a restart from here runs no worker again
+            except Exception as e:  # it is looked at again at the next pass (a `checking` one by _resume_checks)
+                self._repo_failed(item.get("repo"), "finish", e, item["key"])
 
     def _stop_rechecks(self) -> None:
         """The owner's Stop on a ticket waiting to recheck: no worker runs, so it ends at once as stopped by you, its
@@ -1185,6 +1303,7 @@ class Supervisor:
             except Exception as e:  # tried again at the next tick
                 print("sb hub queue: resume the check of {}: {}: {}".format(item["key"], type(e).__name__, e),
                       file=sys.stderr, flush=True)
+                self._repo_failed(item.get("repo"), "check", e, item["key"])
 
     def _resume_check(self, item: Item) -> None:
         key, check = item["key"], dict(item.get("check") or {})
@@ -2366,6 +2485,7 @@ class Supervisor:
             except Exception as e:  # tried again at the next due time, never failed for it
                 self._update(item["key"], recheck_at=self.hub.now() + hub_base.RECHECK_EVERY,
                              note="the recheck did not run: {}: {}".format(type(e).__name__, e))
+                self._repo_failed(item.get("repo"), "recheck", e, item["key"])
 
     def _handoffs(self) -> None:
         """Each handed ticket its chat asked to land or send back (Hub.integrate), one at a time."""
@@ -2379,6 +2499,7 @@ class Supervisor:
             except Exception as e:  # the chat asks again
                 self._update(item["key"], drop=("integrate_ask",), note="{} did not run: {}: {}".format(
                     item["integrate_ask"]["action"], type(e).__name__, e))
+                self._repo_failed(item.get("repo"), "land", e, item["key"])
             finally:
                 self.judging.discard(item["key"])
 
@@ -2936,6 +3057,7 @@ class Supervisor:
                                      if i["key"] == key and i["state"] == "review"), None)
                     if item:
                         self._apply(item, self._review_failed(item, "{}: {}".format(type(e).__name__, e)))
+                self._repo_failed(rv.get("repo"), "review", e, m)
         if not self.stopped:
             try:
                 self._start_reviews()
@@ -3544,6 +3666,18 @@ class Supervisor:
         return out
 
     def _start(self) -> None:
+        """Start what can start now. One item whose planning or launch raises is caught there and the others, in every
+        repo, go on in the same pass; each such error counts against its repo once the hub's lock is free
+        (_repo_failed), and a held repo starts nothing (ticket 223)."""
+        self._retry_holds()
+        fails: list[tuple[str | None, str, Exception]] = []
+        try:
+            self._start_pass(self._holds(), fails)
+        finally:
+            for repo, key, e in fails:
+                self._repo_failed(repo, "start", e, key)
+
+    def _start_pass(self, holds: Mapping[str, RepoHold], fails: list[tuple[str | None, str, Exception]]) -> None:
         now = self.hub.now()
         with self.hub._lock:
             q = self.hub._data["queue"]
@@ -3568,22 +3702,30 @@ class Supervisor:
             for i in q["items"]:
                 if i["state"] != "queued":
                     continue
-                if self.hub._waits_start(i):  # no run is live: it waits for Start
-                    continue
-                if (i.get("not_before") or 0) > now:  # a timed job: never before its time
-                    why = "waits until {}".format(hub_usage._hm(i["not_before"]))
+                if holds and str(repo_of(i)) in holds:  # its repo is held: it says why and does not start
+                    why = "waits: " + self.hold_words(holds[str(repo_of(i))])
                     if i.get("note") != why:
                         i["note"], noted = why, True
                     continue
-                name, inst, why = self._pick(q, i, cached.get(i["key"]), load, now)
-                if name:
-                    startable.append(i)
-                    if str(i.get("note") or "").startswith("waits: "):  # what it waited for went
+                try:  # one item that raises here never holds the others
+                    if self.hub._waits_start(i):  # no run is live: it waits for Start
+                        continue
+                    if (i.get("not_before") or 0) > now:  # a timed job: never before its time
+                        why = "waits until {}".format(hub_usage._hm(i["not_before"]))
+                        if i.get("note") != why:
+                            i["note"], noted = why, True
+                        continue
+                    name, inst, why = self._pick(q, i, cached.get(i["key"]), load, now)
+                    if name:
+                        startable.append(i)
+                        if str(i.get("note") or "").startswith("waits: "):  # what it waited for went
+                            i["note"], noted = "", True
+                    elif why and i.get("note") != why:  # the owner reads why it waits
+                        i["note"], noted = why, True
+                    elif not why and str(i.get("note") or "").startswith("waits: "):  # only busy now: the reason went
                         i["note"], noted = "", True
-                elif why and i.get("note") != why:  # the owner reads why it waits
-                    i["note"], noted = why, True
-                elif not why and str(i.get("note") or "").startswith("waits: "):  # only busy now: the reason went
-                    i["note"], noted = "", True
+                except Exception as e:  # counted against its repo once the lock is free
+                    fails.append((repo_of(i), i["key"], e))
             if noted:
                 q["version"] += 1
                 self.hub._save()
@@ -3656,6 +3798,7 @@ class Supervisor:
                 l = load.setdefault(name, [0, 0.0])
                 l[0] += 1
                 l[1] += need
+
             def fresh_repo(i: dict[str, Any]) -> str | None:
                 return (by.get(i["key"]) or cached.get(i["key"]) or {}).get("repo") or i.get("repo")
 
@@ -3665,99 +3808,106 @@ class Supervisor:
 
             waits_for = self._waits_for(q["items"], by, first)
             split = []  # (bundle item, key, why): a bundle's ticket that cannot run with it goes back alone
+            befores: dict[str, Item] = {}
             for item in q["items"]:
                 if item["state"] != "queued" or (item.get("not_before") or 0) > now or self.hub._waits_start(item):
                     continue
-                if item["kind"] == "job":
-                    if busy.get(item.get("repo")):
+                if holds and str(item.get("repo") or (by.get(item["key"]) or {}).get("repo")) in holds:
+                    continue  # its repo is held (ticket 223): nothing new starts there until Retry or a restart
+                before = befores[item["key"]] = dict(item)  # what goes back in the queue when its launch raises
+                try:  # one item that raises here never holds the others, nor another repo
+                    if item["kind"] == "job":
+                        if busy.get(item.get("repo")):
+                            continue
+                        name, inst, need = self._pick(q, item, None, load, now)
+                        if name is None:
+                            if item.get("resume"):  # its last try's work is in the tree: nothing else goes first
+                                busy.setdefault(item.get("repo"), []).append(None)
+                            continue
+                        item.update(state="running", runner=name, started=now, ended=None, note="starting", **self._fell_of(item))
+                        take(name, need)
+                        busy.setdefault(item.get("repo"), []).append(None)
+                        picks.append((dict(item), None, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue]  # _pick returns an entry whenever it returns a name
+                        changed = True
                         continue
-                    name, inst, need = self._pick(q, item, None, load, now)
+                    t = by.get(item["key"])
+                    repo = (t or {}).get("repo") or item.get("repo")
+                    if t is not None and hub_git.parked_hold(q["items"], item["key"], t.get("paths")):
+                        continue  # its files meet a parked ticket's unlanded work: it waits for that one, and only it does
+                    if t is not None and hub_git.chained_ahead(q["items"], item["key"], repo, hub_git.bundle_paths(item, t, by),
+                                                               fresh_repo, fresh_paths, waits_for):
+                        continue  # a ticket queued before it names one of its files: it starts after that one lands or fails (ticket 278)
+                    if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
+                        continue  # its repo's build is broken outside any ticket: nothing new starts on it
+                    if hub_undo.undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
+                        continue  # its map's landing, or one its paths touch, could not be backed out: it waits for you
+                    if item.get("integrate_only") and str(repo) in (q.get("unity_down") or {}):
+                        continue  # a Unity pass is an integrator: none starts while the repo's Unity does not answer
+                    if first.get(repo, item["key"]) != item["key"]:
+                        continue  # a failed ticket its map waits on goes again before anything else of its repo
+                    if t is not None and sbqueue.layer_of(t):
+                        if self._layer_hold(t, q["items"], by):
+                            continue  # a lower layer first, another layer at work, or its layer's limit
+                    elif t is not None and not room(t.get("repo"), hub_git.bundle_paths(item, t, by)):
+                        continue  # its repo is busy: it is not about to start, so it is not judged yet
+                    name, inst, need = self._pick(q, item, t, load, now)
                     if name is None:
-                        if item.get("resume"):  # its last try's work is in the tree: nothing else goes first
-                            busy.setdefault(item.get("repo"), []).append(None)
-                        continue
-                    item.update(state="running", runner=name, started=now, ended=None, note="starting", **self._fell_of(item))
-                    take(name, need)
-                    busy.setdefault(item.get("repo"), []).append(None)
-                    picks.append((dict(item), None, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue]  # _pick returns an entry whenever it returns a name
-                    changed = True
-                    continue
-                t = by.get(item["key"])
-                repo = (t or {}).get("repo") or item.get("repo")
-                if t is not None and hub_git.parked_hold(q["items"], item["key"], t.get("paths")):
-                    continue  # its files meet a parked ticket's unlanded work: it waits for that one, and only it does
-                if t is not None and hub_git.chained_ahead(q["items"], item["key"], repo, hub_git.bundle_paths(item, t, by),
-                                                           fresh_repo, fresh_paths, waits_for):
-                    continue  # a ticket queued before it names one of its files: it starts after that one lands or fails (ticket 278)
-                if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
-                    continue  # its repo's build is broken outside any ticket: nothing new starts on it
-                if hub_undo.undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
-                    continue  # its map's landing, or one its paths touch, could not be backed out: it waits for you
-                if item.get("integrate_only") and str(repo) in (q.get("unity_down") or {}):
-                    continue  # a Unity pass is an integrator: none starts while the repo's Unity does not answer
-                if first.get(repo, item["key"]) != item["key"]:
-                    continue  # a failed ticket its map waits on goes again before anything else of its repo
-                if t is not None and sbqueue.layer_of(t):
-                    if self._layer_hold(t, q["items"], by):
-                        continue  # a lower layer first, another layer at work, or its layer's limit
-                elif t is not None and not room(t.get("repo"), hub_git.bundle_paths(item, t, by)):
-                    continue  # its repo is busy: it is not about to start, so it is not judged yet
-                name, inst, need = self._pick(q, item, t, load, now)
-                if name is None:
-                    if item.get("resume") and t is not None and not item.get("tree"):
-                        busy.setdefault(t.get("repo"), []).append(None)  # its last try's work is in the checkout
-                    continue  # no agent has room for it now (the first pass noted why)
-                skip, gone = None, None
-                if t is None:
-                    gone, why = hub_run.closed_note(item["key"])
-                    skip = "no longer open: " + (why or "resolved or out of scope since it was queued")
-                else:
-                    state, reason = sbqueue.classify(mine[item["key"]], live, rows)
-                    if state == "blocked" and unity_held(item["key"], repo):
-                        continue  # the map waits for its repo's Unity: nothing is skipped
-                    if state != "ready":
-                        skip = "{}: {}".format(state, reason)
-                    elif not hub_providers.usable_project(t.get("repo")):
-                        skip = "its map's repo is not a folder here: {}".format(t.get("repo") or "none")
-                if skip:
-                    item.update(state="skipped", note=skip, ended=now, **({"title": t["title"] if t else gone} if t or gone else {}))
-                    changed = True
-                    continue
-                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                    continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
-                members = None
-                if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
-                    members, apart = self._bundle_ready(item, by, mine, live, landed, rows)
-                    split.extend((item, item["bundle"]["name"], k, why) for k, why in apart)
-                    if len(members) < 2:
-                        item.pop("bundle", None)
-                        members = None
+                        if item.get("resume") and t is not None and not item.get("tree"):
+                            busy.setdefault(t.get("repo"), []).append(None)  # its last try's work is in the checkout
+                        continue  # no agent has room for it now (the first pass noted why)
+                    skip, gone = None, None
+                    if t is None:
+                        gone, why = hub_run.closed_note(item["key"])
+                        skip = "no longer open: " + (why or "resolved or out of scope since it was queued")
                     else:
-                        item["bundle"] = {"name": item["bundle"]["name"], "keys": [sbqueue.key(m) for m in members]}
-                model = item.get("model") or (max((m.get("tier") or "sonnet" for m in members), key=hub_usage._tier_rank)
-                                              if members else t.get("tier")) or "sonnet"  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
-                layer = sbqueue.layer_of(t)
-                if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
-                    tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
-                    paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
-                elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                        item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
-                        hub_agents.driver_for(inst).needs_worktree(inst or {})):  # its own worktree; a later
-                    # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
-                    # ticket that failed, which goes on from its commit; a sandboxed agy worker's checkout .git is
-                    # read-only, so its ticket always gets one
-                    tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
-                                    else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                    paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
-                else:
-                    tree, branch, paths = None, None, None
-                item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                            model=model, started=now, ended=None, note="starting", **self._fell_of(item), tree=tree, branch=branch,
-                            paths=paths, layer=layer, **hub_run.frozen_of(t))
-                take(name, need)
-                busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportGeneralTypeIssues]  # t is set (skipped above when None); _pick returns an entry with a name
-                changed = True
+                        state, reason = sbqueue.classify(mine[item["key"]], live, rows)
+                        if state == "blocked" and unity_held(item["key"], repo):
+                            continue  # the map waits for its repo's Unity: nothing is skipped
+                        if state != "ready":
+                            skip = "{}: {}".format(state, reason)
+                        elif not hub_providers.usable_project(t.get("repo")):
+                            skip = "its map's repo is not a folder here: {}".format(t.get("repo") or "none")
+                    if skip:
+                        item.update(state="skipped", note=skip, ended=now, **({"title": t["title"] if t else gone} if t or gone else {}))
+                        changed = True
+                        continue
+                    if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                        continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
+                    members = None
+                    if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
+                        members, apart = self._bundle_ready(item, by, mine, live, landed, rows)
+                        split.extend((item, item["bundle"]["name"], k, why) for k, why in apart)
+                        if len(members) < 2:
+                            item.pop("bundle", None)
+                            members = None
+                        else:
+                            item["bundle"] = {"name": item["bundle"]["name"], "keys": [sbqueue.key(m) for m in members]}
+                    model = item.get("model") or (max((m.get("tier") or "sonnet" for m in members), key=hub_usage._tier_rank)
+                                                  if members else t.get("tier")) or "sonnet"  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
+                    layer = sbqueue.layer_of(t)
+                    if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
+                        tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
+                        paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
+                    elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                            item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
+                            hub_agents.driver_for(inst).needs_worktree(inst or {})):  # its own worktree; a later
+                        # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
+                        # ticket that failed, which goes on from its commit; a sandboxed agy worker's checkout .git is
+                        # read-only, so its ticket always gets one
+                        tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
+                                        else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                        paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
+                    else:
+                        tree, branch, paths = None, None, None
+                    item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                                model=model, started=now, ended=None, note="starting", **self._fell_of(item), tree=tree, branch=branch,
+                                paths=paths, layer=layer, **hub_run.frozen_of(t))
+                    take(name, need)
+                    busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                    picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportGeneralTypeIssues]  # t is set (skipped above when None); _pick returns an entry with a name
+                    changed = True
+                except Exception as e:  # counted against its repo once the lock is free
+                    fails.append((before.get("repo") or (by.get(before["key"]) or {}).get("repo"), before["key"], e))
             for bundled, name, k, why in split:  # after its bundle, each as a single item, judged at the next pass
                 q["items"].insert(q["items"].index(bundled) + 1, self._single(bundled, k, "queued", why, name=name))
                 changed = True
@@ -3771,30 +3921,45 @@ class Supervisor:
                 else:
                     self._launch(item, t, name, inst)
             except Exception as e:  # one item that cannot start never holds the rest (the night of 2026-12-03)
-                self._launch_crashed(item, t, name, e)
+                if self._launch_crashed(item, t, name, e, befores.get(item["key"])):
+                    fails.append((item.get("repo"), item["key"], e))
 
-    def _launch_crashed(self, item: Item, t: Row | None, name: str, e: Exception) -> None:
-        """Starting one item raised: it fails with the error on its note, the claims it took are given back, and the
-        items after it start in this same pass. Before this, the item stayed queued and the start step raised on it
-        every pass: nothing behind it ever started (2026-12-03, 5,040 passes). A worker that did start is left
-        running. Never raises itself."""
+    def _launch_crashed(self, item: Item, t: Row | None, name: str, e: Exception, before: Item | None = None) -> bool:
+        """Starting one item raised: the claims it took are given back and the items after it start in this same pass
+        (2026-12-03: the start step raised on one item every pass and nothing behind it started, 5,040 passes). An
+        item of a repo goes back in the queue as it was before this pass (`before`), its note naming the error, and
+        True is returned: the error counts against its repo, which is held once it keeps failing (ticket 223; on
+        2026-12-08 one hub error reading the session brief failed five tickets in a row). An item of no repo fails
+        with the error on its note. A worker that did start is left running. Never raises itself."""
         key = item["key"]
         try:
             print("sb hub queue: {} could not start (the rest go on): {}: {}\n{}".format(
                 key, type(e).__name__, e, "".join(traceback.format_exception(e)).rstrip()), file=sys.stderr, flush=True)
             if key in self.procs:
-                return
+                return False
+            if t is not None:
+                for k in [sbqueue.key(m) for m in t.get("members") or []] or [key]:
+                    self.runner.release(k)
+            if before is not None and item.get("repo"):
+                with self.hub._lock:
+                    q = self.hub._data["queue"]
+                    cur = next((i for i in q["items"] if i["key"] == key and i["state"] == "running"), None)
+                    if cur is not None:
+                        cur.clear()
+                        cur.update(before, note="waits: the hub could not start it: {}: {}".format(type(e).__name__, e))
+                        q["version"] += 1
+                        self.hub._save()
+                return True
             note = "could not start: the hub hit an error, written to its log: {}: {}".format(type(e).__name__, e)
             if t is None:
                 self._end(key, "failed", note=note)
-                return
-            for k in [sbqueue.key(m) for m in t.get("members") or []] or [key]:
-                self.runner.release(k)
+                return False
             self._apply(item, self.runner.result(item, "failed", note, {"t": t, "agent": name, "tree": item.get("tree"),
                                                                         "branch": item.get("branch")}), judged=False)
         except Exception as e2:
             print("sb hub queue: {} could not start, and failing it raised too: {}: {}".format(
                 key, type(e2).__name__, e2), file=sys.stderr, flush=True)
+        return False
 
     def _parallel_now(self, repos: Iterable[str | None]) -> dict[str, int]:
         """{repo: parallel_of} for these repos and the queue's, read before the hub's lock is taken: git config is a
@@ -3815,6 +3980,7 @@ class Supervisor:
         queued tickets that could run side by side. Read from the cached ticket list; never starts anything."""
         now = self.hub.now()
         known = self._parallel_now([t.get("repo") for t in self.hub._tcache[1] or []])
+        holds = self._holds()
         with self.hub._lock:
             q = self.hub._data["queue"]
             by = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
@@ -3863,6 +4029,8 @@ class Supervisor:
                     w = ("paused", None, "the queue is paused: nothing new starts")
                 elif (i.get("not_before") or 0) > now:
                     w = ("time", None, "starts at {}".format(hub_usage._hm(i["not_before"])))
+                elif str(repo) in holds:  # one of its repo's steps keeps failing (ticket 223)
+                    w = ("hub", None, self.hold_words(holds[str(repo)]))
                 elif ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
                     h = q["builds"][str(repo)]["held"]
                     w = ("build", None, "{}'s build is broken in {}: nothing new starts until it builds again".format(

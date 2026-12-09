@@ -189,6 +189,7 @@ describe("waitWords", () => {
   it("says each kind of wait in plain words", () => {
     expect(waitWords(w("files", "shares e2e/ with p/a#2, which is running", "p/a#2"), name)).toBe("waits for the sidebar ticket: both change e2e/");
     expect(waitWords(w("limit", "demo already runs its 3 at once"), name)).toBe("this repo runs 3 at once");
+    expect(waitWords(w("hub", "the hub could not start: KeyError: 'x'"), name)).toBe("waits: the hub could not start: KeyError: 'x'");
     expect(waitWords(w("after", "comes after p/a#2, which has not landed", "p/a#2"), name)).toBe("waits for the sidebar ticket");
     expect(waitWords(w("after", "comes after the map p/a", "p/a"), name)).toBe("waits for the map Sidebar map");
     expect(waitWords(w("account", "no account has room until 21:30"), name)).toBe("no account has room until 21:30");
