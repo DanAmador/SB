@@ -73,10 +73,7 @@ Bases see the whole route. It answers what an agent should never compute or type
                             [--not-a-duplicate] [--not-decided "<an open question>" ...]
                                         full ticket creation with properties, wikilinks & auto-sync; with
                                         Semantra on PATH, refused while an open ticket of the repo reads the
-                                        same (add to it with comment, or pass --not-a-duplicate); without
-                                        --paths and with `sem` on PATH, guesses `paths` (`paths_from: sem`)
-    sbmap.py paths    <map> --guess     guesses `paths` (`paths_from: sem`) with `sem` for every open ticket
-                                        of the map that has no paths; hand-set paths are never touched
+                                        same (add to it with comment, or pass --not-a-duplicate)
     sbmap.py reviews  <map> [--dry-run] [--json] [--no-sync]
                                         a stack map's open review comments (CodeRabbit, other bots, people)
                                         on every open PR of its stack, less resolved, outdated and already
@@ -198,7 +195,7 @@ SHAPES = {  # mermaid node shape per ticket type
 TICKET_KEYS = ["wayfinder", "operonId", "number", "title", "why", "project", "aliases", "status", "type",
                "priority", "tier", "check", "ruling", "created", "filed_during", "completed", "review", "review_note",
                "map", "blocked_by", "claimed_by", "bundle", "bundle_position",
-               "paths", "paths_from", "layer", "repo", "commit", "ref", "pr", "github", "tags"]
+               "paths", "layer", "repo", "commit", "ref", "pr", "github", "tags"]
 MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "github", "tags"]
 # Operon's priorities are letters, S highest, C its default; sbmap takes either the letter or a word
 OPERON_PRIORITIES = ("S", "A", "B", "C", "D", "E", "F")
@@ -1572,103 +1569,6 @@ def look_alikes(m, title, why):
     return [(c, t) for c, t in hits if t.status in ("open", "claimed")]
 
 
-SEM_MAX_DEFS = 3
-_PATH_EXT = re.compile(
-    r"\.(?:py|ts|tsx|js|jsx|mjs|cjs|cs|md|json|ya?ml|toml|sh|rs|css|scss|html|sql|xml|txt|ini|cfg)$",
-    re.I,
-)
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
-
-
-def _extract_code_refs(texts, repo_dir=None):
-    """Backticked file paths and code symbol names from ticket prose, deduplicated in order."""
-    file_paths, names = [], []
-    seen_files, seen_names = set(), set()
-    for text in texts:
-        cleaned = re.sub(r"```.*?```", " ", text or "", flags=re.S)
-        for raw in re.findall(r"`([^`\n]+)`", cleaned):
-            tok = raw.strip()
-            if not tok or re.search(r"\s", tok) or tok.startswith("-") or tok.endswith("="):
-                continue
-            if "://" in tok or "<" in tok or ">" in tok:
-                continue
-            candidate = tok[2:] if tok.startswith("./") else tok
-            if not candidate.startswith("/") and ".." not in Path(candidate).parts:
-                is_file = (
-                    "/" in candidate
-                    or (repo_dir is not None and repo_dir.is_dir() and (repo_dir / candidate).exists())
-                    or (not candidate.startswith(".") and bool(_PATH_EXT.search(candidate)))
-                )
-                if is_file:
-                    if candidate not in seen_files:
-                        seen_files.add(candidate)
-                        file_paths.append(candidate)
-                    continue
-            sym = tok[:-2] if tok.endswith("()") else tok
-            if _IDENT.fullmatch(sym) and sym not in seen_names:
-                seen_names.add(sym)
-                names.append(sym)
-    return file_paths, names
-
-
-def _sem_find_files(names, repo_dir, timeout=30):
-    """Run one `sem find --json` for `names` in `repo_dir`; return (files, error_or_None)."""
-    try:
-        r = subprocess.run(["sem", "find", "--json", "--", *names], cwd=repo_dir,
-                           capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return None, "sem timed out"
-    except OSError:
-        return None, "sem could not run"
-    if r.returncode != 0:
-        return None, f"sem exited {r.returncode}"
-    try:
-        data = json.loads(r.stdout)
-    except ValueError:
-        return None, "sem returned invalid JSON"
-    if not isinstance(data, list):
-        return [], None
-    files = []
-    if data and isinstance(data[0], dict) and "matches" in data[0]:
-        for group in data:
-            matches = group.get("matches") or []
-            if 1 <= len(matches) <= SEM_MAX_DEFS:
-                for hit in matches:
-                    if isinstance(hit, dict) and hit.get("file"):
-                        files.append(hit["file"])
-    elif 1 <= len(data) <= SEM_MAX_DEFS:
-        for hit in data:
-            if isinstance(hit, dict) and hit.get("file"):
-                files.append(hit["file"])
-    return files, None
-
-
-def guess_paths(m, title, why, question, done_when):
-    """Guess repo-relative paths for a ticket from its backticked names using `sem`; return (paths, why_none)."""
-    if not shutil.which("sem"):
-        return [], "sem is not on PATH"
-    repo_raw = str(m.props.get("repo") or "").strip()
-    repo_dir = Path(repo_raw).expanduser() if repo_raw else None
-    file_paths, names = _extract_code_refs([title, why, question, done_when], repo_dir=repo_dir)
-    if not file_paths and not names:
-        return [], "no backticked names to look up"
-    found = list(file_paths)
-    if names:
-        if repo_dir is None or not repo_dir.is_dir():
-            if not found:
-                return [], f"map repo not found: {repo_raw or '(unset)'}"
-        else:
-            sem_files, err = _sem_find_files(names, repo_dir)
-            if err and not found:
-                return [], err
-            if sem_files:
-                found.extend(sem_files)
-    paths = sorted(set(found))
-    if not paths:
-        return [], "sem found no matches"
-    return paths, None
-
-
 def cmd_new(args):
     m = load(args[0])
     title = opt(args, "--title") or sys.exit("sbmap: --title is required")
@@ -1701,18 +1601,12 @@ def cmd_new(args):
              "check": one_of("check", opt(args, "--check", "tests"), CHECKERS), "filed_during": live_night()}
     props = ticket_props(m, n, status="open", type_=type_, priority=priority, blocked=blocked_links(m, refs),
                          extra=extra)
+    if opt(args, "--paths"):
+        props["paths"] = split_list(opt(args, "--paths"))
+
     q_text = question.replace("\\n", "\n").strip() if question else ""
     dw_text = done_when.replace("\\n", "\n").strip() if done_when else ""
     refuse_done_when(dw_text)
-    if opt(args, "--paths"):
-        props["paths"] = split_list(opt(args, "--paths"))
-    else:
-        guessed, why_no = guess_paths(m, title, why, q_text, dw_text)
-        if guessed:
-            props["paths"] = guessed
-            props["paths_from"] = "sem"
-        elif why_no:
-            print(f"sbmap: paths not guessed: {why_no}", file=sys.stderr)
     body = owner_quote(args)
     body += f"## Not this ticket\n\n{out.strip()}\n\n" if out.strip() else ""
     body += f"## Question\n\n{q_text}\n\n"
@@ -1902,7 +1796,6 @@ def cmd_set(args):
             v = operon_priority(v)
         if k == "paths":
             v = split_list(v)
-            props.pop("paths_from", None)
         if k == "tier":
             one_of("tier", v, TIERS)
         if k == "check":
@@ -3813,30 +3706,9 @@ def cmd_bundle(args):
     print(f"bundle {name}: {', '.join(f'{n:03d}' for n in nums)} (runs on {tier})")
 
 
-def cmd_paths(args):
-    """Guess paths with `sem` for every open ticket of a map that has none; hand-set paths are never touched."""
-    if "--guess" not in args:
-        sys.exit("sbmap: paths takes --guess")
-    m = load(args[0])
-    if not shutil.which("sem"):
-        print("sbmap: paths not guessed: sem is not on PATH", file=sys.stderr)
-        return
-    for t in m.order():
-        if t.status != "open" or t.paths or not t.has_fm:
-            continue
-        sec = sections(t.body)
-        guessed, why_no = guess_paths(m, t.title, str(t.props.get("why") or ""),
-                                      sec.get("Question", ""), sec.get("Done when", ""))
-        if guessed:
-            t.save({**t.props, "paths": guessed, "paths_from": "sem"})
-            print(f"{t.id}: {', '.join(guessed)} (paths_from: sem)")
-        elif why_no:
-            print(f"{t.id}: no paths ({why_no})")
-
-
 COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier": cmd_frontier, "route": cmd_route, "lanes": cmd_lanes, "bundle": cmd_bundle, "show": cmd_show,
             "next": cmd_next, "mapset": cmd_mapset, "tickets": cmd_tickets, "ready": cmd_ready, "link": cmd_link, "uri": cmd_uri, "check": cmd_check, "verify": cmd_verify,
-            "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "paths": cmd_paths, "set": cmd_set, "claim": cmd_claim,
+            "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "set": cmd_set, "claim": cmd_claim,
             "comment": cmd_comment, "rule": cmd_rule, "settle": cmd_settle, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
             "resolve": cmd_resolve, "diagram": cmd_diagram, "board": cmd_board, "migrate": cmd_migrate,
             "fixrepos": cmd_fixrepos, "close": cmd_close, "run": cmd_run, "wiki": cmd_wiki, "reviews": cmd_reviews}
