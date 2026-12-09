@@ -413,6 +413,27 @@ class TimersTest(unittest.TestCase):
         self.assertNotIn("close_off_day", q)
         self.assertNotIn("stop_at", q)
 
+    def test_a_split_bundle_and_an_item_saved_with_no_start_time_both_read_started_as_null(self):
+        home = Path(self._tmp.name) / "nostart"
+        home.mkdir()
+        old = {k: v for k, v in Hub._item("repo/one#9").items() if k != "started"}
+        (home / "state.json").write_text(json.dumps({"queue": {
+            "version": 1, "seeded": True, "paused": False, "agent": None, "maps": [], "items": [old]}}), encoding="utf-8")
+        hub = Hub(home, run=lambda: "[]", now=lambda: self.t)
+        self.addCleanup(hub.stop_inbox)
+        self.addCleanup(hub.inbox.close)
+        self.assertIn("started", hub._data["queue"]["items"][0])  # the page's contract needs the key, null or a time
+        self.assertIsNone(hub._data["queue"]["items"][0]["started"])
+        with hub._lock:
+            hub._data["queue"]["items"].append({**Hub._item("repo/one#1"), "started": 900.0,
+                                                "bundle": {"name": "pair", "keys": ["repo/one#1", "repo/one#2"]}})
+        Supervisor(hub, port=4321)._unbundle(hub._data["queue"]["items"][1], "its bundle could not land")
+        items = {i["key"]: i for i in hub._data["queue"]["items"]}
+        for k in ("repo/one#1", "repo/one#2"):
+            self.assertIn("started", items[k])
+            self.assertIsNone(items[k]["started"])
+            self.assertEqual(items[k]["from_bundle"], "pair")
+
     def test_a_due_row_the_hub_applies_marks_the_ticket_due_through_the_event_loop(self):
         home = Path(self._tmp.name) / "hub"
         hub = Hub(home, run=lambda: "[]", now=lambda: self.t)

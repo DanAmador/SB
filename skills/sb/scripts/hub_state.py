@@ -626,6 +626,9 @@ class Hub:
                 a.update(agent_state(a))
         for e in self._data["installed"].values():
             e.setdefault("models", hub_usage.models_of(e))  # an entry from before per-agent models
+        for i in self._data["queue"].get("items") or []:  # an item an older hub saved with no start time at all
+            if isinstance(i, dict):
+                i.setdefault("started", None)
         self._sync_maps(self._data["queue"])  # a queue saved before maps: its maps in their first tickets' order
         self._adopt_timers()
         with self._lock:

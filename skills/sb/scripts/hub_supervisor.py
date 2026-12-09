@@ -1908,9 +1908,9 @@ class Supervisor:
             name = cur["bundle"]["name"]
             for k in reversed(cur["bundle"]["keys"][1:]):
                 q["items"].insert(at + 1, self._single(cur, k, "queued", why))
-            for f in ("bundle", "runner", "pid", "pid_start", "started", "tree", "branch", "paths"):
+            for f in ("bundle", "runner", "pid", "pid_start", "tree", "branch", "paths"):
                 cur.pop(f, None)
-            cur.update(state="queued", note=why, from_bundle=name)
+            cur.update(state="queued", note=why, from_bundle=name, started=None)  # the contract's started is nullable, never absent
             q["version"] += 1
             self.hub._save()
 
