@@ -15,9 +15,10 @@ When the work pulls you past the ticket's "Leave alone", stop and report it as a
 
 ## Find code cheaply
 
-`sem find <name> --context` when you know a name (also `--callers`, `--refs`, `--in <path>`); `codegraph_explore
-"<question>"` when you have no name yet (repo has `.codegraph/`) or sem marks callers INCOMPLETE; grep last, only for
-text that is not a name. Then Read only the line ranges they point at, once; after an edit read `git diff`. No whole-file `cat`. Test
+`sem find <name> --context` when you know a name (also `--callers`, `--refs`, `--in <path>`); `sem impact <name>`
+before you change a signature; `sem diff` for the functions a change touched, before a whole `git diff`; `codegraph_explore
+"<question>"` when you have no name yet (repo has `.codegraph/`) or sem marks callers INCOMPLETE; text that is not a
+name: `sem grep '<text>' [path]`, plain grep only when that fails. Then Read only the line ranges they point at, once; after an edit read `git diff`. No whole-file `cat`. Test
 and Unity output: keep only the failures (`| tail`, the runner's quiet flag).
 
 ## Files you own

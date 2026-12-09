@@ -107,10 +107,13 @@ NARRATE = ("\n\nThe owner can watch your run live and message you. Before each n
 SEARCH_RULE_HEAD = "\n\nFinding and reading code (this order replaces any search advice above it):\n"
 SEARCH_RULE_SEM = ("- sem find <name> (--context for code, callers and callees; --callers; --refs; --in <path>) when you know a name. "
                    "It reads the working tree, your own edits and worktrees included. Ambiguous name: add --file. "
+                   "sem impact <name> before you change a signature: what depends on it. "
+                   "sem diff (or sem diff <base>..HEAD) lists the functions a change touched: read it before a whole git diff. "
                    "sem impact --tests is not trusted to pick tests: it misses tests that drive a running hub.\n")
+SEARCH_RULE_SEM_GREP = " Run it as sem grep '<text>' [path]: the same file:line:text, from sem's index; plain grep or rg only when sem grep fails."
 SEARCH_RULE_GRAPH = ("- codegraph explore \"<symbols or question>\" when you have a question but no name{sem_part}. "
                      "Its index is the main checkout's: it misses your edits.\n")
-SEARCH_RULE_GREP = ("- grep only for text that is not a name (a log line, a string, a config key, prose){last}. "
+SEARCH_RULE_GREP = ("- grep only for text that is not a name (a log line, a string, a config key, prose){last}.{sem_grep} "
                     "Say which tool came back empty.\n")
 SEARCH_RULE_READ = ("Read once: read by line range, never reread a file or range already in your context; after an edit read "
                     "only git diff. In a bundle, what you read for an earlier ticket is still in your context. A retry starts "
@@ -128,7 +131,7 @@ def search_rule(repo: str | os.PathLike[str]) -> str:
     if graph:
         text += SEARCH_RULE_GRAPH.format(sem_part=", or when sem marks callers INCOMPLETE" if sem else "")
     last = ", or when {} came back empty".format("both" if sem and graph else "the one above") if sem or graph else ""
-    text += SEARCH_RULE_GREP.format(last=last)
+    text += SEARCH_RULE_GREP.format(last=last, sem_grep=SEARCH_RULE_SEM_GREP if sem else "")
     return text + SEARCH_RULE_READ
 
 

@@ -65,6 +65,17 @@ Intent that lives only in a dictation never reaches the ticket. So:
 
 `sbmap check` flags a missing why or plain-words section; fill it from the history, or ask.
 
+## A ticket a worker can land
+
+What decides a clean landing is the Done when, not the prose around it (697 runs, measured
+2026-12-09; the rules are in [chart](verbs/chart.md) step 5):
+
+- 🔒 Two to four items, one claim each. Every `Command:` item names the test or command to run.
+- 🔒 No item is a scope rule, and none needs a person, a real night or a wait.
+- 🔒 A real-data item names the file or the command that makes the data.
+- 🔒 `--paths` lists every file the ticket may edit. Two tickets that share a call say who owns
+  the shared lines, or run one after the other.
+
 ## Plain words
 
 - 🔒 **Titles, whys, questions and buttons use the owner's words, not the code's.** Class names,
@@ -97,10 +108,14 @@ Read a ticket's properties, not its body, to know what happened to it; a board s
    `semantra search "<the ask>"` for tickets and research that say it in other words
    ([which search for which situation](reference/search.md)). Say in one line what they gave you,
    "nothing" included.
-2. **Resolve the contract**: [contract.md](reference/contract.md) (commits, tests, models, lanes,
+2. **Find code with sem**, in every verb and every sub-agent you brief: `sem find <name> --context`
+   for a name, `sem grep '<text>'` for text, `sem diff` for a change, `sem impact <name>` for what
+   a change reaches. CodeGraph for a question with no name; plain grep and whole-file reads last
+   ([contract.md](reference/contract.md)).
+3. **Resolve the contract**: [contract.md](reference/contract.md) (commits, tests, models, lanes,
    the usage gate, blocked rules). `learn`, `ask` and `explain` skip it.
-3. Run the verb.
-4. **Write the result to the vault, then point at it**: [output.md](reference/output.md).
+4. Run the verb.
+5. **Write the result to the vault, then point at it**: [output.md](reference/output.md).
 
 Reference: [models](reference/models.md), [architecture](reference/architecture.md) (and its
 *Build the least* ladder), [the wiki](reference/wiki.md), [Obsidian CLI](reference/obsidian.md),

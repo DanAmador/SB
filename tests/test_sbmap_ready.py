@@ -74,6 +74,19 @@ class Rules(unittest.TestCase):
                          ['Not decided 2 has no ruling yet: "Which colour for a stuck queue?"'])
 
 
+    def test_a_command_item_naming_nothing_stays_ready_and_is_advice_only(self):
+        vague = "1. Command: No Any in a signature where the shape is known.\n2. In Play: the menu opens."
+        self.assertEqual(sbmap.not_ready(body(vague)), [])  # an old ticket keeps queueing
+        self.assertEqual(sbmap.done_when_advice(body(vague)),
+                         ['Done when 1 is Command: but names nothing to run ("No Any in a signature where the shape is '
+                          'known."): name the test, file or command, or move the rule into the Question'])
+        self.assertEqual(sbmap.done_when_advice(body(GOOD)), [])
+        five = "\n".join(f"{n}. In Play: step {n} shows." for n in range(1, 6))
+        self.assertEqual(sbmap.not_ready(body(five)), [])
+        self.assertEqual(sbmap.done_when_advice(body(five)),
+                         ["5 items: two to four land best; split the ticket or move steps into the Question"])
+
+
 class Command(VaultCase):
     """`sbmap ready`, `new --not-decided`, `set not_decided=`, `rule --entry` and `tickets --json`, run as the agent runs them."""
 
@@ -105,6 +118,19 @@ class Command(VaultCase):
         self.assertIn("1 of 2 open ticket(s) ready", text)
         tickets = {r["num"]: r["not_ready"] for r in json.loads(self.sb("tickets", "--json").stdout)}
         self.assertEqual(tickets, {1: [], 2: rows[1]["not_ready"]})
+
+    def test_ready_prints_advice_and_still_counts_the_ticket_ready(self):
+        self.new("An old one", GOOD.replace("\n", "\\n"))
+        rewrite_done_when(self.vault, MAP, 1, "1. Command: it is fast enough.")  # written before sbmap refused it
+        row = self.ready()[0]
+        self.assertEqual((row["ready"], row["not_ready"]), (True, []))
+        self.assertEqual(row["advice"], ['Done when 1 is Command: but names nothing to run ("it is fast enough."): '
+                                         "name the test, file or command, or move the rule into the Question"])
+        r = self.sb("ready", MAP)
+        self.assertIn("001 ready", r.stdout)
+        self.assertIn("    would land better: Done when 1 is Command: but names nothing to run", r.stdout)
+        self.assertIn("1 of 1 open ticket(s) ready", r.stdout)
+        self.assertEqual(json.loads(self.sb("tickets", "--json").stdout)[0]["not_ready"], [])
 
     def test_a_not_decided_entry_holds_the_ticket_until_it_is_ruled(self):
         path = self.new("With questions", GOOD.replace("\n", "\\n"), "--not-decided", "Which port?",

@@ -492,6 +492,29 @@ def _fail_class(reason: str | None) -> str | None:
     return None
 
 
+HUB_LINE = re.compile(r"(It|Its|The) |try \d+ \(")  # how the hub's own lines after a check's output start
+COMMENT_LINES, COMMENT_WIDTH = 6, 200
+
+
+def comment_reason(reason: str, report: str | Path | None = None) -> str:
+    """A failure's reason as the ticket's comment carries it (the next try's worker reads the whole ticket): no
+    terminal colour codes, and of a failed check's pasted output only its last COMMENT_LINES non-empty lines, each
+    cut to COMMENT_WIDTH characters. The first line and the hub's own lines at the end (HUB_LINE: landed as, backed
+    out, where its work stays, every try) stay whole. `report`: the run's report, named when lines were cut."""
+    head, *rest = sbqueue.ANSI.sub("", reason).splitlines() or [""]
+    if "check failed: " not in head and sbqueue.NOT_RUN not in head:
+        return "\n".join([head, *rest])
+    end = len(rest)
+    while end and HUB_LINE.match(rest[end - 1]):
+        end -= 1
+    out = [line for line in rest[:end] if line.strip()]
+    kept = [line[:COMMENT_WIDTH] for line in out[-COMMENT_LINES:]]
+    if len(out) > COMMENT_LINES:
+        kept.append("(the last {} of {} output lines{})".format(COMMENT_LINES, len(out), "; the hub's report keeps "
+                    "each check's last {}: {}".format(hub_base.CHECK_TAIL, report) if report else ""))
+    return "\n".join([head, *kept, *rest[end:]])
+
+
 COMMIT_FILE = "{}.commit"  # a worker the hub commits for leaves its message here, beside its report (ticket 270)
 UNSAVED_WORK = "no commit, but the worker left unsaved work"  # a try's note: what it did is kept, not done again alike
 
@@ -1908,8 +1931,9 @@ class TicketRun:
              checks: Sequence[CheckRecord] = ()) -> RunResult:
         """Leave the ticket open with the reason as a comment and release the claim."""
         t = run["t"]
+        report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
         text = "The sb hub's run of this ticket failed ({} on agent {}): {}{}".format(
-            item.get("model"), run["agent"], reason.replace("\n", "\n  "),
+            item.get("model"), run["agent"], comment_reason(reason, report if report and report.is_file() else None).replace("\n", "\n  "),
             "\n  The commit {} is left in place.".format(sha[:9]) if sha else "")
         self.sbmap("comment", t["map"], "{:03d}".format(int(t["num"])), "--text", text)
         self.release(item["key"])

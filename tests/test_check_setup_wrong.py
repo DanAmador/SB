@@ -45,5 +45,38 @@ class SetupWrong(unittest.TestCase):
         self.assertTrue(out.startswith(sbqueue.NOT_RUN))
 
 
+class CommentReason(unittest.TestCase):
+    """The ticket comment of a failed run: a check's pasted output cut short and clean, the hub's own lines whole."""
+    HUB = ["It landed on repo as 62f6153a1; the hub backed it out.", "Its work stays on branch sb/x-1 in /tmp/x.",
+           "It waits for you after 3 tries, the most it gets. Every try:",
+           "try 1 (sonnet): check failed: pnpm test", "try 2 (sonnet): check failed: pnpm test",
+           "try 3 (opus): after landing, check failed: pnpm test, commit 62f6153a1"]
+
+    def test_forty_coloured_lines_become_six_clean_ones(self):
+        import hub_run
+        out = ["web test: \x1b[90m |\x1b[39m \x1b[31mline {}\x1b[39m".format(n) + "x" * (400 if n == 39 else 0)
+               for n in range(40)]
+        out[20] = ""
+        text = hub_run.comment_reason("\n".join(["after landing, check failed: pnpm test", *out, *self.HUB]), "/r/1.md")
+        lines = text.splitlines()
+        self.assertNotIn("\x1b", text)
+        self.assertEqual(lines[0], "after landing, check failed: pnpm test")
+        self.assertEqual(lines[-len(self.HUB):], self.HUB)
+        kept = lines[1:-len(self.HUB)]
+        self.assertEqual(kept[:-1], ["web test:  | line {}".format(n) for n in range(34, 39)] + [
+            ("web test:  | line 39" + "x" * 400)[:200]])
+        self.assertEqual(kept[-1], "(the last 6 of 39 output lines; the hub's report keeps each check's last 40: /r/1.md)")
+        self.assertEqual(hub_run.comment_reason("\n".join(["check failed: x", *out[:3]])).count("\n"), 3)  # short: whole
+
+    def test_a_reason_that_is_no_check_keeps_every_line(self):
+        import hub_run
+        reason = "\n".join(["could not land: the merge stopped"] + ["line {}".format(n) for n in range(12)])
+        self.assertEqual(hub_run.comment_reason(reason), reason)
+
+    def test_a_check_keeps_no_colour_codes(self):
+        why = sbqueue._run_checks(["printf '\\033[31mred\\033[39m\\n'; exit 1"], ".", subprocess.run)
+        self.assertEqual(why.splitlines()[1], "red")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -64,8 +64,8 @@ class RealRows(VaultCase):
     def test_rows_sbmap_writes_for_two_maps(self):
         for m in ("r/hub", "r/graph"):
             self.sb("init", m, "--why", "B.", "--title", m, "--destination", "S.", "--repo", "/code/r")
-        self.sb("new", "r/hub", "--title", "Column tickets", "--why", "B.", "--done-when", "1. Command: It works.", "--no-sync")
-        nxt = self.sb("new", "r/graph", "--title", "Graph", "--why", "B.", "--done-when", "1. Command: It works.", "--blocked-by", "1", "--no-sync")
+        self.sb("new", "r/hub", "--title", "Column tickets", "--why", "B.", "--done-when", "1. Command: the test works.", "--no-sync")
+        nxt = self.sb("new", "r/graph", "--title", "Graph", "--why", "B.", "--done-when", "1. Command: the test works.", "--blocked-by", "1", "--no-sync")
         rows = json.loads(self.sb("tickets", "--json").stdout)
         graph = next(r for r in rows if r["map"] == "r/graph")
         hub = next(r for r in rows if r["map"] == "r/hub")
@@ -78,8 +78,8 @@ class RealRows(VaultCase):
         self.sb("init", "r/port", "--why", "B.", "--title", "Port", "--destination", "S.", "--repo", "/code/a")
         self.sb("init", "r/worker", "--why", "B.", "--title", "Worker", "--destination", "S.", "--repo", "/code/b")
         for n in range(3):  # the worker map's own numbers overlap the blocker's
-            self.sb("new", "r/worker", "--title", f"W{n}", "--why", "B.", "--done-when", "1. Command: It works.", "--no-sync")
-        self.sb("new", "r/port", "--title", "Port route", "--why", "B.", "--done-when", "1. Command: It works.", "--no-sync")
+            self.sb("new", "r/worker", "--title", f"W{n}", "--why", "B.", "--done-when", "1. Command: the test works.", "--no-sync")
+        self.sb("new", "r/port", "--title", "Port route", "--why", "B.", "--done-when", "1. Command: the test works.", "--no-sync")
         port = next(r for r in json.loads(self.sb("tickets", "--json").stdout) if r["map"] == "r/port")
         link, want = "[[wayfinder/r/port/issues/{}|x]]".format(Path(port["file"]).stem), "r/port#{}".format(port["num"])
         self.sb("block", "r/worker", "003", link, "--no-sync")
@@ -94,7 +94,7 @@ class BlockerArgs(VaultCase):
     def setUp(self):
         super().setUp()
         self.sb("init", "r/one", "--why", "B.", "--title", "One", "--destination", "S.", "--repo", "/code/r")
-        self.sb("new", "r/one", "--title", "A view ring, covering parts", "--why", "B.", "--done-when", "1. Command: It works.",
+        self.sb("new", "r/one", "--title", "A view ring, covering parts", "--why", "B.", "--done-when", "1. Command: the test works.",
                 "--no-sync")
         row = json.loads(self.sb("tickets", "--json").stdout)[0]
         self.link = "[[wayfinder/r/one/issues/{}|001]]".format(Path(row["file"]).stem)
@@ -103,15 +103,15 @@ class BlockerArgs(VaultCase):
         return next(r for r in json.loads(self.sb("tickets", "--json").stdout) if r["num"] == num)["blocked_by_open"]
 
     def test_a_link_to_a_ticket_whose_title_has_a_comma_is_one_blocker(self):
-        self.sb("new", "r/one", "--title", "Two", "--why", "B.", "--done-when", "1. Command: It works.", "--blocked-by",
+        self.sb("new", "r/one", "--title", "Two", "--why", "B.", "--done-when", "1. Command: the test works.", "--blocked-by",
                 self.link, "--no-sync")
         self.assertEqual(self.blockers(2), [1])
-        self.sb("new", "r/one", "--title", "Three", "--why", "B.", "--done-when", "1. Command: It works.", "--no-sync")
+        self.sb("new", "r/one", "--title", "Three", "--why", "B.", "--done-when", "1. Command: the test works.", "--no-sync")
         self.sb("block", "r/one", "003", self.link + ", 2", "--no-sync")
         self.assertEqual(self.blockers(3), [1, 2])
 
     def test_new_with_blocked_by_none_has_no_blocker(self):
-        self.sb("new", "r/one", "--title", "Two", "--why", "B.", "--done-when", "1. Command: It works.", "--blocked-by", "none",
+        self.sb("new", "r/one", "--title", "Two", "--why", "B.", "--done-when", "1. Command: the test works.", "--blocked-by", "none",
                 "--no-sync")
         self.assertEqual(self.blockers(2), [])
 

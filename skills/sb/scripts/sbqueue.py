@@ -18,6 +18,7 @@ CHECK_TIMEOUT = 20 * 60
 EX_TEMPFAIL = 75  # a check exits it when the tool it needs did not answer: it could not run, it did not fail
 NOT_RUN = "check could not run"
 SETUP_WRONG = "the check is set up wrong"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")  # a terminal's colour and cursor codes: never kept from a check's output
 # a check line starting with this runs in the checkout itself once the ticket's work landed there, under the repo's
 # Unity lock (sbhub TicketRun._land): sk4te's compile asks the one open Unity, which has the checkout open
 AFTER_LANDING = "after-landing: "
@@ -479,12 +480,14 @@ def _search_rule(t, repo):
     steps = []
     if sem:
         steps.append("`sem find NAME --context` when you know a name (code, callers and callees in one call; "
-                     "`--callers`, `--refs`, `--in PATH`; it reads your own edits)")
+                     "`--callers`, `--refs`, `--in PATH`; it reads your own edits), `sem impact NAME` before you change "
+                     "a signature, and `sem diff` for the functions your change touched")
     if cg:
         steps.append(f"`codegraph explore -p {cg} \"SYMBOL NAMES or a question\"` when you have a question but no "
                      "name" + (", or when sem marks callers INCOMPLETE" if sem else "") +
                      " (it is the main checkout's index: your own edits are not in it)")
-    steps.append("grep only for text that is not a code name, or when the above came back empty")
+    steps.append("grep only for text that is not a code name, or when the above came back empty" +
+                 (", and as `sem grep 'TEXT' [PATH]` (plain grep or rg only when that fails)" if sem else ""))
     return ("; ".join(f"{n}. {x}" if len(steps) > 1 else x for n, x in enumerate(steps, 1)) +
             ". Read by line range, once: never reread a file or range already in your context.")
 
@@ -1083,7 +1086,7 @@ def _run_checks(checks, cwd, run, changed="", unity=None):
         except subprocess.TimeoutExpired:
             return f"check timed out after 20 minutes: {cmd}"
         if r.returncode != 0:
-            tail = "\n".join(((r.stdout or "") + (r.stderr or "")).splitlines()[-20:])
+            tail = "\n".join(ANSI.sub("", (r.stdout or "") + (r.stderr or "")).splitlines()[-20:])
             if unreachable_unity(cwd, tail):
                 return f"check failed: {cmd}\n{SETUP_WRONG}: Unity has no instance for {cwd}\n{tail}"
             if r.returncode == EX_TEMPFAIL:

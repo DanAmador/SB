@@ -5,6 +5,7 @@ Background: {background}
 
 Implement one ticket, alone, in {repo} on {branch}, unattended.
 Read the ticket first: {sbmap} show {map} {num3}
+On a second or later try, read its Question, its Done when and only the newest comment that names a failed check or a review: the older comments repeat it, and a pasted log's last lines hold the failing test.
 
 {title}.
 Why: {why}
@@ -42,7 +43,7 @@ These commands must all exit 0 when you finish:
 Background: {background}
 
 Implement the {count} tickets of one bundle, in the order below, alone, in {repo} on {branch}, unattended.
-Read each ticket first: {sbmap} show {map} <its number>.
+Read each ticket first: {sbmap} show {map} <its number>. On a second or later try, read its Question, its Done when and only the newest comment that names a failed check or a review.
 Digest of this map, left by its review (the files, names and traps its tickets keep needing; check before you rely on it):{digest}
 
 {tickets}

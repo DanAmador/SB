@@ -453,7 +453,7 @@ class UnityDownTest(RunnerCase):
         self.assertLessEqual(self.items()["repo/one#1"].get("tries") or 0, 1)
 
     def test_a_research_ticket_is_judged_while_unity_is_down_and_a_task_ticket_still_waits(self):
-        self.sb("new", "repo/one", "--title", "Sales figures", "--why", "Because.", "--done-when", "1. Command: A note.",
+        self.sb("new", "repo/one", "--title", "Sales figures", "--why", "Because.", "--done-when", "1. Command: A test note.",
                 "--type", "research", "--paths", "three/", "--no-sync")
         with self.hub._lock:
             self.hub._data["queue"]["unity_down"] = {str(self.repo): {"since": self.clock(), "at": self.clock(),

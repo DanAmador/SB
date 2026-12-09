@@ -108,7 +108,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   clean copy of the commit (a detached worktree with packages of its own: an offline `pnpm install` from the store,
   else the main folder's linked in), and passes if it passes there;
   a clean folder never pays for this. Then `sbmap resolve`. Anything else stays open with the reason
-  as a comment; the commit is left in place; the repo's next ticket still runs.
+  as a comment (no colour codes; of a failed check's output its last 6 lines, the run's report named for the
+  rest); the commit is left in place; the repo's next ticket still runs.
 - **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails. A new queue
   starts **paused**: nothing runs until the owner (or `tonight`) resumes it.
 - **Worker start**: a worker gets the hub's tools (the `mods/hub-report` plugin), the repo's own `.claude`

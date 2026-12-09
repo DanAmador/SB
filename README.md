@@ -42,6 +42,25 @@ flowchart LR
 | `learn [source]` | "save this so future agents know it", "research X and keep the sources" |
 | `ask <question>` | "what did we find out about X?" |
 
+## What a ticket needs to land
+
+Measured over 697 unattended runs (December 2026), a ticket's length does not predict whether it
+lands. Its `Done when` list does. So `/sb chart` writes tickets to these rules, and `sbmap new`
+refuses the first one:
+
+| Rule | Why |
+|---|---|
+| Every `Command:` line names the test, file or command to run | 62% landed clean when all did, 29% when none did |
+| Two to four lines, one claim each | 59% clean at 1 to 4 lines, 44% at 7 or more |
+| A "real data" line names the file or command that makes the data | worker and reviewer otherwise each pick their own |
+| No line needs a person, a real night or a wait | no single session can make it true |
+| Scope ("touch only this file") goes in `--out`, never in `Done when` | a scope line can contradict the line beside it |
+| `--paths` lists every file the ticket may edit | 41 of 94 landing conflicts were in a file the ticket had not listed |
+
+Older tickets keep queueing: `sbmap ready` prints "would land better" advice for them and still
+counts them ready. Two tickets that share a call say which one edits the shared lines, or run one
+after the other.
+
 ## Layout
 
 ```
@@ -84,6 +103,9 @@ install.sh            links the skill into ~/.agents/skills and ~/.claude/skills
 - The `sb-route-links` CSS snippet, which `install.sh` copies into the vault: a map's Route links
   each ticket node to its note, and the snippet keeps the label in its status colour until hover.
   Enable it once in Settings → Appearance → CSS snippets.
+- Optional: `sem` (entity-level code search for git repos) on the PATH. Every brief then tells its agent to find code by
+  name (`sem find`), read a change by function (`sem diff`) and search text through its index
+  (`sem grep`) before any plain grep or whole-file read. Without it the briefs leave sem out.
 - Optional: the Semantra CLI (`semantra search`, built in the semantic-graph repo with
   `pnpm run build:cli`). With `semantra` on the PATH, or `SEMANTRA` set to its `semantra.mjs`,
   `wiki find` and `sb ask` rank vault notes by meaning; its first search on a vault indexes every

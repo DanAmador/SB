@@ -21,7 +21,7 @@ import sbhub  # noqa: E402
 from sbhub import Hub, Supervisor  # noqa: E402
 
 KEY = "repo/one#1"
-OLD = "1. Command: It works."  # what RunnerCase's tickets are made with
+OLD = "1. Command: the test works."  # what RunnerCase's tickets are made with
 NEW = "1. Command: pytest collects"
 BUSY = (None, "queued", "running", "checking", "landing")
 

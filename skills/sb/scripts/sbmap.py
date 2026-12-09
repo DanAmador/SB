@@ -1765,7 +1765,7 @@ def cmd_set(args):
         if k in ("done_when", "question", "options"):
             text = v.replace("\\n", "\n").strip()
             if k == "done_when":
-                refuse_done_when(text)
+                refuse_done_when(text, new=False)
             if k == "options":  # one option a line, the recommended one starting with ➡️
                 lines = [o.strip().lstrip("-* ").strip() for o in text.splitlines() if o.strip()]
                 picks = [i for i, o in enumerate(lines, 1) if o.startswith(PICK)]
@@ -3003,6 +3003,9 @@ NIGHT_LACKS = (
     ("a physical device", r"\bphysical\s+devices?\b"),
     ("a phone", r"\b(?:a|the|my|your|on|real)\s+phones?\b"),
 )
+# what a Command item names to run: a backticked span, a file with an extension, a test name, a runner, or "test(s)"
+_A_RUN = re.compile(r"`[^`]+`|[\w/-]{2}\.[A-Za-z][A-Za-z0-9]{0,4}\b|\btest_\w+|\b(?:unit)?tests?\b"
+                    r"|\b(?:python3?|pnpm|npm|git|sbmap|sbhub|unity|pytest|playwright|curl|sem)\b", re.I)
 _ITEM_LINE = re.compile(r"^ {0,3}(\d+)[.)]\s+(.*)$")
 _BULLET = re.compile(r"^ {0,3}[-*+]\s+")
 # a number held up against main's ("faster than main", "within a fifth of main's", "main against new")
@@ -3050,6 +3053,33 @@ def not_decided_entries(text):
     return out
 
 
+def names_a_run(text):
+    """True when a Command item's text (after its label) names something to run: a test, a file or a command."""
+    return bool(_A_RUN.search(text or ""))
+
+
+def names_nothing(items):
+    """One line for each `Command:` item that names nothing to run: such a ticket lands clean half as often."""
+    out = []
+    for n, text in items:
+        who = _PROVER.match(text)
+        if who and who.group(1).lower() == "command" and not _PROVER.match(text[who.end():]) \
+                and not names_a_run(text[who.end():]):
+            out.append(f"Done when {n} is Command: but names nothing to run (\"{short(text[who.end():], 50)}\"): "
+                       f"name the test, file or command, or move the rule into the Question")
+    return out
+
+
+def done_when_advice(body):
+    """What would make a ticket land better without making it not ready: `sbmap ready` prints these and counts the
+    ticket ready all the same, so a ticket written before the rule keeps queueing."""
+    items, _ = list_items(sections(body).get("Done when", ""))
+    advice = names_nothing(items)
+    if len(items) > 4:
+        advice.append(f"{len(items)} items: two to four land best; split the ticket or move steps into the Question")
+    return advice
+
+
 def done_when_form(done):
     """Why a `## Done when` text is not the form a ticket is ready in (no numbered list, a line with no prover, two
     provers): one sentence a reason, each naming its line. [] for an empty text and for a good one."""
@@ -3070,12 +3100,20 @@ def done_when_form(done):
     return reasons
 
 
-def refuse_done_when(done):
-    """Exit with each form fault of a Done when named; a ticket is never written or changed with one."""
+def refuse_done_when(done, new=True):
+    """Exit with each form fault of a Done when named; a ticket is never written or changed with one. A Command item
+    that names nothing to run is refused on a new ticket only: on `set` it is a warning, so the hub can put back the
+    Done when of a ticket written before the rule and the owner can still edit one."""
     bad = done_when_form(done)
+    vague = names_nothing(list_items(done)[0]) if (done or "").strip() else []
+    if new:
+        bad += vague
+    elif vague and not bad:
+        print("sbmap: would land better:\n  - " + "\n  - ".join(vague), file=sys.stderr)
     if bad:
         sys.exit("sbmap: the Done when is not ready for its form, so nothing was written:\n  - " + "\n  - ".join(bad)
-                 + "\nNumber each line and start it with Command:, In Play:, Owner: or Picture: (one only).")
+                 + "\nNumber each line and start it with Command:, In Play:, Owner: or Picture: (one only); "
+                 "a Command: line names the test, file or command to run.")
 
 
 def not_ready(body):
@@ -3117,9 +3155,10 @@ def cmd_ready(args):
     tickets = [m.ticket(num)] if num else [t for t in m.order() if t.status in ("open", "claimed")]
     rows = []
     for t in tickets:
-        reasons = not_ready(t.path.read_text(encoding="utf-8"))  # the file as it is now, never a cached body
-        rows.append({"map": m.rel_name, "num": t.num, "title": t.title, "status": t.status,
-                     "ready": not reasons, "not_ready": reasons, "file": str(t.path)})
+        text = t.path.read_text(encoding="utf-8")  # the file as it is now, never a cached body
+        reasons = not_ready(text)
+        rows.append({"map": m.rel_name, "num": t.num, "title": t.title, "status": t.status, "ready": not reasons,
+                     "not_ready": reasons, "advice": done_when_advice(text), "file": str(t.path)})
     if "--json" in args:
         print(json.dumps(rows, indent=1))
         return
@@ -3127,6 +3166,8 @@ def cmd_ready(args):
         print(f"{r['num']:03d} {'ready' if r['ready'] else 'not ready'}  {r['title']}")
         for reason in r["not_ready"]:
             print(f"    - {reason}")
+        for line in r["advice"]:
+            print(f"    would land better: {line}")
     if not num:
         print(f"{sum(r['ready'] for r in rows)} of {len(rows)} open ticket(s) ready")
 

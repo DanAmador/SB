@@ -50,7 +50,7 @@ class BundleQueueTest(VaultCase):
         self.sb("mapset", "repo/one", "checks=true")
         for title, path, why in (("Read", "a/", "Reading first."), ("Write", "b/", "Then writing."),
                                  ("Ship", "c/", "Then shipping."), ("Alone", "d/", "Apart.")):
-            self.sb("new", "repo/one", "--title", title, "--why", why, "--done-when", "1. Command: {} works. 2. Command: It is tested."
+            self.sb("new", "repo/one", "--title", title, "--why", why, "--done-when", "1. Command: the {} test works. 2. Command: It has a test."
                     .format(title), "--paths", path, "--no-sync")
         self.sb("set", "repo/one", "003", "checks=test -f c/done.txt", "--no-sync")
         self.sb("set", "repo/one", "002", "tier=opus", "--no-sync")
@@ -74,7 +74,7 @@ class BundleQueueTest(VaultCase):
         self.assertEqual(re.findall(r"^Why: (.+)$", b, re.M), ["Then shipping.", "Reading first.", "Then writing."])
         self.assertEqual(re.findall(r"^Leave alone: (.+)$", b, re.M), ["anything outside the ticket"] * 3)
         self.assertEqual(re.findall(r"^Done when: (.+)$", b, re.M),
-                         ["1. Command: {} works. 2. Command: It is tested.".format(n) for n in ("Ship", "Read", "Write")])
+                         ["1. Command: the {} test works. 2. Command: It has a test.".format(n) for n in ("Ship", "Read", "Write")])
         self.assertEqual(re.findall(r"^  Ticket: (\S+)$", b, re.M), ["repo/one/003", "repo/one/001", "repo/one/002"])
         self.assertEqual(re.findall(r"^- (.+)$", b.split("The bundle's rule")[0], re.M),
                          ["test -f c/done.txt", "true", "true"])  # each ticket's own checks under it
@@ -499,7 +499,7 @@ class TicketActionTest(unittest.TestCase):
         self.sb("init", "repo/one", "--title", "One", "--why", "Why.", "--destination", "Somewhere.")
         self.sb("mapset", "repo/one", "checks=true")
         for t in ("A", "B"):
-            self.sb("new", "repo/one", "--title", t, "--why", "Because.", "--done-when", "1. Command: It works.", "--no-sync")
+            self.sb("new", "repo/one", "--title", t, "--why", "Because.", "--done-when", "1. Command: the test works.", "--no-sync")
         (self.vault / "wayfinder" / "repo" / "one" / "handoff.md").write_text(
             "---\ntitle: Handoff\n---\n# Handoff\n\nPick up at B.\n", encoding="utf-8")
         self.h = Hub(root / "home")
@@ -576,9 +576,9 @@ class TicketActionTest(unittest.TestCase):
 
     def test_done_when_files_and_what_it_comes_after_change_and_each_leaves_a_dated_comment(self):
         today = date.today().isoformat()
-        self.h.ticket_action("done_when", "repo/one#1", "1. Command: It works.\n2. Command: It is tested.")
-        self.assertEqual(self.row(1)["done_when"], "1. Command: It works.\n2. Command: It is tested.")
-        self.assertIn("- **{}**: Owner changed Done when from the hub; it was: 1. Command: It works.".format(today), self.text(1))
+        self.h.ticket_action("done_when", "repo/one#1", "1. Command: the test works.\n2. Command: It has a test.")
+        self.assertEqual(self.row(1)["done_when"], "1. Command: the test works.\n2. Command: It has a test.")
+        self.assertIn("- **{}**: Owner changed Done when from the hub; it was: 1. Command: the test works.".format(today), self.text(1))
         self.h.ticket_action("paths", "repo/one#1", "src/a.py\n docs/\n")
         self.assertEqual(self.row(1)["paths"], ["src/a.py", "docs/"])
         self.h.ticket_action("paths", "repo/one#1", "")
@@ -612,8 +612,8 @@ class TicketActionTest(unittest.TestCase):
 
     def test_comment_done_when_and_files_on_a_running_ticket_are_saved_and_its_worker_is_told_each(self):
         self.running()
-        out = self.h.ticket_action("done_when", "repo/one#1", "1. Command: It works.\n2. Command: It is tested.")
-        self.assertEqual(self.row(1)["done_when"], "1. Command: It works.\n2. Command: It is tested.")
+        out = self.h.ticket_action("done_when", "repo/one#1", "1. Command: the test works.\n2. Command: It has a test.")
+        self.assertEqual(self.row(1)["done_when"], "1. Command: the test works.\n2. Command: It has a test.")
         self.assertTrue(out["told"])
         out = self.h.ticket_action("paths", "repo/one#1", "src/a.py\n docs/\n")
         self.assertEqual(self.row(1)["paths"], ["src/a.py", "docs/"])
@@ -621,7 +621,7 @@ class TicketActionTest(unittest.TestCase):
         self.assertIn("Keep the old name.", self.text(1))
         self.assertEqual(self.messages(), [
             "The owner changed your ticket's Done when (already saved on the ticket; work to it from now on):\n"
-            "1. Command: It works.\n2. Command: It is tested.",
+            "1. Command: the test works.\n2. Command: It has a test.",
             "The owner changed your ticket's files (already saved on the ticket; work to it from now on):\n"
             "- src/a.py\n- docs/",
             "The owner commented on your ticket (already saved on the ticket; work to it from now on):\n"
@@ -630,8 +630,8 @@ class TicketActionTest(unittest.TestCase):
 
     def test_an_edit_before_the_worker_joined_is_saved_and_says_nobody_was_told(self):
         self.running(joined=False)
-        self.assertEqual(self.h.ticket_action("done_when", "repo/one#1", "1. Command: Later."), {"ok": True, "told": None})
-        self.assertEqual(self.row(1)["done_when"], "1. Command: Later.")
+        self.assertEqual(self.h.ticket_action("done_when", "repo/one#1", "1. Command: a later test."), {"ok": True, "told": None})
+        self.assertEqual(self.row(1)["done_when"], "1. Command: a later test.")
 
     def test_a_ticket_a_worker_runs_refuses_the_rest_and_empty_words_are_refused(self):
         self.running()
@@ -779,7 +779,7 @@ class QueueHttpTest(HubCase):
         sb("init", "repo/one", "--title", "One", "--why", "Why.", "--destination", "Somewhere.")
         sb("mapset", "repo/one", "checks=true")
         for t in ("A", "B"):
-            sb("new", "repo/one", "--title", t, "--why", "Because.", "--done-when", "1. Command: It works.", "--no-sync")
+            sb("new", "repo/one", "--title", t, "--why", "Because.", "--done-when", "1. Command: the test works.", "--no-sync")
         patcher = mock.patch.dict(os.environ, {"SB_VAULT": str(self.vault), "HOME": str(self.root_home()),
                                                   "PATH": "/usr/bin:/bin"})
         patcher.start()

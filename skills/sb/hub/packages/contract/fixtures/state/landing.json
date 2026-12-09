@@ -59,8 +59,8 @@
     },
     "commit": null,
     "done_when_lock": {
-     "hash": "63ee9b0ff5850d593d4a105985f732313421c10e4a73d0e99b90d3120e6238f0",
-     "text": "1. Command: It works."
+     "hash": "a332a8eb2feec9df5d2163bc12ac2a3b67bd8f9844fd91b1257eae6a2f0b9937",
+     "text": "1. Command: the test works."
     },
     "ended": null,
     "first_base": "0000000000000000000000000000000000000000",

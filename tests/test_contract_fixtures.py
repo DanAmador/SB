@@ -91,13 +91,13 @@ class ContractFixturesTest(unittest.TestCase):
         self.sb("init", "repo/one", "--title", "One", "--why", "Why.", "--destination", "Somewhere.", "--repo", str(self.repo))
         self.sb("mapset", "repo/one", "checks=true")
         for title, path in (("A", "one/"), ("B", "two/"), ("C", "three/"), ("D", "four/")):
-            self.sb("new", "repo/one", "--title", title, "--why", "Because.", "--done-when", "1. Command: It works.", "--paths", path,
+            self.sb("new", "repo/one", "--title", title, "--why", "Because.", "--done-when", "1. Command: the test works.", "--paths", path,
                     "--no-sync")
         # a second map of the repo: queued whole, then moved before the first
         self.sb("init", "repo/two", "--title", "Two", "--why", "Why.", "--destination", "Elsewhere.", "--repo", str(self.repo))
         self.sb("mapset", "repo/two", "checks=true")
         for title in ("E", "F"):
-            self.sb("new", "repo/two", "--title", title, "--why", "Because.", "--done-when", "1. Command: It works.", "--paths", "five/",
+            self.sb("new", "repo/two", "--title", title, "--why", "Because.", "--done-when", "1. Command: the test works.", "--paths", "five/",
                     "--no-sync")
         self.sb("new", "repo/two", "--title", "G", "--why", "Because.", "--type", "grilling", "--option", "Yes",
                 "--option", "No", "--default", "1", "--no-sync",

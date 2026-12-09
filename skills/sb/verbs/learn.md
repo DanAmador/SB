@@ -105,8 +105,8 @@ can do is a command, so tokens go only to judging changed code.
      150 words: `STILL TRUE`, or `CHANGED: "<words from one line of the claim>" → <what is true now>`
      quoting the changed lines that show it, or `UNSURE: <why>`.
    - **broken**, **orphaned** and every `UNSURE`: the mid tier, one article per agent, with its item
-     and `removed_in`; it may read the code at the target (CodeGraph first where the repo is
-     indexed, then `git show <target>:<path>`, `git grep`) and answers the same way, or `GONE: <what
+     and `removed_in`; it may read the code at the target (`sem find <name> --context` first, CodeGraph where the repo is
+     indexed, then `git show <target>:<path>`, `sem grep`) and answers the same way, or `GONE: <what
      replaced it, or nothing>`.
    - **unanchored**: skipped; tying old articles to code is wiki-provenance's backfill.
 4. **Write**, one article at a time:

@@ -133,7 +133,7 @@ class RunnerCase(unittest.TestCase):
             sb("init", folder, "--title", folder, "--why", "Why.", "--destination", "Somewhere.", "--repo", str(t / repo))
             sb("mapset", folder, "checks=true")
             for title, path in tickets:
-                sb("new", folder, "--title", title, "--why", "Because.", "--done-when", "1. Command: It works.", "--paths", path,
+                sb("new", folder, "--title", title, "--why", "Because.", "--done-when", "1. Command: the test works.", "--paths", path,
                    "--no-sync")
 
     def setUp(self):
@@ -1092,7 +1092,7 @@ class DigestRowTest(unittest.TestCase):
             run = lambda *a: subprocess.run([sys.executable, str(SBMAP), *a], check=True, capture_output=True, text=True,
                                             env=env, cwd=d)
             run("init", "p/m", "--title", "m", "--why", "W.", "--destination", "D.", "--repo", d)
-            run("new", "p/m", "--title", "T", "--why", "B.", "--done-when", "1. Command: ok.", "--paths", "x/", "--no-sync")
+            run("new", "p/m", "--title", "T", "--why", "B.", "--done-when", "1. Command: the test is ok.", "--paths", "x/", "--no-sync")
             rows = json.loads(run("tickets", "--json").stdout)
             self.assertEqual((rows[0]["digest"], rows[0]["digest_path"].endswith("p/m/digest.md")), ("", True))
             Path(rows[0]["digest_path"]).write_text("\n".join("- l{}".format(n) for n in range(80)) + "\n")
@@ -2176,7 +2176,7 @@ class PlayReviewTest(RunnerCase):
 
     def setUp(self):
         super().setUp()
-        self.sb("set", "repo/one", "001", "done_when=1. Command: It works.\\n2. " + self.PLAY, "--no-sync")
+        self.sb("set", "repo/one", "001", "done_when=1. Command: the test works.\\n2. " + self.PLAY, "--no-sync")
         self.takes = []
         self.serve()
         self.plays = self.root / "plays.log"
@@ -2216,7 +2216,7 @@ class PlayReviewTest(RunnerCase):
         return {k: v["by"] for k, v in self.hub.state()["locks"].items() if v["by"].startswith("sb-hub review")}
 
     def test_the_worker_brief_lists_the_in_play_line_as_played_by_the_review(self):
-        self.assertEqual(self.open_tickets()[1]["done_when"], "1. Command: It works.\n2. " + self.PLAY)  # what sbmap wrote
+        self.assertEqual(self.open_tickets()[1]["done_when"], "1. Command: the test works.\n2. " + self.PLAY)  # what sbmap wrote
         self.only(1)
         self.until(lambda: self.launched)
         brief = self.launched[0]["brief"]
@@ -2224,7 +2224,7 @@ class PlayReviewTest(RunnerCase):
         self.assertIn("played by the review, leave it", brief.lower())
 
     def test_a_review_reads_holding_nothing_and_each_play_holds_unity_only_while_it_plays(self):
-        self.sb("set", "repo/one", "001", "done_when=1. Command: It works.\\n2. " + self.PLAY + "\\n3. " + self.PLAY2,
+        self.sb("set", "repo/one", "001", "done_when=1. Command: the test works.\\n2. " + self.PLAY + "\\n3. " + self.PLAY2,
                 "--no-sync")
         self.verdicts = {"repo/one#1": "slow"}  # it reads for a while before its first play
         os.environ.update(FAKE_REVIEW_SLEEP="1.5", FAKE_PLAY_SLEEP="1.5", FAKE_PLAY_GAP="1.5")
@@ -2514,7 +2514,7 @@ class StopsTest(RunnerCase):
         self.assertEqual(self.open_tickets()[1]["status"], "open")
 
     def test_three_failures_with_no_commit_pause_the_queue(self):
-        self.sb("new", "repo/one", "--title", "C", "--why", "Because.", "--done-when", "1. Command: It works.", "--no-sync")
+        self.sb("new", "repo/one", "--title", "C", "--why", "Because.", "--done-when", "1. Command: the test works.", "--no-sync")
         for n in ("001", "002", "003"):
             self.sb("set", "repo/one", n, "tier=opus", "--no-sync")
         self.mode = "nothing"

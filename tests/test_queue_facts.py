@@ -53,14 +53,14 @@ class QueueFactsTest(VaultCase):
 
     def test_fields(self):
         self.init("repo/one")
-        self.new("repo/one", "Full", "--done-when", "1. Command: It works.", "--question", "Why?", "--out", "Other",
+        self.new("repo/one", "Full", "--done-when", "1. Command: the test works.", "--question", "Why?", "--out", "Other",
                  "--paths", "a.py,docs/", "--priority", "high")
         self.new("repo/one", "Bare")
         self.sb("set", "repo/one", "1", "status=claimed", "claimed_by=me", "--no-sync")
         rows = self.tickets()
         a, b = self.by_num(rows, "one", 1), self.by_num(rows, "one", 2)
         self.assertTrue(a["has_done_when"])
-        self.assertEqual((a["done_when"], a["question"], a["out"]), ("1. Command: It works.", "Why?", "Other"))
+        self.assertEqual((a["done_when"], a["question"], a["out"]), ("1. Command: the test works.", "Why?", "Other"))
         self.assertEqual(a["paths"], ["a.py", "docs/"])
         self.assertEqual(a["priority"], "A")
         self.assertEqual(a["claimed_by"], "me")
