@@ -34,8 +34,9 @@ every command below is this session's id (`$SB_HUB_AGENT` when set). Without a r
 
 6. The watch prints, per ticket, its commit, branch, worktree and the land and send-back commands.
    Review it in its worktree, never in the repo's main folder:
-   - `git -C <tree> log --oneline <base>..HEAD` and the diff; the ticket's `Done when` (`sbmap show`);
-     the report in its run folder.
+   - `git -C <tree> log --oneline <base>..HEAD`, then in the tree `sem diff <base>..HEAD` (the
+     functions it changed) before the whole diff; the ticket's `Done when` (`sbmap show`); the
+     report in its run folder.
    - Chat, per ticket: one line on what changed and whether it meets its `Done when`, then ➡️ land
      or send back with what to change.
 7. On the owner's word (a standing "land what passes" counts for later tickets too):

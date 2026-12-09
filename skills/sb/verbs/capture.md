@@ -20,9 +20,9 @@ ticket an agent can later run from the ticket alone.
    own, never inside a batch "go". Nothing is filed before the owner has answered. Unattended (no
    owner to answer): file nothing inferred; file only what is clear, with the rest as `--not-decided`.
 5. **Create the rest:**
-   `sbmap new <map> --title "<sentence stating the behaviour>" --why "<the problem in one plain line>" --said "<the owner's words, verbatim>" --type task --question "<question>" --done-when "<done-when>" [--blocked-by 624,625] [--check owner] [--tier opus] [--not-decided "<open question>"]`
+   `sbmap new <map> --title "<sentence stating the behaviour>" --why "<the problem in one plain line>" --said "<the owner's words, verbatim>" --type task --question "<question>" --done-when "<done-when>" [--blocked-by 624,625] [--paths a,b] [--check owner] [--tier opus] [--not-decided "<open question>"]`
    Done when, title and `--check` follow [chart](chart.md) step 5: a numbered list, each item starting
-   `Command:`, `In Play:`, `Picture:` or `Owner:` (one label an item; `sbmap new` refuses a line without one; in a Unity repo anything seen, felt or happening in a match is `In Play:` unless the line says why not), a real-data line where it applies, and anything only the owner can check as its own `--check owner` ticket.
+   `Command:`, `In Play:`, `Picture:` or `Owner:` (one label an item; `sbmap new` refuses a line without one; in a Unity repo anything seen, felt or happening in a match is `In Play:` unless the line says why not), two to four items of one claim each, every `Command:` item naming the test or command to run, a real-data line that names its file or command where it applies, no scope rule as an item, and anything only the owner can check as its own `--check owner` ticket. `--paths` as in chart: every file it may edit, found with `sem find <name> --callers`.
    (`--type architecture` for a structural question; the flags as in [SKILL.md](../SKILL.md#every-ticket-and-map-says-why-in-the-owners-words)).
 6. `sbmap check <map>` clean, `sbmap verify <map>`, then `sbmap ready <map>`: a ticket it calls not ready
    gets its missing line written or its question asked now, not left for the night.

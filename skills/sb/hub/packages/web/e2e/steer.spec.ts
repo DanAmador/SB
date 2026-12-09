@@ -35,17 +35,17 @@ test("Done when, files and what it comes after change from the panel and the not
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   const steer = await panel(page, "steer/lab#1");
-  await expect(steer.getByTestId("steer-done_when")).toHaveText("1. Command: It stands.");
+  await expect(steer.getByTestId("steer-done_when")).toHaveText("1. Command: `ls src` exits 0.");
 
   // Done when: Edit, a field, Save, a confirmation
   await steer.getByRole("button", { name: "Edit Done when" }).click();
-  await steer.getByRole("textbox").fill("1. Command: The wall stands.\n2. Command: The test passes.");
+  await steer.getByRole("textbox").fill("1. Command: `ls wall` lists it.\n2. Command: `make test` passes.");
   await steer.getByRole("button", { name: "Save…" }).click();
   await steer.getByRole("button", { name: "Yes, save it" }).click();
-  await expect(steer.getByTestId("steer-done_when")).toContainText("The wall stands", SAVED);
+  await expect(steer.getByTestId("steer-done_when")).toContainText("ls wall", SAVED);
   let note = await settled(page, 1, (n) => n.includes("Owner changed Done when"));
-  expect(note).toContain("## Done when\n\n1. Command: The wall stands.\n2. Command: The test passes.\n");
-  expect(note).toContain(`- **${today}**: Owner changed Done when from the hub; it was: 1. Command: It stands.`);
+  expect(note).toContain("## Done when\n\n1. Command: `ls wall` lists it.\n2. Command: `make test` passes.\n");
+  expect(note).toContain(`- **${today}**: Owner changed Done when from the hub; it was: 1. Command: \`ls src\` exits 0.`);
 
   // files: one per line
   await steer.getByRole("button", { name: "Edit Files" }).click();

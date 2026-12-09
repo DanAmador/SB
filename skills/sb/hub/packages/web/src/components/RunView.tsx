@@ -81,6 +81,7 @@ export function RunView(): React.JSX.Element {
           {l.text}
         </p>
       ))}
+      {live && <ReviewNow />}
       <TabsList aria-label="Run" className="w-full max-w-full justify-start overflow-x-auto sm:w-auto sm:self-start">
         <TabsTrigger value="flow">
           <IconTopologyStar3 aria-hidden className="size-4" />
@@ -114,7 +115,6 @@ export function RunView(): React.JSX.Element {
               {state.queue.paused && <Badge tone="warn">paused</Badge>}
             </p>
             <MapBlocks night={night} pairing={pairing} />
-            <ReviewNow />
             <TickBar items={state.queue.items} />
           </>
         ) : (

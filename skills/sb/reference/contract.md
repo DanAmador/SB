@@ -40,9 +40,13 @@ Each is a ruling the owner has repeated, with its reason.
 - **Hand off at ~150k context**: finish the step in flight, `/sb handoff`, continue fresh; nearly
   all the owner's tokens were being spent past that mark. One ticket per implementer context. A
   run's operator starts from its board, not from the planning conversation.
-- **sem first, CodeGraph second, grep last.** `sem find <name> --context` when you know a name;
-  `codegraph_explore` when you have a question but no name; grep only for text that is not a name.
-  Read by line range, once.
+- **sem first, CodeGraph second, grep last.** It cuts the noise of searching files (owner,
+  2026-12-09). `sem find <name> --context` when you know a name (`--callers` for who calls
+  it); `sem impact <name>` before a signature changes and when a ticket's `paths` are written;
+  `sem diff <base>..HEAD` to review a change by function before reading the whole diff;
+  `codegraph_explore` when you have a question but no name; text that is not a name goes through
+  `sem grep '<text>' [path]`, plain grep only when that fails. Read by line range, once. This holds
+  for every role: the session that charts, the worker, the reviewer and a sub-agent.
 - **Main tree, serial by default.** Worktrees only when the owner asks: changes in another folder
   are invisible to them. **Lanes** only on disjoint paths, as `sbmap lanes` splits them, **max 2
   agents at once, reviewers and researchers counted**: that is the token budget. Every session

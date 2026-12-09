@@ -20,6 +20,7 @@ flowchart LR
 - Names: <the types, functions, files and properties, spelled as the code will have them>
 - Shapes: <the fields and formats that pass between parts>
 - Files: <which file owns what>
+- Seams: <where two of the blocked tickets meet (a function and its callers, a schema and its reader), and which ticket edits those lines>
 
 ## Answer
 

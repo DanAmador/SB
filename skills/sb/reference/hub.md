@@ -108,7 +108,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   clean copy of the commit (a detached worktree with packages of its own: an offline `pnpm install` from the store,
   else the main folder's linked in), and passes if it passes there;
   a clean folder never pays for this. Then `sbmap resolve`. Anything else stays open with the reason
-  as a comment; the commit is left in place; the repo's next ticket still runs.
+  as a comment (no colour codes; of a failed check's output its last 6 lines, the run's report named for the
+  rest); the commit is left in place; the repo's next ticket still runs.
 - **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails. A new queue
   starts **paused**: nothing runs until the owner (or `tonight`) resumes it.
 - **Worker start**: a worker gets the hub's tools (the `mods/hub-report` plugin), the repo's own `.claude`
@@ -118,6 +119,15 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   The brief goes in on stdin (a copy is kept as `<log>.brief`), never as an argument: Linux refuses one argument
   over 131072 bytes. agy takes its prompt only as an argument: a brief over 100000 bytes reaches it as one line
   naming that copy.
+- **One repo's error never stops the others** (ticket 223): the queue pass catches an error on the item it
+  happened on (start, finish, check, recheck, land, review), and every other item and repo goes on in the same
+  pass. A start that raises gives the hub's claim back and puts the item back in the queue as it was, its note
+  `waits: the hub could not start it: <error>`. No try is spent on it, because a hub error is not the ticket's fault.
+  The same error in one repo's step three passes in a row **holds that repo**: nothing new starts there, its
+  queued items show `waits: the hub could not <step>: <error>` (wait kind `hub`), `queue.repo_holds` names it on
+  the Run tab, and one question goes to Waits for you. **Retry** lifts the hold and the next pass tries again;
+  a hub restart lifts every hold too. An error outside any repo still ends the pass and reaches the whole-pass
+  handler (three in a row: restart onto newer code, or tell the owner).
 - **Review that cannot start**: the landed commit stays on its branch, unreviewed, and the ticket ends `failed` with
   the note `UNREVIEWED: ...`, a comment on the ticket, its claim let go, and `unreviewed` on the night's counts
   (History reads "N landed UNREVIEWED"). It is not a recheck. Recheck, in a live run, starts only its review.

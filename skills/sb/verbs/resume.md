@@ -13,7 +13,8 @@ A run stopped (a usage limit, a crash, a context that ran out) or the owner says
    over: `sbhub report --agent <your id> --map <project>/<map>`.
 2. **Reconcile the trail with the tree.** For each ticket the trail calls in flight:
    - committed, verified or verifiable now → resolve it if the run died before recording it
-   - uncommitted edits in its paths → read the diff; finish it or say why not
+   - uncommitted edits in its paths → `sem diff` (the functions touched), then the diff where that
+     leaves a question; finish it or say why not
    - claimed, no commit, its claimant not running → stale: `sbmap set <map> <NNN> status=open`,
      then claim it as yours
    - a map, ticket or checkpoint that lost content → recover it from Obsidian's file history
