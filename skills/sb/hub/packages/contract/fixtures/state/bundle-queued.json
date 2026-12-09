@@ -51,8 +51,10 @@
   "night": null,
   "paused": true,
   "seeded": true,
+  "stop_at": null,
   "version": 1
  },
  "seen": [],
+ "timers": [],
  "unlanded": []
 }

@@ -114,8 +114,10 @@
    "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
   },
   "seeded": true,
+  "stop_at": null,
   "version": 6
  },
  "seen": [],
+ "timers": [],
  "unlanded": []
 }

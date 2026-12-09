@@ -588,6 +588,8 @@ class Hub:
         self.inbox_wake = threading.Event()
         self._inbox_thread: threading.Thread | None = None
         self._inbox_stop = threading.Event()
+        self._apply_lock = threading.Lock()
+        self.timers_kick = False  # a timer was set already due: the scheduler's next tick passes at once, not in 20 s
         self._ev = threading.local()
         # aliases: session id -> the agent id that session reports as (`report --agent X`)
         self._data = {"agents": {}, "locks": {}, "questions": {}, "aliases": {}, "messages": {},
@@ -1252,8 +1254,9 @@ class Hub:
             item["handed"] = {"to": to, "at": self.now()}
             item["note"] = "{}; waits for {} to review and land it".format(why, to)
         else:
-            item.update(state="recheck", recheck_at=self.now(), rechecks=None, checked=None,
+            item.update(state="recheck", rechecks=None, checked=None,
                         note="{} and no other integrator is joined: the hub lands it".format(why))
+            self.timer_recheck(item, self.now())
 
     def _chat_gone(self, chat: str | None, since: float | None) -> str | None:
         """(the lock is held) Why chat `chat` no longer looks after a ticket handed to it at `since`, or None while it
@@ -1554,6 +1557,11 @@ class Hub:
                             v["in_charge"] = charge[v["map"]]
                         v["stuck"] = None if v.get("state") == "done" else self._stuck(k)
                 out = {**out, "now": self.now(), "providers": dict(self.providers)}
+                # the timers table is the one place a wait lives (ticket 137): the board's Run tab lists what is due
+                # next, and the queue's stop time is the pending stop timer
+                out["timers"] = self.inbox.timers()
+                if isinstance(out.get("queue"), dict):
+                    out["queue"]["stop_at"] = self.inbox.timer_due("stop", "queue") or out["queue"].get("stop_due")
                 if self.queue_lock is not None:
                     out["queue_lock"] = dict(self.queue_lock)
                 self._last_state = out
@@ -2348,8 +2356,9 @@ class Hub:
                 q["items"].remove(i)
                 was = i["state"]
                 took.extend((k, was) for k in sbqueue.item_keys(i))
-                i.update(state="skipped", ended=now, pid=None, pid_start=None, recheck_at=None,
+                i.update(state="skipped", ended=now, pid=None, pid_start=None,
                          note="taken out of the queue by you (it was {})".format(was))
+                self.timer_recheck(i, None)
                 q["cleared"] = (q.get("cleared") or []) + [i]  # to history.db on this save (_to_history)
         out = self._queue_write(None, change)
         held = [k for k, was in took if was in sbqueue.HOLDING]
@@ -2367,6 +2376,54 @@ class Hub:
                 else:
                     print("sb hub: could not reopen {}: {}".format(sbqueue.key(t), err.strip()), file=sys.stderr, flush=True)
         return out
+
+    # ---- timers (ticket 137): recheck, review, close-off and stop times are rows in the timers table ----
+
+    def timer_recheck(self, item: dict[str, Any], due: float | None) -> None:
+        """This ticket's recheck is due at `due` (None: none waits). Its timer row holds the time, never the item; a
+        due time clears the `recheck_due` an earlier fire left. Call it with the hub's lock held, after changing the item."""
+        item.pop("recheck_due", None)
+        item.pop("recheck_at", None)  # an older hub kept the time here
+        if due is None:
+            self.inbox.timer_clear("recheck", item["key"])
+        else:
+            self.inbox.timer_set("recheck", item["key"], due)
+            if due <= self.now():
+                self.timers_kick = True
+
+    def timers_pass(self) -> int:
+        """One scheduler pass (the supervisor's, every TIMERS_EVERY seconds): each due timer adds one event, which the
+        inbox loop applies (fire_timer). Returns how many were added."""
+        rows = self.inbox.timers_fire()
+        if rows and self.inbox_on():
+            self.start_inbox()
+            while self.inbox_step():  # applied now, in order, so the steps after the scheduler in this pass see it
+                pass
+        return len(rows)
+
+    def fire_timer(self, kind: str, target: str, due: float) -> dict[str, Any]:
+        """What a due timer does to the saved state: it marks the thing due, nothing starts here. The supervisor's
+        steps (`_rechecks`, `_close_off`, `_start`) read the mark and do what they always did."""
+        with self._lock:
+            q = self._data["queue"]
+            if kind == "recheck":
+                item = next((i for i in q["items"] if i["key"] == target), None)
+                if item is not None and item["state"] == "recheck":
+                    item["recheck_due"] = True
+            elif kind == "close_off":
+                q["close_off_due"] = target  # the day
+            elif kind == "stop":
+                q["stop_due"] = due  # the stop time, kept for the board while a worker still runs
+            elif kind == "review":
+                item = next((i for i in q["items"] if i["key"] == target), None)
+                if item is not None:
+                    item["review_due"] = True
+            else:
+                raise ValueError("unknown timer kind: {}".format(kind))
+            q["version"] += 1
+            self._save()
+        self.queue_kick.set()
+        return {"ok": True, "kind": kind, "target": target}
 
     # ---- the event inbox (ticket 136): one lasting list of asks, applied one at a time by one loop ----
 
@@ -2438,13 +2495,14 @@ class Hub:
     def inbox_step(self) -> bool:
         """Apply the oldest pending row; False when none waits. The row is marked done only once its change is on
         disk (the saver thread wrote it): a hub killed before that applies it again, never not at all."""
-        row = self.inbox.claim()
-        if row is None:
-            return False
-        code, answer = self.apply_event(row)
-        self.flush()
-        self.inbox.finish(row["id"], "done" if code == 200 else "failed", code, answer)
-        return True
+        with self._apply_lock:  # one row at a time, whoever steps: the loop, or the scheduler's pass (timers_pass)
+            row = self.inbox.claim()
+            if row is None:
+                return False
+            code, answer = self.apply_event(row)
+            self.flush()
+            self.inbox.finish(row["id"], "done" if code == 200 else "failed", code, answer)
+            return True
 
     def apply_event(self, row: sbinbox.Event) -> tuple[int, dict[str, Any]]:
         """(status, answer) of one row, as the route it stands for would answer. Whatever it changed is saved with
@@ -2853,7 +2911,8 @@ class Hub:
                 said = {"done_when_accept": "you accepted the changed Done when",
                         "done_when_restore": "you put back the Done when its run was handed"}.get(action, "you set its Done when")
                 if item["state"] == "recheck":
-                    item.update(recheck_at=0, rechecks=0, ended=None, note=said + "; its checks run again")
+                    item.update(rechecks=0, ended=None, note=said + "; its checks run again")
+                    self.timer_recheck(item, 0)
                 else:
                     item.update(note=said + "; its map's next review judges it")
             self._data["queue"]["version"] += 1
@@ -2955,7 +3014,8 @@ class Hub:
             elif item["state"] != "recheck":
                 item.update(state="recheck", checked=None, ended=None, review=None, verdict=None,
                             note="lands again: its checks run on the commit it kept")
-            item.update(recheck_at=0, rechecks=0)
+            item.update(rechecks=0)
+            self.timer_recheck(item, 0)
             self._data["queue"]["version"] += 1
             self._save()
         return {"ok": True}
@@ -3026,9 +3086,17 @@ class Hub:
             stop_at = float(stop_at)
 
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
-            q["stop_at"] = stop_at
+            q.pop("stop_at", None)  # an older hub kept it here; the timers table holds it now
+            q.pop("stop_due", None)
+            if stop_at is None:
+                self.inbox.timer_clear("stop")
+            else:
+                self.inbox.timer_set("stop", "queue", stop_at)
             q["final_review"] = bool(final_review)
-        return self._queue_write(version, change)
+        got = self._queue_write(version, change)
+        if isinstance(got.get("queue"), dict):  # the page reads the stop time from the queue it is answered with
+            got["queue"]["stop_at"] = self.inbox.timer_due("stop", "queue")
+        return got
 
     def queue_job(self, project: str, prompt: str, agent: str | None = None, model: str | None = None,
                   name: str | None = None, at: str | None = None) -> JobReply:
@@ -3196,6 +3264,7 @@ def _ticket_event(action: str) -> Callable[[Hub, dict[str, Any]], Mapping[str, A
 # Every write that goes through the inbox (ticket 136): kind (the route after /api/) -> how the loop applies its body.
 # The contract's EventKind lists the same names.
 EVENT_KINDS: dict[str, Callable[[Hub, dict[str, Any]], Mapping[str, Any]]] = {
+    "timer/fire": lambda h, d: h.fire_timer(d["kind"], d["target"], d["due"]),
     "queue/set": lambda h, d: h.queue_set(d["keys"], d["version"], d.get("agent"), d.get("account")),
     "queue/add": lambda h, d: h.queue_add(d["keys"], d.get("agent"), d.get("account")),
     "queue/remove": lambda h, d: h.queue_remove(d["keys"]),

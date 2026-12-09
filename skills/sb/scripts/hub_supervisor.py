@@ -182,6 +182,7 @@ class Supervisor:
         self.unity_asking = set()  # repos whose Unity is asked editor_status again right now (_unity_watch)
         self.stopped = False
         self.tick_error = [None, 0, None]  # the last pass's error, how many passes in a row it ended, since when
+        self._timers_at = 0.0  # when the scheduler last passed
         self.passes = 0  # the tick's passes so far: a step's failures count once a pass
         self.step_errors: dict[str, StepError] = {}  # step name -> its error while it keeps raising (_step)
         self.pass_steps: tuple[set[str], set[str]] = (set(), set())  # this pass's (failed, ran clean) steps
@@ -372,6 +373,7 @@ class Supervisor:
         step(self.hub.tickets, name="tickets")  # keeps the page's ticket cache fresh and seeds the queue (both cached)
         step(self._watch)
         step(self._reap)
+        step(self._timers)  # every TIMERS_EVERY seconds: a due timer adds one event; nothing starts here
         step(self._stop_rechecks)  # before _rechecks, so a stopped ticket never lands again
         step(self._resume_checks)  # a check or landing an earlier hub left goes on, with no worker
         step(self._reviews)  # a review that ended is judged before the night's end is looked for
@@ -936,6 +938,8 @@ class Supervisor:
                 return False
             for f in drop:
                 item.pop(f, None)
+            if "recheck_at" in fields:  # the time is a row in the timers table, never a field of the item
+                self.hub.timer_recheck(item, fields.pop("recheck_at"))
             item.update(fields)
             self.hub._end_rows(key)
             if front:
@@ -1541,7 +1545,8 @@ class Supervisor:
         with self.hub._lock:
             for i in self.hub._data["queue"]["items"]:
                 if i.get("state") == "unclean":
-                    i.update(state="recheck", recheck_at=self.hub.now(), note="lands again: it waited on unsaved edits")
+                    i.update(state="recheck", note="lands again: it waited on unsaved edits")
+                    self.hub.timer_recheck(i, self.hub.now())
                     i.pop("blocking", None)
                     self.hub._data["queue"]["version"] += 1
             held = [(k, dict(v)) for k, v in self.hub._data["locks"].items() if v.get("landing")]
@@ -2338,14 +2343,23 @@ class Supervisor:
         if res["state"] in hub_rebuild.ON_DISK and res["commit"] and run.get("t"):
             self.runner.rebuild_after(run["t"]["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
+    def _timers(self) -> None:
+        """The one scheduler (ticket 137): a pass at most every TIMERS_EVERY seconds adds an event for each due row of
+        the timers table. The inbox loop applies it and marks what is due; the steps below act on that mark."""
+        now = self.hub.now()
+        if not self.hub.timers_kick and now - self._timers_at < hub_base.TIMERS_EVERY:
+            return
+        self.hub.timers_kick = False
+        self._timers_at = now
+        self.hub.timers_pass()
+
     def _rechecks(self) -> None:
         """Each `recheck` item that is due: only its checks run again, on the commit its worker made."""
-        now = self.hub.now()
         with self.hub._lock:
             due = [dict(i) for i in self.hub._data["queue"]["items"]
-                   if i["kind"] == "ticket" and i["state"] == "recheck" and i.get("recheck_at") is not None
-                   and i["recheck_at"] <= now]
+                   if i["kind"] == "ticket" and i["state"] == "recheck" and i.get("recheck_due")]
         for item in due:
+            self._update(item["key"], drop=("recheck_due",))  # the mark is taken; a failed run sets a new timer below
             try:
                 self._recheck(item)
             except Exception as e:  # tried again at the next due time, never failed for it
@@ -3238,10 +3252,18 @@ class Supervisor:
         day = datetime.fromtimestamp(at).strftime("%Y-%m-%d")
         with self.hub._lock:
             q = self.hub._data["queue"]
-            others = [i for i in q["items"] if not i.get("close_off")]
-            if not others or q.get("close_off_day") == day:
+            if any(not i.get("close_off") for i in q["items"]) and not self.hub.inbox.timer_seen("close_off", day):
+                self.hub.inbox.timer_set("close_off", day, now)  # one row a day: the row is also the record of the day
+                self.hub.timers_kick = True
+            day = q.get("close_off_due")  # a fired row's day
+            if not day:
                 return
-            q["close_off_day"] = day
+            q.pop("close_off_due", None)  # marked before the template is read, as the day was
+            others = [i for i in q["items"] if not i.get("close_off")]
+            if not others:
+                self.hub.inbox.timer_clear("close_off", day)  # nothing to close off: asked again when something is queued
+                self.hub._save()
+                return
             maps = sorted({i.get("map") or i["key"].rsplit("#", 1)[0] for i in others if i["kind"] == "ticket"})
             self.hub._save()
         try:
@@ -3417,7 +3439,7 @@ class Supervisor:
         now = self.hub.now()
         with self.hub._lock:
             q = self.hub._data["queue"]
-            if q.get("stop_at") and now >= q["stop_at"]:  # also what waits for an agent's reset
+            if q.get("stop_due"):  # the stop timer fired; also what waits for an agent's reset
                 waiting = [i for i in q["items"] if i["state"] == "queued"]
                 for i in waiting:
                     i.update(state="skipped", note="past the stop time", ended=now)
@@ -3426,7 +3448,7 @@ class Supervisor:
                     night["stop_time"] = True
                 ended = not any(i["state"] in hub_base.BUSY for i in q["items"])
                 if ended:  # the night is over: tomorrow's items are not skipped at once
-                    q["stop_at"] = None
+                    q.pop("stop_due", None)
                 if waiting or ended:
                     q["version"] += 1
                     self.hub._save()

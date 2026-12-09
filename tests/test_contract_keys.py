@@ -468,6 +468,8 @@ class Dummy:
 
 # A value for each optional item key no recorded answer carries, shaped as the hub writes it (the comment names where).
 SAMPLES = {
+    "recheck_due": True,  # hub_state fire_timer: its recheck timer fired
+    "review_due": True,  # hub_state fire_timer: its review timer fired
     "fails": [{"model": "sonnet", "why": "check failed: pnpm test", "commit": None}],  # hub_run again()
     "resume": None,  # hub_run: queued again with nothing to go on with
     "retry": "partly",

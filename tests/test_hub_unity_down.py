@@ -179,7 +179,7 @@ class UnityDownTest(RunnerCase):
             self.assertIn("with no try spent", item["note"])
             self.assertLessEqual(item.get("tries") or 0, 1)
             self.assertFalse(item.get("rechecks"))
-            self.assertIsNone(item.get("recheck_at"))
+            self.assertIsNone(self.hub.inbox.timer_due("recheck", key))
         self.assertEqual(len(self.asked()), 1)  # asked once, after the integrator's `no unity`
         self.assertIn("No Pipeline instance found", self.down()["why"])
         self.assertEqual(len(self.unity_told()), 1, self.told)

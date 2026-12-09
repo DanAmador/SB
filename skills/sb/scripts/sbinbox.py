@@ -44,7 +44,18 @@ CREATE TABLE IF NOT EXISTS events (
   UNIQUE (source, source_id)
 );
 CREATE INDEX IF NOT EXISTS events_status ON events (status, id);
+CREATE TABLE IF NOT EXISTS timers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  target TEXT NOT NULL,
+  due REAL NOT NULL,
+  repeat REAL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done')),
+  gen INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (kind, target)
+);
 """
+TIMER_KINDS = ("recheck", "review", "close_off", "stop")  # what a timer row is for; the event it adds names it
 
 
 class Event(TypedDict):
@@ -120,6 +131,76 @@ class Inbox:
                 rid = db.execute("SELECT id FROM events WHERE source = ? AND source_id = ?",
                                  (str(source), source_id)).fetchone()[0]
             return _one(db.execute("SELECT * FROM events WHERE id = ?", (rid,)).fetchone())
+
+    # ---- timers (ticket 137): a row per wait; a scheduler pass turns a due row into one event, never a run ----
+
+    def timer_set(self, kind: str, target: str, due: float, repeat: float | None = None) -> None:
+        """The one timer of this kind and target, due then (a later call moves it); `repeat` seconds, or None for once."""
+        if kind not in TIMER_KINDS:
+            raise ValueError("unknown timer kind: {}".format(kind))
+        with self._lock:
+            self._conn().execute(
+                "INSERT INTO timers (kind, target, due, repeat) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (kind, target) DO UPDATE SET due = excluded.due, repeat = excluded.repeat, status = 'pending', "
+                "gen = gen + 1",  # each set is a new wait: its fire is its own event, even for the same time
+                (kind, str(target), float(due), repeat))
+
+    def timer_clear(self, kind: str, target: str | None = None) -> None:
+        with self._lock:
+            if target is None:
+                self._conn().execute("DELETE FROM timers WHERE kind = ?", (kind,))
+            else:
+                self._conn().execute("DELETE FROM timers WHERE kind = ? AND target = ?", (kind, str(target)))
+
+    def timer_due(self, kind: str, target: str) -> float | None:
+        """When this timer fires next, or None when it has none waiting."""
+        with self._lock:
+            r = self._conn().execute("SELECT due FROM timers WHERE kind = ? AND target = ? AND status = 'pending'",
+                                     (kind, str(target))).fetchone()
+        return None if r is None else float(r[0])
+
+    def timer_seen(self, kind: str, target: str) -> bool:
+        """This timer has a row, pending or done: a once-a-day timer's row is also its record of the day."""
+        with self._lock:
+            return self._conn().execute("SELECT 1 FROM timers WHERE kind = ? AND target = ?",
+                                        (kind, str(target))).fetchone() is not None
+
+    def timers(self, status: str | None = "pending", limit: int = 50) -> list[dict[str, Any]]:
+        """The rows, soonest first (the board's Run tab lists what is due next)."""
+        with self._lock:
+            q = "SELECT * FROM timers {} ORDER BY due, id LIMIT ?".format("WHERE status = ?" if status else "")
+            got = self._conn().execute(q, (status, limit) if status else (limit,)).fetchall()
+        return [dict(r) for r in got]
+
+    def timers_fire(self) -> list[Event]:
+        """One scheduler pass: each pending row that is due adds one event (its source id is the row and its due time,
+        so the same wait and time never add two) and, in the same transaction, is marked done (once) or moved to its next
+        time after now (repeating: a pass that was late fires once, not once per missed interval)."""
+        out: list[Event] = []
+        with self._lock:
+            db = self._conn()
+            now = self.now()
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                for r in db.execute("SELECT * FROM timers WHERE status = 'pending' AND due <= ? ORDER BY due, id",
+                                    (now,)).fetchall():
+                    payload = json.dumps({"kind": r["kind"], "target": r["target"], "due": r["due"]})
+                    sid = "{}.{}@{}".format(r["id"], r["gen"], r["due"])
+                    db.execute("INSERT OR IGNORE INTO events (source, source_id, kind, payload, created) "
+                               "VALUES ('timer', ?, 'timer/fire', ?, ?)", (sid, payload, now))
+                    out.append(_one(db.execute("SELECT * FROM events WHERE source = 'timer' AND source_id = ?",
+                                               (sid,)).fetchone()))
+                    if r["repeat"]:
+                        step = float(r["repeat"])
+                        nxt = r["due"] + step * (int((now - r["due"]) // step) + 1)
+                        db.execute("UPDATE timers SET due = ? WHERE id = ?", (nxt, r["id"]))
+                    else:
+                        db.execute("UPDATE timers SET status = 'done' WHERE id = ?", (r["id"],))
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        return out
 
     def get(self, rid: int) -> Event | None:
         with self._lock:

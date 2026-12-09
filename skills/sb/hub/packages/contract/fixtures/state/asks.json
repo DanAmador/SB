@@ -146,7 +146,6 @@
     "paths": null,
     "pid": null,
     "pid_start": null,
-    "recheck_at": null,
     "rechecks": null,
     "repo": "/tmp/sb/repoA",
     "review": null,
@@ -179,8 +178,10 @@
    "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
   },
   "seeded": true,
+  "stop_at": null,
   "version": 14
  },
  "seen": [],
+ "timers": [],
  "unlanded": []
 }

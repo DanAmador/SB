@@ -304,6 +304,7 @@ def stamp_stderr() -> None:
 
 
 TICK_FAILS = 3  # the same error this many passes in a row: the queue loop is stuck, not unlucky
+TIMERS_EVERY = 20  # the scheduler turns each due row of the timers table into an event this often
 RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
 # a worker's commit is being judged: `checking` while its checks run, `landing` once its work goes into the checkout.
 # Both are saved before they start and run on a thread of their own, so a restart picks them up and runs no worker
