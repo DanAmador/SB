@@ -1002,6 +1002,19 @@ class NotesForTheNextTest(RunnerCase):
 
 
 class AfterSectionTest(unittest.TestCase):
+    def test_a_claimed_blocker_with_reports_in_two_runs_gives_the_newest(self):
+        import sbmap
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / "proj"
+            issues = proj / "map" / "issues"
+            issues.mkdir(parents=True)
+            for run, text in (("2026-12-01-a", "old\n"), ("2026-12-08-b", "## For the tickets after this\n- newest\n")):
+                (proj / "runs" / run).mkdir(parents=True)
+                (proj / "runs" / run / "5.md").write_text(text, encoding="utf-8")
+            t = SimpleNamespace(path=issues / "005 x.md", num=5, props={})  # claimed: no commit
+            self.assertEqual(sbmap.after_section(sbmap.blocker_report(t, "proj/map")), "- newest")
+
     def test_the_section_stops_at_the_next_heading_and_skips_blanks_and_comments(self):
         import sbmap
         text = "# R\n\n### For the tickets after this:\n<!-- fill -->\n- a\n\n- b\n## Next\n- c\n"

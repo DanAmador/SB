@@ -3278,7 +3278,7 @@ def after_section(report_text, limit=AFTER_MAX):
 def blocker_report(t_b, map_name):
     """The text of a ticket's worker report, `<project>/runs/<run>/<num>.md` beside its map's folder, newest run
     first. A project's maps number their tickets alone, so a report counts only when it names the ticket's
-    commit or `<map>/<num>`; with neither to match, the only candidate is taken. "" when there is none."""
+    commit or `<map>/<num>`; with neither to match, the newest is taken. "" when there is none."""
     folder = t_b.path.parent.parent if t_b.path.parent.name == "done" else t_b.path.parent
     cands = sorted(folder.parent.parent.glob(f"runs/*/{t_b.num}.md"), key=lambda p: p.parent.name, reverse=True)
     texts = [p.read_text(encoding="utf-8", errors="replace") for p in cands]
@@ -3287,7 +3287,7 @@ def blocker_report(t_b, map_name):
     for text in texts:
         if tag in text or (sha and sha in text):
             return text
-    return texts[0] if len(texts) == 1 else ""
+    return texts[0] if texts else ""  # none names it (a claimed ticket has no commit yet): the newest run's
 
 
 def after_notes(m, t):
@@ -3302,7 +3302,7 @@ def after_notes(m, t):
             continue
         folder = t_b.path.parent.parent if t_b.path.parent.name == "done" else t_b.path.parent
         try:
-            text = after_section(blocker_report(t_b, str(folder.relative_to(WAYFINDER))))
+            text = after_section(blocker_report(t_b, str(folder.parent.relative_to(WAYFINDER))))  # folder is issues/
         except OSError:
             text = ""
         if text:
