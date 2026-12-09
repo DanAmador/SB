@@ -1787,7 +1787,8 @@ class TicketRun:
         fit = folder / "review-fit.md" if len(entries) > 1 else None  # how the map's tickets fit together
         if fit:
             fit.unlink(missing_ok=True)
-        brief = sbqueue.review_brief(sections, t0["repo"], unity=unity, fit=fit)
+        brief = sbqueue.review_brief(sections, t0["repo"], unity=unity, fit=fit,
+                                     digest=t0.get("digest_path"))
         log = str(folder / ("{}-review.log".format(int(t0["num"])) if len(entries) == 1 else "review.log"))
         try:
             start = os.path.getsize(log)

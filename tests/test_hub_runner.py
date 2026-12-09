@@ -925,6 +925,68 @@ class NotesForTheNextTest(RunnerCase):
         self.assertNotIn("For the tickets after this (", brief)
 
 
+class MapDigestTest(RunnerCase):
+    """Ticket 288: the map's review leaves `digest.md`, and the briefs of the map's next tickets carry it."""
+
+    def brief_of(self, num):
+        return next(x["brief"] for x in self.launched if x["key"] == "repo/one#{}".format(num))
+
+    def two_runs(self, digest):
+        """Ticket 1 runs and is reviewed (the fake review writes `digest`, None: it writes none), then ticket 2 runs."""
+        if digest is not None:
+            os.environ["FAKE_DIGEST"] = digest
+            self.addCleanup(os.environ.pop, "FAKE_DIGEST", None)
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.only(2)
+        self.until(lambda: any(x["key"] == "repo/one#2" for x in self.launched))
+        return self.brief_of(2)
+
+    def test_the_review_is_asked_for_the_digest_and_the_next_brief_carries_it(self):
+        brief = self.two_runs("- one/lib.py: parse()\n- trap: run from the root\n")
+        asked = [x["brief"] for x in self.reviewed][0]
+        self.assertRegex(asked, r"Write or update the map's digest: \S+digest\.md")
+        self.assertIn("at most 40 lines", asked)
+        self.assertIn("Digest of this map, left by its review", brief)
+        self.assertIn("\n- one/lib.py: parse()\n- trap: run from the root\n", brief)
+
+    def test_a_digest_of_eighty_lines_reaches_the_brief_cut_at_forty(self):
+        brief = self.two_runs("\n".join("- name {}".format(n) for n in range(1, 81)) + "\n")
+        self.assertEqual(len(re.findall(r"^- name \d+$", brief, re.M)), 40)
+        self.assertIn("- name 40\n", brief)
+        self.assertNotIn("- name 41\n", brief)
+
+    def test_a_map_with_no_digest_gets_no_heading(self):
+        brief = self.two_runs(None)
+        self.assertNotIn("Digest of this map", brief)
+
+    def test_the_bundle_brief_carries_it_once(self):
+        import sbqueue
+        t = {"map": "repo/one", "num": 1, "title": "A", "why": "w", "question": "q", "out": "", "paths": ["a/"],
+             "done_when": "1. x", "checks": [], "digest": "- a.py: it"}
+        text = sbqueue.bundle_brief([t, {**t, "num": 2}], "bg", "/run", "/repo", "b")
+        self.assertEqual(text.count("Digest of this map"), 1)
+        self.assertIn("- a.py: it", text)
+        self.assertNotIn("Digest of this map", sbqueue.bundle_brief([{**t, "digest": ""}], "bg", "/run", "/repo", "b"))
+
+
+class DigestRowTest(unittest.TestCase):
+    def test_sbmaps_rows_carry_the_digest_file_cut_at_forty(self):
+        """The rows come from sbmap itself (`tickets --json`) over a real vault, not a fixture of ours."""
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, "SB_VAULT": d, "HOME": d}
+            (Path(d) / "wayfinder").mkdir()
+            run = lambda *a: subprocess.run([sys.executable, str(SBMAP), *a], check=True, capture_output=True, text=True,
+                                            env=env, cwd=d)
+            run("init", "p/m", "--title", "m", "--why", "W.", "--destination", "D.", "--repo", d)
+            run("new", "p/m", "--title", "T", "--why", "B.", "--done-when", "1. Command: ok.", "--paths", "x/", "--no-sync")
+            rows = json.loads(run("tickets", "--json").stdout)
+            self.assertEqual((rows[0]["digest"], rows[0]["digest_path"].endswith("p/m/digest.md")), ("", True))
+            Path(rows[0]["digest_path"]).write_text("\n".join("- l{}".format(n) for n in range(80)) + "\n")
+            rows = json.loads(run("tickets", "--json").stdout)
+            self.assertEqual(len(rows[0]["digest"].splitlines()), 40)
+
+
 class AfterSectionTest(unittest.TestCase):
     def test_the_section_stops_at_the_next_heading_and_skips_blanks_and_comments(self):
         import sbmap

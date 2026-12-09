@@ -454,6 +454,7 @@ def _ticket_values(t, run_folder):
         "run_folder": str(run_folder),
         "contracts": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("contracts") or []),
         "after": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("after") or [] if c.get("text")),
+        "digest": ("\n" + t["digest"]) if t.get("digest") else "",
         "play": "\n".join([PLAY_BRIEF] + ["- " + p for p in play_lines(t["done_when"])])
         if play_lines(t["done_when"]) else "",
     }
@@ -489,7 +490,7 @@ def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
                            form="bundle ticket").rstrip("\n"))
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
               "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
-              "codegraph": _codegraph(tickets[0], repo),
+              "codegraph": _codegraph(tickets[0], repo), "digest": _ticket_values(tickets[0], run_folder)["digest"],
               "tickets": "\n\n".join(parts)}
     return _fill(BRIEF_TEMPLATE, values, form="bundle")
 
@@ -773,14 +774,26 @@ def is_unity_repo(repo):
     return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
 
 
-def review_brief(sections, repo, unity=None, fit=None):
+DIGEST_MAX = 40  # lines of a map's digest.md (the same cut as sbmap.DIGEST_MAX)
+DIGEST_ASK = """## The map's digest
+
+After the review files:
+
+Write or update the map's digest: {path}
+Rewrite the whole file, never append, so it stays at most {max} lines: the files and names this map's tickets keep
+needing, each with one line on what it is, then the traps workers hit. Keep what is still true from the old
+digest{old}, drop what no longer is. Each worker of this map starts with it."""
+
+
+def review_brief(sections, repo, unity=None, fit=None, digest=None):
     """The second pass's prompt for one map's run: templates/review-brief.md with each landed ticket's
     `review_section` in it, one review file per ticket. `unity`: {lock, by, hold} when a ticket has In Play lines and
     the review plays them one held command at a time (`hold`, the `sbhub.py hold` line each Editor command goes after,
     under the holder `by`; ticket 255); {lock, held, who} from an older hub: `held`, the hub holds the repo's Unity
     lock for the whole review, which plays them; else `who` holds it, and the review
     marks them not played yet (no `who`: it runs outside the hub's queue and holds no lock). `fit`: the file the
-    review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more)."""
+    review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more).
+    `digest`: the map's digest.md path, which the review writes or rewrites (ticket 288)."""
     sections = list(sections)
     play = ""
     if unity:
@@ -793,6 +806,8 @@ def review_brief(sections, repo, unity=None, fit=None):
     values = {"repo": str(repo), "count": str(len(sections)), "s": "" if len(sections) == 1 else "s",
               "tickets": "\n\n".join(sections), "play": play, "play_verdict": PLAY_VERDICT if unity else "",
               "play_label": PLAY_LABEL if unity else "",
+              "digest": DIGEST_ASK.format(path=digest, max=DIGEST_MAX, old=" (it is there when the file exists)")
+              if digest else "",
               "fit": FIT.format(count=len(sections), path=fit) if fit else "",
               "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else ""}
     return _fill(REVIEW_TEMPLATE, values)

@@ -816,6 +816,9 @@ export const TicketRow = z.strictObject({
    * worker's brief (ticket 272). Optional while an older sbmap runs. */
   contracts: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
   after: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
+  /** The map's digest.md (cut at 40 lines) and its path: the briefs carry the first (ticket 288). */
+  digest: z.string().optional(),
+  digest_path: z.string().optional(),
   repo: z.string(),
   file: z.string(),
   map_title: z.string(),

@@ -211,6 +211,10 @@ def reviewer(paths, brief=""):
         with open(os.environ["FAKE_REVIEW_CALLS"], "a", encoding="utf-8") as f:
             f.write(" ".join("{}:{}".format(os.path.basename(p), pick(p)) for p in paths) + "\n")
     crashed = False
+    asked = re.search(r"^Write or update the map's digest: (.+)$", brief, re.M)  # ticket 288
+    if asked and os.environ.get("FAKE_DIGEST"):
+        with open(asked.group(1).strip(), "w", encoding="utf-8") as f:
+            f.write(os.environ["FAKE_DIGEST"])
     if "slow" in map(pick, paths):
         time.sleep(float(os.environ.get("FAKE_REVIEW_SLEEP") or 2))
     for path in paths:

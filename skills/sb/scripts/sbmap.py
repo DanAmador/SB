@@ -3305,6 +3305,20 @@ def after_notes(m, t):
     return out
 
 
+DIGEST_MAX = 40  # lines of a map's digest.md a brief carries (ticket 288)
+
+
+def digest_text(m, limit=DIGEST_MAX):
+    """The map's digest (`digest.md` in its folder, the review's short note of the files, names and traps its
+    tickets keep needing), blank lines dropped and cut at `limit`; "" when there is none or it is empty."""
+    try:
+        text = (m.folder / "digest.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    return "\n".join([ln.rstrip() for ln in text.splitlines() if ln.strip()][:limit])
+
+
 def cmd_tickets(args):
     """Every open or claimed ticket of every open map, as the facts a queue decides on; with --map, one map
     (closed or not) with all its tickets, resolved and out of scope included."""
@@ -3348,7 +3362,7 @@ def cmd_tickets(args):
                 "contracts": [{"title": t_b.title, "text": contract_text(t_b.body)}
                               for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]
                               if t_b and cleared and t_b.status == "resolved" and contract_text(t_b.body)],
-                "after": after_notes(m, t),
+                "after": after_notes(m, t), "digest": digest_text(m), "digest_path": str(m.folder / "digest.md"),
                 "repo": str(m.props.get("repo", "")), "file": str(t.path),
                 "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
                 "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),
