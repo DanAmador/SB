@@ -17,7 +17,7 @@ Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a
 - hub_rebuild.py: a landed change to 21-679, Rebuild 186-492, SwitchWatch 528-679, every stop of the 680-741
 - hub_run.py: the review plays the 176-621, one ticket from its 622-1929, TicketRun 642-1929, TicketRun.start 738-868
 - hub_state.py: a stuck queue worker 383-2968, Hub 528-2968, Hub.report 938-1020, Hub.ticket_action 2509-2618
-- hub_supervisor.py: Supervisor 137-3474, Supervisor._apply 1287-1416, Supervisor._start 2966-3194, Supervisor._set_waits 3231-3337
+- hub_supervisor.py: Supervisor 151-4043, Supervisor._apply 1426-1568, Supervisor._finish_unity_bundle 2033-2221, Supervisor._start_pass 3515-3749
 - sbmap.py: read commands 651-1226, write commands 1393-2054, migration 2365-2967, review comments on a 3243-3585
 - sbqueue.py: only a ready ticket 100-243, stack layers 244-486, bundles 487-1127, review_section 650-755
 

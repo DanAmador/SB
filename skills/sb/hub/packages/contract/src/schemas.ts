@@ -211,9 +211,10 @@ export const CheckRun = z.strictObject({
 });
 export type CheckRun = z.infer<typeof CheckRun>;
 
-/** What a queued item waits for. `with` names the ticket (files, after) or map (after) it waits on. */
+/** What a queued item waits for. `with` names the ticket (files, after) or map (after) it waits on. `hub`: one of its
+ * repo's steps keeps failing in the hub, so the repo is held (Queue.repo_holds, ticket 223). */
 export const Waits = z.strictObject({
-  kind: z.enum(["files", "limit", "after", "account", "paused", "time", "build", "start", "unity"]),
+  kind: z.enum(["files", "limit", "after", "account", "paused", "time", "build", "start", "unity", "hub"]),
   with: z.string().nullable(),
   text: z.string(),
 });
@@ -545,6 +546,21 @@ export const Queue = z.strictObject({
    * (null when the hub restarted onto newer code instead). Gone once the step runs clean. */
   failing_steps: z
     .record(z.string(), z.strictObject({ error: z.string(), since: Seconds, asked: z.string().nullable() }))
+    .optional(),
+  /** Repo -> its hold, while one of its steps (start, finish, check, recheck, land, review) has failed the same way
+   * three passes in a row (sbhub `_hold_repo`, ticket 223): nothing new starts in it, the other repos go on. `key`:
+   * the item it failed on last; `asked`: the owner's question, whose Retry lifts it (a hub restart does too). */
+  repo_holds: z
+    .record(
+      z.string(),
+      z.strictObject({
+        step: z.string(),
+        error: z.string(),
+        since: Seconds,
+        key: z.string().nullable(),
+        asked: z.string().nullable(),
+      }),
+    )
     .optional(),
   /** Queue key -> a landing whose undo failed (sbhub hold_undo, ticket 192): its map and the tickets whose paths touch
    * its files wait for the owner, who is asked once (`asked`: the question's id); the repo's other maps go on. */
