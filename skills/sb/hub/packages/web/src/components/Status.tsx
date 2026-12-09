@@ -7,7 +7,7 @@ import { IconActivity, IconChevronRight, IconClock } from "@tabler/icons-react";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { endsAt, hm, mapEtas, mapTitle, plural } from "@/lib/board.ts";
+import { endsAt, hm, mapEtas, mapTitle, plural, tickErrorLine } from "@/lib/board.ts";
 import { accountLines } from "@/lib/night.ts";
 import { say } from "@/lib/notice.ts";
 import { nowNext } from "@/lib/now.ts";
@@ -26,6 +26,7 @@ export function Status(): React.JSX.Element {
   const low = accountLines(state).some((a) => a.inPool && ((a.five ?? 0) >= 85 || (a.week ?? 0) >= 85 || a.limitedUntil !== null));
   const warn = pace.tight || low;
   const counts = [`${String(n.running.length)} running`, n.queued.length > 0 ? `${String(n.queued.length)} queued` : ""].filter(Boolean).join(" · ");
+  const failing = tickErrorLine(state.queue.tick_error);
   const label = end > 0 ? `Done ~${hm(end)}` : counts;
   return (
     <Popover>
@@ -53,6 +54,11 @@ export function Status(): React.JSX.Element {
           <RunningNow all />
         </section>
         <Limits />
+        {failing !== null && (
+          <Fold title="Queue loop" line={failing.title} testid="tick-error-fold" open>
+            <p className="text-sm text-destructive">{failing.detail}</p>
+          </Fold>
+        )}
         {end > 0 && (
           <Fold title="When each map finishes" testid="eta-fold">
             <EtaList />
@@ -77,9 +83,9 @@ export function Status(): React.JSX.Element {
   );
 }
 
-function Fold({ title, line, testid, children }: { title: string; line?: string; testid: string; children: React.ReactNode }): React.JSX.Element {
+function Fold({ title, line, testid, open, children }: { title: string; line?: string; testid: string; open?: boolean; children: React.ReactNode }): React.JSX.Element {
   return (
-    <details data-testid={testid} className="group rounded-xl border bg-card">
+    <details data-testid={testid} open={open} className="group rounded-xl border bg-card">
       <summary className="flex cursor-pointer list-none items-start gap-2 px-3 py-2 text-sm [&::-webkit-details-marker]:hidden">
         <IconChevronRight className="mt-0.5 size-4 shrink-0 transition-transform group-open:rotate-90" aria-hidden />
         <span className="flex min-w-0 flex-col">

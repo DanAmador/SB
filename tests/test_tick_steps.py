@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "
 from helpers import NODE  # noqa: E402
 import sbhub  # noqa: E402
 from sbhub import Hub, Supervisor  # noqa: E402
+from test_hub_runner import state_fixture  # noqa: E402
 
 CONTRACT = Path(__file__).resolve().parents[1] / "skills" / "sb" / "hub" / "packages" / "contract" / "src" / "index.ts"
 # the steps a pass runs after _reap, in the tick's order (hub.orphans is the hub's, not spied)
@@ -29,6 +30,7 @@ class TickStepsTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name)
+        self.root = home
         (home / "Vault").mkdir()
         patcher = mock.patch.dict(os.environ, {"SB_VAULT": str(home / "Vault")})
         patcher.start()
@@ -82,6 +84,25 @@ class TickStepsTest(unittest.TestCase):
         self.assertEqual(len(asked), 1, self.questions())
         self.assertIn("KeyError: 'repo'", asked[0]["q"])
         self.assertEqual(self.ran.count("_night_note"), 100)  # every pass went on past it
+
+    def test_the_state_names_the_queue_loops_error_its_count_and_start_and_a_good_pass_empties_it(self):
+        self.assertNotIn("tick_error", self.hub.state()["queue"])
+        for _ in range(2):
+            self.sup._tick_failed(KeyError("repo"))
+        shown = self.hub.state()["queue"]["tick_error"]
+        self.assertEqual(shown["error"], "KeyError: 'repo'")
+        self.assertEqual(shown["passes"], 2)
+        self.assertAlmostEqual(shown["since"], self.hub.now(), delta=60)
+        since = shown["since"]
+        self.sup._tick_failed(KeyError("repo"))
+        self.assertEqual(self.hub.state()["queue"]["tick_error"]["passes"], 3)
+        self.assertEqual(self.hub.state()["queue"]["tick_error"]["since"], since)  # the same error keeps its start
+        self.sup._tick_failed(ValueError("other"))  # a new error starts its own count
+        self.assertEqual(self.hub.state()["queue"]["tick_error"]["passes"], 1)
+        self.assertEqual(self.hub.state()["queue"]["tick_error"]["error"], "ValueError: other")
+        state_fixture(self.hub.state(), self.root, "tick-error.json")  # a real answer: the contract test parses it
+        self.sup._tick_ok()
+        self.assertNotIn("tick_error", self.hub.state()["queue"])
 
     def test_the_queue_names_the_failing_step_and_drops_it_once_it_runs_clean(self):
         self.fail("_start", KeyError("repo"))

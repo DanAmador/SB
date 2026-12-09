@@ -546,6 +546,9 @@ export const Queue = z.strictObject({
   failing_steps: z
     .record(z.string(), z.strictObject({ error: z.string(), since: Seconds, asked: z.string().nullable() }))
     .optional(),
+  /** Set while the queue loop's passes end in an error (sbhub `Supervisor.tick_error`, ticket 224): the error, how many
+   * passes in a row ended in it, and since when. Gone once a pass ends well. */
+  tick_error: z.strictObject({ error: z.string(), passes: z.number().int(), since: Seconds }).optional(),
   /** Queue key -> a landing whose undo failed (sbhub hold_undo, ticket 192): its map and the tickets whose paths touch
    * its files wait for the owner, who is asked once (`asked`: the question's id); the repo's other maps go on. */
   undo_failed: z

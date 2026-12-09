@@ -119,6 +119,14 @@ class StepError(TypedDict):
     seen: int
 
 
+class TickError(TypedDict):
+    """queue["tick_error"] (_show_tick_error, ticket 224): the queue loop's last pass ended in this error, `passes` in a
+    row, since `since`. Absent once a pass ends well."""
+    error: str
+    passes: int
+    since: float
+
+
 class FailingStep(TypedDict):
     """queue["failing_steps"][name] (_step_stuck): a step that failed the same way TICK_FAILS passes in a row, kept for
     the board's Run tab until it runs clean; `asked` is the owner's question (None when the hub restarted instead)."""
@@ -259,11 +267,36 @@ class Supervisor:
         while not self.stopped:
             try:
                 self.tick()
-                self.tick_error = [None, 0, None]
+                self._tick_ok()
             except Exception as e:  # one bad pass never stops the queue
                 self._tick_failed(e)
             self.hub.queue_kick.wait(every)  # or sooner, when the owner changes the queue (a resume)
             self.hub.queue_kick.clear()
+
+    def _tick_ok(self) -> None:
+        """A pass ended well: the loop's last error is forgotten and the board's line goes."""
+        self.tick_error = [None, 0, None]
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            if "tick_error" in q:
+                del q["tick_error"]
+                q["version"] += 1
+                self.hub._save()
+
+    def _show_tick_error(self, new: bool) -> None:
+        """queue["tick_error"]: the error, the passes in a row and since when, for the board (ticket 224). Written from the
+        first failed pass; the count moves the version each pass but is saved with the error's first pass only."""
+        sig, n, since = self.tick_error
+        try:
+            with self.hub._lock:
+                q = self.hub._data["queue"]
+                q["tick_error"] = TickError(error=sig or "", passes=n, since=since or 0.0)
+                q["version"] += 1
+                if new:
+                    self.hub._save()
+        except Exception as e2:  # noting it must not end the loop it reports on
+            print("sb hub queue: could not note the failing pass: {}: {}".format(type(e2).__name__, e2),
+                  file=sys.stderr, flush=True)
 
     def _tick_failed(self, e: Exception) -> None:
         """A pass of the queue ended in an error. A new error is printed once, with where it came from. The same one
@@ -271,12 +304,14 @@ class Supervisor:
         2026-12-02: 5,755 passes, 14 hours): when the checkout holds newer hub code than this process runs, the hub
         restarts onto it, once per error; otherwise, or when that restart did not clear it, the owner is told."""
         sig = "{}: {}".format(type(e).__name__, e)
-        if sig != self.tick_error[0]:
+        new = sig != self.tick_error[0]
+        if new:
             self.tick_error = [sig, 0, self.hub.now()]
             print("sb hub queue: {}\n{}".format(sig, "".join(traceback.format_exception(e)).rstrip()),
                   file=sys.stderr, flush=True)
         self.tick_error[1] += 1
         n, since = self.tick_error[1], self.tick_error[2]
+        self._show_tick_error(new)
         if n % 360 == 0:  # about every half hour: the log says it goes on, without a line per pass
             print("sb hub queue: {} ({} passes in a row)".format(sig, n), file=sys.stderr, flush=True)
         if n != hub_base.TICK_FAILS:
