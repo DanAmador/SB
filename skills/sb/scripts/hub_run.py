@@ -1804,6 +1804,8 @@ class TicketRun:
             raise OSError("the hub is stopping")
         env = {"SB_HUB_AGENT": item0["key"], "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
                "SB_HUB_RUN": str(folder)}
+        if t0.get("digest_path"):  # the map's digest.md, outside the run folder: the write hook allows this one file
+            env["SB_HUB_DIGEST"] = str(t0["digest_path"])
         # a review runs in its own throwaway worktree, never the repo's main folder; only one that plays the Unity
         # project (the Editor has that folder open) needs the main folder
         tree = None

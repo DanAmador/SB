@@ -189,7 +189,7 @@ class RunnerCase(unittest.TestCase):
         keys = [sbqueue.map_of(key) + "#" + n for n in nums]
         (self.reviewed if review else self.launched).append(
             {"key": key, "keys": keys, "model": model, "brief": brief, "agent": agent, "log": log, "cwd": repo,
-             "research": env.get("SB_HUB_RESEARCH")})
+             "research": env.get("SB_HUB_RESEARCH"), "digest": env.get("SB_HUB_DIGEST")})
         fake = {"FAKE_WORKER_MODE": self.modes.get(key, self.mode)}
         if review and any(k in self.verdicts for k in keys):
             got = {}
@@ -1025,6 +1025,17 @@ class MapDigestTest(RunnerCase):
         self.assertIn("at most 40 lines", asked)
         self.assertIn("Digest of this map, left by its review", brief)
         self.assertIn("\n- one/lib.py: parse()\n- trap: run from the root\n", brief)
+
+    def test_the_review_may_write_the_digest_through_the_real_hook(self):
+        """The real review is launched with SB_HUB_DIGEST, the path its brief names, and the real write hook allows
+        that file and no other in the map's folder (a review once could not write it: 288's second review)."""
+        from test_hub_guard import run_guard
+        self.two_runs("- x\n")
+        r = self.reviewed[0]
+        asked = re.search(r"^Write or update the map's digest: (.+)$", r["brief"], re.M).group(1).strip()
+        self.assertEqual(r["digest"], asked)
+        env = {"SB_HUB_RUN": "/nonexistent-run", "SB_HUB_DIGEST": r["digest"]}
+        self.assertIsNone(run_guard("Write", {"file_path": asked}, cwd="/nonexistent-dir", env=env))
 
     def test_a_digest_of_eighty_lines_reaches_the_brief_cut_at_forty(self):
         brief = self.two_runs("\n".join("- name {}".format(n) for n in range(1, 81)) + "\n")
