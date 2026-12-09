@@ -64,13 +64,6 @@ class PlayLock(TypedDict):
     held: NotRequired[bool]
 
 
-class PopupRecord(TypedDict, total=False):
-    """A repo's popup-watchdog record on the live night (night["unity_restarts"][repo], _popup_record)."""
-    n: int  # restarts tonight
-    stopped: bool  # it gave up for the night and asked the owner
-    asked: str | None  # that question's id
-
-
 class ReviewFailure(TypedDict):
     """The result a review that could not run puts on its item (_review_failed): a recheck."""
     state: str
@@ -172,14 +165,7 @@ class Supervisor:
         self.review_lock = threading.Lock()  # the tick's reviews and POST /api/review/now never start one map twice
         hub.supervisor = self  # POST /api/review/now reaches the reviews through it
         self.streak = (None, 0)  # the failure class of the last failed items in a row, and how many
-        self.dialog_at = {}  # repo -> when its Unity windows were last listed (_unity_dialogs)
-        self.dialog_busy = set()
-        self.windows = hub_unity.unity_windows  # the macOS window list; a test swaps it
-        self.dialog_since = {}  # repo -> (first, last) look that saw a dialog, in a row (the popup watchdog)
-        self.unity_cmd = subprocess.run  # what the popup watchdog runs `unity` and `ioreg` through; a test swaps it
-        # the dialog the Editor reports itself (editor_status), for when the window list sees nothing: a locked screen
-        self.editor_dialogs = lambda repo: hub_unity.editor_dialogs(repo, self.unity_cmd)
-        self.unity_asking = set()  # repos whose Unity is asked editor_status again right now (_unity_watch)
+        self.kinds = self.runner.kinds  # each repo's kind (hub_kinds): its stage, its lock, what it watches
         self.stopped = False
         self.tick_error = [None, 0, None]  # the last pass's error, how many passes in a row it ended, since when
         self._timers_at = 0.0  # when the scheduler last passed
@@ -226,7 +212,7 @@ class Supervisor:
 
     def restart_hold(self, root: str | Path) -> str | None:
         """What a hub restart would cut now, in words (Rebuild.held), or None: a ticket checking or landing in any repo
-        (rechecks too), one the tick lands or hands now, a worker of the hub's own repo, a Unity stage or a review in
+        (rechecks too), one the tick lands or hands now, a worker of the hub's own repo, a stage or a review in
         any repo. Chats that build a ticket are their own processes and are not cut."""
         root = os.path.realpath(str(root))
         with self.hub._lock:
@@ -240,7 +226,8 @@ class Supervisor:
         for item in items:
             key, run = item["key"], self.procs.get(item["key"]) or {}
             if item.get("integrate") or item["state"] == "integrate":
-                return "the Unity stage of " + key
+                return "the {} stage of {}".format(self.kinds.of(
+                    (item.get("integrate") or {}).get("repo") or item.get("repo")).name, key)
             # a worker of the hub's repo, or its item still running once its worker ended (being judged)
             repo = item.get("repo") or (run.get("t") or {}).get("repo") or item.get("project")
             if repo and os.path.realpath(str(repo)) == root:
@@ -264,7 +251,7 @@ class Supervisor:
             scan = not self.hub._data["installed"]
         if scan:
             self.hub.agents_scan()
-        threading.Thread(target=self._dialog_loop, daemon=True).start()  # not in the tick: a check blocks the tick
+        threading.Thread(target=self._look_loop, daemon=True).start()  # not in the tick: a check blocks the tick
         while not self.stopped:
             try:
                 self.tick()
@@ -328,15 +315,21 @@ class Supervisor:
                  "lands until it is fixed.{}".format(n, time.strftime("%H:%M", time.localtime(since)), sig,
                  " A restart onto the hub's newer code did not clear it." if stale else ""))
 
-    def _dialog_loop(self) -> None:
-        """Look for Unity dialogs on a thread of its own: the tick is held for as long as a check runs (a Unity compile
-        is the case a dialog freezes), and a look in it would wait the whole check."""
+    def _look_loop(self) -> None:
+        """Each kind's look (a dialog in its tool) on a thread of its own: the tick is held for as long as a check runs
+        (a compile is the case a dialog freezes), and a look in it would wait the whole check."""
         while not self.stopped:
-            try:
-                self._unity_dialogs()
-            except Exception as e:
-                print("sb hub: Unity dialog watch: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
-            time.sleep(hub_unity.DIALOG_TICK)
+            for kind in self.kinds.all():
+                try:
+                    kind.look(self)
+                except Exception as e:
+                    print("sb hub: {} look: {}: {}".format(kind.name, type(e).__name__, e), file=sys.stderr, flush=True)
+            time.sleep(hub_kinds.LOOK_EVERY)
+
+    def _kinds_watch(self) -> None:
+        """Each kind's watch between ticks (a tool that does not answer, asked again; what it held, freed)."""
+        for kind in self.kinds.all():
+            kind.watch(self)
 
     def stop(self) -> None:
         """Kill every worker's process group; their items are queued again when the hub next starts."""
@@ -382,7 +375,7 @@ class Supervisor:
         step(self._settle_night, False)  # a night that stops starts nothing new
         if not self.stopped:
             step(self._held_builds)
-            step(self._unity_watch)
+            step(self._kinds_watch)
             step(self._undo_watch)
             step(self._rechecks)
             step(self.hub.orphans, name="orphans")  # a hand-off whose chat is gone goes on before anything waits on it
@@ -1187,9 +1180,10 @@ class Supervisor:
 
     def _resume_check(self, item: Item) -> None:
         key, check = item["key"], dict(item.get("check") or {})
-        if item.get("integrate"):  # its Unity stage could not be backed out (_unland): the owner looks
-            self._end(key, "failed", note="the hub stopped during its Unity stage and could not back it out: "
-                                          "the checkout keeps its work and the Unity lock stays held")
+        if item.get("integrate"):  # its stage could not be backed out (_unland): the owner looks
+            name = self.kinds.of(item["integrate"].get("repo")).name
+            self._end(key, "failed", note="the hub stopped during its {} stage and could not back it out: "
+                                          "the checkout keeps its work and the {} lock stays held".format(name, name))
             return
         if item.get("bundle"):  # its tickets are judged again from the bundle's commits, one by one (_finish_bundle)
             was = {**item, "state": check.get("from") or "running"}
@@ -1279,7 +1273,8 @@ class Supervisor:
         if run is not None and run.get("log"):
             self._add_spend(item, run)
         if item.get("integrate"):
-            self._unstage(item, "stopped by you during its Unity stage", None, requeue=False)
+            kind = self.kinds.of(item["integrate"]["repo"])
+            kind.undo_stage(self, item, "stopped by you during its {} stage".format(kind.name), None, requeue=False)
         where = self._work_left(item)
         note = "stopped by you: " + asked["reason"]
         if left:
@@ -1364,36 +1359,10 @@ class Supervisor:
                          pid=None, pid_start=None, started=None, stops=res["stops"], note=res["note"], **more)
             return
         if state == "integrate":
-            self._integrate(item, res)
+            self.kinds.of(res["integrate"]["repo"]).start_stage(self, item, res)
             return
         repo = item.get("repo") or (res.get("t") or {}).get("repo")
-        if repo and hub_unity.is_unity(repo) and hub_unity.unity_unjudged(res.get("note")):  # Unity was not reached: is it there at all?
-            self._unity_ask(repo)
-        down = self.runner.unity_down(repo) if state == "recheck" else None
-        hung = bool(down) and hub_unity.NO_UNITY in (res.get("note") or "")  # its own Unity stage lost the Editor
-        hangs = (item.get("unity_hangs") or 0) + 1 if hung else item.get("unity_hangs")
-        if hung and (hangs or 0) >= hub_unity.UNITY_HANGS_MAX:  # its Play froze Unity again: the owner looks, no third freeze
-            self._release(key)
-            self._end(key, "failed", commit=res["commit"] or item.get("commit"), recheck_at=None, unity_hangs=hangs,
-                      note="{} ({} times in a row: Unity stopped answering during its Unity stage each time, so "
-                           "playing it may freeze the Editor). It was backed out each time; it waits for you: press "
-                           "Recheck to try again".format(hub_base.firstline(res.get("note") or ""), hangs))
-            threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: Unity stopped "
-                             "answering during its Unity stage {} times; it waits for you".format(key, hangs))).start()
-            return
-        if down:  # not a try: it waits, unrechecked, until Unity answers (_unity_watch frees it)
-            first = hub_base.firstline(res.get("note") or "")
-            hangs_kw: dict[str, Any] = {"unity_hangs": hangs} if hung else {}
-            self._update(key, state="recheck", ended=None, commit=res["commit"] or item.get("commit"), pid=None,
-                         pid_start=None, started=None, recheck_at=None, checked=None, unity_down=str(repo),
-                         **hangs_kw,
-                         note="{}; it lands when Unity answers, with no try spent{}".format(
-                             hub_unity.unity_down_note(down), "" if hub_unity.UNITY_WAIT in first else " ({})".format(first)))
-            return
-        if state == "recheck" and hub_unity.UNITY_WAIT in (res.get("note") or ""):  # another ticket holds the Editor
-            self._update(key, state="recheck", ended=None, commit=res["commit"], pid=None, pid_start=None, started=None,
-                         recheck_at=self.hub.now() + hub_unity.UNITY_POLL, checked=None,
-                         note=res["note"] + "; it lands when the Editor is free, with no try spent")
+        if any(kind.applied(self, item, res, repo) for kind in self.kinds.all()):  # a kind put it on the queue itself
             return
         if state == "recheck" and hub_git.CHECKOUT_LOCKED in (res.get("note") or ""):  # a git in the checkout holds its index
             first = hub_git.CHECKOUT_LOCKED not in (item.get("note") or "")
@@ -1451,13 +1420,13 @@ class Supervisor:
             # commit (its first try's included), told the findings; a stop's resume and an opus retry's reason go
             fails = list(item.get("fails") or []) + [{"model": item.get("model") or "sonnet",
                                                        "why": hub_base.firstline(res["note"])[:300], "commit": res["commit"]}]
-            # `Needs: unity-pass`: only live Unity evidence was missing, so _launch runs the integrator (_pass) on
-            # main, never a worker who would code it again blind
-            unity_pass = {"integrate_only": True} if (res["redo"] or {}).get("unity_pass") and hub_unity.is_unity(repo) else {}
+            # `Needs: unity-pass`: only live evidence from the repo's tool was missing, so _launch runs its kind's
+            # pass on main (start_pass), never a worker who would code it again blind
+            on_main = {"integrate_only": True} if (res["redo"] or {}).get("unity_pass") and repo and self.kinds.of(repo).stage(repo) else {}
             self._update(key, front=True, drop=("resume", "retry"), state="queued", tries=len(fails), fails=fails,
                          redo=res["redo"], commit=res["commit"], verdict=res["verdict"], review=res["review"],
                          first_base=None, checked=None, rechecks=None, recheck_at=None, pid=None, pid_start=None,
-                         started=None, ended=None, note=res["note"], **unity_pass)
+                         started=None, ended=None, note=res["note"], **on_main)
             return
         if state == "retry":  # its next try: first in the queue, from its kept work (its worktree, or the checkout)
             fails = res["retry"]["fails"]
@@ -1474,7 +1443,7 @@ class Supervisor:
             fields.update(fails=res["fails"], tries=len(res["fails"]))
         if res.get("verdict") or res.get("review"):
             fields.update(verdict=res.get("verdict"), review=res.get("review"), checked=None)
-        if res.get("compiled"):  # a Unity stage's compile, kept apart from any play (ticket 257)
+        if res.get("compiled"):  # a stage's compile, kept apart from any play (ticket 257)
             fields["compiled"] = res["compiled"]
         if res.get("unreviewed"):  # landed, its review never started: named on the item and counted on the night
             fields["unreviewed"] = res["unreviewed"]
@@ -1533,12 +1502,12 @@ class Supervisor:
                                                              "its branch: " + hub_base.firstline(err)))
 
     def _unland(self) -> None:
-        """A hub that stopped while a landing held a repo's Unity lock (its work fast-forwarded into the checkout,
+        """A hub that stopped while a landing held a repo's lock (its work fast-forwarded into the checkout,
         its after-landing checks not yet passed) left it half landed: the landing is backed out by a revert, its
         commits put back on its branch, the lock let go, and the ticket lands again at once as a recheck (its worker
         does not run again). Landings run on check threads the tick starts, so at the first tick none of this hub's
         is under way; the item, saved `checking` or `landing`, lands again as a recheck.
-        A landing whose checks ran with no lock (`unity:` lines only, TicketRun.checking) is backed out the same.
+        A landing whose checks ran with no lock (a kind's lines only, TicketRun.checking) is backed out the same.
         An item an older hub left `unclean` (waiting on unsaved edits, a wait this hub no longer has) lands again
         as a recheck."""
         self.unlanded = True
@@ -1562,13 +1531,14 @@ class Supervisor:
             if it and it.get("integrate"):
                 if it.get("pid") and it.get("pid_start") and hub_agents._proc_start(it["pid"]) == it["pid_start"]:
                     continue  # its integrator still runs: _recover adopts it, and it is judged when it ends
-                self._unstage(it, "the hub stopped during its Unity stage", landing.get("tree"))
+                kind = self.kinds.of(landing["repo"])
+                kind.undo_stage(self, it, "the hub stopped during its {} stage".format(kind.name), landing.get("tree"))
                 continue
             err = hub_undo.undo_landing(landing, "the hub stopped before its after-landing checks passed")
             if err:  # its map and its files wait for the owner; the rest of the repo goes on (ticket 192)
                 print("sb hub: could not undo the landing of {}: {}".format(landing["key"], err), file=sys.stderr,
                       flush=True)
-                if k is not None and k != hub_unity.unity_lock(landing["repo"]):
+                if k is not None and k != self.kinds.of(landing["repo"]).lock(landing["repo"]):
                     self.hub.unlock(k, v["by"])
                 hub_undo.hold_undo(self.hub, landing, err)
                 continue
@@ -1579,118 +1549,6 @@ class Supervisor:
             if item and item["state"] in ("running", "recheck") + hub_base.CHECKING:
                 self._update(item["key"], state="recheck", recheck_at=self.hub.now(), pid=None, pid_start=None,
                              note="the hub stopped while it landed: backed out, it lands again")
-
-    def _integrate(self, item: Item, res: Result) -> None:
-        """A Unity project's ticket landed in the main folder and holds the repo's Unity lock: its integrator starts
-        there (templates/integrate.md) and the item runs until it ends; _finish judges it (TicketRun.integrated).
-        One whose integrator cannot start (or whose agent cannot run one: Codex) is judged at once on its checks, and
-        nothing is marked played (ticket 257): one with In Play lines waits for an integrator (TicketRun.integrated)."""
-        key, t = item["key"], res["t"]
-        num, folder = int(t["num"]), Path(res["run"])
-        stage = {**res["integrate"], "folder": str(folder), "log": str(folder / "{}-integrate.log".format(num))}
-        with self.hub._lock:
-            name = item.get("runner")
-            inst = dict(self.hub._data["installed"].get(name) or {})
-        run = {"t": t, "agent": name, "inst": inst, "base": res["base"], "first_base": item.get("first_base"),
-               "log": stage["log"], "start": 0, "folder": str(folder), "tree": stage["tree"],
-               "branch": stage["branch"], "integrate": stage}
-        repo, nnn = stage["repo"], "{:03d}".format(num)
-        try:
-            if not hub_agents.can_integrate(inst):
-                raise OSError("{} cannot run an integrator".format(
-                    "its agent {} ({})".format(name, inst.get("kind")) if inst else "it has no agent that"))
-            landed = ("Its work landed earlier and is in this folder as `{}`, and it compiled, but nobody has played it "
-                      "yet ({}). Play each In Play line of its Done when. Fix what is really broken, or measure that "
-                      "it works.".format(stage["sha"][:12], stage["unplayed_before"])
-                      if stage.get("only") and stage.get("unplayed_before") else
-                      "Its work landed earlier and is in this folder. The Opus review judged it short: read its findings "
-                      "in `{}` and play each one it marks not met or not played. Fix what is really broken, or "
-                      "measure that it works.".format(res.get("review") or "(no review file kept)")
-                      if stage.get("only") else "Its work has just landed in this folder as `{}..{}`.".format(
-                          stage["before"][:12], stage["sha"][:12]))
-            brief = sbqueue._form(hub_unity.INTEGRATE).format(
-                ticket="{}/{}".format(t["map"], nnn), repo_name=Path(repo).name, repo=repo, title=t["title"],
-                landed=landed, lock=hub_unity.unity_lock(repo),
-                sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3=nnn,
-                done_when=t.get("done_when") or "(none written)", minutes=hub_unity.INTEGRATE_MINUTES,
-                report=res.get("report") or folder / "{}.md".format(num), out=folder / "{}-integrate.md".format(num))
-            env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.runner.port),
-                   "SB_HUB_RUN": str(folder), "SB_HUB_UNITY": "integrator"}
-            if self.runner.stopping():
-                raise OSError("the hub is stopping")
-            run["p"] = self.hub.launcher(inst, brief, repo, hub_unity.integrate_model(item), env, stage["log"])
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
-            print("sb hub queue: {}: no integrator ({}); judged on its checks".format(key, e), file=sys.stderr,
-                  flush=True)
-            why = str(e) if "cannot run an integrator" in str(e) else "the integrator could not start: {}".format(e)
-            stage["unplayed"] = "no integrator played it: " + why
-            got = self.runner.integrated({**item, "integrate": stage}, run, False)
-            self._apply(item, got)
-            return
-        self._track(key, run)
-        self._update(key, state="running", integrate=stage, commit=res["commit"], started=self.hub.now(),
-                     pid=run["p"].pid, pid_start=hub_agents._proc_start(run["p"].pid),
-                     note="in its Unity stage: the integrator builds and plays it on the main folder")
-
-    def _pass(self, item: Item, t: Row, name: str) -> None:
-        """A Unity pass (Hub.queue_integrate): no worker. The integrator takes the repo's Unity lock on the checkout
-        as it stands and plays what the ticket's review found short; it is judged as any Unity stage
-        (TicketRun.integrated), except that a pass that fails goes back to the owner. With the Editor busy it
-        waits in the queue."""
-        key, repo, nnn = item["key"], t["repo"], "{:03d}".format(int(t["num"]))
-        head = hub_git._git(repo, "rev-parse", "HEAD")
-        landing = {"key": key, "repo": str(repo), "before": head, "sha": head, "tree": None, "branch": "",
-                   "only": True}
-        busy = hub_unity.owner_in_unity(self.unity_cmd)
-        if busy:  # the owner is at the Editor: the pass waits in the queue as for a busy one
-            self._update(key, state="queued", started=None, note=busy)
-            return
-        got = self.hub.lock(hub_unity.unity_lock(repo), hub_git._landing_by(landing), landing=landing) if head else {
-            "ok": False, "held_by": "nobody (the checkout has no commit)"}
-        if not got.get("ok"):
-            self._update(key, state="queued", started=None, note="{}: {} holds the Editor".format(
-                hub_unity.UNITY_WAIT, got.get("held_by")))
-            return
-        if item.get("unplayed"):  # landed and compiled, never played: the hub's claim from its landing still holds
-            landing["unplayed_before"] = item["unplayed"]
-            rc, out, err = 0, "", ""
-        else:
-            rc, out, err = self.runner.sbmap("claim", t["map"], nnn, "--by", "hub " + name)
-        if rc != 0:
-            self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
-            self._end(key, "skipped", note="could not claim it: " + (err or out))
-            return
-        board = self._board(t["map"])
-        folder = Path(board).parent if board else Path(item.get("run") or self.hub.home)
-        report = folder / "{}.md".format(int(t["num"]))
-        self._integrate(item, {"t": t, "run": str(folder), "integrate": {**landing, "dirty": hub_undo.dirty_files(repo)},
-                               "base": head, "commit": item.get("commit") or head, "review": item.get("review"),
-                               "report": str(report) if report.is_file() else None})
-
-    def _unstage(self, item: Item, why: str, tree: str | None = None, requeue: bool = True) -> None:
-        """Back a Unity stage out whole (the landing and the integrator's commits after it) and let go of the Unity
-        lock; with `requeue`, it lands again as a recheck (its worker does not run again)."""
-        stage = item["integrate"]
-        repo = stage["repo"]
-        hub_undo.tidy_stage(repo, stage, Path(stage.get("folder") or self.hub.home) /
-                            "{}-unity-leftovers.patch".format(item["key"].rsplit("#", 1)[-1]))
-        stage_keys: str | list[str] = [m["key"] for m in stage["members"]] if stage.get("members") else stage["key"]
-        landing = {**stage, "tree": tree or stage.get("tree"), "own": hub_undo.stage_commits(repo, stage["sha"], stage_keys)}
-        err = hub_undo.undo_landing(landing, why)
-        if err:  # its map and its files wait for the owner; the rest of the repo goes on (ticket 192)
-            print("sb hub: could not undo the Unity stage of {}: {}".format(item["key"], err), file=sys.stderr,
-                  flush=True)
-            hub_undo.hold_undo(self.hub, landing, err)
-            return
-        self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
-        if requeue and stage.get("only") and item["state"] in hub_base.BUSY:  # a Unity pass starts over
-            self._update(item["key"], drop=("integrate",), state="queued", pid=None, pid_start=None, started=None,
-                         note=why + ": its fixes backed out, the pass runs again")
-            return
-        self._update(item["key"], drop=("integrate", "integrate_only"))
-        if requeue and item["state"] in ("running", "recheck") + hub_base.CHECKING:
-            self._update(item["key"], state="recheck", recheck_at=self.hub.now(), pid=None, pid_start=None,
-                         note=why + ": backed out, it lands again")
 
     def _paused(self, item: Item, run: Run, asks: Mapping[str, Any]) -> None:
         """A worker that asked the owner (sb_ask, ticket 134) ended its turn: it is not judged and spends no try. Its
@@ -1844,8 +1702,8 @@ class Supervisor:
         commits = hub_git.bundle_commits(tree, base, [t for t in tickets if t]) if tree and base and Path(tree).is_dir() else {}
         first_t = next((t for t in tickets if t), None)
         repo = (first_t or {}).get("repo") or item.get("repo")
-        if repo and hub_unity.is_unity(repo):
-            self._finish_unity_bundle(item, run, b, tickets, commits, over, cut, broke)
+        if repo and self.kinds.of(repo).stage(repo):  # a kind with a stage lands its bundles its own way
+            self.kinds.of(repo).land_bundle(self, item, run, b, tickets, commits, over, cut, broke)
             return
         done = {d["key"] for d in b["done"]}
         broken = next((d["key"] for d in b["done"] if d.get("gone") is None and (d.get("res") or {}).get(
@@ -1951,365 +1809,6 @@ class Supervisor:
         if run.get("tree") and not kept:
             hub_git.drop_tree(item.get("repo") or rows[0].get("repo"), run["tree"], run.get("branch") or "")  # pyright: ignore[reportArgumentType]  # bundle rows always carry repo
 
-    def _finish_unity_bundle(self, item: Item, run: Run, b: dict[str, Any], tickets: Sequence[Row | None],
-                             commits: Mapping[str, str | None], over: bool, cut: str | None, broke: bool) -> None:
-        """A Unity bundle's landing (ticket 284): check each ticket's before-landing checks in bundle order, land all
-        passing commits onto the checkout under the repo's Unity lock, run ONE compile of the bundle's last commit
-        (compile failure sends every ticket back as a single item, no try spent), then launch ONE integrator run
-        whose brief lists every ticket's In Play lines in bundle order."""
-        key = item["key"]
-        first_t = next((t for t in tickets if t), None)
-        repo = str((first_t or {}).get("repo") or item.get("repo"))
-        folder = Path(run.get("folder") or Path(run["log"]).parent)
-
-        def defer(why: str, unity_down: bool = False) -> None:
-            extra = {"unity_down": repo, "recheck_at": None} if unity_down else {"recheck_at": self.hub.now() + hub_unity.UNITY_POLL}
-            self._update(key, state="recheck", ended=None, pid=None, pid_start=None, started=None,
-                         note=why, **extra)
-
-        def drop_cands(cands: Sequence[Mapping[str, Any]]) -> None:
-            for c in cands:
-                hub_git.drop_tree(repo, c["tree"], c["branch"])
-
-        for _ in range(hub_git.LAND_TRIES):
-            down = self.runner.unity_down(repo)
-            if down:
-                defer("could not land yet: " + hub_unity.unity_down_note(down), unity_down=True)
-                return
-            busy = hub_unity.owner_in_unity()
-            if busy:
-                defer("could not land yet: " + busy)
-                return
-            wrong = hub_git.session_branch_wait(repo)
-            if wrong:
-                defer("could not land yet: " + wrong)
-                return
-            locked = hub_git.checkout_lock(repo)
-            if locked:
-                defer("could not land yet: " + locked)
-                return
-            head = hub_git._git(repo, "rev-parse", "HEAD")
-            tip = head
-            candidates: list[dict[str, Any]] = []
-            pre_done: dict[str, BundleStep] = {}
-            broken: str | None = None
-            for k, t in zip(b["keys"], tickets):
-                if t is None:
-                    pre_done[k] = {"key": k, "gone": hub_run.closed_note(k)[1] or "resolved or out of scope since it was queued"}
-                    continue
-                if broken or broke:
-                    pre_done[k] = {"key": k, "note": (
-                        "back in the queue as a single run: " + hub_base.firstline(cut or "") if broke and not broken else
-                        "back in the queue as a single run: {} came before it in its bundle and did not land".format(broken))}
-                    continue
-                if commits.get(k) is None and b.get("cut"):
-                    pre_done[k] = {"key": k, "note": "back in the queue as a single run: its bundle's worker ended before it ({})".format(
-                        hub_base.firstline(b["cut"]))}
-                    broken = k
-                    continue
-                tree_i, branch_i = hub_git.tree_of(self.hub.home, repo, t["map"], t["num"])
-                it_i = self._member_item(item, run, t, tree_i, branch_i)
-                sub_i = {**run, "t": t, "tree": tree_i, "branch": branch_i, "first_base": run.get("base")}
-                at = commits.get(k) or tip
-                why = hub_git.make_tree(repo, tree_i, branch_i, at, t.get("paths")) if at else "the checkout has no commit"
-                if why:
-                    pre_done[k] = {"key": k, "res": self.runner.fail(it_i, sub_i, "could not make its worktree: " + hub_base.firstline(why), commits.get(k))}
-                    broken = k
-                    continue
-                why = hub_git.rebase_tree(tree_i, tip) if tip else "the checkout has no commit"
-                if why:
-                    pre_done[k] = {"key": k, "res": self.runner.again(it_i, sub_i, "could not land: " + why, None, [])}
-                    broken = k
-                    continue
-                checks_i: list[hub_base.CheckRecord] = []
-                before_t = {**t, "checks": sbqueue.before_landing(t["checks"])}
-                report_i = folder / "{}.md".format(int(t["num"]))
-                passed, reason_i, sha_i = sbqueue.verdict(before_t, tree_i, tip, run=hub_base._recording(checks_i),
-                                                          report=report_i, first_base=run.get("base"))
-                if passed and sha_i:
-                    candidates.append({"key": k, "t": t, "tree": tree_i, "branch": branch_i, "before": tip,
-                                       "sha": sha_i, "checks": checks_i, "reason": reason_i})
-                    tip = sha_i
-                else:
-                    self.runner.report_checks(t, sub_i, passed, reason_i, sha_i, checks_i)
-                    res_i = (self.runner.result(it_i, "recheck", reason_i.splitlines()[0], sub_i, sha_i, checks_i)
-                             if passed is None else self.runner.again(it_i, sub_i, reason_i, sha_i, checks_i))
-                    pre_done[k] = {"key": k, "res": res_i}
-                    broken = k
-            if not candidates:
-                for k, t in zip(b["keys"], tickets):
-                    d = pre_done[k]
-                    if t is not None and d.get("res") is None:
-                        self._release(k)
-                    b["done"].append(d)
-                self._update(key, bundle=b)
-                self._fan_out(item, run, b, tickets, commits)
-                return
-            touched = hub_git._git(candidates[-1]["tree"], "diff", "--name-only", head + "...HEAD").split()
-            with self.hub._lock:
-                stuck = hub_undo.undo_hold(self.hub._data["queue"], repo, key,
-                                           touched or [p for c in candidates for p in (c["t"].get("paths") or [])])
-            if stuck:
-                drop_cands(candidates)
-                defer("could not land yet: " + stuck[1])
-                return
-            bundle_landing: hub_run.Landing = {
-                "key": key, "repo": repo, "before": head, "sha": tip,
-                "tree": str(run.get("tree") or ""), "branch": run.get("branch") or "",
-            }
-            held = self.runner.take_unity(bundle_landing)
-            if held:
-                drop_cands(candidates)
-                defer("could not land yet: " + held)
-                return
-            why = hub_git.land(repo, tip)
-            if why == hub_git.MOVED:
-                self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(bundle_landing))
-                drop_cands(candidates)
-                continue
-            if why and (why.startswith(hub_git.UNSAVED) or why.startswith(hub_git.CHECKOUT_LOCKED)):
-                self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(bundle_landing))
-                drop_cands(candidates)
-                defer("could not land yet: " + why)
-                return
-            if why:
-                self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(bundle_landing))
-                drop_cands(candidates)
-                if run.get("tree"):
-                    hub_git.drop_tree(repo, run["tree"], run.get("branch") or "")
-                self._unbundle(item, "its bundle could not land: " + hub_base.firstline(why))
-                return
-            drop_cands(candidates)
-            # ONE compile of the bundle's last commit (`tip`), holding the Unity lock
-            after = list(dict.fromkeys(cmd for c in candidates for cmd in sbqueue.after_landing(c["t"]["checks"])))
-            compile_checks: list[hub_base.CheckRecord] = []
-            failed: str | None = None
-            if after:
-                self.runner.checking(bundle_landing, True)
-                try:
-                    changed = hub_git._git(repo, "diff", "--name-only", head, tip)
-                    failed = self.runner.run_checks(after, repo, hub_base._recording(compile_checks), changed, bundle_landing)
-                finally:
-                    self.runner.checking(bundle_landing, False)
-            if failed:
-                if failed.startswith(sbqueue.NOT_RUN):
-                    err, _ = hub_undo.revert_landing(repo, head, tip, failed.splitlines()[0])
-                    if err:  # the check did not run: nothing says the build is broken; hold_undo holds the map
-                        hub_undo.hold_undo(self.hub, bundle_landing, err)
-                    else:
-                        self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(bundle_landing))
-                    if hub_unity.unity_unjudged(failed):
-                        self._unity_ask(repo)
-                    defer(hub_base.firstline(failed), unity_down=bool(self.runner.unity_down(repo)))
-                    return
-                # Ruling (2026-12-08): a bundle whose compile fails sends every one of its tickets back as single
-                # items, no try spent; no bisecting.
-                _, err_lines = hub_run.compile_errors(failed)
-                if err_lines:
-                    self.runner.build_mark(repo, errors=err_lines, by=key)
-                err, _ = hub_undo.revert_landing(repo, head, tip, failed.splitlines()[0])
-                if err:
-                    self.runner.build_mark(repo, broken=True, errors=err_lines, by=key)
-                    hub_undo.hold_undo(self.hub, bundle_landing, err)
-                else:
-                    self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(bundle_landing))
-                if run.get("tree"):
-                    hub_git.drop_tree(repo, run["tree"], run.get("branch") or "")
-                self._unbundle(item, "its bundle did not compile (no try spent): " + hub_base.firstline(failed))
-                return
-            # Compile passed: record green build and start ONE integrator run for the whole bundle
-            now = self.hub.now()
-            self.runner.build_mark(repo, green=tip)
-            compiled = {"sha": tip, "at": now}
-            lead_num = int(candidates[0]["t"]["num"])
-            b["pre_done"] = pre_done
-            b["commits"] = dict(commits)
-            stage: dict[str, Any] = {
-                **bundle_landing,
-                "dirty": hub_undo.dirty_files(repo),
-                "compiled": compiled,
-                "compile_checks": compile_checks,
-                "folder": str(folder),
-                "log": str(folder / "{}-integrate.log".format(lead_num)),
-                "members": [{"key": c["key"], "before": c["before"], "sha": c["sha"],
-                             "checks": c["checks"], "reason": c["reason"]} for c in candidates],
-            }
-            self._integrate_bundle(item, run, b, candidates, stage)
-            return
-        if run.get("tree"):
-            hub_git.drop_tree(repo, run["tree"], run.get("branch") or "")
-        self._unbundle(item, "its bundle could not land: the checkout kept gaining commits")
-
-    def _integrate_bundle(self, item: Item, run: Run, b: dict[str, Any], candidates: Sequence[Mapping[str, Any]],
-                          stage: dict[str, Any]) -> None:
-        """Start ONE integrator run on the main folder for a compiled Unity bundle (templates/integrate.md, bundle form)."""
-        key = item["key"]
-        repo = stage["repo"]
-        folder = Path(stage["folder"])
-        lead_num = int(candidates[0]["t"]["num"])
-        out = folder / "{}-integrate.md".format(lead_num)
-        with self.hub._lock:
-            name = item.get("runner")
-            inst = dict(self.hub._data["installed"].get(name) or {})
-        int_run: Run = {**run, "t": candidates[0]["t"], "agent": name, "inst": inst, "log": stage["log"],
-                        "start": 0, "folder": str(folder), "integrate": stage}
-        try:
-            if not hub_agents.can_integrate(inst):
-                raise OSError("{} cannot run an integrator".format(
-                    "its agent {} ({})".format(name, inst.get("kind")) if inst else "it has no agent that"))
-            brief = hub_unity.bundle_integrate_brief(
-                b.get("name") or "bundle", candidates, repo, stage["before"], stage["sha"], folder, out,
-                "python3 " + shlex.quote(str(hub_base.SBMAP)))
-            env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.runner.port),
-                   "SB_HUB_RUN": str(folder), "SB_HUB_UNITY": "integrator"}
-            if self.runner.stopping():
-                raise OSError("the hub is stopping")
-            int_run["p"] = self.hub.launcher(inst, brief, repo, hub_unity.integrate_model(item), env, stage["log"])
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
-            print("sb hub queue: {}: no integrator for bundle ({}); judged on its compile".format(key, e),
-                  file=sys.stderr, flush=True)
-            why = str(e) if "cannot run an integrator" in str(e) else "the integrator could not start: {}".format(e)
-            stage["unplayed"] = "no integrator played it: " + why
-            self._update(key, bundle=b, integrate=stage)
-            self._finish_bundle_integrate({**item, "bundle": b, "integrate": stage}, int_run, False)
-            return
-        self._track(key, int_run)
-        self._update(key, state="running", bundle=b, integrate=stage, commit=stage["sha"], started=self.hub.now(),
-                     pid=int_run["p"].pid, pid_start=hub_agents._proc_start(int_run["p"].pid),
-                     note="in its Unity stage: the integrator plays the bundle on the main folder")
-
-    def _finish_bundle_integrate(self, item: Item, run: Run, over: bool) -> None:
-        """Judge a Unity bundle once its one integrator run ends (ticket 284): tickets before the first broken one
-        stay landed and played; the failed one and those after are backed out and go back as single items, the failed
-        one with the integrator's finding in its retry brief."""
-        key = item["key"]
-        with self.hub._lock:
-            cur = next((i for i in self.hub._data["queue"]["items"] if i["key"] == key), None)
-            b = json.loads(json.dumps((cur or item).get("bundle") or {}))
-            stage = json.loads(json.dumps((cur or item).get("integrate") or run.get("integrate") or {}))
-        if not b.get("keys") or not stage.get("members"):
-            return
-        repo = stage["repo"]
-        members: list[dict[str, Any]] = stage["members"]
-        member_keys = [m["key"] for m in members]
-        folder = Path(stage.get("folder") or run.get("folder") or Path(run["log"]).parent)
-        lead_num = int(member_keys[0].rsplit("#", 1)[1])
-        report = folder / "{}-integrate.md".format(lead_num)
-        hub_undo.tidy_stage(repo, stage, folder / "{}-unity-leftovers.patch".format(lead_num))
-        head = hub_git._git(repo, "rev-parse", "HEAD") or stage["sha"]
-        if over:
-            why_over = "the integrator ran past {} minutes".format(int(self.runner.limit // 60))
-            whole_v: str | None = "broken"
-            verdicts: dict[str, tuple[str | None, str]] = {k: ("broken", why_over) for k in member_keys}
-        else:
-            whole_v, verdicts = hub_unity.bundle_stage_verdicts(report, member_keys)
-        if whole_v == "no unity":
-            own_all = hub_undo.stage_commits(repo, stage["sha"], member_keys)
-            err, _ = hub_undo.revert_landing(repo, stage["before"], stage["sha"], hub_unity.NO_UNITY, own_all)
-            if err:  # Unity was out of reach: not a broken build; hold_undo holds the map
-                hub_undo.hold_undo(self.hub, {**stage, "own": own_all}, err)
-            else:
-                self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(stage))
-            self._unity_ask(repo)
-            self._update(key, drop=("integrate",), state="recheck",
-                         recheck_at=None if self.runner.unity_down(repo) else self.hub.now() + hub_unity.UNITY_POLL,
-                         **({"unity_down": repo} if self.runner.unity_down(repo) else {}),
-                         pid=None, pid_start=None, started=None,
-                         note=hub_unity.NO_UNITY + "; backed out, it lands again")
-            return
-        rows = self.hub._fresh_tickets()
-        by = {sbqueue.key(t): t for t in rows or []}
-        tickets = [by.get(k) for k in b["keys"]]
-        fail_idx = next((idx for idx, m in enumerate(members) if verdicts[m["key"]][0] == "broken"), None)
-        undo_err: str | None = None
-        bad_tree: str | None = None
-        bad_branch: str | None = None
-        if fail_idx is not None:
-            bad = members[fail_idx]
-            bad_keys = [m["key"] for m in members[fail_idx:]]
-            own_bad = hub_undo.stage_commits(repo, stage["sha"], bad_keys)
-            _, finding = verdicts[bad["key"]]
-            why_bad = "the integrator could not make {} work in Unity{}".format(
-                bad["key"], ": " + hub_base.firstline(finding) if finding else "")
-            undo_err, revert_sha = hub_undo.revert_landing(repo, bad["before"], stage["sha"], why_bad, own_bad)
-            if undo_err:  # a Play verdict, not a broken build; hold_undo holds the map
-                hub_undo.hold_undo(self.hub, {**stage, "key": bad["key"], "before": bad["before"], "own": own_bad}, undo_err)
-            else:
-                self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(stage))
-            bad_t = by.get(bad["key"])
-            if bad_t is not None:
-                bad_tree, bad_branch = hub_git.tree_of(self.hub.home, repo, bad_t["map"], bad_t["num"])
-                if revert_sha and not undo_err:
-                    hub_undo.put_back(repo, bad_tree, bad_branch, revert_sha, [bad["sha"]])
-        else:
-            self.hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(stage))
-        now = self.hub.now()
-        compiled = stage.get("compiled") or {"sha": stage["sha"], "at": now}
-        pre_done: dict[str, BundleStep] = b.get("pre_done") or {}
-        commits: dict[str, str | None] = b.get("commits") or {}
-        worker_run = self._bundle_run(cur or item)
-        members_by_key = {m["key"]: (idx, m) for idx, m in enumerate(members)}
-        b["done"] = []
-        for k, t in zip(b["keys"], tickets):
-            if k in pre_done:
-                d = pre_done[k]
-                if t is not None and d.get("res") is None:
-                    self._release(k)
-                b["done"].append(d)
-                continue
-            if t is None:
-                b["done"].append({"key": k, "gone": hub_run.closed_note(k)[1] or "resolved or out of scope since it was queued"})
-                continue
-            idx, m = members_by_key[k]
-            if fail_idx is None or idx < fail_idx:
-                v, _ = verdicts[k]
-                it_m = self._member_item(cur or item, worker_run, t, None, None)
-                sub_m = {**worker_run, "t": t, "tree": None, "branch": None, "landed_on": m["before"]}
-                last_good = (len(members) - 1) if fail_idx is None else (fail_idx - 1)
-                m_checks = list(m.get("checks") or []) + (list(stage.get("compile_checks") or []) if idx == last_good else [])
-                if v == "works":
-                    played = {"sha": head, "at": now, "by": "integrator",
-                              "report": str(report) if report.is_file() else None}
-                    res_m: Result = {**self.runner.result(
-                        it_m, "landed", "landed and played in Unity on {}; the Opus review judges it when its map's "
-                        "run ends".format(head[:9]), sub_m, m["sha"], m_checks),
-                        "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
-                else:
-                    why_u = stage.get("unplayed") or "the integrator ended with no verdict"
-                    if sbqueue.play_lines(t.get("done_when")):
-                        res_m = {**self.runner.result(
-                            it_m, "landed", "landed and compiled on {}, not played in Unity: {}; it waits for an "
-                            "integrator to play its In Play lines".format(compiled["sha"][:9], why_u),
-                            sub_m, m["sha"], m_checks),
-                            "unplayed": why_u, "checked": "the after-landing checks (compile only): nothing was played",
-                            "compiled": compiled}
-                    else:
-                        res_m = {**self.runner.result(
-                            it_m, "landed", "landed and compiled on {}, nothing played in Unity ({}); the Opus review "
-                            "judges it when its map's run ends".format(compiled["sha"][:9], why_u),
-                            sub_m, m["sha"], m_checks),
-                            "compiled": compiled, "checked": "the after-landing checks (compile only): nothing was played"}
-                b["done"].append({"key": k, "res": res_m})
-            elif idx == fail_idx:
-                _, finding = verdicts[k]
-                tell = "\nThe integrator's report: {}".format(report) if report.is_file() else ""
-                reason_f = "the integrator could not make it work in Unity{}; its landing was backed out.{}".format(
-                    ": " + finding if finding else "", tell)
-                it_f = self._member_item(cur or item, worker_run, t, bad_tree, bad_branch)
-                sub_f = {**worker_run, "t": t, "tree": bad_tree, "branch": bad_branch}
-                if undo_err:
-                    res_f = self.runner.fail(it_f, sub_f, "{}\n{}: {}".format(reason_f, hub_git.UNDO_FAILED, undo_err),
-                                             m["sha"], m.get("checks") or ())
-                else:
-                    res_f = hub_unity.unity_failed(self.runner.again(it_f, sub_f, reason_f, m["sha"], m.get("checks") or ()))  # pyright: ignore[reportArgumentType, reportAssignmentType]
-                b["done"].append({"key": k, "res": res_f})
-            else:
-                self._release(k)
-                b["done"].append({"key": k, "note": "back in the queue as a single run: {} came before it in its bundle "
-                                  "and did not pass Unity Play".format(members[fail_idx]["key"])})
-        self._update(key, drop=("integrate",), bundle=b)
-        self._fan_out(cur or item, worker_run, b, tickets, commits)
-
     def _finish(self, item: Item, run: Run, over: bool) -> None:
         key = item["key"]
         with self.hub._lock:
@@ -2318,7 +1817,7 @@ class Supervisor:
             self._paused(item, run, asks)
             return
         if item.get("bundle") and item.get("integrate"):
-            self._finish_bundle_integrate(item, run, over)
+            self.kinds.of(item["integrate"]["repo"]).bundle_stage_ended(self, item, run, over)
             return
         if item.get("bundle"):
             self._finish_bundle(item, run, over)
@@ -2330,8 +1829,8 @@ class Supervisor:
                           + ("the ticket is no longer open" if found else "the tickets could not be read to check it"))
                 return
             run["t"] = row
-        if item.get("integrate"):  # its Unity stage ended: judged on the integrator's verdict and the checks
-            res = self.runner.integrated(item, run, over)
+        if item.get("integrate"):  # its stage ended: its kind judges it (the integrator's verdict and the checks)
+            res = self.kinds.of(item["integrate"]["repo"]).stage_result(self.runner, item, run, over)
             self._update(key, drop=("integrate", "integrate_only"))
         else:
             to = None if over else self.hub.integrator_for(item)
@@ -2479,208 +1978,6 @@ class Supervisor:
         for key in free:
             self._update(key, held=None, recheck_at=now, note="the build is green again: it lands now")
 
-    def _unity_ask(self, repo: str | Path) -> None:
-        """After Unity was not reached: ask editor_status now. No answer marks the repo down (queue["unity_down"]),
-        and the owner is told once; a repo already down is only noted as asked again. A flooded Editor (one exception
-        repeating in Editor.log, ticket 294) is not down: its scripts are reloaded once (hub_unity.flood_reload)."""
-        now = self.hub.now()
-        why = hub_unity.editor_answers(repo)
-        if why and not why.startswith(hub_unity.DIALOG_HOLDS) and hub_unity.flood_reload(repo, now):
-            why = ""
-        with self.hub._lock:
-            q = self.hub._data["queue"]
-            downs = q.setdefault("unity_down", {})
-            first = str(repo) not in downs
-            if why:
-                downs.setdefault(str(repo), {"since": now})
-                downs[str(repo)].update(at=now, why=why[:300])
-            elif first:
-                if not downs:
-                    del q["unity_down"]
-                return
-            else:
-                del downs[str(repo)]
-                if not downs:
-                    del q["unity_down"]
-            q["version"] += 1
-            self.hub._save()
-        if why and first:  # one message per stretch of silence, not one per ticket
-            print("sb hub: {}'s Unity does not answer: {}".format(Path(repo).name, why), file=sys.stderr, flush=True)
-            threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: Unity is not answering ({}). "
-                             "Nothing lands there until it does; the hub carries on by itself once it answers.".format(
-                                 Path(repo).name, why[:120]))).start()
-
-    def _unity_dialogs(self) -> None:
-        """Once a minute per Unity repo with anything running (a worker, check or review, the integrator), list Unity's
-        windows in a thread of its own; a dialog among them is a "needs you" row on the board and one phone message,
-        gone once the dialog is. Only finds and names it."""
-        now = self.hub.now()
-        with self.hub._lock:
-            repos = {str(i.get("repo")) for i in self.hub._data["queue"]["items"]
-                     if i.get("repo") and i["state"] in ("review", "integrate", "landed", "recheck") + hub_base.BUSY}
-            shown = [a for a in self.hub._data["agents"] if a.startswith("unity-dialog:")]
-        repos = {r for r in repos if hub_unity.is_unity(r)}
-        for a in shown:  # nothing runs there now: its row goes
-            if a[len("unity-dialog:"):] not in repos:
-                with self.hub._lock:
-                    self.hub._remove(a)
-                    self.hub._save()
-        for repo in repos:
-            if repo in self.dialog_busy or now < self.dialog_at.get(repo, 0) + hub_unity.DIALOG_POLL:
-                continue
-            self.dialog_at[repo] = now
-            self.dialog_busy.add(repo)
-
-            def look(repo: str = repo) -> None:
-                try:
-                    titles = hub_unity.unity_dialogs(self.windows()) or self.editor_dialogs(repo)
-                    self._dialog_row(repo, titles)
-                    self._popup_watch(repo, titles)
-                except Exception as e:  # a failed look never takes the hub down
-                    print("sb hub: Unity window list: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
-                finally:
-                    self.dialog_busy.discard(repo)
-            threading.Thread(target=look, daemon=True).start()
-
-    def _dialog_row(self, repo: str, titles: Sequence[str]) -> None:
-        agent = "unity-dialog:" + repo
-        with self.hub._lock:
-            row = self.hub._data["agents"].get(agent)
-            if not titles:
-                if row is not None:
-                    self.hub._remove(agent)
-                    self.hub._save()
-                return
-            text = hub_unity.dialog_text(titles)
-            if row is not None and row.get("note") == text:
-                return
-        self.hub.report({"agent": agent, "name": "Unity dialog in " + Path(repo).name, "role": "orchestrator",
-                         "state": "needs you", "note": text})
-        if row is None:
-            hub_http.notify("sb hub: needs you", "{}: {}".format(Path(repo).name, text))
-
-    def _popup_why_not(self, repo: str) -> str:
-        """Why the popup watchdog may not restart this repo's Editor now, else '' (a night runs, no chat holds its
-        Unity lock, the owner is away)."""
-        with self.hub._lock:
-            night = self.hub._night_live()
-            lock = self.hub._data["locks"].get(hub_unity.unity_lock(repo))
-        if night is None:
-            return "no night is running"
-        if lock and not str(lock.get("by") or "").startswith("sb-hub "):
-            return "{} holds {}".format(lock.get("by"), hub_unity.unity_lock(repo))
-        idle = hub_unity.owner_idle(self.unity_cmd)
-        if idle is None or idle < hub_unity.OWNER_AWAY:
-            return "the owner is at the keyboard"
-        return ""
-
-    def _popup_record(self, repo: str, **change: Any) -> tuple[str | None, PopupRecord]:
-        """(the night's id, this repo's watchdog record on the live night: {n, stopped, asked}), changed by `change`
-        and saved when given; (None, {}) with no night."""
-        with self.hub._lock:
-            night = self.hub._night_live()
-            if night is None:
-                return None, {}
-            rec = night.setdefault("unity_restarts", {}).setdefault(str(repo), {"n": 0})
-            if change:
-                rec.update(change)
-                self.hub._save()
-            return night["id"], cast(PopupRecord, dict(rec))  # the record _popup_record keeps, read back off the untyped night
-
-    def _popup_say(self, repo: str, text: str) -> None:
-        """Say what the watchdog did, once: a row on the board, a line in the night's log (the night record's `log`,
-        kept with it once it ends) and in the hub's log."""
-        with self.hub._lock:
-            night = self.hub._night_live()
-            if night is not None:
-                night.setdefault("log", []).append({"at": self.hub.now(), "text": "{}: {}".format(Path(repo).name, text)})
-                self.hub._save()
-        print("sb hub: {}: {}".format(Path(repo).name, text), file=sys.stderr, flush=True)
-        self.hub.report({"agent": "unity-restart:" + repo, "name": "Unity restarted in " + Path(repo).name,
-                         "role": "orchestrator", "state": "idle", "note": text})
-
-    def _popup_watch(self, repo: str, titles: Sequence[str]) -> None:
-        """The popup watchdog, after each look: a dialog seen for POPUP_RESTART_AFTER in a row, with the Editor not
-        answering editor_status (a modal holds its main thread), gets its Editor restarted (restart_unity), at most POPUP_RESTARTS times a night per repo, then what waited on Unity is
-        checked again at once. A restarted Editor that shows a dialog again asks the owner once (default: leave it),
-        and the watchdog leaves that repo alone for the night unless the owner says restart it once more."""
-        now = self.hub.now()
-        if not titles:
-            self.dialog_since.pop(repo, None)
-            return
-        since, last = self.dialog_since.get(repo) or (now, now)
-        if now - last > 3 * hub_unity.DIALOG_POLL:  # looks stopped in between: the dialog may have closed and come back
-            since = now
-        self.dialog_since[repo] = (since, now)
-        if now - since < hub_unity.POPUP_RESTART_AFTER:
-            return
-        nid, rec = self._popup_record(repo)
-        if nid is None:
-            return
-        if rec.get("stopped"):
-            with self.hub._lock:
-                q = self.hub._data["questions"].get(rec.get("asked") or "") or {}
-            if q.get("answer") != hub_unity.POPUP_AGAIN:
-                return
-            nid, rec = self._popup_record(repo, stopped=False, asked=None, n=min(rec.get("n", 0), hub_unity.POPUP_RESTARTS - 1))
-        if rec.get("n", 0) >= hub_unity.POPUP_RESTARTS:
-            return
-        if self._popup_why_not(repo):
-            return
-        inst = hub_unity.unity_editor(repo, self.unity_cmd)
-        if not inst:
-            return  # no Editor of this project listed: nothing of ours to restart
-        if "play" in str(inst.get("state") or "").lower():
-            return
-        if not hub_unity.editor_answers(repo, run=self.unity_cmd):
-            return  # it answers: no modal holds its main thread (a floating window of its own, not a popup)
-        version = inst.get("editorVersion") or inst.get("version") or hub_unity.project_version(repo)
-        if not version:
-            return
-        n = rec.get("n", 0) + 1
-        self._popup_record(repo, n=n)
-        shown = ", ".join(titles)
-        err = hub_unity.restart_unity(repo, version, run=self.unity_cmd)
-        self.dialog_since.pop(repo, None)
-        again = hub_unity.unity_dialogs(self.windows()) or self.editor_dialogs(repo)
-        if err or again:
-            what = "it shows {} again".format(", ".join(again)) if again else err
-            self._popup_say(repo, "Unity showed {} for {} minutes during the night, so the hub restarted the Editor "
-                            "({} of {} tonight), but {}. It restarts it no more tonight.".format(
-                                shown, hub_unity.POPUP_RESTART_AFTER // 60, n, hub_unity.POPUP_RESTARTS, what))
-            got = self.hub.ask("sb-hub", "{}'s Unity Editor was restarted after {} stayed up {} minutes, and {}. "
-                               "The hub leaves it alone for the rest of the night unless you say otherwise.".format(
-                                   Path(repo).name, shown, hub_unity.POPUP_RESTART_AFTER // 60, what),
-                               [hub_unity.POPUP_LEAVE, hub_unity.POPUP_AGAIN], hub_unity.POPUP_LEAVE, hub_unity.POPUP_ASK_WAIT)
-            self._popup_record(repo, stopped=True, asked=got["id"])
-            threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: Unity was restarted and {}".format(
-                Path(repo).name, what))).start()
-            return
-        self._dialog_row(repo, [])
-        self._popup_say(repo, "Unity showed {} for {} minutes during the night, so the hub restarted the Editor ({} of "
-                        "{} tonight) on {}; it is ready, and what waited on Unity is checked again now.".format(
-                            shown, hub_unity.POPUP_RESTART_AFTER // 60, n, hub_unity.POPUP_RESTARTS, version))
-        self._unity_back(repo)
-
-    def _unity_back(self, repo: str) -> None:
-        """The repo's Editor answers again (the watchdog restarted it): it is no longer down, and each of its items
-        that waited on Unity (held while it was down, or waiting to land again) goes on at once, with no try spent."""
-        now = self.hub.now()
-        with self.hub._lock:
-            q = self.hub._data["queue"]
-            downs = q.get("unity_down") or {}
-            if str(repo) in downs:
-                del downs[str(repo)]
-                if not downs:
-                    del q["unity_down"]
-                q["version"] += 1
-                self.hub._save()
-            keys = [i["key"] for i in q["items"] if str(i.get("repo")) == str(repo)
-                    and (i.get("unity_down") or i["state"] == "recheck")]
-        for key in keys:
-            self._update(key, drop=("unity_down",), recheck_at=now, note="Unity was restarted: it lands now")
-        self.hub.queue_kick.set()
-
     def _undo_watch(self) -> None:
         """A landing whose undo failed (hold_undo) stops holding its map and files once the main folder no longer
         holds it (backed out by hand), once the owner answers UNDO_GO_ON, or once the owner queues its ticket again.
@@ -2711,29 +2008,6 @@ class Supervisor:
             self.hub._save()
         self.hub.queue_kick.set()
 
-    def _unity_watch(self) -> None:
-        """Each repo whose Unity does not answer is asked editor_status again every UNITY_DOWN_POLL, in its own
-        thread so the tick never waits on a frozen Editor; once a repo is no longer down, each ticket it held goes
-        on at once (a recheck, its worker not run), with no try spent."""
-        now = self.hub.now()
-        with self.hub._lock:
-            q = self.hub._data["queue"]
-            downs = {r: dict(d) for r, d in (q.get("unity_down") or {}).items()}
-            free = [i["key"] for i in q["items"] if i.get("unity_down") and i["unity_down"] not in downs]
-        for key in free:
-            self._update(key, drop=("unity_down",), recheck_at=now, note="Unity answers again: it lands now")
-        for repo, d in downs.items():
-            if repo in self.unity_asking or now < (d.get("at") or 0) + hub_unity.UNITY_DOWN_POLL:
-                continue
-            self.unity_asking.add(repo)
-
-            def ask(repo: str = repo) -> None:
-                try:
-                    self._unity_ask(repo)
-                finally:
-                    self.unity_asking.discard(repo)
-            threading.Thread(target=ask, daemon=True).start()
-
     def _start_fix(self, repo: str, b: Mapping[str, Any]) -> None:
         """Queue the one fix run of this break, first in the queue, briefed with the check and its errors."""
         h = b["held"]
@@ -2746,7 +2020,7 @@ class Supervisor:
         prompt = template
         for k, v in (("{repo_name}", name), ("{repo}", repo), ("{cmd}", h["cmd"]), ("{head}", h["head"][:12]),
                      ("{since}", b.get("errors_by") or "a landing"), ("{files}", ", ".join(h.get("files") or [])),
-                     ("{errors}", "\n".join(b.get("errors") or []) or "(none recorded)"), ("{lock}", hub_unity.unity_lock(repo))):
+                     ("{errors}", "\n".join(b.get("errors") or []) or "(none recorded)"), ("{lock}", self.kinds.of(repo).lock(repo))):
             prompt = prompt.replace(k, v)
         try:
             key = self.hub._queue_job(repo, repo, prompt, None, hub_base.FIX_MODEL, "fix-build-" + name, hub=True)["key"]
@@ -2944,9 +2218,9 @@ class Supervisor:
     def _play_free(self, rv: Mapping[str, Any]) -> None:
         """Let go of the Unity lock a review's play still holds once the review ended (a play cut off mid-way): only
         when its own holder name holds it, so a landing's or a chat's lock is never touched (hub.unlock)."""
-        unity = rv.get("unity") or {}
-        if unity.get("by"):
-            self.hub.unlock(unity["lock"], unity["by"])
+        play = rv.get("unity") or {}
+        if play.get("by"):
+            self.hub.unlock(play["lock"], play["by"])
 
     @staticmethod
     def _play_plan(m: str, entries: Sequence[tuple[Item, Run, str | None]]) -> PlayLock | None:
@@ -2956,7 +2230,8 @@ class Supervisor:
         hub lock tools/play and tools/compile take, so landings and play checks get the Editor between two plays."""
         if not any(sbqueue.play_lines(run["t"].get("done_when")) for _, run, _ in entries):
             return None
-        key, by = hub_unity.unity_lock(entries[0][1]["t"]["repo"]), hub_run.PLAY_BY + m
+        repo = entries[0][1]["t"]["repo"]
+        key, by = hub_kinds.of(repo).lock(repo), hub_run.PLAY_BY + m
         hold = "{} {} hold {} --by {} --wait {} --".format(
             shlex.quote(sys.executable), shlex.quote(str(Path(hub_run.__file__).resolve().with_name("sbhub.py"))),
             shlex.quote(key), shlex.quote(by), hub_run.REVIEW_LOCK_WAIT)
@@ -2965,17 +2240,17 @@ class Supervisor:
     def _play_note(self, rv: Mapping[str, Any]) -> None:
         """A running review's tickets say what its play is doing: waiting for the Editor (naming who holds it, from
         the hub's last refused try of the review's holder), playing, or back to reading the code."""
-        unity = rv.get("unity") or {}
-        if not unity.get("by"):
+        play = rv.get("unity") or {}
+        if not play.get("by"):
             return
         with self.hub._lock:
-            holder = (self.hub._data["locks"].get(unity["lock"]) or {}).get("by")
-            refused = self.hub.lock_refused.get(unity["by"])
+            holder = (self.hub._data["locks"].get(play["lock"]) or {}).get("by")
+            refused = self.hub.lock_refused.get(play["by"])
         runs = "the Opus review runs on {}".format(rv.get("agent"))
-        if holder == unity["by"]:
-            note = "{}, playing its In Play lines in Unity ({})".format(runs, unity["lock"])
-        elif refused and refused[0] == unity["lock"] and holder:
-            note = "{}, waits for Unity to play its In Play lines: {} is held by {}".format(runs, unity["lock"], holder)
+        if holder == play["by"]:
+            note = "{}, playing its In Play lines in Unity ({})".format(runs, play["lock"])
+        elif refused and refused[0] == play["lock"] and holder:
+            note = "{}, waits for Unity to play its In Play lines: {} is held by {}".format(runs, play["lock"], holder)
         else:
             note = runs
         for key in rv["keys"]:
@@ -3006,7 +2281,7 @@ class Supervisor:
         """A review that could not even start (the same fault would meet every retry): the ticket's commit stays
         where it landed, nothing reverts it, but it ends as `failed` and `unreviewed`, never as a routine recheck:
         the night counts it, the ticket says so and reopens, and Recheck (recheck_now) starts the review again."""
-        note = hub_unity.UNREVIEWED + " review could not start: " + why
+        note = hub_run.UNREVIEWED + " review could not start: " + why
         name, _, num = item["key"].rpartition("#")
         self.runner.sbmap("comment", name, "{:03d}".format(int(num)), "--text",
                           "The sb hub landed commit {} for this ticket but its Opus review could not start ({}). "
@@ -3064,7 +2339,7 @@ class Supervisor:
                                "tree": r.get("tree"), "repo": r.get("repo"),
                                # an older hub's whole-review lock stays its; else its plays' holder, freed if left
                                "unity": {"lock": lock[0], "by": lock[1], "held": True} if lock else
-                               {"lock": hub_unity.unity_lock(repo), "by": hub_run.PLAY_BY + m} if repo else None}
+                               {"lock": self.kinds.of(repo).lock(repo), "by": hub_run.PLAY_BY + m} if repo else None}
             for i in items:
                 self._update(i["key"], note="the Opus review runs on {}, started before the hub restarted".format(
                     r.get("agent")))
@@ -3114,11 +2389,11 @@ class Supervisor:
                 entries.append((item, self._review_run(item, row), item.get("commit")))
             if not entries:
                 continue
-            unity = self._play_plan(m, entries)  # takes no lock: each of its plays does, for that play alone
+            play = self._play_plan(m, entries)  # takes no lock: each of its plays does, for that play alone
             try:
-                rv = self.runner.review_start(entries, **({"unity": unity} if unity else {}))
+                rv = self.runner.review_start(entries, **({"play": play} if play else {}))
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
-                self._play_free({"unity": unity})
+                self._play_free({"unity": play})
                 repo = entries[0][1]["t"]["repo"]
                 if (isinstance(e, KeyError) and "cannot fill" in str(e) and self.runner.rebuild.mine(repo)
                         and self._restart_once(repo, str(e))):
@@ -3129,7 +2404,7 @@ class Supervisor:
                     self._apply(item, self._review_unstarted(item, "{}: {}".format(type(e).__name__, e)))
                 continue
             rv["at"] = self.hub.now()
-            rv["unity"] = unity
+            rv["unity"] = play
             self.reviews[m] = rv
             started.append(m)
             # its process on record, as a worker's: a hub that restarts while it runs adopts it (_adopt_reviews)
@@ -3355,13 +2630,14 @@ class Supervisor:
         names, whys, busy = hub_usage.pool(q), [], False
         pin = item.get("agent")
         self.fell.pop(item["key"], None)
-        if item.get("integrate_only"):  # a Unity pass is an integrator: only an agent that can run one (ticket 257)
+        if item.get("integrate_only"):  # a pass on main is an integrator: only an agent that can run one (ticket 257)
             names = [n for n in names if hub_agents.can_integrate(self.hub._data["installed"].get(n))]
             if pin and pin not in names:
                 pin = None
             if not names:
-                return None, None, "not played in Unity ({}): it waits for an integrator, and no agent here can run " \
-                    "one".format(item.get("unplayed") or "a Unity pass")
+                name = self.kinds.of(item.get("repo") or (t or {}).get("repo")).name
+                return None, None, "not played in {} ({}): it waits for an integrator, and no agent here can run " \
+                    "one".format(name, item.get("unplayed") or "a {} pass".format(name))
         off = set(item.get("not_on") or ())  # accounts that left its work unsaved: never given it again (ticket 270)
         left_on = pin if pin in off else None
         if off:
@@ -3504,18 +2780,17 @@ class Supervisor:
             # skipped naming the ticket it is stuck on. A map whose landing could not be backed out waits whole and
             # is not judged (ticket 192)
             stuck = sbqueue.stuck_maps(hub_undo.undo_free(q, q["items"]), mine, live)
-            downs = q.get("unity_down") or {}
 
-            def unity_held(k: str, repo: str | None) -> bool:  # its repo's Unity does not answer and the ticket it waits on did not really fail
-                if str(repo) not in downs:
+            def tool_held(k: str, repo: str | None) -> bool:  # its repo's tool does not answer and the ticket it waits on did not really fail
+                if not self.kinds.down(q, repo):
                     return False
                 root, why = sbqueue.stuck_on(k, mine, live, q["items"])
-                return why != "failed" or hub_unity.unity_unjudged(next((i.get("note") for i in q["items"] if i["key"] == root), ""))
+                return why != "failed" or self.kinds.unreached(next((i.get("note") for i in q["items"] if i["key"] == root), ""))
             for m, ks in stuck.items():
                 for k in ks:
                     root, why = sbqueue.stuck_on(k, mine, live, q["items"])
-                    if unity_held(k, repo_of(next(i for i in q["items"] if i["key"] == k))):
-                        continue  # Unity does not answer for its repo: the map waits for it, it is not stuck
+                    if tool_held(k, repo_of(next(i for i in q["items"] if i["key"] == k))):
+                        continue  # its repo's tool does not answer: the map waits for it, it is not stuck
                     title = (by.get(root) or {}).get("title") or next(
                         (i.get("title") for i in q["items"] if i["key"] == root and i.get("title")), "")
                     item = next(i for i in q["items"] if i["key"] == k)
@@ -3577,8 +2852,8 @@ class Supervisor:
                     continue  # its repo's build is broken outside any ticket: nothing new starts on it
                 if hub_undo.undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
                     continue  # its map's landing, or one its paths touch, could not be backed out: it waits for you
-                if item.get("integrate_only") and str(repo) in (q.get("unity_down") or {}):
-                    continue  # a Unity pass is an integrator: none starts while the repo's Unity does not answer
+                if item.get("integrate_only") and self.kinds.down(q, repo):
+                    continue  # a pass on main is an integrator: none starts while the repo's tool does not answer
                 if first.get(repo, item["key"]) != item["key"]:
                     continue  # a failed ticket its map waits on goes again before anything else of its repo
                 if t is not None and sbqueue.layer_of(t):
@@ -3597,8 +2872,8 @@ class Supervisor:
                     skip = "no longer open: " + (why or "resolved or out of scope since it was queued")
                 else:
                     state, reason = sbqueue.classify(mine[item["key"]], live, rows)
-                    if state == "blocked" and unity_held(item["key"], repo):
-                        continue  # the map waits for its repo's Unity: nothing is skipped
+                    if state == "blocked" and tool_held(item["key"], repo):
+                        continue  # the map waits for its repo's tool: nothing is skipped
                     if state != "ready":
                         skip = "{}: {}".format(state, reason)
                     elif not hub_providers.usable_project(t.get("repo")):
@@ -3624,7 +2899,7 @@ class Supervisor:
                 if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
                     tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
                     paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
-                elif layer or parallel(t["repo"]) > 1 or hub_unity.is_unity(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                elif layer or parallel(t["repo"]) > 1 or self.kinds.of(t["repo"]).stage(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                         item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
                         hub_agents.driver_for(inst).needs_worktree(inst or {})):  # its own worktree; a later
                     # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
@@ -3745,8 +3020,8 @@ class Supervisor:
                         Path(repo or "").name, ", ".join(Path(f).name for f in h.get("files") or []) or "files"))
                 elif i["kind"] == "ticket" and hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None):
                     w = ("build", None, hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None)[1])  # pyright: ignore[reportOptionalSubscript]  # undo_hold is truthy on the test just above
-                elif i.get("integrate_only") and str(repo) in (q.get("unity_down") or {}):
-                    w = ("unity", None, hub_unity.unity_down_note(q["unity_down"][str(repo)]))
+                elif i.get("integrate_only") and (down := self.kinds.down(q, repo)):
+                    w = ("unity", None, down)  # "unity": the board's name for this wait
                 elif t is not None and ahead(t):
                     w = ("after", ahead(t), "comes after {}, which has not landed".format(ahead(t)))
                 elif t is not None and hub_git.parked_hold(items, i["key"], t.get("paths")):
@@ -3822,8 +3097,8 @@ class Supervisor:
         self.procs[key] = run
 
     def _launch(self, item: Item, t: Row, name: str, inst: dict[str, Any]) -> None:
-        if item.get("integrate_only"):
-            self._pass(item, t, name)
+        if item.get("integrate_only"):  # a pass on main: its kind runs it, no worker
+            self.kinds.of(t["repo"]).start_pass(self, item, t, name)
             return
         run, res = self.runner.start(item, t, name, inst, board=self._board(t["map"]))
         if res is not None and item.get("bundle"):  # each of its tickets goes back alone, no try spent
@@ -3927,10 +3202,10 @@ class Supervisor:
 import hub_agents  # noqa: E402
 import hub_git  # noqa: E402
 import hub_http  # noqa: E402
+import hub_kinds  # noqa: E402
 import hub_providers  # noqa: E402
 import hub_rebuild  # noqa: E402
 import hub_run  # noqa: E402
 import hub_state  # noqa: E402
 import hub_undo  # noqa: E402
-import hub_unity  # noqa: E402
 import hub_usage  # noqa: E402

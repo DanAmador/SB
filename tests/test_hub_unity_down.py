@@ -316,7 +316,7 @@ class UnityDownTest(RunnerCase):
     def test_a_flood_seen_when_the_hub_asks_is_reloaded_and_not_down(self):
         self.timed_out()
         self.editor_log(flood=True)
-        self.sup._unity_ask(self.repo)
+        self.sup.kinds.get(sbhub.UnityKind).ask(self.sup, self.repo)
         self.assertIsNone(self.down())
         self.assertEqual(len(self.recompiles()), 1)
         self.assertEqual(self.unity_told(), [])

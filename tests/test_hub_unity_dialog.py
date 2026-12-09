@@ -63,9 +63,10 @@ class DialogWatchTest(RunnerCase):
         def windows():
             self.looks.append(self.clock())
             return list(self.shown)
-        self.sup.windows = windows
+        self.kind = self.sup.kinds.get(sbhub.UnityKind)  # the Unity kind's live state (hub_kinds)
+        self.kind.windows = windows
         self.reported = []  # the dialog editor_status reports (blocked_by_dialog)
-        self.sup.editor_dialogs = lambda repo: list(self.reported)
+        self.kind.editor_dialogs = lambda repo: list(self.reported)
         with self.hub._lock:
             self.hub._data["queue"]["items"].append({"key": "repo/one#9", "kind": "ticket", "state": "running",
                                                      "repo": str(self.repo), "note": "", "runner": sbhub.CHAT_RUNNER})
@@ -76,8 +77,8 @@ class DialogWatchTest(RunnerCase):
     def look(self, state="running"):
         with self.hub._lock:
             self.hub._data["queue"]["items"][-1]["state"] = state
-        self.sup._unity_dialogs()
-        self.until(lambda: not self.sup.dialog_busy)
+        self.kind.look(self.sup)
+        self.until(lambda: not self.kind.dialog_busy)
 
     def test_a_dialog_is_named_once_listed_once_a_minute_and_gone_when_it_closes(self):
         self.look()
@@ -103,7 +104,7 @@ class DialogWatchTest(RunnerCase):
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.shown = [MAIN, {"owner": "Unity", "name": "Reimport", "layer": 0, "w": 400, "h": 160}]
-        with mock.patch.object(sbhub, "DIALOG_TICK", 0.05), mock.patch.object(self.sup, "tick", lambda: gate.wait(30)), \
+        with mock.patch.object(sbhub, "LOOK_EVERY", 0.05), mock.patch.object(self.sup, "tick", lambda: gate.wait(30)), \
                 mock.patch.object(self.hub, "agents_scan", lambda: None):
             with self.hub._lock:
                 self.hub._data["queue"]["items"][-1]["state"] = "running"
@@ -157,7 +158,7 @@ class PopupWatchdogTest(DialogWatchTest):
         self.after_open = [MAIN]
         self.answers = False  # True: the Editor answers editor_status, whatever windows it shows
         self.real = False  # True: a blocked Editor answers as the pipeline does, success with blocked_by_dialog
-        self.sup.unity_cmd = self.cmd
+        self.kind.unity_cmd = self.cmd
         with self.hub._lock:
             self.night = self.hub._night_start()["id"]
             self.hub._save()
@@ -241,7 +242,7 @@ class PopupWatchdogTest(DialogWatchTest):
     def test_no_restart_without_a_night_with_a_chat_on_the_lock_with_the_owner_here_or_in_play(self):
         def stays(why):
             self.calls.clear()
-            self.sup.dialog_since.clear()
+            self.kind.dialog_since.clear()
             self.popup_for(12)
             self.assertEqual(self.unity_calls(), [], why)
         self.idle = 30

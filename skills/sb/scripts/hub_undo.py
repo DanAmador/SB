@@ -38,7 +38,7 @@ def tidy_stage(repo: str | Path, stage: Mapping[str, Any], patch: str | Path) ->
             Path(patch).write_text(out if rc == 0 else "", encoding="utf-8")
         except OSError:
             return []  # nothing restored when its changes could not be kept
-        with hub_unity.scenes_closed(repo):
+        with hub_kinds.of(repo).closed_for_git(repo):
             hub_git._git_run(repo, "checkout", "--", *left, timeout=60)
     return left
 
@@ -101,7 +101,7 @@ def revert_landing(repo: str | Path, before: str, sha: str, why: str,
     if rc != 0:
         return "git commit-tree failed: " + hub_base.firstline(err), None
     hub_git.checkout_lock(repo)  # a crashed git's leftover lock goes first; a live one is waited for (UNDO_LOCK_WAIT)
-    with hub_unity.scenes_closed(repo):
+    with hub_kinds.of(repo).closed_for_git(repo):
         for _ in range(2):  # Unity may write one of them again between the drop and the merge: once more then
             dropped = _drop_for_revert(repo, touched, patch)
             if dropped:
@@ -241,14 +241,14 @@ class UndoFailedRecord(TypedDict):
 
 
 def hold_undo(hub: Hub, landing: Mapping[str, Any], err: str) -> UndoFailedRecord:
-    """The undo of `landing` failed with `err`: the repo's Unity lock is let go (and any landing lock it held), and
+    """The undo of `landing` failed with `err`: the repo's lock is let go (and any landing lock it held), and
     the landing is kept in the queue's `undo_failed`, so its map and the tickets that touch its files wait while the
     rest of the repo goes on; the owner is asked once, with UNDO_LEAVE the default. The record (see undo_hold)."""
     repo, key = str(landing["repo"]), landing["key"]
     files = sorted({f for f in "\n".join(
         [hub_git._git(repo, "diff", "--name-only", landing["before"], landing["sha"])] +
         [hub_git._git(repo, "show", "--name-only", "--format=", c) for c in landing.get("own") or ()]).split() if f})
-    hub.unlock(hub_unity.unity_lock(repo), hub_git._landing_by(landing))
+    hub.unlock(hub_kinds.of(repo).lock(repo), hub_git._landing_by(landing))
     with hub._lock:
         q = hub._data["queue"]
         old = (q.get("undo_failed") or {}).get(key) or {}
@@ -307,4 +307,4 @@ REPLAY_FAILED = ("the main folder is backed out, but its work could not be put b
 import hub_base  # noqa: E402
 import hub_git  # noqa: E402
 import hub_http  # noqa: E402
-import hub_unity  # noqa: E402
+import hub_kinds  # noqa: E402

@@ -368,6 +368,37 @@ Finished work has one door into a repo's session branch. Seven rules, each held 
    repo runs, then switches on with one build and one restart.
    Test: `test_hub_rebuild.py` `test_it_waits_while_a_ticket_of_the_repo_is_landing`.
 
+### Project kinds
+
+The run (`hub_run.py`) and the queue's loop (`hub_supervisor.py`) never name a tool. Whatever a repo's own tool needs,
+such as the Unity Editor, they ask the repo's **kind** (ticket 238). `hub_kinds.py` holds the questions (`ProjectKind`)
+and `PlainKind`, which answers "nothing to do" to each one. `Kinds.of(repo)` is the one place that picks a repo's kind:
+the first registered kind whose `owns(repo)` is true, else plain. The Unity kind is `hub_unity.UnityKind`; it owns a
+repo with `ProjectSettings/ProjectVersion.txt`. Each hub keeps one instance of each kind (`TicketRun.kinds`), so a
+kind's live state, such as what its watch saw, is that hub's own.
+
+To add a kind:
+
+1. Write a module `hub_<tool>.py` with a class that subclasses `hub_kinds.PlainKind`. Give it a `name` (owner texts
+   say "the {name} stage of ..."), a static `owns(repo)`, and only the answers that differ from plain:
+   - `worker_brief`: the env and brief text a worker gets.
+   - `down` / `busy` / `unreached`: a landing waits, with no try spent.
+   - `stage` and its methods (`stage_result`, `start_stage`, `undo_stage`, `land_bundle`, `bundle_stage_ended`):
+     a run in the main folder after landing, which holds the repo's lock until it ends.
+   - `start_pass`: a pass on main with no worker.
+   - `runs_line` / `check_line` / `line_needs_lock`: check lines that name the tool.
+   - `applied`: results the kind queues itself.
+   - `watch`: called once a tick.
+   - `look`: called every `LOOK_EVERY` seconds on a thread of its own.
+2. Register it at the bottom of the module with `hub_kinds.register(MyKind)`. Add `import hub_<tool>` to the
+   bottom of `hub_kinds.py` and to `sbhub.py`'s imports and `MODULES`, so tests can patch its names through `sbhub`.
+3. Change nothing in the core. If the core needs a new question, add it to `ProjectKind` and `PlainKind` first.
+
+Every kind uses the same lock name, `unity:<repo>` (`hub_kinds.LOCK_PREFIX`). Chat sessions, saved states and the
+board already use that name. A queue record a kind keeps keeps its stored key; the Unity one is `queue["unity_down"]`.
+Tests: `test_hub_kinds.py` `test_a_ticket_of_a_third_kind_is_briefed_waits_while_its_tool_is_busy_and_lands` (a
+fake kind registered by the test alone) and `test_the_run_and_the_queue_loop_import_no_unity_and_name_none`.
+
 ## The board and the phone page
 
 The hub page (`http://127.0.0.1:8765/`) is a kanban board that redraws itself every few seconds, keeping

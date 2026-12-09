@@ -1278,7 +1278,7 @@ class WholeMapsTest(unittest.TestCase):
         silent = "the Editor did not answer editor_status in 30 s"
         with mock.patch.object(sbhub, "notify", lambda title, text: None), \
                 mock.patch.object(sbhub, "editor_answers", lambda repo, run=None: silent):
-            self.sup._unity_ask(self.r1)  # what the hub does when a landing reports Unity was not reached
+            self.sup.kinds.get(sbhub.UnityKind).ask(self.sup, self.r1)  # what the hub does when a landing reports Unity was not reached
         self.sup._update("r/a#1", state="recheck", ended=None, pid=None, started=None, recheck_at=None,
                          unity_down=str(self.r1), note="Unity does not answer; it lands when Unity answers")
         self.assertEqual(self.h.state()["queue"]["unity_down"][str(self.r1)]["why"], silent)
@@ -1291,8 +1291,8 @@ class WholeMapsTest(unittest.TestCase):
         self.assertEqual(self.h.state()["queue"]["maps"], ["r/a"])
         self.assertEqual(self.started, ["r/a#1"])
         with mock.patch.object(sbhub, "editor_answers", lambda repo, run=None: ""):  # the Editor answers again
-            self.sup._unity_ask(self.r1)
-        self.sup._unity_watch()  # the next poll frees what it held
+            self.sup.kinds.get(sbhub.UnityKind).ask(self.sup, self.r1)
+        self.sup._kinds_watch()  # the next poll frees what it held
         self.assertNotIn("unity_down", self.h.state()["queue"])
         a1 = self.items()["r/a#1"]
         self.assertNotIn("unity_down", a1)
