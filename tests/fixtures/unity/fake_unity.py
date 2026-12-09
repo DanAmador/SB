@@ -19,7 +19,10 @@ per `job wait` call in turn (the last repeats):
 FAKE_UNITY_SLEEP: seconds each `job wait` takes. FAKE_UNITY_DETACH=down: `command` answers as an Editor that is not
 running does (no JSON), exit 1.
 `command editor_status` without --detach (the hub asking whether Unity answers, ticket 189) answers editor_status.json;
-FAKE_UNITY_STATUS=down answers editor_not_running.json with exit 12 instead, as the real CLI does.
+FAKE_UNITY_STATUS=down answers editor_not_running.json with exit 12 instead, as the real CLI does; =hang does not answer
+(it sleeps FAKE_UNITY_HANG seconds, default 60, then exits 1), as an Editor whose main thread is flooded or frozen,
+until a `command recompile` is in FAKE_UNITY_LOG: the reload cleared the flood, and it answers as a live Editor.
+`command recompile --detach` (the hub reloading a flooded Editor's scripts, ticket 294) answers as any --detach.
 `command eval` (the hub closing the open scenes around a git write) answers in the shape the live Editor gave on
 2026-11-22 (data.result.result is the code's returned string). The close answers FAKE_UNITY_SCENES (default: one
 scene, Assets/Scenes/Main.unity, loaded and active; `playing` for an Editor in Play; `down` for no Editor, exit 12);
@@ -69,12 +72,24 @@ def log(argv):
         return sum(1 for line in f if '"job", "wait"' in line)
 
 
+def reloaded():
+    """Whether a `command recompile` was sent (FAKE_UNITY_LOG)."""
+    try:
+        with open(os.environ["FAKE_UNITY_LOG"]) as f:
+            return any(json.loads(line)["argv"][:2] == ["command", "recompile"] for line in f)
+    except (KeyError, OSError):
+        return False
+
+
 def main(argv):
     waits = log(argv)
     if argv[:2] == ["command", "editor_status"] and "--detach" not in argv:
         if os.environ.get("FAKE_UNITY_STATUS") == "down":
             print(json.dumps(sample("editor_not_running.json"), indent=2))
             return 12
+        if os.environ.get("FAKE_UNITY_STATUS") == "hang" and not reloaded():
+            time.sleep(float(os.environ.get("FAKE_UNITY_HANG") or 60))
+            return 1
         print(json.dumps(sample("editor_status.json"), indent=2))
         return 0
     if argv[:2] == ["command", "eval"] and "--detach" not in argv:

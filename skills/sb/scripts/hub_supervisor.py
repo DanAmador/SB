@@ -2481,9 +2481,12 @@ class Supervisor:
 
     def _unity_ask(self, repo: str | Path) -> None:
         """After Unity was not reached: ask editor_status now. No answer marks the repo down (queue["unity_down"]),
-        and the owner is told once; a repo already down is only noted as asked again."""
-        why = hub_unity.editor_answers(repo)
+        and the owner is told once; a repo already down is only noted as asked again. A flooded Editor (one exception
+        repeating in Editor.log, ticket 294) is not down: its scripts are reloaded once (hub_unity.flood_reload)."""
         now = self.hub.now()
+        why = hub_unity.editor_answers(repo)
+        if why and not why.startswith(hub_unity.DIALOG_HOLDS) and hub_unity.flood_reload(repo, now):
+            why = ""
         with self.hub._lock:
             q = self.hub._data["queue"]
             downs = q.setdefault("unity_down", {})

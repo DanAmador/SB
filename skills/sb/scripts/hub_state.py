@@ -548,7 +548,9 @@ class Hub:
         self._disk = None  # state.json as this copy last read or wrote it: (inode, mtime, size)
         self.supervisor = None  # the Supervisor running the queue, once one is made (POST /api/review/now)
         self._run = run  # () -> the open tickets (list or JSON); sbmap when None
-        self.launcher = launcher or hub_agents.launch  # starts one worker; tests hand in their own
+        inner = launcher or hub_agents.launch  # starts one worker; tests hand in their own
+        # every brief the hub sends ends with the rule to unhook Editor update callbacks (ticket 294)
+        self.launcher: Callable[..., Any] = lambda inst, brief, *a, **kw: inner(inst, hub_unity.with_unhook(brief), *a, **kw)
         self._tcache = (0.0, None)
         self._renamed = {}  # old queue key -> its key after sbmap move
         self._mcache = {}  # map -> (when, sbmap's answer or None when it had none), for /api/map
