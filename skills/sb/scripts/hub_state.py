@@ -625,10 +625,26 @@ class Hub:
         for e in self._data["installed"].values():
             e.setdefault("models", hub_usage.models_of(e))  # an entry from before per-agent models
         self._sync_maps(self._data["queue"])  # a queue saved before maps: its maps in their first tickets' order
+        self._adopt_timers()
         with self._lock:
             self._end_rows()  # rows of items that ended while no hub was watching
             if self._night_settle():  # a night left stopping with nothing at work ends now
                 self._save()
+
+    def _adopt_timers(self) -> None:
+        """A state saved before the timers table (ticket 137) keeps the close-off day, the stop time and each item's
+        recheck time as fields: they become rows (a day already closed off a done row), and the fields go."""
+        q = self._data["queue"]
+        day = q.pop("close_off_day", None)
+        if day:
+            self.inbox.timer_adopt("close_off", str(day), 0, "done")
+        stop = q.pop("stop_at", None)
+        if stop:
+            self.inbox.timer_adopt("stop", "queue", stop)
+        for item in q.get("items") or []:
+            at = item.pop("recheck_at", None)
+            if at is not None and item.get("key"):
+                self.inbox.timer_adopt("recheck", item["key"], at)
 
     def _stamp(self) -> tuple[int, int, int] | None:
         try:

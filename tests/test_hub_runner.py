@@ -390,6 +390,25 @@ class TimersTest(unittest.TestCase):
         self.assertEqual(len(self.fired()), 3)
         self.assertEqual(self.inbox.timer_due("close_off", "queue"), 1800.0)
 
+    def test_a_state_saved_before_the_table_moves_its_three_fields_into_rows_when_it_loads(self):
+        home = Path(self._tmp.name) / "old"
+        home.mkdir()
+        item = {**Hub._item("repo/one#1"), "state": "recheck", "recheck_at": 1500.0}
+        (home / "state.json").write_text(json.dumps({"queue": {
+            "version": 3, "seeded": True, "paused": False, "agent": None, "maps": [], "items": [item],
+            "close_off_day": "2026-12-09", "stop_at": 2000.0}}), encoding="utf-8")
+        hub = Hub(home, run=lambda: "[]", now=lambda: self.t)
+        self.addCleanup(hub.stop_inbox)
+        self.addCleanup(hub.inbox.close)
+        q = hub._data["queue"]
+        self.assertTrue(hub.inbox.timer_seen("close_off", "2026-12-09"))  # that day is closed off: not run again
+        self.assertIsNone(hub.inbox.timer_due("close_off", "2026-12-09"))
+        self.assertEqual(hub.inbox.timer_due("stop", "queue"), 2000.0)
+        self.assertEqual(hub.inbox.timer_due("recheck", "repo/one#1"), 1500.0)
+        self.assertNotIn("recheck_at", q["items"][0])
+        self.assertNotIn("close_off_day", q)
+        self.assertNotIn("stop_at", q)
+
     def test_a_due_row_the_hub_applies_marks_the_ticket_due_through_the_event_loop(self):
         home = Path(self._tmp.name) / "hub"
         hub = Hub(home, run=lambda: "[]", now=lambda: self.t)

@@ -152,6 +152,14 @@ class Inbox:
             else:
                 self._conn().execute("DELETE FROM timers WHERE kind = ? AND target = ?", (kind, str(target)))
 
+    def timer_adopt(self, kind: str, target: str, due: float, status: str = "pending") -> None:
+        """Take in a timer an older hub kept as a field: a row of its own, never over one already there."""
+        if kind not in TIMER_KINDS:
+            raise ValueError("unknown timer kind: {}".format(kind))
+        with self._lock:
+            self._conn().execute("INSERT OR IGNORE INTO timers (kind, target, due, status) VALUES (?, ?, ?, ?)",
+                                 (kind, str(target), float(due), status))
+
     def timer_due(self, kind: str, target: str) -> float | None:
         """When this timer fires next, or None when it has none waiting."""
         with self._lock:
