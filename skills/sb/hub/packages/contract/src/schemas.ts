@@ -71,6 +71,8 @@ export const Landing = z.strictObject({
   branch: z.string(),
   /** A Unity pass: nothing to merge, only the integrator's play. */
   only: z.boolean().optional(),
+  /** A Unity pass of an item landed and compiled but never played: the claim from its landing that still holds. */
+  unplayed_before: z.string().optional(),
 });
 export const Lock = z.strictObject({ by: z.string(), at: Seconds, landing: Landing.optional() });
 export type Lock = z.infer<typeof Lock>;
@@ -428,6 +430,9 @@ export const TicketItem = z.strictObject({
     done: z.array(z.record(z.string(), z.unknown())).optional(),
     cut: z.string().nullable().optional(),
     total: z.record(z.string(), z.unknown()).optional(),
+    /** What the hub judged before the integrator ran (per ticket), and the commit each ticket made. */
+    pre_done: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+    commits: z.record(z.string(), z.unknown()).optional(),
   }).optional(),
   /** The bundle it ran in, or went back to the queue from: it runs alone from then on. */
   from_bundle: z.string().optional(),
@@ -752,6 +757,8 @@ export type ChatRun = z.infer<typeof ChatRun>;
 /** One row of the timers table (ticket 137): what the scheduler turns into an event when `due` comes. */
 export const TimerRow = z.strictObject({
   id: z.number().int(),
+  /** How many times the row was set: each set is its own event, even for the same time. */
+  gen: z.number().int().optional(),
   kind: z.enum(["recheck", "review", "close_off", "stop"]),
   target: z.string(),
   due: Seconds,

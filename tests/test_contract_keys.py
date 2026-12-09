@@ -53,6 +53,7 @@ console.log(JSON.stringify({
   item: [...new Set([...keys(c.TicketItem), ...keys(c.JobItem)])].sort(),
   ticket: keys(c.TicketItem), job: keys(c.JobItem),
   fail: keys(c.Fail), queue: keys(c.Queue), lock: keys(c.Lock), agent: keys(c.AgentRow),
+  bundle: keys(c.TicketItem.shape.bundle.unwrap()), landing: keys(c.Landing), timer: keys(c.TimerRow),
   itemState: c.ItemState.options, agentState: c.AgentState.options,
 }));
 """ % json.dumps(INDEX)
@@ -197,7 +198,7 @@ class Scan:
     """The keys the hub's modules write, by what they write onto, with the first place each is written."""
 
     def __init__(self, files):
-        self.keys = {k: {} for k in ("item", "fail", "queue", "lock", "agent")}
+        self.keys = {k: {} for k in ("item", "fail", "queue", "lock", "agent", "bundle", "landing")}
         self.states = {}
         trees = [(path.name, ast.parse(path.read_text(encoding="utf-8"))) for path in files]
         self.item_calls = set(ITEM_CALLS)
@@ -222,7 +223,33 @@ class Scan:
                     for e in n.value.elts:
                         self.add("agent", _str(e), "{}:{}".format(name, n.lineno))
 
+    def _nested(self, fn, name):
+        """Keys written onto an item's bundle (a name bound from ...["bundle"] / .get("bundle")) and onto a landing
+        (a name `landing`, or `bundle_landing`, given a dict literal or a subscript write)."""
+        bundles = {a.arg for a in fn.args.args if a.arg == "b" and "bundle" in fn.name}  # def _fan_out(self, item, run, b)
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) \
+                    and ('["bundle"]' in _text(n.value) or '"bundle"' in _text(n.value) and ".get(" in _text(n.value)):
+                bundles.add(n.targets[0].id)
+        for n in ast.walk(fn):
+            where = "{}:{}".format(name, getattr(n, "lineno", 0))
+            if isinstance(n, ast.Assign) and len(n.targets) == 1:
+                t, v = n.targets[0], n.value
+                if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
+                    kind = "bundle" if t.value.id in bundles else "landing" if t.value.id in (
+                        "landing", "bundle_landing") else None
+                    if kind and _str(t.slice) is not None:
+                        self.add(kind, _str(t.slice), where)
+                if isinstance(t, ast.Name) and t.id in ("landing", "bundle_landing") and isinstance(v, ast.Dict) \
+                        and None not in v.keys:  # a spread is a local copy for the undo, not the lock's landing
+                    for k in v.keys:
+                        self.add("landing", _str(k) if k is not None else None, where)
+                if isinstance(t, ast.Subscript) and _str(t.slice) == "bundle" and isinstance(v, ast.Dict):
+                    for k in v.keys:
+                        self.add("bundle", _str(k) if k is not None else None, where)
+
     def _function(self, fn, name):
+        self._nested(fn, name)
         binds = {}  # name -> [(line, kind)]
         dicts = {}  # a local dict's name -> the keys it was given (fields = {...}; fields["x"] = ...)
         known = {}  # latest non-None kind by name, in source order, for simple aliases (old -> item)
@@ -410,6 +437,8 @@ class PythonKeysTest(unittest.TestCase):
         self.assertLessEqual({"model", "why", "commit", "unity"}, set(self.scan.keys["fail"]))
         self.assertLessEqual({"stall", "hub_update", "unity_down", "version"}, set(self.scan.keys["queue"]))
         self.assertLessEqual({"by", "at", "landing"}, set(self.scan.keys["lock"]))
+        self.assertLessEqual({"pre_done", "commits"}, set(self.scan.keys["bundle"]))
+        self.assertLessEqual({"key", "only", "unplayed_before"}, set(self.scan.keys["landing"]))
         self.assertLessEqual({"state", "note", "at", "since", "ref", "agent", "in_charge", "stuck"},
                              set(self.scan.keys["agent"]))
         self.assertLessEqual({"queued", "running", "checking", "recheck", "skipped", "done", "failed"},
