@@ -11,16 +11,16 @@ Skills, hooks and a local hub (queue, runner, board) for running tickets from an
 
 ## Big scripts (over 700 lines): section name first-last line
 Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a name here is gone.
-- hub_agents.py: AgentDriver 163-238, ClaudeDriver 239-378, AgyDriver 379-498
+- hub_agents.py: AgentDriver 166-241, ClaudeDriver 242-381, AgyDriver 382-501, the counter-review 576-839
 - hub_cli.py: cmd_queue 501-631, run_ticket 887-957, main 1075-1176, main.add 1087-1176
 - hub_git.py: tickets side by side 48-507, the hourly tidy of 508-875, a merge up that 975-1131, the hub's own installed 1132-1298
 - hub_rebuild.py: a landed change to 21-679, Rebuild 186-492, SwitchWatch 528-679, every stop of the 680-741
-- hub_run.py: the review plays the 176-607, one ticket from its 608-1856, TicketRun 628-1856, TicketRun.start 725-853
-- hub_state.py: a stuck queue worker 396-3312, Hub 540-3277, Hub.__init__ 541-635, Hub.ticket_action 2803-2912
-- hub_supervisor.py: Supervisor 138-3211, Supervisor._apply 1341-1457, Supervisor._start 2717-2934, Supervisor._set_waits 2971-3074
+- hub_run.py: the review plays the 176-630, one ticket from its 631-1893, TicketRun 651-1893, TicketRun.start 748-876
+- hub_state.py: a stuck queue worker 396-3315, Hub 540-3280, Hub.__init__ 541-638, Hub.ticket_action 2806-2915
+- hub_supervisor.py: Supervisor 152-3465, Supervisor._apply 1461-1577, Supervisor._start_pass 2938-3171, Supervisor._set_waits 3222-3328
 - hub_unity.py: the owner working in 540-716, the Unity kind 717-1621, UnityKind 728-1621, UnityKind.land_bundle 1025-1214
-- sbmap.py: read commands 651-1226, write commands 1393-2081, migration 2392-2994, is a ticket ready 2995-3376
-- sbqueue.py: only a ready ticket 101-244, stack layers 245-517, bundles 518-1219, review_section 680-785
+- sbmap.py: read commands 651-1226, write commands 1393-2081, migration 2392-2994, is a ticket ready 2995-3417
+- sbqueue.py: only a ready ticket 102-245, stack layers 246-520, bundles 521-1228, review_section 683-791
 
 ## Checks (`.sb/checks`, run in this order)
 - `pnpm --dir skills/sb/hub install --frozen-lockfile`: after any change to a package.json or the lockfile.
@@ -32,5 +32,6 @@ Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a
 - Tests rewrite the tracked contract fixtures: stage by name (`git add path`), never `git add -A` or `git commit -a`.
 - The shell is zsh: put lists in arrays, not space-separated strings; a glob with no match is an error.
 - Never restart the hub with `launchctl kickstart -k`: its SIGTERM ends the workers. Use `skills/sb/scripts/sbhub_service.sh restart`.
+- Shared files that collide at landing: `sbhub.py`, `guard_git.py`, `hub_supervisor.py`, `README.md`. A ticket that may edit one lists it in its `paths`, so the queue runs it alone on that file.
 - Edit, don't rewrite, the large scripts; the line ranges above drift, so find code by section name with grep.
 - Never `git stash`, checkout/restore, `reset --hard`, switch or rebase in a shared checkout; use a throwaway worktree.

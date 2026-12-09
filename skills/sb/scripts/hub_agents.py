@@ -107,10 +107,13 @@ NARRATE = ("\n\nThe owner can watch your run live and message you. Before each n
 SEARCH_RULE_HEAD = "\n\nFinding and reading code (this order replaces any search advice above it):\n"
 SEARCH_RULE_SEM = ("- sem find <name> (--context for code, callers and callees; --callers; --refs; --in <path>) when you know a name. "
                    "It reads the working tree, your own edits and worktrees included. Ambiguous name: add --file. "
+                   "sem impact <name> before you change a signature: what depends on it. "
+                   "sem diff (or sem diff <base>..HEAD) lists the functions a change touched: read it before a whole git diff. "
                    "sem impact --tests is not trusted to pick tests: it misses tests that drive a running hub.\n")
+SEARCH_RULE_SEM_GREP = " Run it as sem grep '<text>' [path]: the same file:line:text, from sem's index; plain grep or rg only when sem grep fails."
 SEARCH_RULE_GRAPH = ("- codegraph explore \"<symbols or question>\" when you have a question but no name{sem_part}. "
                      "Its index is the main checkout's: it misses your edits.\n")
-SEARCH_RULE_GREP = ("- grep only for text that is not a name (a log line, a string, a config key, prose){last}. "
+SEARCH_RULE_GREP = ("- grep only for text that is not a name (a log line, a string, a config key, prose){last}.{sem_grep} "
                     "Say which tool came back empty.\n")
 SEARCH_RULE_READ = ("Read once: read by line range, never reread a file or range already in your context; after an edit read "
                     "only git diff. In a bundle, what you read for an earlier ticket is still in your context. A retry starts "
@@ -128,7 +131,7 @@ def search_rule(repo: str | os.PathLike[str]) -> str:
     if graph:
         text += SEARCH_RULE_GRAPH.format(sem_part=", or when sem marks callers INCOMPLETE" if sem else "")
     last = ", or when {} came back empty".format("both" if sem and graph else "the one above") if sem or graph else ""
-    text += SEARCH_RULE_GREP.format(last=last)
+    text += SEARCH_RULE_GREP.format(last=last, sem_grep=SEARCH_RULE_SEM_GREP if sem else "")
     return text + SEARCH_RULE_READ
 
 
@@ -568,6 +571,40 @@ def driver_for(agent: Mapping[str, Any] | str | None) -> AgentDriver:
     """The AgentDriver for an installed agent entry or kind name (defaulting to Claude)."""
     kind = agent if isinstance(agent, str) else (agent or {}).get("kind")
     return DRIVERS.get(kind or "claude", DRIVERS["claude"])
+
+
+# ---- the counter-review (ticket 290): a map's review runs on another program than the one that built its work ----
+PROGRAM_NAMES = {"claude": "Claude", "codex": "Codex", "agy": "agy"}
+# whose work each program reviews best, first choice first: Claude's work goes to Codex (GPT 6.2), then agy (Gemini Neon)
+COUNTER = {"claude": ("codex", "agy"), "codex": ("claude", "agy"), "agy": ("claude", "codex")}
+# the tier a review runs on, per program: agy's own Opus tier is a Claude model, so agy reviews on its Neon
+REVIEW_TIER = {"claude": "opus", "codex": "opus", "agy": "sonnet"}
+COUNTER_WAIT = 30 * 60  # how long a review waits for another program to have room before it runs where it can
+
+
+def program_of(runner: str | None, installed: Mapping[str, Any]) -> str:
+    """The program (claude, codex, agy) the agent `runner` runs on: its installed entry's kind. A runner no longer
+    installed, a chat's or none is Claude's (a chat is a Claude session)."""
+    return driver_for((installed or {}).get(runner or "") or None).kind
+
+
+def counter_order(built: Mapping[str, int]) -> list[str]:
+    """The programs that may review a run whose tickets `built` counts per program (claude, codex, agy), in the order
+    they are tried: those that built fewest first (none built: a full counter-review), ties in the order the
+    program that built most prefers (COUNTER). The one program that built most of them is never in it (programs
+    tied for most are: each built as few as the other)."""
+    top = max(built.values(), default=0)
+    most = max(sorted(built), key=lambda k: built[k]) if built else "claude"
+    prefs = list(COUNTER.get(most, COUNTER["claude"])) + [most]
+    alone = sum(1 for v in built.values() if v == top) == 1
+    order = [k for k in prefs if not top or not (alone and built.get(k, 0) == top)]
+    return sorted(order, key=lambda k: (built.get(k, 0), prefs.index(k)))
+
+
+def program_names(built: Mapping[str, int]) -> str:
+    """`Claude`, `Claude and Codex`: the programs that built a run's tickets, most first."""
+    names = [PROGRAM_NAMES.get(k, k) for k in sorted(built, key=lambda k: (-built[k], k)) if built[k]]
+    return " and ".join(names) if len(names) < 3 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def can_integrate(agent: Mapping[str, Any] | None) -> bool:

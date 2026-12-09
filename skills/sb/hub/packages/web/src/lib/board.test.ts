@@ -539,6 +539,10 @@ describe("hubLines", () => {
     const failing_steps = { start: { error: "KeyError: 'repo'", since: 1, asked: "q1" } };
     expect(hubLines({ failing_steps })).toEqual([{ text: "queue step start keeps failing: KeyError: 'repo'. The other steps go on", bad: true }]);
   });
+  it("names each held repo, the step that keeps failing and where Retry is", () => {
+    const repo_holds = { "/r/sk4te": { step: "start", error: "KeyError: 'tickets'", since: 1, key: "sk4te/m#4", asked: "q2" } };
+    expect(hubLines({ repo_holds })).toEqual([{ text: "sk4te is held: the hub could not start: KeyError: 'tickets'. The other repos go on; Retry is in Waits for you", bad: true }]);
+  });
   it("says nothing when no hub change waits", () => {
     expect(hubLines({})).toEqual([]);
   });

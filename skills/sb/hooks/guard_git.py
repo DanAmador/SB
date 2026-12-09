@@ -629,7 +629,8 @@ def _toplevel(cwd):
 
 def write_refusal(tool_input, cwd, env=os.environ):
     """The reason to refuse a Write or Edit of this file, or None when it is in the repo, run folder, temp, or its
-    map's research folder (SB_HUB_RESEARCH: a gate's or research ticket's note goes there)."""
+    map's research folder (SB_HUB_RESEARCH: a gate's or research ticket's note goes there), or is the map's digest
+    (SB_HUB_DIGEST: the one file a map's review rewrites, ticket 288)."""
     path = tool_input.get("file_path") or tool_input.get("notebook_path")
     if not isinstance(path, str) or not path:
         return None
@@ -639,6 +640,8 @@ def write_refusal(tool_input, cwd, env=os.environ):
     roots = [_toplevel(cwd), os.path.realpath(tempfile.gettempdir()), os.path.realpath("/tmp")]
     roots += [os.path.realpath(env[k]) for k in ("SB_HUB_RUN", "SB_HUB_RESEARCH") if env.get(k)]
     if any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots):
+        return None
+    if env.get("SB_HUB_DIGEST") and path == os.path.realpath(env["SB_HUB_DIGEST"]):
         return None
     return "Writing {} is refused: it is outside your repo or worktree, the run folder and temp. {}".format(path, WRITE_WAY_OUT)
 

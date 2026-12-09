@@ -548,9 +548,9 @@ class ContractVault(VaultCase):
                 "--repo", "/code/monorepo")
         self.sb("new", self.MAP, "--why", "Rows lie.", "--title", "Decide the row shape", "--type", "architecture",
                 "--question", "Which shape?", "--option", "➡️ A", "--option", "B", "--default", "1",
-                "--done-when", "1. Command: true", "--no-sync")
+                "--done-when", "1. Command: `true`", "--no-sync")
         self.sb("new", self.MAP, "--why", "Uses rows.", "--title", "Build on rows", "--blocked-by", "1",
-                "--question", "Build.", "--done-when", "1. Command: true", "--no-sync")
+                "--question", "Build.", "--done-when", "1. Command: `true`", "--no-sync")
 
     def resolve(self, **kw):
         return self.sb("resolve", self.MAP, "1", "--gist", "decided", "--answer", "A.", "--no-sync", **kw)

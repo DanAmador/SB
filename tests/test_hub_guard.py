@@ -22,7 +22,7 @@ SBMAP = "python3 ~/.agents/skills/sb/scripts/sbmap.py"
 
 def hook_env(env=None):
     """The hook's environment: a worker that runs this suite must not make the hook report to its own hub."""
-    base = {k: v for k, v in os.environ.items() if k not in ("SB_HUB_AGENT", "SB_HUB_PORT", "SB_HUB_PARENT")}
+    base = {k: v for k, v in os.environ.items() if k not in ("SB_HUB_AGENT", "SB_HUB_PORT", "SB_HUB_PARENT", "SB_HUB_DIGEST")}
     return {**base, **(env or {})}
 
 
@@ -98,6 +98,23 @@ class RefusedTest(unittest.TestCase):
             for path in (mapdir / "map.md", mapdir / "issues" / "001 x.md", mapdir / "research" / ".." / "map.md",
                          Path(home) / "Vault-guard-test" / "wayfinder" / "r" / "two" / "research" / "gate.md"):
                 self.deny(run_guard("Write", {"file_path": str(path)}, cwd=str(repo), env=env), "instead")
+
+
+    def test_a_review_writes_its_maps_digest_and_no_other_file_of_the_map(self):
+        home = os.path.expanduser("~")  # outside temp, as the vault is
+        mapdir = Path(home) / "Vault-guard-test" / "wayfinder" / "r" / "one"
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d).resolve() / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            env = {"SB_HUB_RUN": str(Path(d) / "run"), "SB_HUB_DIGEST": str(mapdir / "digest.md")}
+            for tool in ("Write", "Edit"):
+                self.assertIsNone(run_guard(tool, {"file_path": str(mapdir / "digest.md")}, cwd=str(repo), env=env))
+            for path in (mapdir / "map.md", mapdir / "digest.md.bak", mapdir / "issues" / "001 x.md",
+                         Path(home) / "Vault-guard-test" / "wayfinder" / "r" / "two" / "digest.md"):
+                self.deny(run_guard("Write", {"file_path": str(path)}, cwd=str(repo), env=env), "instead")
+            self.deny(run_guard("Write", {"file_path": str(mapdir / "digest.md")}, cwd=str(repo),
+                                env={"SB_HUB_RUN": env["SB_HUB_RUN"]}), "instead")
 
 
 class AllowedTest(unittest.TestCase):

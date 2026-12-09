@@ -75,7 +75,7 @@ class RoutePlanTicket(VaultCase):
         args = ["new", MAP, "--type", "grilling", "--title", f"Route plan for {MAP}",
                 "--why", "One plan for the order and the bundles, so the owner approves it with one tap.",
                 "--question", f"Bundle 001 and 002, they change the same file ({suggest.strip()[:80]}). Apply it?",
-                "--done-when", "1. Command: The plan's commands ran.", "--default", "1"]
+                "--done-when", "1. Command: The plan's `sbmap` commands ran.", "--default", "1"]
         for o in options:
             args += ["--option", o]
         self.sb(*args)

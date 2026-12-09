@@ -5,7 +5,7 @@ import unittest
 
 from helpers import VaultCase
 
-DONE = "1. Command: It works."
+DONE = "1. Command: the test works."
 
 
 class Route(VaultCase):

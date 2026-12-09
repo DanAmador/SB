@@ -31,7 +31,7 @@ class Refusal(VaultCase):
             if (self.vault / "wayfinder" / MAP / "issues").exists() else []
 
     def test_a_line_with_no_prover_is_refused_by_number_and_nothing_is_written(self):
-        r = self.new("1. Command: it passes.\n2. the menu looks right.", ok=False)
+        r = self.new("1. Command: the test passes.\n2. the menu looks right.", ok=False)
         self.assertIn("Done when 2", r.stderr)
         self.assertNotIn("Done when 1 ", r.stderr)
         self.assertEqual(self.issues(), [])
@@ -40,6 +40,24 @@ class Refusal(VaultCase):
         self.assertIn("Done when 1 names two", self.new("1. Command: In Play: both.", ok=False).stderr)
         self.assertIn("not a numbered list", self.new("Command: it passes.", ok=False, title="U").stderr)
         self.assertEqual(self.issues(), [])
+
+    def test_a_command_line_that_names_nothing_to_run_is_refused(self):
+        r = self.new("1. Command: No Any in a signature where the shape is known.\n2. In Play: the menu opens.", ok=False)
+        self.assertIn('Done when 1 is Command: but names nothing to run ("No Any in a signature where the shape is known."): '
+                      "name the test, file or command, or move the rule into the Question", r.stderr)
+        self.assertNotIn("Done when 2", r.stderr)  # only a Command line has to name a run
+        self.assertEqual(self.issues(), [])
+        for n, line in enumerate(("tests/test_typed.py fails on an Any in a signature.", "`pnpm typecheck` exits 0.",
+                                  "a test queues two tickets and reads both back.", "board.spec.ts shows the column.",
+                                  "test_queue_holds stays green.", "pytest collects.")):
+            self.assertEqual(sbmap.done_when_form("1. Command: " + line), [], line)
+            self.assertTrue(self.new("1. Command: " + line, title=f"Named {n}").stdout.strip())
+        self.assertFalse(sbmap.names_a_run("the count is 1.5 times lower, e.g. after a restart"))
+        # an edit only warns: the hub puts back a Done when written before the rule, and the owner edits old tickets
+        r = self.sb("set", MAP, "1", "done_when=1. Command: it is fast.", "--no-sync")
+        self.assertIn("would land better", r.stderr)
+        self.assertIn("Done when 1 is Command: but names nothing to run", r.stderr)
+        self.assertIn("Command: it is fast.", self.issues()[0].read_text(encoding="utf-8"))
 
     def test_every_prover_label_writes_the_ticket_and_ready_accepts_it(self):
         path = Path(self.new(ALL).stdout.strip())
