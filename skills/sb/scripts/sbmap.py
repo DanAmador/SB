@@ -3264,9 +3264,9 @@ AFTER_MAX = 8  # lines of a report's `For the tickets after this` a brief carrie
 
 
 def after_section(report_text, limit=AFTER_MAX):
-    """The lines under a report's `## For the tickets after this` (to the next heading), blank lines and
+    """The lines under a report's last `## For the tickets after this` (to the next heading), blank lines and
     <!-- comments --> left out, cut at `limit`; "" when the report has no such section or it is empty."""
-    m = AFTER_HEAD.search(report_text or "")
+    m = ([None] + list(AFTER_HEAD.finditer(report_text or "")))[-1]  # the last heading: a report ends with it, and may quote it earlier
     if not m:
         return ""
     rest = re.sub(r"<!--.*?-->", "", report_text[m.end():], flags=re.S)
