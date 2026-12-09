@@ -119,6 +119,14 @@ class StepError(TypedDict):
     seen: int
 
 
+class TickError(TypedDict):
+    """queue["tick_error"] (_show_tick_error, ticket 224): the queue loop's last pass ended in this error, `passes` in a
+    row, since `since`. Absent once a pass ends well."""
+    error: str
+    passes: int
+    since: float
+
+
 class FailingStep(TypedDict):
     """queue["failing_steps"][name] (_step_stuck): a step that failed the same way TICK_FAILS passes in a row, kept for
     the board's Run tab until it runs clean; `asked` is the owner's question (None when the hub restarted instead)."""
@@ -175,6 +183,7 @@ class Supervisor:
         self.procs: dict[str, Run] = {}
         self.judging = set()  # item keys the tick lands or hands now, inline (a hub restart waits for them, ticket 135)
         self.reviews: dict[str, Review] = {}  # map -> its second pass's {p, agent, inst, log, start, files, keys, limit, at}, while it runs
+        self.counter_waits: dict[str, float] = {}  # map -> since when its review waits for another program's room (ticket 290)
         self.review_lock = threading.Lock()  # the tick's reviews and POST /api/review/now never start one map twice
         hub.supervisor = self  # POST /api/review/now reaches the reviews through it
         self.streak = (None, 0)  # the failure class of the last failed items in a row, and how many
@@ -188,6 +197,7 @@ class Supervisor:
         self.unity_asking = set()  # repos whose Unity is asked editor_status again right now (_unity_watch)
         self.stopped = False
         self.tick_error = [None, 0, None]  # the last pass's error, how many passes in a row it ended, since when
+        self._timers_at = 0.0  # when the scheduler last passed
         self.passes = 0  # the tick's passes so far: a step's failures count once a pass
         self.step_errors: dict[str, StepError] = {}  # step name -> its error while it keeps raising (_step)
         self.pass_steps: tuple[set[str], set[str]] = (set(), set())  # this pass's (failed, ran clean) steps
@@ -279,11 +289,36 @@ class Supervisor:
         while not self.stopped:
             try:
                 self.tick()
-                self.tick_error = [None, 0, None]
+                self._tick_ok()
             except Exception as e:  # one bad pass never stops the queue
                 self._tick_failed(e)
             self.hub.queue_kick.wait(every)  # or sooner, when the owner changes the queue (a resume)
             self.hub.queue_kick.clear()
+
+    def _tick_ok(self) -> None:
+        """A pass ended well: the loop's last error is forgotten and the board's line goes."""
+        self.tick_error = [None, 0, None]
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            if "tick_error" in q:
+                del q["tick_error"]
+                q["version"] += 1
+                self.hub._save()
+
+    def _show_tick_error(self, new: bool) -> None:
+        """queue["tick_error"]: the error, the passes in a row and since when, for the board (ticket 224). Written from the
+        first failed pass; the count moves the version each pass but is saved with the error's first pass only."""
+        sig, n, since = self.tick_error
+        try:
+            with self.hub._lock:
+                q = self.hub._data["queue"]
+                q["tick_error"] = TickError(error=sig or "", passes=n, since=since or 0.0)
+                q["version"] += 1
+                if new:
+                    self.hub._save()
+        except Exception as e2:  # noting it must not end the loop it reports on
+            print("sb hub queue: could not note the failing pass: {}: {}".format(type(e2).__name__, e2),
+                  file=sys.stderr, flush=True)
 
     def _tick_failed(self, e: Exception) -> None:
         """A pass of the queue ended in an error. A new error is printed once, with where it came from. The same one
@@ -291,12 +326,14 @@ class Supervisor:
         2026-12-02: 5,755 passes, 14 hours): when the checkout holds newer hub code than this process runs, the hub
         restarts onto it, once per error; otherwise, or when that restart did not clear it, the owner is told."""
         sig = "{}: {}".format(type(e).__name__, e)
-        if sig != self.tick_error[0]:
+        new = sig != self.tick_error[0]
+        if new:
             self.tick_error = [sig, 0, self.hub.now()]
             print("sb hub queue: {}\n{}".format(sig, "".join(traceback.format_exception(e)).rstrip()),
                   file=sys.stderr, flush=True)
         self.tick_error[1] += 1
         n, since = self.tick_error[1], self.tick_error[2]
+        self._show_tick_error(new)
         if n % 360 == 0:  # about every half hour: the log says it goes on, without a line per pass
             print("sb hub queue: {} ({} passes in a row)".format(sig, n), file=sys.stderr, flush=True)
         if n != hub_base.TICK_FAILS:
@@ -358,6 +395,7 @@ class Supervisor:
         step(self.hub.tickets, name="tickets")  # keeps the page's ticket cache fresh and seeds the queue (both cached)
         step(self._watch)
         step(self._reap)
+        step(self._timers)  # every TIMERS_EVERY seconds: a due timer adds one event; nothing starts here
         step(self._stop_rechecks)  # before _rechecks, so a stopped ticket never lands again
         step(self._resume_checks)  # a check or landing an earlier hub left goes on, with no worker
         step(self._reviews)  # a review that ended is judged before the night's end is looked for
@@ -1014,6 +1052,8 @@ class Supervisor:
                 return False
             for f in drop:
                 item.pop(f, None)
+            if "recheck_at" in fields:  # the time is a row in the timers table, never a field of the item
+                self.hub.timer_recheck(item, fields.pop("recheck_at"))
             item.update(fields)
             self.hub._end_rows(key)
             if front:
@@ -1625,7 +1665,8 @@ class Supervisor:
         with self.hub._lock:
             for i in self.hub._data["queue"]["items"]:
                 if i.get("state") == "unclean":
-                    i.update(state="recheck", recheck_at=self.hub.now(), note="lands again: it waited on unsaved edits")
+                    i.update(state="recheck", note="lands again: it waited on unsaved edits")
+                    self.hub.timer_recheck(i, self.hub.now())
                     i.pop("blocking", None)
                     self.hub._data["queue"]["version"] += 1
             held = [(k, dict(v)) for k, v in self.hub._data["locks"].items() if v.get("landing")]
@@ -2422,14 +2463,23 @@ class Supervisor:
         if res["state"] in hub_rebuild.ON_DISK and res["commit"] and run.get("t"):
             self.runner.rebuild_after(run["t"]["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
+    def _timers(self) -> None:
+        """The one scheduler (ticket 137): a pass at most every TIMERS_EVERY seconds adds an event for each due row of
+        the timers table. The inbox loop applies it and marks what is due; the steps below act on that mark."""
+        now = self.hub.now()
+        if not self.hub.timers_kick and now - self._timers_at < hub_base.TIMERS_EVERY:
+            return
+        self.hub.timers_kick = False
+        self._timers_at = now
+        self.hub.timers_pass()
+
     def _rechecks(self) -> None:
         """Each `recheck` item that is due: only its checks run again, on the commit its worker made."""
-        now = self.hub.now()
         with self.hub._lock:
             due = [dict(i) for i in self.hub._data["queue"]["items"]
-                   if i["kind"] == "ticket" and i["state"] == "recheck" and i.get("recheck_at") is not None
-                   and i["recheck_at"] <= now]
+                   if i["kind"] == "ticket" and i["state"] == "recheck" and i.get("recheck_due")]
         for item in due:
+            self._update(item["key"], drop=("recheck_due",))  # the mark is taken; a failed run sets a new timer below
             try:
                 self._recheck(item)
             except Exception as e:  # tried again at the next due time, never failed for it
@@ -2553,9 +2603,12 @@ class Supervisor:
 
     def _unity_ask(self, repo: str | Path) -> None:
         """After Unity was not reached: ask editor_status now. No answer marks the repo down (queue["unity_down"]),
-        and the owner is told once; a repo already down is only noted as asked again."""
-        why = hub_unity.editor_answers(repo)
+        and the owner is told once; a repo already down is only noted as asked again. A flooded Editor (one exception
+        repeating in Editor.log, ticket 294) is not down: its scripts are reloaded once (hub_unity.flood_reload)."""
         now = self.hub.now()
+        why = hub_unity.editor_answers(repo)
+        if why and not why.startswith(hub_unity.DIALOG_HOLDS) and hub_unity.flood_reload(repo, now):
+            why = ""
         with self.hub._lock:
             q = self.hub._data["queue"]
             downs = q.setdefault("unity_down", {})
@@ -3041,7 +3094,7 @@ class Supervisor:
         with self.hub._lock:
             holder = (self.hub._data["locks"].get(unity["lock"]) or {}).get("by")
             refused = self.hub.lock_refused.get(unity["by"])
-        runs = "the Opus review runs on {}".format(rv.get("agent"))
+        runs = rv.get("note") or "the review runs on {}".format(rv.get("agent"))
         if holder == unity["by"]:
             note = "{}, playing its In Play lines in Unity ({})".format(runs, unity["lock"])
         elif refused and refused[0] == unity["lock"] and holder:
@@ -3052,7 +3105,7 @@ class Supervisor:
             with self.hub._lock:
                 item = next((i for i in self.hub._data["queue"]["items"] if i["key"] == key and i["state"] == "review"), None)
                 old = item.get("note") if item else None
-            if item and old != note and (old or "").startswith("the Opus review runs on") and (
+            if item and old != note and (old or "").startswith(("the review runs on", "the Opus review runs on")) and (
                     note != runs or "Unity" in (old or "")):  # nothing to say on Unity: an older note stays
                 self._update(key, note=note)
 
@@ -3135,9 +3188,12 @@ class Supervisor:
                                # an older hub's whole-review lock stays its; else its plays' holder, freed if left
                                "unity": {"lock": lock[0], "by": lock[1], "held": True} if lock else
                                {"lock": hub_unity.unity_lock(repo), "by": hub_run.PLAY_BY + m} if repo else None}
+            was = str(items[0].get("note") or "")  # it names who built the work and who reviews it (ticket 290)
+            was = was.split(", started before the hub restarted")[0] if was.startswith("the review runs on") else \
+                "the review runs on {}".format(r.get("agent"))
+            self.reviews[m]["note"] = was
             for i in items:
-                self._update(i["key"], note="the Opus review runs on {}, started before the hub restarted".format(
-                    r.get("agent")))
+                self._update(i["key"], note=was + ", started before the hub restarted")
 
     def _start_reviews_locked(self, now: bool) -> list[str]:
         self._adopt_reviews()
@@ -3161,6 +3217,8 @@ class Supervisor:
             groups = {m: g for m, g in groups.items() if m not in self.reviews and (
                 now or m not in busy or any(i["state"] == "review" or i["state"] == "landed"
                                             and not sbqueue.frees_on_landing(types.get(i["key"])) for i in g))}
+        for m in [m for m in self.counter_waits if m not in groups]:  # its review started, or its map is busy again
+            del self.counter_waits[m]
         started = []
         if not groups:
             return started
@@ -3184,9 +3242,16 @@ class Supervisor:
                 entries.append((item, self._review_run(item, row), item.get("commit")))
             if not entries:
                 continue
+            pick = self._review_pick(m, entries, now)
+            if pick is None:
+                continue  # it waits for another program than the one that built the work (ticket 290)
             unity = self._play_plan(m, entries)  # takes no lock: each of its plays does, for that play alone
+            if unity and pick["kind"] != "claude":  # ruling on 290: only the reading moves; Claude plays the build
+                unity = {"lock": unity["lock"], "why": "this review runs on {}, which reads and judges the code; Claude "
+                         "plays the build in the Editor (the integrator's report under each ticket says what it "
+                         "played)".format(hub_agents.PROGRAM_NAMES.get(pick["kind"], pick["kind"]))}
             try:
-                rv = self.runner.review_start(entries, **({"unity": unity} if unity else {}))
+                rv = self.runner.review_start(entries, **({"unity": unity} if unity else {}), agent=pick)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
                 self._play_free({"unity": unity})
                 repo = entries[0][1]["t"]["repo"]
@@ -3200,6 +3265,8 @@ class Supervisor:
                 continue
             rv["at"] = self.hub.now()
             rv["unity"] = unity
+            rv["note"] = pick["note"]
+            self.counter_waits.pop(m, None)
             self.reviews[m] = rv
             started.append(m)
             # its process on record, as a worker's: a hub that restarts while it runs adopts it (_adopt_reviews)
@@ -3209,8 +3276,80 @@ class Supervisor:
                       "at": rv["at"], "tree": rv.get("tree"), "repo": rv.get("repo")}
             for item, _, _ in entries:
                 self._update(item["key"], state="review", review=rv["files"][item["key"]], review_run=record,
-                             note="the Opus review runs on {}".format(rv["agent"]))
+                             note=pick["note"])
         return sorted(started)
+
+    def _review_pick(self, m: str, entries: Sequence[tuple[Item, Run, str | None]], now: bool) -> dict[str, Any] | None:
+        """The agent a map's review starts on (ticket 290): an installed agent of another program than the one that
+        built its tickets (each item's runner, read through the installed agents' kinds), with room for it as the
+        queue measures room. Claude's work goes to Codex on its Opus model first, then agy on its Neon; Codex's or
+        agy's to Claude on Opus; a run built by more than one program to the program that built fewest of them.
+        None while no such agent has room: the review waits up to COUNTER_WAIT, then (or at once on the owner's
+        Review now) it runs where it can, its note saying it is not a counter-review. Returns {name, inst, kind,
+        model (a tier or a model id), counter, built, note}."""
+        with self.hub._lock:
+            installed = {k: dict(v) for k, v in (self.hub._data.get("installed") or {}).items()}
+            q = self.hub._data["queue"]
+            load = self._load([i for i in q["items"] if i["state"] == "running"])
+            pool = hub_usage.pool(q)
+        for rv in self.reviews.values():  # a running review takes a worker's place on its agent
+            load.setdefault(str(rv.get("agent") or ""), [0, 0.0])[0] += 1
+        built: dict[str, int] = {}
+        for item, _, _ in entries:
+            k = hub_agents.program_of(item.get("runner"), installed)
+            built[k] = built.get(k, 0) + 1
+        made = hub_agents.program_names(built)
+        clock = self.hub.now()
+        names = pool + [n for n in sorted(installed) if n not in pool]
+        whys: list[str] = []
+
+        def room(kind: str) -> tuple[str, dict[str, Any]] | None:
+            best = None
+            for n in names:
+                inst = installed.get(n)
+                if not inst or hub_agents.driver_for(inst).kind != kind or not hub_agents.driver_for(inst).can_review:
+                    continue
+                tier = hub_usage._tier(hub_usage.model_for(inst, hub_agents.REVIEW_TIER.get(kind, "opus")))
+                score, _, why = self._fit(n, inst, tier, load, clock)
+                if score is not None and (best is None or score > best[0]):
+                    best = (score, n, inst)
+                elif score is None:
+                    whys.append(str(why) if why else "{} is busy".format(n))
+            return (best[1], best[2]) if best else None
+
+        def chosen(name: str, inst: dict[str, Any], counter: bool, why: str = "") -> dict[str, Any]:
+            kind = hub_agents.driver_for(inst).kind
+            model = hub_usage.model_for(inst, hub_agents.REVIEW_TIER.get(kind, "opus"))
+            by = hub_agents.PROGRAM_NAMES.get(kind, kind)
+            note = "the review runs on {} ({}, {}): {} built the work, {} reviews it".format(name, by, model, made, by)
+            if not counter:
+                note += "; not a counter-review: " + (why or "{} built every ticket".format(by))
+            return {"name": name, "inst": inst, "kind": kind, "model": model, "counter": counter, "built": built,
+                    "note": note}
+
+        wanted = [k for k in hub_agents.counter_order(built) if any(
+            hub_agents.driver_for(e).kind == k for e in installed.values())]
+        for kind in wanted:
+            got = room(kind)
+            if got:
+                return chosen(*got, counter=True)
+        since = self.counter_waits.setdefault(m, clock)
+        others = ", ".join(hub_agents.PROGRAM_NAMES.get(k, k) for k in wanted)
+        why = ("no other program than {} is installed".format(made) if not wanted else
+               "{} had no room{}".format(others, ": " + "; ".join(dict.fromkeys(whys)) if whys else ""))
+        if not now and clock - since < hub_agents.COUNTER_WAIT:
+            note = "the review waits for another program than {}, which built the work: {}; from {} it runs where it " \
+                   "can, not a counter-review".format(made, why, hub_usage._hm(since + hub_agents.COUNTER_WAIT))
+            for item, _, _ in entries:
+                if item.get("note") != note:
+                    self._update(item["key"], note=note)
+            return None
+        if now and clock - since < hub_agents.COUNTER_WAIT:
+            why += "; the owner asked for the review now"
+        else:
+            why += "; it waited {} minutes".format(hub_agents.COUNTER_WAIT // 60)
+        name, inst = self.runner._review_agent({"agent": entries[0][0].get("runner")})
+        return chosen(name, inst, counter=hub_agents.driver_for(inst).kind in hub_agents.counter_order(built), why=why)
 
     def _restart_once(self, repo: str, error: str) -> bool:
         """True the first time `error` (a template naming a field the hub cannot fill) is seen for `repo`, and noted
@@ -3325,10 +3464,18 @@ class Supervisor:
         day = datetime.fromtimestamp(at).strftime("%Y-%m-%d")
         with self.hub._lock:
             q = self.hub._data["queue"]
-            others = [i for i in q["items"] if not i.get("close_off")]
-            if not others or q.get("close_off_day") == day:
+            if any(not i.get("close_off") for i in q["items"]) and not self.hub.inbox.timer_seen("close_off", day):
+                self.hub.inbox.timer_set("close_off", day, now)  # one row a day: the row is also the record of the day
+                self.hub.timers_kick = True
+            day = q.get("close_off_due")  # a fired row's day
+            if not day:
                 return
-            q["close_off_day"] = day
+            q.pop("close_off_due", None)  # marked before the template is read, as the day was
+            others = [i for i in q["items"] if not i.get("close_off")]
+            if not others:
+                self.hub.inbox.timer_clear("close_off", day)  # nothing to close off: asked again when something is queued
+                self.hub._save()
+                return
             maps = sorted({i.get("map") or i["key"].rsplit("#", 1)[0] for i in others if i["kind"] == "ticket"})
             self.hub._save()
         try:
@@ -3516,7 +3663,7 @@ class Supervisor:
         now = self.hub.now()
         with self.hub._lock:
             q = self.hub._data["queue"]
-            if q.get("stop_at") and now >= q["stop_at"]:  # also what waits for an agent's reset
+            if q.get("stop_due"):  # the stop timer fired; also what waits for an agent's reset
                 waiting = [i for i in q["items"] if i["state"] == "queued"]
                 for i in waiting:
                     i.update(state="skipped", note="past the stop time", ended=now)
@@ -3525,7 +3672,7 @@ class Supervisor:
                     night["stop_time"] = True
                 ended = not any(i["state"] in hub_base.BUSY for i in q["items"])
                 if ended:  # the night is over: tomorrow's items are not skipped at once
-                    q["stop_at"] = None
+                    q.pop("stop_due", None)
                 if waiting or ended:
                     q["version"] += 1
                     self.hub._save()

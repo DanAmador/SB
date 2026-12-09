@@ -302,6 +302,7 @@ LAYER_REVIEW = ("\n\nThis ticket landed on the stack layer `{layer}`, not on the
                 "`{layer}`. Never check out, switch or change a branch.\n")
 
 BLOCKED_BY_DIALOG = "blocked_by_dialog"
+DIALOG_HOLDS = "a Unity dialog holds the Editor"  # editor_answers' why for a dialog
 
 
 def status_dialog(result: object) -> str:
@@ -343,7 +344,117 @@ def editor_answers(repo: str | Path, run: RunFn = subprocess.run) -> str:
     if why:
         return why
     shown = status_dialog(result)
-    return "a Unity dialog holds the Editor: {}".format(shown) if shown else ""
+    return "{}: {}".format(DIALOG_HOLDS, shown) if shown else ""
+
+
+# ---- a flooded Editor (ticket 294): on 2026-12-08 a test script left hooked into EditorApplication.update threw one
+# exception four times a frame for nine hours; every command timed out and the hub read Unity as down, backing out
+# eight landings. A flooded Editor is alive: while its commands go unanswered, the Editor.log grows by one stack
+# repeated over and over. So the hub watches what Editor.log gains for FLOOD_WINDOW, and one stack more than
+# FLOOD_PER_MINUTE times a minute is a flood, not a dead Editor: the hub sends `recompile` (a domain reload drops
+# every leftover update callback), once per repo per FLOOD_RELOAD_GAP. A flood still there after that reload, or a
+# quiet log, is down as before.
+EDITOR_LOG = Path.home() / "Library" / "Logs" / "Unity" / "Editor.log"  # macOS, before Unity 6000.7
+# the 2026-12-08 flood ran about 690 a minute (80,734 copies between the log's 03:41:00 and 05:40:40 stamps): an
+# Editor in the background draws few frames, so the bar sits well under that; a dead Editor's log gains nothing
+FLOOD_PER_MINUTE = 300
+FLOOD_MIN = 10  # at least this many copies in the window, so a few stacks in a short look are no flood
+FLOOD_WINDOW = 5.0  # seconds the Editor.log is watched
+FLOOD_READ = 16 * 1024 * 1024  # at most this much of what the log gained is read
+FLOOD_RELOAD_GAP = 30 * 60
+_flood_reloads: dict[str, float] = {}  # repo -> the hub's time of its last flood reload
+
+
+def editor_log(repo: str | Path) -> Path:
+    """The Editor.log of the Editor that has `repo` open: `<repo>/Logs/Editor.log` (Unity 6000.7 moves its log there
+    once it starts: "Logs moved to project-relative Editor.log file"), else the user's one Editor.log."""
+    own = Path(repo) / "Logs" / "Editor.log"
+    return own if own.is_file() else EDITOR_LOG
+
+
+def log_flood(text: str, seconds: float) -> tuple[float, str]:
+    """(copies a minute, its first line) of the exception stack repeated most in `text`, which the Editor.log gained
+    in `seconds`; (0, '') when it holds none. A stack is a block of lines between blank lines whose first line names
+    an Exception, as Unity logs one (the message, then its frames)."""
+    counts: dict[str, int] = {}
+    for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n")):
+        block = block.strip()
+        if block and "Exception" in block.splitlines()[0]:
+            counts[block] = counts.get(block, 0) + 1
+    if not counts:
+        return 0.0, ""
+    stack, n = max(counts.items(), key=lambda kv: kv[1])
+    if n < FLOOD_MIN:
+        return 0.0, ""
+    return n * 60.0 / max(seconds, 1.0), stack.splitlines()[0][:200]
+
+
+def unity_flood(repo: str | Path, window: float | None = None) -> str:
+    """The flood the Editor.log shows, else '': it watches what the log gains for `window` seconds (FLOOD_WINDOW),
+    sending the Editor nothing, and one exception stack repeated more than FLOOD_PER_MINUTE times a minute in it is
+    named with its rate."""
+    log = editor_log(repo)
+    window = FLOOD_WINDOW if window is None else window
+    try:
+        start = log.stat().st_size
+    except OSError:
+        return ""
+    t0 = time.monotonic()
+    time.sleep(window)
+    try:
+        with log.open("rb") as f:
+            f.seek(start if log.stat().st_size >= start else 0)  # a log started anew is read from its top
+            text = f.read(FLOOD_READ).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    rate, first = log_flood(text, time.monotonic() - t0)
+    if rate <= FLOOD_PER_MINUTE:
+        return ""
+    return "its Editor.log repeats one exception {} times a minute: {}".format(int(rate), first)
+
+
+UNHOOK = ("A rule for any Unity work: every callback you add to EditorApplication.update (in a test, a check or a "
+          "throwaway script) is removed in a `finally` block (`try { EditorApplication.update += Tick; ... } finally "
+          "{ EditorApplication.update -= Tick; }`), so a throw or the end of Play never leaves it running.")
+
+
+def with_unhook(brief: str) -> str:
+    """`brief` with the UNHOOK line at its end, once: every brief the hub sends carries it (Hub.launcher)."""
+    return brief if UNHOOK in brief else "{}\n\n{}\n".format(brief.rstrip("\n"), UNHOOK)
+
+
+def reload_scripts(repo: str | Path, run: RunFn = subprocess.run) -> str:
+    """Send `recompile` to the repo's Editor as a detached job (it waits behind the flood, not the hub); '' when it
+    was taken, else why not."""
+    cmd = ["unity", "command", "recompile", "--detach", "--json", "--project-path", str(repo)]
+    try:
+        r = run(cmd, cwd=str(repo), capture_output=True, text=True, timeout=UNITY_PROBE)
+    except subprocess.TimeoutExpired:
+        return "recompile was not taken in {} s".format(UNITY_PROBE)
+    except OSError as e:
+        return "recompile could not run: {}".format(e)
+    data = _unity_json((r.stdout or "") + (r.stderr or ""))
+    if r.returncode == 0 and (data is None or data.get("success", True)):
+        return ""
+    return _unity_errors(data) or "recompile failed (exit {})".format(r.returncode)
+
+
+def flood_reload(repo: str | Path, now: float, run: RunFn = subprocess.run) -> str:
+    """What was done when the Editor.log shows a flood (unity_flood) and this repo's scripts were not reloaded in
+    the last FLOOD_RELOAD_GAP: its scripts are reloaded, and the Editor counts as alive. '' when there is no flood,
+    it was reloaded already, or the reload was refused: the caller goes on as for a dead Editor."""
+    flood = unity_flood(repo)
+    if not flood or now < _flood_reloads.get(str(repo), float("-inf")) + FLOOD_RELOAD_GAP:
+        if flood:
+            print("sb hub: {}'s Unity is still flooded after its scripts were reloaded: {}".format(
+                Path(repo).name, flood), file=sys.stderr, flush=True)
+        return ""
+    _flood_reloads[str(repo)] = now
+    err = reload_scripts(repo, run)
+    print("sb hub: {}'s Unity is flooded, not down: {}; {}".format(
+        Path(repo).name, flood, "the reload failed: " + err if err else "its scripts were reloaded"),
+        file=sys.stderr, flush=True)
+    return "" if err else "{}: Unity's scripts were reloaded".format(flood)
 
 
 def editor_dialogs(repo: str | Path, run: RunFn = subprocess.run) -> list[str]:

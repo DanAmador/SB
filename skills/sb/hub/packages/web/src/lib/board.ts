@@ -393,9 +393,22 @@ export interface HubFields {
   hub_pinned?: { sha: string; to: string | null; why: string; at: number } | undefined;
   failing_steps?: Record<string, { error: string; since: number; asked: string | null }> | undefined;
   repo_holds?: Record<string, { step: string; error: string; since: number; key: string | null; asked: string | null }> | undefined;
+  tick_error?: { error: string; passes: number; since: number } | undefined;
+}
+
+/** The queue loop's failing passes (ticket 224): one line naming since when, how long and the error; null while the
+ * last pass was fine. Queue.tick_error in the contract. */
+export function tickErrorLine(e: HubFields["tick_error"]): { title: string; detail: string } | null {
+  if (e === undefined) return null;
+  return {
+    title: `queue loop failing since ${hm(e.since)}`,
+    detail: `${e.error} (${e.passes === 1 ? "1 pass" : `${String(e.passes)} passes`} in a row). Nothing starts, ends or lands until it is fixed`,
+  };
 }
 export function hubLines(queue: HubFields): { text: string; bad: boolean }[] {
   const out: { text: string; bad: boolean }[] = [];
+  const failing = tickErrorLine(queue.tick_error);
+  if (failing !== null) out.push({ text: `${failing.title}: ${failing.detail}`, bad: true });
   const u = queue.hub_update;
   if (u !== undefined && u.changes > 0) {
     const n = u.changes === 1 ? "1 change" : `${String(u.changes)} changes`;

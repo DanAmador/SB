@@ -389,6 +389,7 @@ def hub_port_file(home: str | os.PathLike[str]) -> Path:
 
 
 def serve(port: int) -> int:
+    hub_base.stamp_stderr()  # every line of the hub's log starts with its time (ticket 224)
     home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
     other = hub_rebuild.pin_redirect(hub_git._git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel"), home)
     if other:  # a failed switch put the hub back on the previous build (ticket 135): run that one

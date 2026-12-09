@@ -8,6 +8,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,6 +20,11 @@ from test_hub_worktrees import FAKE_COMPILE, SK4TE_CHECKS
 import hub_unity
 import sbhub
 import sbqueue
+
+
+# One exception stack as the live Editor logged it about four times a frame for nine hours on 2026-12-08 (the tail of
+# sk4te's Logs/Editor-prev.log, 774 MB): a throwaway eval left hooked into EditorApplication.update after Play.
+FLOOD_STACK = (Path(__file__).resolve().parent / "fixtures" / "unity" / "editor_log_flood.txt").read_text()
 
 
 def tearDownModule():
@@ -71,6 +78,84 @@ class EditorAnswersTest(unittest.TestCase):
         self.assertFalse(sbhub.unity_unjudged(failed))  # a real finding is broken code, not a missing Editor
         self.assertFalse(sbhub.unity_unjudged(sbqueue.NOT_RUN + ": python3 .sb/checks-compile.py"))  # a shell line
         self.assertTrue(sbhub.unity_unjudged(sbhub.NO_UNITY + "; backed out, it lands again"))
+
+
+class FloodTest(unittest.TestCase):
+    """A flooded Editor (ticket 294) told from a dead one by what its Editor.log gains, on the real flood's stack."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name).resolve() / "game"
+        (self.repo / "Logs").mkdir(parents=True)
+        self.log = self.repo / "Logs" / "Editor.log"
+        self.log.write_text("Unity Editor version:    6000.7.0b10 (4f3c1c5c4346)\n")
+        patcher = mock.patch.multiple(hub_unity, FLOOD_WINDOW=0.5)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def writer(self, per_tick):
+        """A thread appending `per_tick` copies of the stack every 20 ms until the test ends."""
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def write():
+            while not stop.is_set():
+                with self.log.open("a") as f:
+                    f.write(FLOOD_STACK * per_tick)
+                time.sleep(0.02)
+        threading.Thread(target=write, daemon=True).start()
+
+    def test_the_real_stack_repeated_is_a_flood_and_a_few_copies_or_a_quiet_log_are_not(self):
+        rate, first = hub_unity.log_flood("noise\n\n" + FLOOD_STACK * 1500, 60)
+        self.assertEqual(rate, 1500)
+        self.assertTrue(first.startswith("ArgumentException: The entity does not exist."), first)
+        # the 2026-12-08 night's own rate, 80,734 copies between its log's 03:41:00 and 05:40:40 stamps, is a flood
+        self.assertGreater(hub_unity.log_flood(FLOOD_STACK * 8073, 718)[0], hub_unity.FLOOD_PER_MINUTE)
+        self.assertLess(hub_unity.log_flood(FLOOD_STACK * 200, 60)[0], hub_unity.FLOOD_PER_MINUTE)  # an odd error
+        self.assertEqual(hub_unity.log_flood(FLOOD_STACK * 5, 0.1), (0.0, ""))  # too few to judge a rate on
+        self.assertEqual(hub_unity.log_flood("Refreshing native plugins\n\nReloading assemblies\n" * 3000, 1), (0.0, ""))
+
+    def test_the_project_log_is_read_before_the_users_one(self):
+        self.assertEqual(hub_unity.editor_log(self.repo), self.log)  # Unity 6000.7 moves its log there
+        self.assertEqual(hub_unity.editor_log(self.repo / "nothing"), hub_unity.EDITOR_LOG)
+
+    def test_a_flood_is_reloaded_once_and_a_quiet_log_not_at_all(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"success": True}), "")
+        self.assertEqual(hub_unity.flood_reload(self.repo, 1000.0, run), "")  # quiet: nothing is sent
+        self.assertEqual(calls, [])
+        self.writer(50)  # well over 1,000 a minute even on a loaded machine
+        done = hub_unity.flood_reload(self.repo, 1000.0, run)
+        self.assertIn("repeats one exception", done)
+        self.assertIn("scripts were reloaded", done)
+        self.assertEqual(calls, [["unity", "command", "recompile", "--detach", "--json", "--project-path", str(self.repo)]])
+        self.assertEqual(hub_unity.flood_reload(self.repo, 1000.0 + 60, run), "")  # still flooded: down, as today
+        self.assertEqual(len(calls), 1)
+        self.assertIn("repeats one exception", hub_unity.flood_reload(self.repo, 1000.0 + hub_unity.FLOOD_RELOAD_GAP, run))
+        self.assertEqual(len(calls), 2)
+
+    def test_a_refused_reload_counts_as_down(self):
+        self.writer(50)
+        refused = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "Error: no Unity Editor is running", "")
+        self.assertEqual(hub_unity.flood_reload(self.repo, 5.0, refused), "")
+
+
+class UnhookBriefTest(unittest.TestCase):
+    def test_every_brief_the_hub_launches_ends_with_the_unhook_rule_once(self):
+        got = []
+        with tempfile.TemporaryDirectory() as home:
+            hub = sbhub.Hub(home, launcher=lambda inst, brief, *a, **kw: got.append(brief))
+            hub.launcher({}, "# Bring x into y\n", "/tmp", "sonnet", {}, "/tmp/log")
+            hub.launcher({}, hub_unity.with_unhook("a resumed session"), "/tmp", "opus", {}, "/tmp/log", resume="s")
+        self.assertTrue(got[0].startswith("# Bring x into y"))
+        for brief in got:
+            self.assertEqual(brief.count(hub_unity.UNHOOK), 1)
+        self.assertIn("EditorApplication.update", hub_unity.UNHOOK)
+        self.assertIn("`finally` block", hub_unity.UNHOOK)
 
 
 class OwnerInUnityTest(unittest.TestCase):
@@ -164,6 +249,78 @@ class UnityDownTest(RunnerCase):
     def waiting(self, key):
         return self.items().get(key, {}).get("unity_down") == str(self.repo)
 
+    def recompiles(self):
+        rows = [json.loads(l) for l in self.ulog.read_text().splitlines()] if self.ulog.exists() else []
+        return [r for r in rows if r["argv"][:2] == ["command", "recompile"]]
+
+    def editor_log(self, flood):
+        """The project's Editor.log (Logs/ is ignored, as in a Unity project): quiet, or with `flood`, a thread
+        appending the real flood stack far more than 1,000 times a minute until a recompile reaches the Editor."""
+        (self.repo / ".gitignore").write_text("Logs/\n")
+        git(self.repo, "add", ".gitignore")
+        git(self.repo, "commit", "-q", "-m", "ignore Unity's logs")
+        log = self.repo / "Logs" / "Editor.log"
+        log.parent.mkdir(exist_ok=True)
+        log.write_text("Unity Editor version:    6000.7.0b10 (4f3c1c5c4346)\n")
+        if not flood:
+            return
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def write():
+            while not stop.is_set() and not self.recompiles():
+                with log.open("a") as f:
+                    f.write(FLOOD_STACK * 100)
+                time.sleep(0.02)
+        threading.Thread(target=write, daemon=True).start()
+
+    def timed_out(self):
+        """Every editor_status times out, as the hub's probe saw on 2026-12-08 (the fake hangs past UNITY_PROBE)."""
+        os.environ.update(FAKE_UNITY_STATUS="hang", FAKE_UNITY_HANG="10")
+        patcher = mock.patch.multiple(hub_unity, UNITY_PROBE=2, FLOOD_WINDOW=0.5)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_flooded_unity_is_reloaded_once_not_marked_down_and_its_landing_stays(self):
+        # 2026-12-08: a check left hooked into EditorApplication.update threw four times a frame for nine hours; the
+        # hub read Unity as down, undid eight landings and parked six finished tickets
+        self.timed_out()
+        self.editor_log(flood=True)
+        os.environ["FAKE_INTEGRATE"] = "no unity,works"
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done", timeout=240)
+        self.assertEqual(len(self.recompiles()), 1)  # its scripts reloaded once
+        self.assertIn("--detach", self.recompiles()[0]["argv"])
+        self.assertIsNone(self.down())  # never marked down
+        self.assertEqual(self.unity_told(), [])
+        self.assertEqual(len(self.stages()), 2)  # its Unity stage ran again on the same landing
+        self.assertNotIn("Undoes:", git(self.repo, "log", "--format=%B"))  # nothing backed out
+        self.assertLessEqual(self.items()["repo/one#1"].get("tries") or 0, 1)
+        self.assertEqual(len(self.workers()), 1)
+        for brief in [l["brief"] for l in self.launched]:  # every brief it sent: the worker's and both integrators'
+            self.assertIn(hub_unity.UNHOOK, brief)
+        self.assertEqual(self.hub.state()["locks"], {})
+
+    def test_commands_that_time_out_with_a_quiet_editor_log_still_mark_unity_down(self):
+        self.timed_out()
+        self.editor_log(flood=False)
+        os.environ["FAKE_INTEGRATE"] = "no unity"
+        before = git(self.repo, "rev-parse", "HEAD")
+        self.only(1)
+        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
+        self.assertIn("did not answer", self.down()["why"])
+        self.assertEqual(self.recompiles(), [])
+        self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # backed out, as today
+        self.assertEqual(len(self.unity_told()), 1, self.told)
+
+    def test_a_flood_seen_when_the_hub_asks_is_reloaded_and_not_down(self):
+        self.timed_out()
+        self.editor_log(flood=True)
+        self.sup._unity_ask(self.repo)
+        self.assertIsNone(self.down())
+        self.assertEqual(len(self.recompiles()), 1)
+        self.assertEqual(self.unity_told(), [])
+
     def test_no_unity_pauses_the_repo_until_editor_status_answers_and_no_try_is_spent(self):
         os.environ.update(FAKE_UNITY_STATUS="down", FAKE_INTEGRATE="no unity")
         before = git(self.repo, "rev-parse", "HEAD")
@@ -179,7 +336,7 @@ class UnityDownTest(RunnerCase):
             self.assertIn("with no try spent", item["note"])
             self.assertLessEqual(item.get("tries") or 0, 1)
             self.assertFalse(item.get("rechecks"))
-            self.assertIsNone(item.get("recheck_at"))
+            self.assertIsNone(self.hub.inbox.timer_due("recheck", key))
         self.assertEqual(len(self.asked()), 1)  # asked once, after the integrator's `no unity`
         self.assertIn("No Pipeline instance found", self.down()["why"])
         self.assertEqual(len(self.unity_told()), 1, self.told)

@@ -139,6 +139,13 @@ describe("fixtures written by the hub", () => {
     expect(lock?.landing?.key).toBe("repo/one#1");
   });
 
+  it("a failing queue loop's error, passes and start parse (ticket 224)", () => {
+    const body: unknown = JSON.parse(readFileSync(join(dir, "state", "tick-error.json"), "utf8"));
+    const q = State.parse(addLinks("GET /api/state", body, bare())).queue;
+    expect(q.tick_error).toMatchObject({ error: "ValueError: other", passes: 1 });
+    expect(typeof q.tick_error?.since).toBe("number");
+  });
+
   it("takes a hub mid-check with no lock, its landing kept in `checking` (tests/test_hub_unity_checks.py)", () => {
     const body: unknown = JSON.parse(readFileSync(join(dir, "state", "checking.json"), "utf8"));
     const state = State.parse(addLinks("GET /api/state", body, bare()));

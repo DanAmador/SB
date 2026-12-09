@@ -27,6 +27,27 @@ import { useBoard } from "./context.tsx";
 /** The map a block drags: its name. */
 const DRAG_MAP = "application/x-sb-map";
 
+const TIMER_WORDS: Record<string, string> = { recheck: "checks run again", review: "review", close_off: "morning close-off", stop: "the run stops" };
+
+/** What the timers table has due next (ticket 137): one line, the first few rows with their clock time. */
+function DueNext(): React.JSX.Element | null {
+  const { state } = useBoard();
+  const rows = (state.timers ?? []).filter((t) => t.status === "pending").slice(0, 4);
+  if (rows.length === 0) return null;
+  return (
+    <p data-testid="due-next" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-muted px-3 py-2 text-sm text-muted-foreground">
+      <IconClock className="size-4 shrink-0" aria-hidden />
+      <span className="font-medium">Due next</span>
+      {rows.map((t) => (
+        <span key={t.id}>
+          {hm(t.due)} {TIMER_WORDS[t.kind] ?? t.kind}
+          {t.kind === "recheck" || t.kind === "review" ? ` (${t.target})` : ""}
+        </span>
+      ))}
+    </p>
+  );
+}
+
 export function RunView(): React.JSX.Element {
   const { state, ix, scope, agents } = useBoard();
   const link = useLink();
@@ -47,6 +68,7 @@ export function RunView(): React.JSX.Element {
       className="flex flex-col gap-4"
     >
       <h2 className="sr-only">Run</h2>
+      <DueNext />
       {brokenBuilds(state.queue.builds, (k) => ix.byKey.get(k)?.title ?? k).map((line) => (
         <p key={line} role="alert" data-testid="build-broken" className="flex items-center gap-2 rounded-xl bg-destructive-soft px-3 py-2 text-sm text-destructive">
           <IconAlertTriangle className="size-4 shrink-0" aria-hidden />

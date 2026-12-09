@@ -12,6 +12,7 @@ Do: {question}
 Leave alone: {out}
 Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}
 For the tickets after this (what each ticket this one waited on left for it; check before you rely on it):{after}
+Digest of this map, left by its review (the files, names and traps its tickets keep needing; check before you rely on it):{digest}
 Files you own: {paths}. Start there, and change another file when the ticket truly needs it (a caller,
 a registry, a shared type, a test): name each one under `## Files` in your report with why. Do not stop
 only because a file is not on the list.
@@ -42,6 +43,7 @@ Background: {background}
 
 Implement the {count} tickets of one bundle, in the order below, alone, in {repo} on {branch}, unattended.
 Read each ticket first: {sbmap} show {map} <its number>.
+Digest of this map, left by its review (the files, names and traps its tickets keep needing; check before you rely on it):{digest}
 
 {tickets}
 

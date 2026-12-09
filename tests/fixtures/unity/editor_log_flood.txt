@@ -1,0 +1,11 @@
+ArgumentException: The entity does not exist. Entities Journaling may be able to help determine more information. Please enable Entities Journaling for a more helpful error message.
+  at Unity.Entities.EntityComponentStore.AssertEntityHasComponent (Unity.Entities.Entity entity, Unity.Entities.ComponentType componentType) [0x0003c] in ./Library/PackageCache/com.unity.entities@1bca5d1b5696/Unity.Entities/EntityComponentStoreDebug.cs:279 
+  at Unity.Entities.EntityComponentStore.AssertEntityHasComponent (Unity.Entities.Entity entity, Unity.Entities.TypeIndex componentTypeIndex) [0x00001] in ./Library/PackageCache/com.unity.entities@1bca5d1b5696/Unity.Entities/EntityComponentStoreDebug.cs:308 
+  at Unity.Entities.EntityDataAccess.GetComponentData[T] (Unity.Entities.Entity entity) [0x00007] in ./Library/PackageCache/com.unity.entities@1bca5d1b5696/Unity.Entities/EntityDataAccess.cs:1437 
+  at Unity.Entities.EntityManager.GetComponentData[T] (Unity.Entities.Entity entity) [0x00008] in ./Library/PackageCache/com.unity.entities@1bca5d1b5696/Unity.Entities/EntityManager.cs:420 
+  at PipelineEvaluation.PipelineEval_e6dfab68+<>c__DisplayClass0_0.<Execute>b__2 () [0x00051] in <b84ff746455b442e9dfef95eb5f27ded>:0 
+  at UnityEditor.EditorApplication.Internal_CallUpdateFunctions () [0x00029] in /Users/bokken/build/output/unity/unity/Editor/Mono/EditorApplication.cs:510 
+UnityEngine.StackTraceUtility:ExtractStringFromExceptionInternal(Object, String&, String&) (at /Users/bokken/build/output/unity/unity/Runtime/Export/Scripting/StackTrace.cs:50)
+
+(Filename: ./Library/PackageCache/com.unity.entities@1bca5d1b5696/Unity.Entities/EntityComponentStoreDebug.cs Line: 279)
+

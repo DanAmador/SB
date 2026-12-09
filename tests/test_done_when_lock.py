@@ -58,7 +58,7 @@ class DoneWhenLockTest(runner.RunnerCase):
         item = self.changed_by_worker()
         self.assertEqual(self.done_when_on_disk(), NEW)  # the worker's sbmap set reached the ticket file
         self.assertEqual(item["state"], "recheck", item["note"])
-        self.assertIsNone(item["recheck_at"])  # no due time: it waits for the owner
+        self.assertIsNone(self.hub.inbox.timer_due("recheck", item["key"]))  # no due time: it waits for the owner
         self.assertTrue(item["note"].startswith("Done when changed: "), item["note"])
         self.assertIn("nothing landed", item["note"])
         self.assertIn("Was:\n" + OLD, item["note"])

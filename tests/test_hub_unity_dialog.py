@@ -214,7 +214,8 @@ class PopupWatchdogTest(DialogWatchTest):
                                                      "repo": str(self.repo), "note": "waits for Unity",
                                                      "unity_down": str(self.repo)})
             self.hub._data["queue"]["items"].insert(0, {"key": "repo/one#1", "kind": "ticket", "state": "recheck",
-                                                     "repo": str(self.repo), "note": "", "recheck_at": self.clock() + 9999})
+                                                     "repo": str(self.repo), "note": ""})
+            self.hub.inbox.timer_set("recheck", "repo/one#1", self.clock() + 9999)
             self.hub._save()
         self.popup_for(9)
         self.assertEqual(self.unity_calls(), [])  # nine minutes: not yet
@@ -234,7 +235,7 @@ class PopupWatchdogTest(DialogWatchTest):
         self.assertNotIn("unity_down", self.hub.state()["queue"])
         items = self.items()
         self.assertNotIn("unity_down", items["repo/one#8"])
-        self.assertEqual(items["repo/one#1"]["recheck_at"], self.clock())
+        self.assertEqual(self.hub.inbox.timer_due("recheck", "repo/one#1"), self.clock())
         self.assertEqual(self.hub.state()["questions"], {})
 
     def test_no_restart_without_a_night_with_a_chat_on_the_lock_with_the_owner_here_or_in_play(self):

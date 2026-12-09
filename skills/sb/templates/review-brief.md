@@ -1,15 +1,16 @@
 <!-- The prompt of a map's second pass, which the hub fills once the map's run has finished and every ticket it
      landed passed its checks (`sbqueue.review_brief`, one `review_section` per ticket, and the fit section for two
-     tickets or more), and runs on Opus whichever model did the work. A line whose value is empty is dropped. This comment is not sent. A name the hub cannot
+     tickets or more), and runs on an agent of another program than the one that built the work (ticket 290). A line whose value is empty is dropped. This comment is not sent. A name the hub cannot
      fill is an error, so add none. -->
 You are the second pass on {count} ticket{s} of an unattended night run, in {repo}. A worker did each ticket; the
 hub checked that its commit carries the ticket's name and that every check exited 0. You decide, ticket by ticket,
 whether the work meets the ticket's Done when. Only your verdict closes a ticket. Judge each ticket on its own
 commits; a later ticket may build on an earlier one.
+{programs}
 
 Change no code, commit nothing, resolve, claim or comment on no ticket, and run nothing that writes to the
 repo. You may read any file, run `git show`, `git log` and `git diff`, and run the ticket's checks or tests to
-see for yourself. The only files you write are the review files named below, one per ticket.
+see for yourself. The only files you write are the review files named below, one per ticket, and the map's digest when one is named below.
 
 {tickets}
 {play}
@@ -61,4 +62,5 @@ else.
 {unity_rules}
 {play_verdict}
 {fit}
+{digest}
 Say nothing along the way. Your last message, one line per ticket: its verdict and its review file's path.

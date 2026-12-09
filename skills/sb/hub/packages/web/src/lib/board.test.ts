@@ -7,6 +7,7 @@ import {
   SILENT,
   brokenBuilds,
   hubLines,
+  tickErrorLine,
   WEEK,
   addable,
   blockerTitles,
@@ -523,6 +524,17 @@ describe("hubLines", () => {
     const [l] = hubLines({ hub_pinned: { sha: "abc123456", to: "def456789", why: "its page did not answer (HTTP 502)", at: 1 } });
     expect(l).toEqual({ text: "hub update did not switch on (def456789): its page did not answer (HTTP 502). The hub runs the previous build abc123456; the next hub change tries again", bad: true });
   });
+  it("names the failing queue loop with its start, count and error, and says nothing when it is fine (ticket 224)", () => {
+    const since = new Date(2026, 11, 2, 0, 12).getTime() / 1000;
+    const tick_error = { error: "KeyError: 'x'", passes: 5755, since };
+    const lines = hubLines({ tick_error });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.bad).toBe(true);
+    expect(lines[0]?.text).toMatch(/^queue loop failing since .*12.*: KeyError: 'x' \(5755 passes in a row\)/);
+    expect(hubLines({})).toEqual([]);
+    expect(tickErrorLine(undefined)).toBeNull();
+  });
+
   it("names each queue step that keeps failing, with its error", () => {
     const failing_steps = { start: { error: "KeyError: 'repo'", since: 1, asked: "q1" } };
     expect(hubLines({ failing_steps })).toEqual([{ text: "queue step start keeps failing: KeyError: 'repo'. The other steps go on", bad: true }]);

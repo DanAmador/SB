@@ -31,7 +31,6 @@
         "note": "taken out of the queue by you (it was recheck)",
         "pid": null,
         "pid_start": null,
-        "recheck_at": null,
         "rechecks": 6,
         "started": null,
         "state": "skipped",

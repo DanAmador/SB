@@ -1,0 +1,43 @@
+{
+ "agents": {},
+ "aliases": {},
+ "charge": {},
+ "installed": {},
+ "locks": {},
+ "messages": {},
+ "now": 0,
+ "providers": {},
+ "questions": {
+  "00000000": {
+   "agent": "hub",
+   "answer": null,
+   "asked": 0,
+   "by": null,
+   "deadline": 0,
+   "default": "Got it",
+   "options": [
+    "Got it",
+    "Dismiss"
+   ],
+   "q": "The queue loop has failed the same way 3 passes in a row since 00:00: KeyError: 'repo'. Nothing starts, ends or lands until it is fixed."
+  }
+ },
+ "queue": {
+  "agent": null,
+  "items": [],
+  "maps": [],
+  "night": null,
+  "paused": true,
+  "seeded": false,
+  "stop_at": null,
+  "tick_error": {
+   "error": "ValueError: other",
+   "passes": 1,
+   "since": 0
+  },
+  "version": 4
+ },
+ "seen": [],
+ "timers": [],
+ "unlanded": []
+}

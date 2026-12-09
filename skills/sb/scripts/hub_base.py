@@ -260,7 +260,51 @@ STATE_LOCK_WAIT = 0.2
 STATE_SLOW = 0.5
 STATE_BUDGET = 0.35
 LOCK_SLOW = 0.2
+class StampedLog:
+    """A text stream whose every line starts with the local time, HH:MM:SS, and with the date on the first line of each
+    day and of each start (ticket 224): the log had no times, so the 14-hour stall of 2026-12-02 had to be rebuilt from
+    git. Wraps `sys.stderr` in `stamp_stderr`; a line written in pieces is stamped once, at its start."""
+
+    def __init__(self, out: Any, now: Callable[[], float] = time.time) -> None:
+        self._out = out
+        self._now = now
+        self._day = ""
+        self._mid = False  # the last write ended without a newline: the next one continues that line
+        self._lock = threading.Lock()
+
+    def write(self, text: str) -> int:
+        if not text:
+            return 0
+        with self._lock:
+            t = time.localtime(self._now())
+            out = []
+            for line in text.splitlines(keepends=True):
+                if not self._mid:
+                    day = time.strftime("%Y-%m-%d", t)
+                    if day != self._day:
+                        self._day = day
+                        out.append("{} --- {}\n".format(time.strftime("%H:%M:%S", t), day))
+                    out.append(time.strftime("%H:%M:%S ", t))
+                out.append(line)
+                self._mid = not line.endswith("\n")
+            self._out.write("".join(out))
+        return len(text)
+
+    def flush(self) -> None:
+        self._out.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._out, name)
+
+
+def stamp_stderr() -> None:
+    """From here on every line the hub prints to stderr (com.sb.hub.log) starts with its time."""
+    if not isinstance(sys.stderr, StampedLog):
+        sys.stderr = StampedLog(sys.stderr)  # type: ignore[assignment]
+
+
 TICK_FAILS = 3  # the same error this many passes in a row: the queue loop is stuck, not unlucky
+TIMERS_EVERY = 20  # the scheduler turns each due row of the timers table into an event this often
 RECHECK_EVERY = 10 * 60  # a ticket whose check could not run (exit 75): its checks run again this often
 # a worker's commit is being judged: `checking` while its checks run, `landing` once its work goes into the checkout.
 # Both are saved before they start and run on a thread of their own, so a restart picks them up and runs no worker
