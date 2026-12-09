@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import VaultCase  # noqa: E402
-from sbqueue import (brief, chains, classify, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
+from sbqueue import (brief, bundle_brief, chains, classify, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
                      stuck_maps, stuck_on, verdict)
 
 
@@ -239,6 +239,30 @@ class BriefTest(unittest.TestCase):
             self.assertIn("`codegraph explore -p {} ".format(d), b)
             with mock.patch("sbqueue.shutil.which", return_value=None):  # the command is not installed
                 self.assertNotIn("codegraph", brief(T(3), "bg", "/runs", d, "main"))
+
+    def test_the_search_line_says_sem_then_codegraph_then_grep_in_ticket_and_bundle_briefs(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, ".codegraph"))
+
+            def which(name):
+                return "/bin/" + name if name in on_path else None
+            for on_path, with_sem in ((("sem", "codegraph"), True), (("codegraph",), False)):
+                with mock.patch("sbqueue.shutil.which", side_effect=which):
+                    ticket = brief(T(3), "bg", "/runs", d, "main")
+                    bundle = bundle_brief([T(3), T(4)], "bg", "/runs", d, "main")
+                for b in (ticket, bundle):
+                    line = next(x for x in b.splitlines() if x.startswith("- To find or read code"))
+                    self.assertNotIn("ask the index first", b)
+                    self.assertLess(line.index("codegraph"), line.index("grep"))
+                    self.assertNotIn("{", line)
+                    if with_sem:
+                        self.assertLess(line.index("sem find"), line.index("codegraph"))
+                        self.assertIn("INCOMPLETE", line)
+                    else:
+                        self.assertNotIn("sem", line)
+                self.assertIn("still in your context", bundle)
+                self.assertNotIn("still in your context", ticket)
 
     def test_the_brief_asks_for_pictures_the_worker_looks_at_itself(self):
         b = brief(T(3), "bg", "/runs", "/repo", "main")

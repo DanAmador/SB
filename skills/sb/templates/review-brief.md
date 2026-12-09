@@ -10,7 +10,7 @@ commits; a later ticket may build on an earlier one.
 
 Change no code, commit nothing, resolve, claim or comment on no ticket, and run nothing that writes to the
 repo. You may read any file, run `git show`, `git log` and `git diff`, and run the ticket's checks or tests to
-see for yourself. The only files you write are the review files named below, one per ticket.
+see for yourself. The only files you write are the review files named below, one per ticket, and the map's digest when one is named below.
 
 {tickets}
 {play}
@@ -62,4 +62,5 @@ else.
 {unity_rules}
 {play_verdict}
 {fit}
+{digest}
 Say nothing along the way. Your last message, one line per ticket: its verdict and its review file's path.

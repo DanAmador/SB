@@ -1296,7 +1296,7 @@ class WholeMapsTest(unittest.TestCase):
         self.assertNotIn("unity_down", self.h.state()["queue"])
         a1 = self.items()["r/a#1"]
         self.assertNotIn("unity_down", a1)
-        self.assertIsNotNone(a1.get("recheck_at"))  # it lands now, its worker not run again
+        self.assertIsNotNone(self.h.inbox.timer_due("recheck", "r/a#1"))  # it lands now, its worker not run again
         self.land("r/a#1")
         self.assertEqual(self.run_all(), ["r/a#1", "r/a#2", "r/a#3"])
 
@@ -1349,7 +1349,7 @@ class WholeMapsTest(unittest.TestCase):
             self.assertEqual(self.started, ["r/a#1", "r/b#1"])  # ticket 209: the next map never waited for it
         self.recheck("r/a#1")  # its last recheck could not run either: it waits for the owner
         a1 = self.items()["r/a#1"]
-        self.assertEqual((a1["state"], a1["rechecks"], a1["recheck_at"]), ("failed", sbhub.RECHECKS_MAX, None))
+        self.assertEqual((a1["state"], a1["rechecks"], self.h.inbox.timer_due("recheck", "r/a#1")), ("failed", sbhub.RECHECKS_MAX, None))
         self.assertIn("it waits for you", a1["note"])
         self.assertNotIn("r/a#1", self.h._live_keys())
         self.sup._start()
@@ -1690,7 +1690,7 @@ class NightTest(unittest.TestCase):
         self.set(1)
         self.h.night_start()
         with self.h._lock:
-            self.h._data["queue"]["stop_at"] = self.clock[0] - 1
+            self.h.inbox.timer_set("stop", "queue", self.clock[0] - 1)
         sup = Supervisor(self.h, port=1)
         sup.close_off = False
         sup.tick()
@@ -1921,7 +1921,7 @@ class InboxTest(unittest.TestCase):
     def test_a_recheck_found_due_and_taken_out_meanwhile_is_not_run(self):
         h = self.hub()
         with h._lock:
-            h._data["queue"]["items"].append({**Hub._item("repo/one#2"), "state": "recheck", "recheck_at": 0,
+            h._data["queue"]["items"].append({**Hub._item("repo/one#2"), "state": "recheck", "recheck_due": True,
                                               "base_sha": "abc", "log": str(self.home / "x.log"), "night": "n"})
         sup = Supervisor(h)
         sup.check_async = False

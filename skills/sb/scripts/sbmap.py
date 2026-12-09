@@ -3239,7 +3239,7 @@ def cmd_settle(args):
     """Resolve every open decision ticket that already carries a ruling (ruled before `rule` resolved them),
     with the ruling as its answer. With a map, only that one; --dry lists them without changing anything."""
     maps = [load(args[0])] if args and not args[0].startswith("--") else [m for m in all_maps() if not m.archived]
-    n = 0
+    n = boards = 0
     for m in maps:
         for t in m.order():
             if t.status == "open" and is_ruled(t):
@@ -3251,7 +3251,12 @@ def cmd_settle(args):
                 n += 1
                 if "--dry" not in args:
                     cmd_resolve([m.rel_name, t.num, "--gist", ruling, "--answer", ruling, "--no-sync"])
-    print(f"{n} ruled decision ticket(s) " + ("found" if "--dry" in args else "resolved"))
+        board = m.folder / "board.base"
+        if "--dry" not in args and board.exists() and "!ruling" not in board.read_text():
+            write_board(Map(m.folder))  # a board written before rulings resolved still counts a ruled decision as ready
+            boards += 1
+    print(f"{n} ruled decision ticket(s) " + ("found" if "--dry" in args else "resolved")
+          + (f"; rewrote {boards} older board(s)" if boards else ""))
 
 
 AFTER_HEAD = re.compile(r"^#{1,6}\s*For the tickets after this\s*:?\s*$", re.I | re.M)
@@ -3259,9 +3264,9 @@ AFTER_MAX = 8  # lines of a report's `For the tickets after this` a brief carrie
 
 
 def after_section(report_text, limit=AFTER_MAX):
-    """The lines under a report's `## For the tickets after this` (to the next heading), blank lines and
+    """The lines under a report's last `## For the tickets after this` (to the next heading), blank lines and
     <!-- comments --> left out, cut at `limit`; "" when the report has no such section or it is empty."""
-    m = AFTER_HEAD.search(report_text or "")
+    m = ([None] + list(AFTER_HEAD.finditer(report_text or "")))[-1]  # the last heading: a report ends with it, and may quote it earlier
     if not m:
         return ""
     rest = re.sub(r"<!--.*?-->", "", report_text[m.end():], flags=re.S)
@@ -3273,7 +3278,7 @@ def after_section(report_text, limit=AFTER_MAX):
 def blocker_report(t_b, map_name):
     """The text of a ticket's worker report, `<project>/runs/<run>/<num>.md` beside its map's folder, newest run
     first. A project's maps number their tickets alone, so a report counts only when it names the ticket's
-    commit or `<map>/<num>`; with neither to match, the only candidate is taken. "" when there is none."""
+    commit or `<map>/<num>`; with neither to match, the newest is taken. "" when there is none."""
     folder = t_b.path.parent.parent if t_b.path.parent.name == "done" else t_b.path.parent
     cands = sorted(folder.parent.parent.glob(f"runs/*/{t_b.num}.md"), key=lambda p: p.parent.name, reverse=True)
     texts = [p.read_text(encoding="utf-8", errors="replace") for p in cands]
@@ -3282,7 +3287,7 @@ def blocker_report(t_b, map_name):
     for text in texts:
         if tag in text or (sha and sha in text):
             return text
-    return texts[0] if len(texts) == 1 else ""
+    return texts[0] if texts else ""  # none names it (a claimed ticket has no commit yet): the newest run's
 
 
 def after_notes(m, t):
@@ -3297,12 +3302,26 @@ def after_notes(m, t):
             continue
         folder = t_b.path.parent.parent if t_b.path.parent.name == "done" else t_b.path.parent
         try:
-            text = after_section(blocker_report(t_b, str(folder.relative_to(WAYFINDER))))
+            text = after_section(blocker_report(t_b, str(folder.parent.relative_to(WAYFINDER))))  # folder is issues/
         except OSError:
             text = ""
         if text:
             out.append({"title": t_b.title, "text": text})
     return out
+
+
+DIGEST_MAX = 40  # lines of a map's digest.md a brief carries (ticket 288)
+
+
+def digest_text(m, limit=DIGEST_MAX):
+    """The map's digest (`digest.md` in its folder, the review's short note of the files, names and traps its
+    tickets keep needing), blank lines dropped and cut at `limit`; "" when there is none or it is empty."""
+    try:
+        text = (m.folder / "digest.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    return "\n".join([ln.rstrip() for ln in text.splitlines() if ln.strip()][:limit])
 
 
 def cmd_tickets(args):
@@ -3348,7 +3367,7 @@ def cmd_tickets(args):
                 "contracts": [{"title": t_b.title, "text": contract_text(t_b.body)}
                               for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]
                               if t_b and cleared and t_b.status == "resolved" and contract_text(t_b.body)],
-                "after": after_notes(m, t),
+                "after": after_notes(m, t), "digest": digest_text(m), "digest_path": str(m.folder / "digest.md"),
                 "repo": str(m.props.get("repo", "")), "file": str(t.path),
                 "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
                 "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),

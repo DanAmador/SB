@@ -454,6 +454,7 @@ def _ticket_values(t, run_folder):
         "run_folder": str(run_folder),
         "contracts": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("contracts") or []),
         "after": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("after") or [] if c.get("text")),
+        "digest": ("\n" + t["digest"]) if t.get("digest") else "",
         "play": "\n".join([PLAY_BRIEF] + ["- " + p for p in play_lines(t["done_when"])])
         if play_lines(t["done_when"]) else "",
     }
@@ -470,11 +471,29 @@ def _codegraph(t, repo):
     return ""
 
 
+def _search_rule(t, repo):
+    """The one 'to find or read code' line: sem first when it is on PATH (`{sem}` is empty otherwise and the step is
+    left out), CodeGraph when the repo has an index (see _codegraph), grep last, read once. Same order as the rule
+    hub_agents appends to every brief."""
+    sem, cg = (shutil.which("sem") or ""), _codegraph(t, repo)
+    steps = []
+    if sem:
+        steps.append("`sem find NAME --context` when you know a name (code, callers and callees in one call; "
+                     "`--callers`, `--refs`, `--in PATH`; it reads your own edits)")
+    if cg:
+        steps.append(f"`codegraph explore -p {cg} \"SYMBOL NAMES or a question\"` when you have a question but no "
+                     "name" + (", or when sem marks callers INCOMPLETE" if sem else "") +
+                     " (it is the main checkout's index: your own edits are not in it)")
+    steps.append("grep only for text that is not a code name, or when the above came back empty")
+    return ("; ".join(f"{n}. {x}" if len(steps) > 1 else x for n, x in enumerate(steps, 1)) +
+            ". Read by line range, once: never reread a file or range already in your context.")
+
+
 def brief(t, map_plain_words, run_folder, repo, branch):
     """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
     A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
-              "codegraph": _codegraph(t, repo), **_ticket_values(t, run_folder)}
+              "search_rule": _search_rule(t, repo), **_ticket_values(t, run_folder)}
     return _fill(BRIEF_TEMPLATE, values)
 
 
@@ -489,7 +508,9 @@ def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
                            form="bundle ticket").rstrip("\n"))
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
               "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
-              "codegraph": _codegraph(tickets[0], repo),
+              "digest": _ticket_values(tickets[0], run_folder)["digest"],
+              "search_rule": _search_rule(tickets[0], repo),
+              "reread": " What you read for an earlier ticket is still in your context; don't read it again.",
               "tickets": "\n\n".join(parts)}
     return _fill(BRIEF_TEMPLATE, values, form="bundle")
 
@@ -776,7 +797,18 @@ def is_unity_repo(repo):
     return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
 
 
-def review_brief(sections, repo, unity=None, fit=None, programs=None):
+DIGEST_MAX = 40  # lines of a map's digest.md (the same cut as sbmap.DIGEST_MAX)
+DIGEST_ASK = """## The map's digest
+
+After the review files:
+
+Write or update the map's digest: {path}
+Rewrite the whole file, never append, so it stays at most {max} lines: the files and names this map's tickets keep
+needing, each with one line on what it is, then the traps workers hit. Keep what is still true from the old
+digest{old}, drop what no longer is. Each worker of this map starts with it."""
+
+
+def review_brief(sections, repo, unity=None, fit=None, programs=None, digest=None):
     """The second pass's prompt for one map's run: templates/review-brief.md with each landed ticket's
     `review_section` in it, one review file per ticket. `unity`: {lock, by, hold} when a ticket has In Play lines and
     the review plays them one held command at a time (`hold`, the `sbhub.py hold` line each Editor command goes after,
@@ -785,7 +817,8 @@ def review_brief(sections, repo, unity=None, fit=None, programs=None):
     marks them not played yet (no `who`: it runs outside the hub's queue and holds no lock). `fit`: the file the
     review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more). `programs`: the
     hub's note naming the program that built the work and the one this review runs on (ticket 290). A `unity` with
-    `why` (and no `hold`): the review does not play, for that reason."""
+    `why` (and no `hold`): the review does not play, for that reason.
+    `digest`: the map's digest.md path, which the review writes or rewrites (ticket 288)."""
     sections = list(sections)
     play = ""
     if unity:
@@ -798,6 +831,8 @@ def review_brief(sections, repo, unity=None, fit=None, programs=None):
     values = {"repo": str(repo), "count": str(len(sections)), "s": "" if len(sections) == 1 else "s",
               "tickets": "\n\n".join(sections), "play": play, "play_verdict": PLAY_VERDICT if unity else "",
               "play_label": PLAY_LABEL if unity else "",
+              "digest": DIGEST_ASK.format(path=digest, max=DIGEST_MAX, old=" (it is there when the file exists)")
+              if digest else "",
               "fit": FIT.format(count=len(sections), path=fit) if fit else "",
               "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else "",
               "programs": PROGRAMS.format(programs) if programs else ""}

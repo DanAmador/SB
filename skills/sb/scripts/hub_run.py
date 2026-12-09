@@ -684,7 +684,7 @@ class TicketRun:
         resolved meanwhile, is left alone."""
         found, t = self.row(key)
         if _hub_holds(t):
-            self.sbmap("set", t["map"], "{:03d}".format(int(t["num"])), "status=open")  # pyright: ignore[reportOptionalSubscript]
+            self.sbmap("set", t["map"], "{:03d}".format(int(t["num"])), "status=open")  # pyright: ignore[reportOptionalSubscript]  # _hub_holds(t) is False when t is None
 
     def board(self, map_name: str) -> str | None:
         """The map's run board for today (`sbmap run <map>`), or None when sbmap failed."""
@@ -1141,7 +1141,7 @@ class TicketRun:
             for _ in range(hub_git.LAND_TRIES):
                 checks = []
                 tip = hub_git.layer_tip(repo, layer)  # pyright: ignore[reportArgumentType]  # _land_layer is only called when layer is set
-                why = hub_git.rebase_tree(tree, tip, "its layer " + layer) if tip else "its layer branch {} is gone".format(layer)  # pyright: ignore[reportOperatorIssue]
+                why = hub_git.rebase_tree(tree, tip, "its layer " + layer) if tip else "its layer branch {} is gone".format(layer)  # pyright: ignore[reportOperatorIssue]  # _land_layer is only called when layer is set
                 if why:
                     return False, "could not land: " + why, None, checks
                 passed, reason, sha = sbqueue.verdict(first, tree, tip, run=hub_base._recording(checks), report=report,
@@ -1169,7 +1169,7 @@ class TicketRun:
                         ", ".join(u for u, _ in fixed), "; ".join(str(r) for _, r in fixed)) if fixed else "") + (
                     "; its after-landing check lines were not run (they run in the main folder, which a layer "
                     "ticket never changes): " + "; ".join(skipped) if skipped else "")
-                hub_git.drop_tree(repo, tree, run.get("branch") or "", layer)  # pyright: ignore[reportArgumentType]
+                hub_git.drop_tree(repo, tree, run.get("branch") or "", layer)  # pyright: ignore[reportArgumentType]  # _land_layer is only called when layer is set
                 if why:
                     run["stack_failed"] = True
                     return False, "{}, but the stack stopped: {}. Nothing above it was merged; merge it by hand, " \
@@ -1299,7 +1299,7 @@ class TicketRun:
             if why is None and sha:
                 run["landed_on"] = head
             if locked and why is None and stage:  # its Unity stage: the lock stays held until the integrator ends
-                run["integrate"] = {**locked, "dirty": hub_undo.dirty_files(t["repo"])}  # pyright: ignore[reportGeneralTypeIssues]
+                run["integrate"] = {**locked, "dirty": hub_undo.dirty_files(t["repo"])}  # pyright: ignore[reportGeneralTypeIssues]  # locked is the landing dict here; pyright widens `landing` with list
                 return True, reason, sha, checks
             if landing and why is None:
                 failed = self.after_landing(landing, after, checks)  # pyright: ignore[reportArgumentType]  # landing is the dict here; pyright widens it with list
@@ -1337,6 +1337,11 @@ class TicketRun:
         verdict = "broken" if over else hub_undo.stage_verdict(report)
         tell = "\nThe integrator's report: {}".format(report) if report.is_file() else ""
         checks: list[CheckRecord] = []
+        if verdict == "no unity" and not over and not stage.get("only"):
+            flood = hub_unity.flood_reload(repo, self.hub.now())
+            if flood:  # ticket 294: a flooded Editor is alive: its landing stays, its Unity stage runs again
+                return {**self.result(item, "integrate", "{}; its Unity stage runs again".format(flood), run,
+                                      stage["sha"], checks), "integrate": stage, "t": t}
         if verdict in ("broken", "no unity"):
             why = ("the integrator ran past {} minutes".format(int(self.limit // 60)) if over else
                    "the integrator could not make it work in Unity" if verdict == "broken" else hub_unity.NO_UNITY)
@@ -1777,7 +1782,7 @@ class TicketRun:
             if integ_text.strip():
                 report_text = "{}\n\n### The integrator's report ({})\n\n{}".format(
                     report_text.rstrip() or "(the worker wrote no report)", integ, integ_text.strip())
-            review = Path(self.review_file(run, t))  # pyright: ignore[reportArgumentType]
+            review = Path(self.review_file(run, t))  # pyright: ignore[reportArgumentType]  # review_file is None only without run["folder"], read on the `folder =` line above
             review.unlink(missing_ok=True)
             files[item["key"]] = str(review)
             sections.append(sbqueue.review_section(
@@ -1794,7 +1799,8 @@ class TicketRun:
         if fit:
             fit.unlink(missing_ok=True)
         brief = sbqueue.review_brief(sections, t0["repo"], unity=unity, fit=fit,
-                                     programs=agent.get("note") if agent else None)
+                                     programs=agent.get("note") if agent else None,
+                                     digest=t0.get("digest_path"))
         log = str(folder / ("{}-review.log".format(int(t0["num"])) if len(entries) == 1 else "review.log"))
         try:
             start = os.path.getsize(log)
@@ -1808,6 +1814,8 @@ class TicketRun:
             raise OSError("the hub is stopping")
         env = {"SB_HUB_AGENT": item0["key"], "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
                "SB_HUB_RUN": str(folder)}
+        if t0.get("digest_path"):  # the map's digest.md, outside the run folder: the write hook allows this one file
+            env["SB_HUB_DIGEST"] = str(t0["digest_path"])
         # a review runs in its own throwaway worktree, never the repo's main folder; only one that plays the Unity
         # project (the Editor has that folder open) needs the main folder
         tree = None

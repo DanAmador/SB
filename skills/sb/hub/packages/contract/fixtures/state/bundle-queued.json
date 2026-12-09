@@ -18,7 +18,7 @@
  },
  "locks": {},
  "messages": {},
- "now": 1794528000.0,
+ "now": 0,
  "providers": {},
  "questions": {},
  "queue": {
@@ -51,8 +51,10 @@
   "night": null,
   "paused": true,
   "seeded": true,
+  "stop_at": null,
   "version": 1
  },
  "seen": [],
+ "timers": [],
  "unlanded": []
 }

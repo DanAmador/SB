@@ -49,6 +49,8 @@ then does what FAKE_INTEGRATE says (default works): `works` commits a fix (fix.t
 file FAKE_INTEGRATE_DIRTY when set (Unity writing during Play) and writes its report with `VERDICT: works`;
 `broken` writes `VERDICT: broken`; `tried` commits the fix as `works` does, then writes `VERDICT: broken`;
 `silent` writes no report; `no unity` commits nothing and writes `VERDICT: no unity` (it could not reach the Editor). FAKE_INTEGRATE_SLEEP: seconds it takes first.
+For one ticket, FAKE_INTEGRATE may be a comma list, one mode per integrator call in turn (the last repeats), counted
+from FAKE_INTEGRATE_CALLS: `no unity,works` cannot reach the Editor once, then can.
 
 A brief that names a review file (`Write your review to: <path>`, templates/review-brief.md) makes it the fake
 reviewer instead, whatever the mode (it names one review file per landed ticket, `<num>-review.md`). FAKE_REVIEW
@@ -211,6 +213,10 @@ def reviewer(paths, brief=""):
         with open(os.environ["FAKE_REVIEW_CALLS"], "a", encoding="utf-8") as f:
             f.write(" ".join("{}:{}".format(os.path.basename(p), pick(p)) for p in paths) + "\n")
     crashed = False
+    asked = re.search(r"^Write or update the map's digest: (.+)$", brief, re.M)  # ticket 288
+    if asked and os.environ.get("FAKE_DIGEST"):
+        with open(asked.group(1).strip(), "w", encoding="utf-8") as f:
+            f.write(os.environ["FAKE_DIGEST"])
     if "slow" in map(pick, paths):
         time.sleep(float(os.environ.get("FAKE_REVIEW_SLEEP") or 2))
     for path in paths:
@@ -289,8 +295,14 @@ def integrator(brief):
                                     "start": start, "end": time.time()}) + "\n")
         result({"type": "result", "subtype": "success", "is_error": False, "result": "integrated bundle"})
         return 0
-    mode = raw
     ticket = re.search(r"^# Bring (\S+) into", brief).group(1)
+    modes = raw.split(",")
+    calls_path = os.environ.get("FAKE_INTEGRATE_CALLS")
+    before = 0
+    if len(modes) > 1 and calls_path and os.path.exists(calls_path):
+        with open(calls_path, encoding="utf-8") as f:
+            before = sum(1 for line in f if json.loads(line).get("ticket") == ticket)
+    mode = modes[min(before, len(modes) - 1)]
     if mode in ("works", "tried"):
         with open("fix.txt", "a", encoding="utf-8") as f:
             f.write("fix for {}\n".format(ticket))

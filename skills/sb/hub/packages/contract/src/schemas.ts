@@ -71,6 +71,8 @@ export const Landing = z.strictObject({
   branch: z.string(),
   /** A Unity pass: nothing to merge, only the integrator's play. */
   only: z.boolean().optional(),
+  /** A Unity pass of an item landed and compiled but never played: the claim from its landing that still holds. */
+  unplayed_before: z.string().optional(),
 });
 export const Lock = z.strictObject({ by: z.string(), at: Seconds, landing: Landing.optional() });
 export type Lock = z.infer<typeof Lock>;
@@ -260,7 +262,12 @@ const itemFields = {
   /** recheck: how many times its checks (or its review) ran again, and when they next do (null: waiting for the
    * Recheck button). rechecks is null once a review starts afresh. */
   rechecks: z.number().int().nullable().optional(),
+  /** Written by hubs before ticket 137 only: the recheck time is a row of the timers table now. */
   recheck_at: Seconds.nullable().optional(),
+  /** Set when its recheck timer fired (an event the inbox applied); the supervisor's next tick runs the checks and clears it. */
+  recheck_due: z.boolean().nullable().optional(),
+  /** Set when its review timer fired; the review step clears it. */
+  review_due: z.boolean().nullable().optional(),
   /** unclean: the checkout's files with unsaved changes that its work waits for. */
   blocking: z.array(z.string()).optional(),
   /** recheck: the repo whose build is broken outside its files; it lands once that builds again (no try spent). */
@@ -423,6 +430,9 @@ export const TicketItem = z.strictObject({
     done: z.array(z.record(z.string(), z.unknown())).optional(),
     cut: z.string().nullable().optional(),
     total: z.record(z.string(), z.unknown()).optional(),
+    /** What the hub judged before the integrator ran (per ticket), and the commit each ticket made. */
+    pre_done: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+    commits: z.record(z.string(), z.unknown()).optional(),
   }).optional(),
   /** The bundle it ran in, or went back to the queue from: it runs alone from then on. */
   from_bundle: z.string().optional(),
@@ -510,7 +520,12 @@ export const Queue = z.strictObject({
   runs: z.record(z.string(), z.string()).optional(),
   /** Repo -> the night's first base, for the final review. */
   bases: z.record(z.string(), z.strictObject({ sha: z.string().nullable(), project: z.string().nullable() })).optional(),
+  /** Written by hubs before ticket 137 only: the day's close-off is a row of the timers table now. */
   close_off_day: z.string().optional(),
+  /** The day (YYYY-MM-DD) whose close-off timer fired: the next tick queues the close-off job and clears it. */
+  close_off_due: z.string().nullable().optional(),
+  /** The stop time, once its timer fired: the queue starts nothing until it is empty, then this is cleared. */
+  stop_due: Seconds.nullable().optional(),
   /** Set while the queue has started and ended nothing for an hour with work queued (sbhub `_stall`): since when
    * nothing moved, when it was noticed, the item that holds it and why, and the question asked of the owner. */
   stall: z
@@ -546,6 +561,9 @@ export const Queue = z.strictObject({
   failing_steps: z
     .record(z.string(), z.strictObject({ error: z.string(), since: Seconds, asked: z.string().nullable() }))
     .optional(),
+  /** Set while the queue loop's passes end in an error (sbhub `Supervisor.tick_error`, ticket 224): the error, how many
+   * passes in a row ended in it, and since when. Gone once a pass ends well. */
+  tick_error: z.strictObject({ error: z.string(), passes: z.number().int(), since: Seconds }).optional(),
   /** Queue key -> a landing whose undo failed (sbhub hold_undo, ticket 192): its map and the tickets whose paths touch
    * its files wait for the owner, who is asked once (`asked`: the question's id); the repo's other maps go on. */
   undo_failed: z
@@ -736,7 +754,22 @@ export const ChatRun = z.strictObject({
 });
 export type ChatRun = z.infer<typeof ChatRun>;
 
+/** One row of the timers table (ticket 137): what the scheduler turns into an event when `due` comes. */
+export const TimerRow = z.strictObject({
+  id: z.number().int(),
+  /** How many times the row was set: each set is its own event, even for the same time. */
+  gen: z.number().int().optional(),
+  kind: z.enum(["recheck", "review", "close_off", "stop"]),
+  target: z.string(),
+  due: Seconds,
+  repeat: z.number().nullable(),
+  status: z.enum(["pending", "done"]),
+});
+export type TimerRow = z.infer<typeof TimerRow>;
+
 export const State = z.strictObject({
+  /** The timers waiting, soonest first: the Run tab lists what is due next. */
+  timers: z.array(TimerRow).optional(),
   agents: z.record(z.string(), AgentRow),
   /** The chats' stretches of work of the last 7 days, oldest first; absent until a chat has reported a matched ticket. */
   chat_runs: z.array(ChatRun).optional(),
@@ -816,6 +849,9 @@ export const TicketRow = z.strictObject({
    * worker's brief (ticket 272). Optional while an older sbmap runs. */
   contracts: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
   after: z.array(z.object({ title: z.string(), text: z.string() })).optional(),
+  /** The map's digest.md (cut at 40 lines) and its path: the briefs carry the first (ticket 288). */
+  digest: z.string().optional(),
+  digest_path: z.string().optional(),
   repo: z.string(),
   file: z.string(),
   map_title: z.string(),
@@ -1133,7 +1169,7 @@ export const EventRow = z.strictObject({
 });
 export type EventRow = z.infer<typeof EventRow>;
 const EVENT_KINDS: readonly string[] = [
-  "queue/set", "queue/add", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
+  "timer/fire", "queue/set", "queue/add", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
   "queue/agent", "queue/agents", "queue/options", "queue/job", "queue/integrate", "queue/remove_job", "queue/stop",
   "queue/item_agent", "night/start", "night/stop", "night/rename", "night/fresh", "run/integrate", "run/take", "run/done",
   ...TicketAction.options.map((a) => `ticket/${a}`),
