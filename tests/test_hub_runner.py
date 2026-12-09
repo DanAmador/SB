@@ -83,6 +83,11 @@ def state_fixture(state, root, name):
     text = re.sub(r'"session": "[0-9a-f-]{36}"', '"session": "00000000-0000-0000-0000-000000000000"', text)
     # a check's id (ticket 141) and a question's id are random: left live, every run edits these tracked fixtures
     text = re.sub(r'"id": "[0-9a-f]{12}"', '"id": "000000000000"', text)
+    # the clock: a state's own time, a question's times and the queue loop's failing-since (and the HH:MM the
+    # question's text names) change on every run
+    text = re.sub(r'"(now|asked|deadline|since)": [\d.e+-]+', r'"\1": 0', text)
+    text = re.sub(r"failed the same way (\d+) passes in a row since \d\d:\d\d", r"failed the same way \1 passes in a row since 00:00", text)
+    text = re.sub(r'"[0-9a-f]{8}": \{', '"00000000": {', text)
     for qid in set(re.findall(r'"qid": "([0-9a-f]{8})"', text)):
         text = text.replace('"{}"'.format(qid), '"00000000"')
     fixture =Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / "state" / name
@@ -221,7 +226,7 @@ class RunnerCase(unittest.TestCase):
             if got:
                 return got
             time.sleep(0.03)
-        self.fail("timed out; queue: {}".format(json.dumps(self.hub.state()["queue"], indent=1)))
+        self.fail("timed out; queue: {}; timers: {}".format(json.dumps(self.hub.state()["queue"], indent=1), self.hub.inbox.timers(None)))
 
     def tick_all(self):
         """The owner ticks every ready ticket (nothing is ever ticked on its own)."""
@@ -347,6 +352,77 @@ class DirtyMainFolderTest(RunnerCase):
         self.assertNotIn("blocking", got)
         self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.items()["repo/one#1"]["commit"])
+
+
+class TimersTest(unittest.TestCase):
+    """Ticket 137: every wait is a row of the timers table; a pass adds one event per due row, never a run."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.t = 1000.0
+        self.inbox = sbhub.sbinbox.Inbox(Path(self._tmp.name) / "events.db", now=lambda: self.t)
+        self.addCleanup(self.inbox.close)
+
+    def fired(self):
+        return [e for e in self.inbox.rows(limit=100) if e["kind"] == "timer/fire"]
+
+    def test_a_due_follow_up_adds_one_event_and_is_marked_done(self):
+        self.inbox.timer_set("recheck", "repo/one#1", 1100)
+        self.assertEqual(self.inbox.timers_fire(), [])  # not yet
+        self.t = 1100
+        [ev] = self.inbox.timers_fire()
+        self.assertEqual(ev["payload"], {"kind": "recheck", "target": "repo/one#1", "due": 1100.0})
+        self.assertEqual(self.inbox.timers_fire(), [])  # a second pass adds nothing
+        self.assertEqual(len(self.fired()), 1)
+        self.assertEqual(self.inbox.timers(None)[0]["status"], "done")
+        self.assertIsNone(self.inbox.timer_due("recheck", "repo/one#1"))
+
+    def test_a_repeating_timer_adds_one_event_per_interval_and_never_two_for_one_time(self):
+        self.inbox.timer_set("close_off", "queue", 1100, 100)
+        for t in (1100, 1100, 1150, 1199, 1200, 1200, 1250):
+            self.t = t
+            self.inbox.timers_fire()
+        self.assertEqual([e["payload"]["due"] for e in reversed(self.fired())], [1100.0, 1200.0])
+        self.assertEqual(self.inbox.timer_due("close_off", "queue"), 1300.0)
+        self.t = 1700  # a pass 4 intervals late fires once and moves past now
+        self.inbox.timers_fire()
+        self.assertEqual(len(self.fired()), 3)
+        self.assertEqual(self.inbox.timer_due("close_off", "queue"), 1800.0)
+
+    def test_a_state_saved_before_the_table_moves_its_three_fields_into_rows_when_it_loads(self):
+        home = Path(self._tmp.name) / "old"
+        home.mkdir()
+        item = {**Hub._item("repo/one#1"), "state": "recheck", "recheck_at": 1500.0}
+        (home / "state.json").write_text(json.dumps({"queue": {
+            "version": 3, "seeded": True, "paused": False, "agent": None, "maps": [], "items": [item],
+            "close_off_day": "2026-12-09", "stop_at": 2000.0}}), encoding="utf-8")
+        hub = Hub(home, run=lambda: "[]", now=lambda: self.t)
+        self.addCleanup(hub.stop_inbox)
+        self.addCleanup(hub.inbox.close)
+        q = hub._data["queue"]
+        self.assertTrue(hub.inbox.timer_seen("close_off", "2026-12-09"))  # that day is closed off: not run again
+        self.assertIsNone(hub.inbox.timer_due("close_off", "2026-12-09"))
+        self.assertEqual(hub.inbox.timer_due("stop", "queue"), 2000.0)
+        self.assertEqual(hub.inbox.timer_due("recheck", "repo/one#1"), 1500.0)
+        self.assertNotIn("recheck_at", q["items"][0])
+        self.assertNotIn("close_off_day", q)
+        self.assertNotIn("stop_at", q)
+
+    def test_a_due_row_the_hub_applies_marks_the_ticket_due_through_the_event_loop(self):
+        home = Path(self._tmp.name) / "hub"
+        hub = Hub(home, run=lambda: "[]", now=lambda: self.t)
+        self.addCleanup(hub.stop_inbox)
+        with hub._lock:
+            hub._data["queue"]["items"].append({**Hub._item("repo/one#1"), "state": "recheck"})
+            hub.timer_recheck(hub._data["queue"]["items"][0], 1100)
+        self.t = 1100
+        self.assertEqual(hub.timers_pass(), 1)
+        hub.inbox_drain()
+        item = hub._data["queue"]["items"][0]
+        self.assertTrue(item["recheck_due"])
+        self.assertNotIn("recheck_at", item)
+        self.assertEqual(hub.state()["timers"], [])  # the one-off is done: nothing is due next
 
 
 class LimitTextTest(unittest.TestCase):
@@ -988,6 +1064,19 @@ class DigestRowTest(unittest.TestCase):
 
 
 class AfterSectionTest(unittest.TestCase):
+    def test_a_claimed_blocker_with_reports_in_two_runs_gives_the_newest(self):
+        import sbmap
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / "proj"
+            issues = proj / "map" / "issues"
+            issues.mkdir(parents=True)
+            for run, text in (("2026-12-01-a", "old\n"), ("2026-12-08-b", "## For the tickets after this\n- newest\n")):
+                (proj / "runs" / run).mkdir(parents=True)
+                (proj / "runs" / run / "5.md").write_text(text, encoding="utf-8")
+            t = SimpleNamespace(path=issues / "005 x.md", num=5, props={})  # claimed: no commit
+            self.assertEqual(sbmap.after_section(sbmap.blocker_report(t, "proj/map")), "- newest")
+
     def test_the_section_stops_at_the_next_heading_and_skips_blanks_and_comments(self):
         import sbmap
         text = "# R\n\n### For the tickets after this:\n<!-- fill -->\n- a\n\n- b\n## Next\n- c\n"
@@ -1120,7 +1209,7 @@ class TicketLoopTest(RunnerCase):
         for _ in range(sbhub.RECHECKS_MAX):
             self.tick_later(sbhub.RECHECK_EVERY + 1)
         item = self.items()["repo/one#1"]
-        self.assertEqual((item["state"], item["rechecks"], item["recheck_at"]), ("failed", sbhub.RECHECKS_MAX, None))
+        self.assertEqual((item["state"], item["rechecks"], self.hub.inbox.timer_due("recheck", "repo/one#1")), ("failed", sbhub.RECHECKS_MAX, None))
         self.assertIn("press Recheck", item["note"])
         self.assertEqual(self.open_tickets()[1]["status"], "open")  # let go: it waits for the owner
         self.assertEqual(self.calls(), 1 + sbhub.RECHECKS_MAX)

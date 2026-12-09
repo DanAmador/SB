@@ -1337,6 +1337,11 @@ class TicketRun:
         verdict = "broken" if over else hub_undo.stage_verdict(report)
         tell = "\nThe integrator's report: {}".format(report) if report.is_file() else ""
         checks: list[CheckRecord] = []
+        if verdict == "no unity" and not over and not stage.get("only"):
+            flood = hub_unity.flood_reload(repo, self.hub.now())
+            if flood:  # ticket 294: a flooded Editor is alive: its landing stays, its Unity stage runs again
+                return {**self.result(item, "integrate", "{}; its Unity stage runs again".format(flood), run,
+                                      stage["sha"], checks), "integrate": stage, "t": t}
         if verdict in ("broken", "no unity"):
             why = ("the integrator ran past {} minutes".format(int(self.limit // 60)) if over else
                    "the integrator could not make it work in Unity" if verdict == "broken" else hub_unity.NO_UNITY)

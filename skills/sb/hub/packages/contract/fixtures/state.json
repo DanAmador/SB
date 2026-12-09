@@ -348,6 +348,17 @@
       "version": 31
     },
     "seen": [],
+    "timers": [
+      {
+        "due": 1794549600.0,
+        "gen": 0,
+        "id": 1,
+        "kind": "stop",
+        "repeat": null,
+        "status": "pending",
+        "target": "queue"
+      }
+    ],
     "unlanded": []
   },
   "contentType": "application/json",

@@ -698,7 +698,7 @@ class BlameTest(RunnerCase):
         self.only(1)
         a = self.until(lambda: (self.items().get("repo/one#1") or {}).get("held") and self.items()["repo/one#1"])
         self.assertEqual(a["state"], "recheck")
-        self.assertIsNone(a.get("recheck_at"))
+        self.assertIsNone(self.hub.inbox.timer_due("recheck", "repo/one#1"))
         self.assertFalse(a.get("fails"))  # not its try
         self.assertIn(sbhub.HELD + " (base/broken.txt)", a["note"])
         self.assertIn("no try spent", a["note"])

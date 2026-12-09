@@ -134,7 +134,9 @@ const queue = {
   hub_pinned: undefined as { sha: string; to: string | null; why: string; at: number } | undefined,
   // a step of the queue loop that keeps failing (ticket 239): POST /api/__hub sets it too
   failing_steps: undefined as Record<string, { error: string; since: number; asked: string | null }> | undefined,
+  tick_error: undefined as { error: string; passes: number; since: number } | undefined,
 };
+let hubTimers: { kind: string; target: string; in: number }[] = [];
 const first = JSON.stringify(queue.items);
 /**
  * For the bundle test (ticket 118), as the hub writes bundles (ticket 117): batch A, B and C in one worker while the
@@ -287,6 +289,8 @@ function state(): State {
     },
     seen: [...seen],
     now: now(),
+    // the timers table's pending rows (ticket 137): POST /api/__hub sets them
+    timers: hubTimers.map((t, id) => ({ id: id + 1, repeat: null, status: "pending", ...t, due: now() + t.in })).map(({ in: _in, ...t }) => t),
     queue: (addLinks("GET /api/state", { queue }, ctx) as { queue: unknown }).queue,
   });
 }
@@ -558,10 +562,12 @@ createServer((req, res) => {
     if (req.method === "GET" && path === "/api/__calls") { send(res, 200, calls); return; }
     if (req.method === "POST" && path === "/api/__between") { queue.items = [...queue.items.filter((i) => !between.some((b) => b.key === i.key)), ...between]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__hub") {
-      const b = (await body(req)) as Pick<typeof queue, "hub_update" | "hub_pinned" | "failing_steps">;
+      const b = (await body(req)) as Pick<typeof queue, "hub_update" | "hub_pinned" | "failing_steps" | "tick_error"> & { timers?: typeof hubTimers };
+      hubTimers = b.timers ?? [];
       queue.hub_update = b.hub_update;
       queue.hub_pinned = b.hub_pinned;
       queue.failing_steps = b.failing_steps;
+      queue.tick_error = b.tick_error;
       queue.version += 1;
       send(res, 200, { ok: true });
       return;
