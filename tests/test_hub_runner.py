@@ -83,6 +83,11 @@ def state_fixture(state, root, name):
     text = re.sub(r'"session": "[0-9a-f-]{36}"', '"session": "00000000-0000-0000-0000-000000000000"', text)
     # a check's id (ticket 141) and a question's id are random: left live, every run edits these tracked fixtures
     text = re.sub(r'"id": "[0-9a-f]{12}"', '"id": "000000000000"', text)
+    # the clock: a state's own time, a question's times and the queue loop's failing-since (and the HH:MM the
+    # question's text names) change on every run
+    text = re.sub(r'"(now|asked|deadline|since)": [\d.e+-]+', r'"\1": 0', text)
+    text = re.sub(r"failed the same way (\d+) passes in a row since \d\d:\d\d", r"failed the same way \1 passes in a row since 00:00", text)
+    text = re.sub(r'"[0-9a-f]{8}": \{', '"00000000": {', text)
     for qid in set(re.findall(r'"qid": "([0-9a-f]{8})"', text)):
         text = text.replace('"{}"'.format(qid), '"00000000"')
     fixture =Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / "state" / name

@@ -19,15 +19,15 @@
  },
  "locks": {},
  "messages": {},
- "now": 1795132800.0,
+ "now": 0,
  "providers": {},
  "questions": {
   "00000000": {
    "agent": "repo/one#1",
    "answer": null,
-   "asked": 1794528000.0,
+   "asked": 0,
    "by": null,
-   "deadline": 2109888000.0,
+   "deadline": 0,
    "default": "done.txt",
    "options": [
     "done.txt",
