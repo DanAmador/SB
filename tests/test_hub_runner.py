@@ -1203,6 +1203,10 @@ class TicketLoopTest(RunnerCase):
         """After six rechecks it fails and waits for the owner (ticket 103): its map is free again, so the map's
         landed ticket is judged, and Recheck still takes it up."""
         self.sb("set", "repo/one", "001", "tier=opus", "checks=" + self.flaky(99), "--no-sync")
+        # the six rechecks take an hour, so #2's review starts under them (ticket 295): it runs on past the press
+        self.verdicts = {"repo/one#2": "slow"}
+        os.environ["FAKE_REVIEW_SLEEP"] = "8"
+        self.addCleanup(os.environ.pop, "FAKE_REVIEW_SLEEP", None)
         self.resume()
         self.until(lambda: self.state_of("repo/one#1") == "recheck")
         self.until(lambda: self.state_of("repo/one#2") == "landed")
@@ -1213,7 +1217,7 @@ class TicketLoopTest(RunnerCase):
         self.assertIn("press Recheck", item["note"])
         self.assertEqual(self.open_tickets()[1]["status"], "open")  # let go: it waits for the owner
         self.assertEqual(self.calls(), 1 + sbhub.RECHECKS_MAX)
-        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#2"]])  # the map-end review judges the landed one
+        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#2"]])  # one review judged the landed one
         self.hub.ticket_action("recheck", "repo/one#1")  # pressed before the run ends (an ended run's items leave the line)
         self.sup.tick()
         self.assertEqual((self.calls(), self.items()["repo/one#1"]["rechecks"]), (2 + sbhub.RECHECKS_MAX, 1))
@@ -1659,7 +1663,7 @@ class ReviewTest(RunnerCase):
 
 
 class MapReviewTest(RunnerCase):
-    """One second pass per map, once the map's run has ended: a ticket whose checks pass lands, holds nothing, and the
+    """One second pass per map, here once the map's run has ended: a ticket whose checks pass lands, holds nothing, and the
     next one starts at once; the review then judges every landed ticket together."""
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "one/")),)  # both own the same path
 
@@ -1779,8 +1783,8 @@ class MapReviewTest(RunnerCase):
 
 
 class OncePerMapReviewTest(RunnerCase):
-    """The Opus second pass runs once per map (ticket 096): a busy map's landed tickets wait, however long, until its
-    run ends, and then one review takes them all, with a section on how they fit together that goes on the run
+    """The Opus second pass judges each landed ticket once (ticket 096): a busy map's few, recently landed tickets
+    wait until its run ends, and then one review takes them all, with a section on how they fit together that goes on the run
     board and on each ticket it names. POST /api/review/now starts a map's review at once, busy or not."""
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "three/")),
             ("repo/two", "repoB", ("D", "four/"), ("E", "five/")))
@@ -1811,12 +1815,12 @@ class OncePerMapReviewTest(RunnerCase):
         f = next(iter(sorted((self.vault / "wayfinder" / "repo/one" / "issues").glob("**/{:03d}*.md".format(num)))))
         return f.read_text(encoding="utf-8")
 
-    def test_a_busy_map_is_not_reviewed_however_long_its_tickets_wait_and_its_end_reviews_all_of_them_once(self):
+    def test_a_busy_maps_landed_tickets_wait_under_an_hour_and_its_end_reviews_all_of_them_once(self):
         self.modes = {"repo/one#3": "slow"}
         os.environ["FAKE_WORKER_SLEEP"] = "4"
         self.addCleanup(os.environ.pop, "FAKE_WORKER_SLEEP", None)
         self.two_landed_and_one_running()
-        self.landed_ago(120, "repo/one#1", "repo/one#2")  # two hours: the old 25-minute timer would have fired
+        self.landed_ago(59, "repo/one#1", "repo/one#2")
         for _ in range(5):
             self.sup.tick()
         self.assertEqual((self.reviewed, self.sup.reviews), ([], {}))
@@ -1894,6 +1898,54 @@ class OncePerMapReviewTest(RunnerCase):
         self.assertEqual(len(self.reviewed), 2)
         r = subprocess.run([sys.executable, str(SCRIPT), "review-now", "--port", str(port)], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout), (0, "review started: none\n"))
+
+
+class BusyMapReviewTest(RunnerCase):
+    """A busy map's review does not wait for its run to end (ticket 295): four landed tickets or an hour since the
+    first of them landed, whichever comes first, and never a second review of a map beside a running one."""
+    MAPS = (("repo/one", "repoA", *((t, t.lower() + "/") for t in "ABCDEFG")),)
+
+    def reviewed_keys(self):
+        return [x["keys"] for x in self.reviewed]
+
+    def keys(self, *nums):
+        return ["repo/one#{}".format(n) for n in nums]
+
+    def test_four_landed_tickets_start_the_review_while_the_map_still_has_work(self):
+        self.modes = {"repo/one#5": "hang"}  # 6 stays queued behind it
+        self.only(1, 2, 3, 4, 5, 6)
+        self.until(lambda: self.reviewed and self.state_of("repo/one#5") == "running")
+        self.assertEqual(self.reviewed_keys(), [self.keys(1, 2, 3, 4)])  # at four, not before
+        self.assertEqual(self.state_of("repo/one#6"), "queued")
+
+    def test_one_landed_ticket_is_reviewed_an_hour_after_it_landed_while_the_map_is_busy(self):
+        self.modes = {"repo/one#2": "hang"}
+        self.only(1, 2)
+        self.until(lambda: [self.state_of(k) for k in self.keys(1, 2)] == ["landed", "running"])
+        self.clock.t += 59 * 60
+        self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [])
+        self.clock.t += 60
+        self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [self.keys(1)])
+        self.assertEqual(self.state_of("repo/one#2"), "running")  # the map was still busy
+
+    def test_a_map_with_a_review_running_gets_no_second_one_however_many_tickets_wait(self):
+        self.modes = {"repo/one#7": "hang"}
+        self.verdicts = {"repo/one#1": "slow"}
+        os.environ["FAKE_REVIEW_SLEEP"] = "60"
+        self.addCleanup(os.environ.pop, "FAKE_REVIEW_SLEEP", None)
+        self.only(1, 2, 3, 4, 5, 6, 7)
+        self.until(lambda: [self.state_of(k) for k in self.keys(5, 6, 7)] == ["landed", "landed", "running"])
+        self.assertEqual(self.reviewed_keys(), [self.keys(1, 2, 3, 4)])
+        running = self.sup.reviews["repo/one"]
+        self.clock.t += 61 * 60  # past the hour for 5 and 6; the review itself is past its limit only after the tick
+        running["at"] = self.clock.t
+        for _ in range(3):
+            self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [self.keys(1, 2, 3, 4)])
+        self.assertIs(self.sup.reviews["repo/one"], running)
+        self.assertEqual([self.state_of(k) for k in self.keys(5, 6)], ["landed", "landed"])
 
 
 class ReviewRetryTest(RunnerCase):
@@ -2683,14 +2735,15 @@ class WorkerAsksTest(RunnerCase):
         self.assertIn('"pause": true', Path(self.launched[0]["log"]).read_text(encoding="utf-8"))
         # its slot is free: #2 runs and lands meanwhile, while #1 still waits (no time limit: a week on)
         self.until(lambda: self.state_of("repo/one#2") in ("landed", "done"))
+        self.assertEqual(self.reviewed, [])  # under an hour, its map's second pass waits for it
+        # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
+        state_fixture(settled_state(self.hub), self.root, "asks.json")
         self.clock.t += 7 * 86400
         for _ in range(3):
             self.sup.tick()
         self.assertEqual(self.state_of("repo/one#1"), "asks")
         self.assertIsNone(self.hub.state()["questions"][asks["qid"]]["answer"])
-        self.assertEqual(self.reviewed, [])  # its map's second pass waits for it: it keeps its place in the map
-        # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
-        state_fixture(settled_state(self.hub), self.root, "asks.json")
+        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#2"]])  # #2 waits no longer than that (295)
 
     def test_an_answer_resumes_the_same_session_in_the_same_worktree(self):
         git(self.repos["repo/one"], "config", "sb.parallel", "2")  # its own worktree, as side-by-side tickets get

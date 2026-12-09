@@ -314,6 +314,9 @@ BUSY = ("running",) + CHECKING  # at work on its repo: a worker, or the hub chec
 QUEUE_HOLDS = BUSY + ("asks", "review", "landed", "recheck", "handed")
 RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
 REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 minutes plus 5 per ticket, then it is killed
+# a busy map's second pass does not wait for its run to end (ticket 295): it starts once this many landed tickets wait
+# for it, or once the first of them has waited this long
+REVIEW_AFTER_TICKETS, REVIEW_AFTER = 4, 60 * 60
 
 
 def review_limit(n: int) -> int:

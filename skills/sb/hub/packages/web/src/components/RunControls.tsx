@@ -353,7 +353,7 @@ export function ReviewNow(): React.JSX.Element {
         {waiting === 0 ? "Review finished now" : `Review ${String(waiting)} finished now`}
       </Button>
       <span className="text-muted-foreground">
-        {waiting === 0 ? "No finished ticket waits for a review." : "Finished tickets are reviewed once, when their map's run ends."}
+        {waiting === 0 ? "No finished ticket waits for a review." : "A map's finished tickets are reviewed when its run ends, or sooner: at 4 tickets, or after an hour."}
       </span>
       {said !== "" && <span>{said}</span>}
     </div>

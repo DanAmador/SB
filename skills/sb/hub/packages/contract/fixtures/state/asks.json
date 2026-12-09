@@ -8,7 +8,7 @@
    "kind": "claude",
    "limited_until": null,
    "model": null,
-   "probed": 1795132800.0
+   "probed": 1794528000.0
   },
   "spare": {
    "dir": "/tmp/sb/.claude-spare",
@@ -142,7 +142,7 @@
     "map_title": "repo/one",
     "model": "sonnet",
     "night": "night-20261113-010000",
-    "note": "landed, not judged yet: the Opus review judges it when its map's run ends",
+    "note": "landed, not judged yet: the Opus review judges it with its map's next batch",
     "paths": null,
     "pid": null,
     "pid_start": null,

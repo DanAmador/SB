@@ -206,10 +206,11 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   and the last report. No session kept, its file missing or older than a day, or a resume that ends
   with an error before any turn: the try starts afresh with the whole brief and the old log's path.
 - **Review**: a ticket whose checks pass lands (`landed`, with `landed_at`) and waits for its map's Opus
-  review, once per map (ticket 096: no timer), which judges every landed ticket no review holds. It starts when
-  the map's run ends. `POST /api/review/now {}` (`sbhub review-now`, the page's Review now) starts it at once for
+  review, which judges every landed ticket no review holds, each ticket once. It starts when the map's run ends,
+  or sooner on a busy map: once four landed tickets wait for it, or an hour after the first of them landed
+  (ticket 295). One review per map at a time. `POST /api/review/now {}` (`sbhub review-now`, the page's Review now) starts it at once for
   every map with landed tickets, busy or not, and answers `{ok, started: [maps]}`; a map whose review runs starts
-  nothing new, and the map-end review then takes only the leftovers. A review of two tickets or more also writes
+  nothing new, and the next review then takes only the leftovers. A review of two tickets or more also writes
   how they fit together (`<run>/review-fit.md`); the hub appends its lines to the map's run board and comments
   each line on the tickets it names (`#<num>`). It closes and reopens nothing. No review starts while the hub
   rebuilds its own code. A review running when the hub stops is started afresh, once, by the next hub, even on a
