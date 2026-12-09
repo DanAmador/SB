@@ -75,6 +75,16 @@ class Decisions(VaultCase):
         self.assertIn("## Answer\n\nBadges", text)
         self.assertIn("0 ruled", self.sb("settle").stdout)
 
+    def test_settle_rewrites_a_board_written_before_rulings_resolved(self):
+        self.old_ruled()
+        board = self.vault / "wayfinder" / MAP / "board.base"
+        self.assertTrue(board.exists())
+        board.write_text(board.read_text().replace(" && !ruling", ""))  # the older board, as 57 vault boards are
+        self.sb("settle", "--dry")
+        self.assertNotIn("!ruling", board.read_text())  # a dry run changes nothing
+        self.assertIn("rewrote 1 older board", self.sb("settle").stdout)
+        self.assertIn("!ruling", board.read_text())
+
     def test_ruling_a_resolved_ticket_again_asks_before_replacing_the_answer(self):
         self.grill("--option", "Badges", "--option", "Text", "--default", "1")
         self.sb("rule", MAP, "001", "--pick", "1")

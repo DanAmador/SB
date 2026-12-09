@@ -3239,7 +3239,7 @@ def cmd_settle(args):
     """Resolve every open decision ticket that already carries a ruling (ruled before `rule` resolved them),
     with the ruling as its answer. With a map, only that one; --dry lists them without changing anything."""
     maps = [load(args[0])] if args and not args[0].startswith("--") else [m for m in all_maps() if not m.archived]
-    n = 0
+    n = boards = 0
     for m in maps:
         for t in m.order():
             if t.status == "open" and is_ruled(t):
@@ -3251,7 +3251,12 @@ def cmd_settle(args):
                 n += 1
                 if "--dry" not in args:
                     cmd_resolve([m.rel_name, t.num, "--gist", ruling, "--answer", ruling, "--no-sync"])
-    print(f"{n} ruled decision ticket(s) " + ("found" if "--dry" in args else "resolved"))
+        board = m.folder / "board.base"
+        if "--dry" not in args and board.exists() and "!ruling" not in board.read_text():
+            write_board(Map(m.folder))  # a board written before rulings resolved still counts a ruled decision as ready
+            boards += 1
+    print(f"{n} ruled decision ticket(s) " + ("found" if "--dry" in args else "resolved")
+          + (f"; rewrote {boards} older board(s)" if boards else ""))
 
 
 AFTER_HEAD = re.compile(r"^#{1,6}\s*For the tickets after this\s*:?\s*$", re.I | re.M)
