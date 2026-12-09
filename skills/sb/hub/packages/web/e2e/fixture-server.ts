@@ -290,7 +290,7 @@ function state(): State {
     seen: [...seen],
     now: now(),
     // the timers table's pending rows (ticket 137): POST /api/__hub sets them
-    timers: hubTimers.map(({ in: wait, ...t }, id) => ({ id: id + 1, repeat: null, status: "pending", ...t, due: now() + wait })),
+    timers: hubTimers.map((t, id) => ({ id: id + 1, repeat: null, status: "pending", ...t, due: now() + t.in })).map(({ in: _in, ...t }) => t),
     queue: (addLinks("GET /api/state", { queue }, ctx) as { queue: unknown }).queue,
   });
 }
