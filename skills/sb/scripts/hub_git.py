@@ -224,42 +224,6 @@ def parked_hold(items: Iterable[Mapping[str, Any]], key_: str, paths: Iterable[s
     return None
 
 
-def chained_ahead(items: Iterable[Mapping[str, Any]], key_: str, repo: str | None,
-                  paths: Iterable[str] | None, repo_of: Any = None, paths_of: Any = None,
-                  waits_for: Any = None) -> tuple[str, str] | None:
-    """(key, shared path) of the first ticket queued before `key_` in the same repo whose named paths meet `paths`
-    (a file both name, or a folder holding the other's file), or None (ticket 278). The later one waits for the
-    earlier to land or fail. A ticket naming no path is chained to none. `repo_of(item)` and `paths_of(item)` give an
-    item's repo and paths; `waits_for(key)` the keys a queued item itself waits on (its blockers, say): an earlier
-    ticket that waits on `key_`, at once or through others, is not waited for, or the two would wait on each other."""
-    wanted = [p for p in paths or [] if str(p).strip().strip("/")]
-    if not repo or not wanted:
-        return None
-    of = repo_of or (lambda i: i.get("repo"))
-    pof = paths_of or (lambda i: i.get("paths"))
-
-    def waits_on_me(k: str) -> bool:
-        seen, todo = {k}, [k]
-        while todo and waits_for is not None:
-            for w in waits_for(todo.pop()) or ():
-                if w == key_:
-                    return True
-                if w not in seen:
-                    seen.add(w)
-                    todo.append(w)
-        return False
-
-    for i in items:
-        if i["key"] == key_:
-            return None
-        if i.get("kind") != "ticket" or i.get("state") != "queued" or of(i) != repo or waits_on_me(i["key"]):
-            continue
-        mine = [p for p in pof(i) or [] if str(p).strip().strip("/")]
-        if mine and (shared := shared_path(mine, wanted)):
-            return i["key"], shared
-    return None
-
-
 def side_by_side(paths: Sequence[Iterable[str] | None]) -> int:
     """The most tickets (each a list of paths) of which no two overlap: exact up to 24 of them, else a greedy count."""
     n = len(paths)
