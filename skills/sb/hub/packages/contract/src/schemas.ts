@@ -175,14 +175,19 @@ export type ItemState = z.infer<typeof ItemState>;
 export const Verdict = z.enum(["finished", "partly", "not met"]);
 export type Verdict = z.infer<typeof Verdict>;
 
-/** The one more try a first review that was not finished asks for: the first try's commit, verdict and findings. */
+/** The try a review that was not finished asks for: the judged try's commit, verdict and findings. The second try
+ * goes first in the queue; the third and last goes after everything else queued, told the tickets around it. */
 export const Redo = z.strictObject({
-  /** null: the first try made no commit (its report said no change was needed). */
+  /** null: the judged try made no commit (its report said no change was needed). */
   commit: z.string().nullable(),
+  /** The reviews that sent the ticket back so far; absent: 1 (its second try is next), 2: its third and last. */
+  n: z.number().int().optional(),
+  /** With `n` 2: the commit of every try so far, oldest first, each once. */
+  commits: z.array(z.string()).optional(),
   verdict: z.enum(["partly", "not met"]),
   /** The review's not-met lines (all its lines when none says not met), each starting "- ". */
   findings: z.array(z.string()),
-  /** The first review's file, kept as <num>-review-1.md. */
+  /** That review's file, kept as <num>-review-<n>.md. */
   review: z.string().nullable(),
   /** The first try's base commit. */
   base: z.string().nullable(),
