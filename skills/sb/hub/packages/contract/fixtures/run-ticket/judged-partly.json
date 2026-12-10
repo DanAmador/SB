@@ -14,15 +14,20 @@
  "key": "repo/one#1",
  "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
  "media": [],
- "model": "sonnet",
- "note": "judged partly by the Opus review after its second try: It works.: not met: the fake reviewer found no test for it",
+ "model": "opus",
+ "note": "judged partly by the Opus review after its third try: It works.: not met: the fake reviewer found no test for it",
  "redo": {
   "base": "0000000000000000000000000000000000000000",
   "commit": "0000000000000000000000000000000000000000",
+  "commits": [
+   "0000000000000000000000000000000000000000",
+   "0000000000000000000000000000000000000000"
+  ],
   "findings": [
    "- It works.: not met: the fake reviewer found no test for it"
   ],
-  "review": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review-1.md",
+  "n": 2,
+  "review": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review-2.md",
   "verdict": "partly"
  },
  "report": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.md",
@@ -33,6 +38,6 @@
  "stop": null,
  "stops": 0,
  "tree": null,
- "tries": 2,
+ "tries": 3,
  "verdict": "partly"
 }

@@ -102,6 +102,7 @@ IDLE_FLOOR = 0.10  # an account running nothing and under this much 5-hour use a
 READING_OLD = 1800  # a reading older than this counts as none (one worker; the probe is due long before)
 STOPS_MAX = 3  # an item cut off by a limit or a logout this many times ends failed
 TRIES_MAX = 3  # a ticket whose try failed is queued again, from its kept work, up to this many tries in all
+REDOS_MAX = 2  # tries the Opus review may ask for after the first: the second, then a third told the tickets around it
 OPUS_FROM = 3  # ...the first tries on the ticket's own tier, this one and later on its agent's Opus-tier model
 NO_SESSION = ("codex",)  # agents that keep no resumable session: never resumed, never the integrator
 TIERS = ("haiku", "sonnet", "opus")  # what a ticket and a queue item ask for; each agent runs its own model for each
@@ -172,18 +173,45 @@ CONTINUE = ("{what}\nYour work so far is in this tree, committed or not: read `g
             "trailer, and write your report to {report}.\n\n  Ticket: {ticket}\n")
 REDO = ("\n## This is the ticket's second try\n\n{work} The Opus review judged that try {verdict} against the Done "
         "when (its review: {review}). Fix what it found not met:\n{findings}\nThe next review judges both tries' "
-        "commits together; there is no third try.\n")
+        "commits together; a third and last try follows only when it still finds code not met.\n")
+# the third try: the last one, at the queue's back, on Opus, a session of its own, told the tickets around it
+REDO_LAST = ("\n## This is the ticket's third and last try\n\n{work} Two reviews judged the earlier tries short of the "
+             "Done when, the last one {verdict} (its review: {review}). It found not met:\n{findings}\nTwo tries "
+             "missed this, so do not start in the same place. Read the tickets around this one first (below) and "
+             "`sem find` what they built: a ticket before it may already hold what you need, so call or extend that "
+             "and build nothing twice; a finding that is the work of a ticket after it is not yours, so leave it and "
+             "name that ticket under `## Decided without you` in your report. The next review judges every try's "
+             "commits together; there is no fourth try.\n{around}")
 
 
 def redo_brief(redo: Mapping[str, Any]) -> str:
-    """What a review-driven second try's worker is told beyond its usual brief: the first try's commit, named as work
-    to build on, and the review's not-met lines."""
+    """What a review-driven later try's worker is told beyond its usual brief: the earlier tries' commits, named as
+    work to build on, and the review's not-met lines. The third try (`n` 2) is also told the tickets around its own
+    (`redo["around"]`, sbqueue.around)."""
+    findings = "\n".join(redo.get("findings") or []) or "(the review named no line not met: read it)"
+    if redo_n(redo) >= 2:
+        shas = redo_commits(redo)
+        work = ("The earlier tries made {} {}, already in this branch: build on {}, do not redo or revert {}.".format(
+            "commits" if len(shas) > 1 else "commit", " and ".join(shas), *(("them",) * 2 if len(shas) > 1 else ("it",) * 2))
+            if shas else "The earlier tries made no commit.")
+        return REDO_LAST.format(work=work, verdict=redo.get("verdict") or "not met", findings=findings,
+                                review=redo.get("review") or "none kept", around=redo.get("around") or "")
     sha = redo.get("commit")
     work = ("The first try made commit {}, which is already in this branch: build on it, do not redo or revert it."
             .format(sha) if sha else "The first try made no commit (its report said no change was needed).")
-    findings = "\n".join(redo.get("findings") or []) or "(the review named no line not met: read it)"
     return REDO.format(work=work, verdict=redo.get("verdict") or "not met", review=redo.get("review") or "none kept",
                        findings=findings)
+
+
+def redo_n(redo: Mapping[str, Any] | None) -> int:
+    """How many reviews sent the ticket back so far: 0 with no `redo`, 1 before its second try, 2 before its third."""
+    return int(redo.get("n") or 1) if redo else 0
+
+
+def redo_commits(redo: Mapping[str, Any] | None) -> list[str]:
+    """The commits of the tries a review sent back, oldest first, each once (`commits`; an older item holds only
+    `commit`, its first try's)."""
+    return [c for c in dict.fromkeys((redo or {}).get("commits") or [(redo or {}).get("commit")]) if c]
 
 
 def retry_brief(item: Mapping[str, Any], tree: str | Path | None, branch: str | None,

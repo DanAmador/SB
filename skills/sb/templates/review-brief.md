@@ -47,6 +47,13 @@ names its file or command is checked against that one; otherwise call the part
 that makes the data, read the state the hub really writes, or compare the fixture with the code that serves it.
 Say which case you checked in that item's line. A case the real data has and no test covers is not met.
 
+A change that works can still be the wrong change. For each function the change added, look for code the repo
+already has that does the same: `sem find` on its name and on the plain word for what it does, and
+`codegraph_explore "<what it does>"` where the repo has `.codegraph/`. A copy of existing code is `not met` on the
+item it serves, naming both places (`src/a.py:40 copies parse_key, src/b.py:12`). For each function the change
+altered, read its callers (`sem find <name> --callers`): a caller outside the ticket that the change breaks is
+`not met` the same way. A remark on style or naming that names no such file is not a finding: leave it out.
+
 Read each worker's report section `## Decided without you` first: a behaviour it lists that the ticket did
 not name, or a "Not decided" entry the change settled, is `not met` with the file and what it decided.
 A report with no such section is read as "none" only after you checked the diff for it.

@@ -35,7 +35,7 @@ test("Done when, files and what it comes after change from the panel and the not
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   const steer = await panel(page, "steer/lab#1");
-  await expect(steer.getByTestId("steer-done_when")).toHaveText("1. Command: It stands.");
+  await expect(steer.getByTestId("steer-done_when")).toHaveText("1. Command: python3 tests/test_base.py passes.");
 
   // Done when: Edit, a field, Save, a confirmation
   await steer.getByRole("button", { name: "Edit Done when" }).click();
@@ -45,7 +45,7 @@ test("Done when, files and what it comes after change from the panel and the not
   await expect(steer.getByTestId("steer-done_when")).toContainText("The wall stands", SAVED);
   let note = await settled(page, 1, (n) => n.includes("Owner changed Done when"));
   expect(note).toContain("## Done when\n\n1. Command: The wall stands.\n2. Command: The test passes.\n");
-  expect(note).toContain(`- **${today}**: Owner changed Done when from the hub; it was: 1. Command: It stands.`);
+  expect(note).toContain(`- **${today}**: Owner changed Done when from the hub; it was: 1. Command: python3 tests/test_base.py passes.`);
 
   // files: one per line
   await steer.getByRole("button", { name: "Edit Files" }).click();

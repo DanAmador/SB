@@ -12,9 +12,9 @@ import { CheckRun, DoneWhenChange, Fail, Redo, Seconds, Verdict } from "./schema
  * again on any agent that fits; recheck: a check exited 75, or the review could not run (crashed, ran too long or
  * wrote no verdict): the commit and the claim stay and only that runs again; unclean: its checks passed but the
  * checkout holds unsaved changes to its files (`blocking`), so its work waits on its branch. A ticket whose checks passed is
- * judged by the Opus review: finished resolves it (done); partly or not met on its first try answer redo (run it
- * once more, passing `redo` back in its item: the findings and the first commit go in its brief); on that second
- * try they leave it open (failed, `verdict` says which) for the owner.
+ * judged by the Opus review: finished resolves it (done); partly or not met on its first and second try answer redo
+ * (run it once more, passing `redo` back in its item: the findings and the earlier commits go in its brief); on the
+ * third try they leave it open (failed, `verdict` says which) for the owner.
  */
 export const RunTicketState = z.enum(["done", "failed", "skipped", "retry", "stopped", "recheck", "redo", "unclean"]);
 export type RunTicketState = z.infer<typeof RunTicketState>;
