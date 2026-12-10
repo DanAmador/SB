@@ -149,9 +149,6 @@
     "rechecks": null,
     "repo": "/tmp/sb/repoA",
     "review": null,
-    "review_hold": {
-     "asks": 1
-    },
     "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
     "runner": "main",
     "session": "00000000-0000-0000-0000-000000000000",
@@ -182,7 +179,7 @@
   },
   "seeded": true,
   "stop_at": null,
-  "version": 15
+  "version": 14
  },
  "seen": [],
  "timers": [],

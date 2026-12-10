@@ -12,7 +12,6 @@ import { say } from "@/lib/notice.ts";
 import { hm, itemTitle, mapTitle, plural, poolOf } from "@/lib/board.ts";
 import { accountLines, poolWith, repoLines, waitWords, type AccountLine } from "@/lib/night.ts";
 import { agyLine, agyPace, count, resetAt } from "@/lib/pace.ts";
-import { holdWords, type NightFrame } from "@/lib/nightGraph.ts";
 import { Store } from "@/lib/store.ts";
 import { cn } from "@/lib/utils";
 import { SectionTitle } from "./bits.tsx";
@@ -372,59 +371,6 @@ export function ReviewNow(): React.JSX.Element {
         <IconChecklist aria-hidden />
         {`Review ${String(waiting)} finished now`}
       </Button>
-    </div>
-  );
-}
-
-// ---- Review this map now (ticket 297) ----
-
-/** One map's finished tickets that wait for its review: what holds it, with a button that starts that review alone.
- * Nothing when the map has none. */
-export function MapReview({ map }: { map: string }): React.JSX.Element | null {
-  const { state, writes, down, busy } = useBoard();
-  const [pending, setPending] = useState(false);
-  const [said, setSaid] = useState("");
-  // one the owner has to accept a changed Done when for is never taken by a review
-  const waiting = state.queue.items.filter((i) => i.kind === "ticket" && i.state === "landed" && i.done_when_changed === undefined && i.key.startsWith(`${map}#`));
-  if (waiting.length === 0) return null;
-  const held = waiting.map(holdWords).find((w) => w !== null);
-  const press = async (): Promise<void> => {
-    setPending(true);
-    const out = await writes.reviewNow(map);
-    setPending(false);
-    say(out);
-    setSaid(!out.ok ? "" : out.started.length === 0 ? "No review started: one already runs for this map, or none can start yet." : "Review started.");
-  };
-  return (
-    <div data-testid="map-review" data-map={map} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-      <span className="min-w-0 flex-1">
-        {`${plural(waiting.length, "finished ticket")} ${waiting.length === 1 ? "waits" : "wait"} for review`}
-        {held !== undefined && <span className="text-muted-foreground">{`, held by: ${held}`}</span>}
-        {said !== "" && <span className="text-muted-foreground">{`. ${said}`}</span>}
-      </span>
-      {/* busy is on for the read-only phone page and chat card */}
-      <Button variant="outline" size="sm" disabled={down || busy || pending} onClick={() => { void press(); }}>
-        <IconChecklist aria-hidden />
-        Review this map now
-      </Button>
-    </div>
-  );
-}
-
-/** The graph's map frames that have finished tickets waiting: one framed row a map, in its colour. */
-export function MapReviews({ frames }: { frames: readonly NightFrame[] }): React.JSX.Element | null {
-  const { state } = useBoard();
-  const waits = new Set(state.queue.items.filter((i) => i.kind === "ticket" && i.state === "landed" && i.done_when_changed === undefined).map((i) => i.key.replace(/#\d+$/, "")));
-  const its = frames.filter((f) => f.map !== "" && !f.hidden && waits.has(f.map));
-  if (its.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-1.5">
-      {its.map((f) => (
-        <section key={f.id} aria-label={`${f.title} review`} data-testid="map-frame" className="flex flex-col gap-1 rounded-lg border bg-card px-3 py-2" style={{ borderLeftColor: f.hue, borderLeftWidth: 6 }}>
-          <h3 className="text-xs font-semibold">{f.title}</h3>
-          <MapReview map={f.map} />
-        </section>
-      ))}
     </div>
   );
 }

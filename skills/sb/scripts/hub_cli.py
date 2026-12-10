@@ -1045,7 +1045,7 @@ def _run_status(home: Path, pid: int) -> int:
 
 
 def cmd_review_now(a: argparse.Namespace) -> int:
-    code, out = call(a.port, "/api/review/now", {"map": a.map} if a.map else {}, timeout=70)
+    code, out = call(a.port, "/api/review/now", {}, timeout=70)
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2
@@ -1115,7 +1115,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     add("integrate", ("key", {}), ("action", {"choices": ("land", "back")}), ("--agent", {}), ("--note", {}))
     add("take", ("key", {}), ("--agent", {}))
     add("done", ("key", {}), ("--agent", {}), ("--note", {}), ("--wait", {"type": float, "default": 900.0}))
-    add("review-now", ("--map", {}))
+    add("review-now")
     add("trust", ("project", {}))
     add("untrust", ("project", {}))
     add("hook", ("--event", {}))

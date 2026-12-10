@@ -11,7 +11,6 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { chipCounts, filterRows, liveOf, nextSort, NO_PRIORITY, pageOf, parseSort, plural, rowOfMapTicket, rowOfTicket, ROW_STATES, SORTS, sortRows, ticketInScope, type Facet, type RowState, type Sort, type TableFilter, type TableRow } from "@/lib/board.ts";
 import { useMapRoute } from "@/lib/hub.ts";
-import { holdWords } from "@/lib/nightGraph.ts";
 import { runChecks } from "@/lib/map.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { clickRow, tick, useSelection } from "@/lib/select.ts";
@@ -65,17 +64,11 @@ function useRows(): TableRow[] | null {
 }
 
 function StateBadge({ r }: { r: TableRow }): React.JSX.Element {
-  const { state } = useBoard();
-  const item = state.queue.items.find((i) => i.key === r.key);
-  const held = item === undefined ? null : holdWords(item);
   return (
-    <>
-      <Badge className="text-foreground">
-        <span className={cn("size-1.5 rounded-full", DOT[r.state])} aria-hidden />
-        {stateWords(r)}
-      </Badge>
-      {held !== null && <span className="block text-xs text-muted-foreground">{`Review waits: ${held}`}</span>}
-    </>
+    <Badge className="text-foreground">
+      <span className={cn("size-1.5 rounded-full", DOT[r.state])} aria-hidden />
+      {stateWords(r)}
+    </Badge>
   );
 }
 

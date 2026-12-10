@@ -1930,7 +1930,7 @@ class Hub:
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
                   "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed",
-                  "done_when_lock", "done_when_changed", "review_hold"):
+                  "done_when_lock", "done_when_changed"):
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -2605,13 +2605,11 @@ class Hub:
             self._save()
             return {"ok": True}
 
-    def review_now(self, only: str | None = None) -> ReviewNowReply:
-        """POST /api/review/now: the queue's supervisor starts every review the timer would, at once (`only`: that
-        map's alone); a hub that runs no queue (read-only beside another) starts none."""
-        if only is not None and (not isinstance(only, str) or not only):
-            raise ValueError("map must be a map's name")
+    def review_now(self) -> ReviewNowReply:
+        """POST /api/review/now: the queue's supervisor starts every review the timer would, at once; a hub that runs
+        no queue (read-only beside another) starts none."""
         sup = self.supervisor
-        return {"ok": True, "started": sup.review_now(only) if sup else []}
+        return {"ok": True, "started": sup.review_now() if sup else []}
 
     def agents_clear_quiet(self) -> ClearedReply:
         """Take off the board every row idle or waiting on "your turn" for over QUIET_FOR, every finished worker, and

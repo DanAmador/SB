@@ -19,7 +19,6 @@ import { bundleOf } from "@/lib/bundle.ts";
 import { ReviewNow, RowMenu, TickBar, TickBox, WaitReason } from "./RunControls.tsx";
 import { MapView } from "./MapView.tsx";
 import { NightGraph } from "./NightGraph.tsx";
-import { holdWords } from "@/lib/nightGraph.ts";
 import { TickedBar, TicketTable } from "./TicketTable.tsx";
 import { useBoard } from "./context.tsx";
 
@@ -348,7 +347,6 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
         <RowTitle item={i} title={title} className="line-clamp-2" />
         {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p className={cn("truncate text-xs", r.mark === "short" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
         {r.mark === "next" && <WaitReason item={i} />}
-        {holdWords(i) !== null && <p className="truncate text-xs text-muted-foreground">{`Review waits: ${holdWords(i) ?? ""}`}</p>}
         {r.mark === "running" && worker === undefined && (
           <p className="truncate text-xs text-muted-foreground" title={firstLine(i.note)}>
             {(agentNote(state, i.key) || firstLine(i.note) || "starting")}
@@ -392,7 +390,7 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
             {i.ended != null && <span className="tabular-nums">{ago(state.now, i.ended)}</span>}
           </>
         )}
-        {r.mark === "checking" && <Badge>{i.state === "review" ? "second pass" : i.state === "landed" ? "waits for review" : "in checks"}</Badge>}
+        {r.mark === "checking" && <Badge>{i.state === "review" ? "second pass" : "in checks"}</Badge>}
         {r.mark === "next" && account !== "" && <span className="sr-only">{`on ${account}`}</span>}
       </div>
     </li>
