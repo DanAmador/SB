@@ -19,7 +19,7 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    on the one you recommend. Say in one line which choices were challenged and which rung won.
 4. **Initialize the map:** `sbmap init <repo>/<effort> --title "<title>" --why "<why, in the owner's words>" --said "<owner's dictation, verbatim>" --destination "<dest>" --done-when "<dw>"`. Its `--why` becomes the map's `## In plain words`.
 5. **Author tickets:**
-   `sbmap new <map> --title "<title>" --why "<problem → what changes, plain words>" --type <type> --question "<question>" --done-when "<done-when>" [--out "<what it leaves alone>"] [--said "<owner's words>"] [--blocked-by 624,625] [--paths a,b] [--names a,b] [--tier opus] [--check owner] [--not-decided "<open question>"]`
+   `sbmap new <map> --title "<title>" --why "<problem → what changes, plain words>" --type <type> --question "<question>" --done-when "<done-when>" [--out "<what it leaves alone>"] [--said "<owner's words>"] [--blocked-by 624,625] [--paths a,b] [--tier opus] [--check owner] [--not-decided "<open question>"]`
    - **Title**: one sentence on what is true once it is done, about 60 characters; the rest goes in `--why`.
    - `--why`, `--said` and `--out` follow [SKILL.md](../SKILL.md#every-ticket-and-map-says-why-in-the-owners-words).
    - Refused because an open ticket reads the same: open it. The same problem goes on that ticket
@@ -31,7 +31,6 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
      it changes, and `sem impact <name>` for what reaches it. `sbmap lanes` runs tickets side by
      side only when their paths share nothing, so a file left off is a conflict at landing; a
      ticket without paths runs alone.
-   - `--names`: every function or class the ticket changes, found with `sem find`.
    - Structural decisions are `architecture` tickets.
      One resolves only with a written `## Contract` (`--contract`, or `sbmap set ... contract=...`): the
      names, shapes and files it decided, which every ticket it blocks gets in its brief.

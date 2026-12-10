@@ -841,9 +841,6 @@ export const TicketRow = z.strictObject({
   blocked_by: z.array(z.union([z.number().int(), z.string()])),
   blocked_by_open: z.array(z.union([z.number().int(), z.string()])),
   paths: z.array(z.string()),
-  /** The functions and classes it changes (`sbmap new --names`), [] when it names none; optional while an older
-   * sbmap runs. */
-  names: z.array(z.string()).optional(),
   tier: z.string(),
   /** Its stack layer (a git branch of its map's `stack`) and that stack, bottom to top (ticket 194); optional while
    * an older hub runs. */

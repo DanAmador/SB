@@ -1520,8 +1520,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
     await expect(spare.getByRole("switch")).toHaveAttribute("aria-checked", "false");
     await spare.getByRole("switch").click();
     await expect(spare.getByRole("switch")).toHaveAttribute("aria-checked", "true");
-    // the switch turns on from the predicted state before its POST lands: wait for the call, not read it once
-    await expect.poll(async () => (await calls(page)).agents.at(-1)).toEqual(["main", "spare"]);
+    expect((await calls(page)).agents.at(-1)).toEqual(["main", "spare"]);
     await spare.getByRole("switch").click();
     await expect(spare.getByRole("switch")).toHaveAttribute("aria-checked", "false");
     // the last account cannot be switched off
