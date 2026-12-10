@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PRIORITY = "SABCDEF"
@@ -445,11 +446,67 @@ NO_CHECKS_BRIEF = ("- none: this ticket has no check commands. After you finish,
                    "item yourself before you commit (run it, look at the result) and say how under ## Self-checks.")
 
 
-def _ticket_values(t, run_folder):
-    """The {name}s of one ticket in a worker's brief, filled from its row alone."""
+WHERE_SECONDS = 5  # all of one brief's sem lookups; past it the line is dropped
+WHERE_DEFINITIONS = 3  # definitions listed for a name that has several
+WHERE_CALLERS = 5
+
+
+def _where(t, repo, deadline):
+    """Where each of the ticket's `names` is in checkout `repo` now, and who calls it, as sem says; "" with no names,
+    no checkout, no sem on PATH, a sem that fails or a `deadline` (time.monotonic) passed, so the run starts anyway."""
+    names, sem = t.get("names"), shutil.which("sem")
+    if not (names and repo and sem):
+        return ""
+
+    def run(*args):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(sem, WHERE_SECONDS)
+        return subprocess.run([sem, "find", *args], cwd=repo, capture_output=True, text=True, errors="replace",
+                              timeout=left)
+
+    out = []
+    try:
+        for name in names:
+            found = run("--json", "--", name)
+            if found.returncode:
+                return ""
+            defs = json.loads(found.stdout)
+            if not defs:
+                out.append(f"- {name}: not in the tree yet")
+                continue
+            for d in defs[:WHERE_DEFINITIONS]:
+                out.append(f"- {name}: {d['file']} {d['start_line']}-{d['end_line']}")
+                # a name with several definitions is narrowed to this one by its line and file
+                one = [f"{d['name']}@{d['start_line']}", "--in", d["file"]] if len(defs) > 1 else ["--", name]
+                out += _callers(run("--callers", *one))
+            if len(defs) > WHERE_DEFINITIONS:
+                out.append(f"- {name}: and {len(defs) - WHERE_DEFINITIONS} more definitions")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return ""
+    return "\n" + "\n".join(out)
+
+
+def _callers(done):
+    """The lines under a name from a `sem find --callers` run. Its resolved callers are indented two spaces, as is
+    the count of those it left out; the possible callers below them are indented further and are not listed."""
+    unsure = ["  - callers not complete: check with sem find --callers"]
+    if done.returncode:
+        return unsure
+    callers = re.findall(r"^  (?! )[^(\n].* (\S+:\d+)$", done.stdout, re.M)
+    hidden = re.search(r"^  … (\d+) more", done.stdout, re.M)
+    more = max(len(callers) - WHERE_CALLERS, 0) + (int(hidden.group(1)) if hidden else 0)
+    return ([f"  - {c}" for c in callers[:WHERE_CALLERS]] + ([f"  - and {more} more"] if more else []) +
+            (unsure if "INCOMPLETE" in done.stdout else []))
+
+
+def _ticket_values(t, run_folder, repo=None, deadline=0.0):
+    """The {name}s of one ticket in a worker's brief, filled from its row alone; `{where}` is looked up in the
+    worker's checkout `repo` until `deadline`, and empty without one."""
     num = int(t["num"])
     return {
         "map": t["map"], "num": str(num), "num3": f"{num:03d}", "title": t["title"], "why": t["why"],
+        "where": _where(t, repo, deadline),
         "question": t["question"], "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
         "done_when": t["done_when"], "checks": "\n".join(f"- {c}" for c in t["checks"]) or NO_CHECKS_BRIEF,
         "run_folder": str(run_folder),
@@ -531,7 +588,8 @@ def brief(t, map_plain_words, run_folder, repo, branch):
     """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
     A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
-              "search_rule": _search_rule(t, repo), **_ticket_values(t, run_folder)}
+              "search_rule": _search_rule(t, repo),
+              **_ticket_values(t, run_folder, repo, time.monotonic() + WHERE_SECONDS)}
     return _fill(BRIEF_TEMPLATE, values)
 
 
@@ -540,9 +598,9 @@ def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
     why, work, files, done-when, checks, commit line and report, in bundle order, and the rule: one commit per
     ticket naming its number, its checks after each, stop at the first that fails. `tickets`: the rows in order."""
     tickets = list(tickets)
-    parts = []
+    parts, deadline = [], time.monotonic() + WHERE_SECONDS
     for n, t in enumerate(tickets, 1):
-        parts.append(_fill(BRIEF_TEMPLATE, {**_ticket_values(t, run_folder), "position": str(n)},
+        parts.append(_fill(BRIEF_TEMPLATE, {**_ticket_values(t, run_folder, repo, deadline), "position": str(n)},
                            form="bundle ticket").rstrip("\n"))
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
               "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
