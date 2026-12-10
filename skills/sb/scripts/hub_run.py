@@ -815,7 +815,7 @@ class TicketRun:
         elif sid:
             r = item.get("resume")
             what = ("This session stopped {}{}; the hub resumed it.".format(r["why"], " on " + r["agent"] if r.get(
-                "agent") else "") if r else "Your work landed and the Opus review read it." + hub_usage.redo_brief(redo))
+                "agent") else "") if r else "Your work landed and the Opus review read it." + hub_usage.redo_brief(redo or {}))
             brief = hub_usage.CONTINUE.format(what=what, base=base[:12], report=folder / "{}.md".format(int(t["num"])),
                                     ticket="{}/{}".format(t["map"], nnn))
         elif members:
@@ -835,7 +835,7 @@ class TicketRun:
         if item.get("retry") and not sid:
             brief += hub_usage.retry_brief(item, tree, branch, item.get("first_base") or base,
                                  str(prev) if prev else None, str(progress))
-        if item.get("redo") and not sid:
+        if redo and not sid:
             brief += hub_usage.redo_brief(redo) + hub_usage.earlier_text(progress, prev) + "\n"
         if asked and not sid:
             brief += hub_usage.ANSWERED_FRESH.format(q=asked.get("q") or "", answer=asked["answer"], base=base)

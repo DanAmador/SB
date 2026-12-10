@@ -750,7 +750,7 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
                        f"short, the last one {redo.get('verdict')} ({redo.get('review') or 'not kept'}), and this try "
                        f"was told the tickets around its own: judge every try's commits together, as one piece of "
                        f"work, against the Done when. Code it left to a ticket after this one, named in its report, "
-                       f"is not `not met` when that ticket's Done when covers it.") if third else
+                       f"is not `not met` when that ticket's Done when covers it.") if third and redo else
                       (f"This is the ticket's second try. The first was judged {redo.get('verdict')} by an "
                        f"earlier review ({redo.get('review') or 'not kept'}) and the second built on it: judge both "
                        f"tries' commits together, as one piece of work, against the Done when.") if redo else "",
