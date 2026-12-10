@@ -1658,6 +1658,66 @@ class ReviewTest(RunnerCase):
         self.assertIn("blocked", self.items()["repo/one#2"]["note"])
 
 
+class SlowCloseTest(RunnerCase):
+    """Ticket 296: a close (`sbmap resolve`) that only times out never marks a ticket failed."""
+
+    ticket_text, sha, tick_later = ReviewTest.ticket_text, ReviewTest.sha, ReviewTest.tick_later
+
+    def slow_close(self, times):
+        """The first `times` closes run for real and then time out, as one killed late would; the calls, by ticket."""
+        calls, real = [], subprocess.run
+
+        def run(cmd, *a, **kw):
+            if "resolve" not in cmd[2:3]:
+                return real(cmd, *a, **kw)
+            calls.append(cmd[4])
+            if len(calls) > times:
+                return real(cmd, *a, **kw)
+            real(cmd, *a, **kw)
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        patcher = mock.patch.object(subprocess, "run", run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def test_a_close_that_times_out_once_is_run_again_and_the_ticket_is_done(self):
+        calls = self.slow_close(1)
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") in ("done", "failed"))
+        self.assertEqual(self.state_of("repo/one#1"), "done", self.items()["repo/one#1"]["note"])
+        self.assertEqual(calls, ["001", "001"])
+        self.assertNotIn(1, self.open_tickets())
+        text = (self.vault / "wayfinder/repo/one/map.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("issues/done/001"), 1)  # the first, killed late, had listed it: not twice
+
+    def test_a_close_that_always_times_out_leaves_the_ticket_landed_with_a_note_and_asks_nothing(self):
+        real = subprocess.run
+        calls = []
+
+        def run(cmd, *a, **kw):  # never gets as far as writing anything
+            if "resolve" not in cmd[2:3]:
+                return real(cmd, *a, **kw)
+            calls.append(cmd[4])
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        with mock.patch.object(subprocess, "run", run):
+            self.only(1)
+            self.until(lambda: self.items().get("repo/one#1", {}).get("unclosed"))
+            for _ in range(5):
+                self.tick_later(3600)
+        state_fixture(settled_state(self.hub), self.root, "unclosed.json")  # the board reads it (fixtures.test.ts)
+        item = self.items()["repo/one#1"]
+        self.assertEqual((item["state"], item["verdict"], item["commit"]), ("landed", "finished", self.sha(1)))
+        self.assertIn("closing the ticket (`sbmap resolve repo/one 001`) timed out 3 times", item["note"])
+        self.assertEqual((calls, len(self.reviewed)), (["001"] * 3, 1))  # no second review, no further close
+        self.assertEqual((self.hub.state()["questions"], item.get("asks")), ({}, None))
+        self.assertTrue(self.open_tickets()[1]["claimed_by"].startswith("hub main"))
+        self.assertNotIn("failed", self.ticket_text(1))
+        # closed by hand: the item ends
+        self.sb("resolve", "repo/one", "001", "--gist", "A", "--answer", "by hand")
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(len(self.reviewed), 1)
+
+
 class MapReviewTest(RunnerCase):
     """One second pass per map, once the map's run has ended: a ticket whose checks pass lands, holds nothing, and the
     next one starts at once; the review then judges every landed ticket together."""

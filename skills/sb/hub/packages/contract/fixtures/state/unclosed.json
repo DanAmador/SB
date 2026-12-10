@@ -1,0 +1,127 @@
+{
+ "agents": {},
+ "aliases": {},
+ "charge": {},
+ "installed": {
+  "main": {
+   "dir": "/tmp/sb/.claude-main",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null,
+   "probed": 1794546000.0
+  },
+  "spare": {
+   "dir": "/tmp/sb/.claude-spare",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null
+  }
+ },
+ "locks": {},
+ "messages": {},
+ "now": 0,
+ "providers": {},
+ "questions": {},
+ "queue": {
+  "agent": "main",
+  "bases": {
+   "/tmp/sb/repoA": {
+    "project": "repo",
+    "sha": "0000000000000000000000000000000000000000"
+   }
+  },
+  "items": [
+   {
+    "after": [],
+    "agent": null,
+    "base_sha": "0000000000000000000000000000000000000000",
+    "branch": null,
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "000000000000",
+     "over": false,
+     "recheck": false
+    },
+    "checked": null,
+    "checks": [
+     {
+      "cmd": "true",
+      "code": 0,
+      "secs": 0,
+      "tail": ""
+     }
+    ],
+    "commit": "0000000000000000000000000000000000000000",
+    "done_when_lock": {
+     "hash": "63ee9b0ff5850d593d4a105985f732313421c10e4a73d0e99b90d3120e6238f0",
+     "text": "1. Command: It works."
+    },
+    "ended": null,
+    "first_base": "0000000000000000000000000000000000000000",
+    "key": "repo/one#1",
+    "kind": "ticket",
+    "landed_at": 1794528000.0,
+    "layer": null,
+    "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
+    "log_start": 0,
+    "map": "repo/one",
+    "map_title": "repo/one",
+    "model": "sonnet",
+    "night": "night-20261113-010000",
+    "note": "commit 000000000 landed, but closing the ticket (`sbmap resolve repo/one 001`) timed out 3 times: it stays landed and claimed until it is closed by hand",
+    "paths": null,
+    "pid": null,
+    "pid_start": null,
+    "rechecks": null,
+    "repo": "/tmp/sb/repoA",
+    "review": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review.md",
+    "review_run": {
+     "agent": "main",
+     "at": 1794528000.0,
+     "fit": null,
+     "limit": 900,
+     "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review.log",
+     "pid": 0,
+     "pid_start": "Mon Nov 16 10:05:45 2026",
+     "repo": "/tmp/sb/repoA",
+     "start": 0,
+     "tree": "/tmp/sb/hub/review-trees/repoA-repo-one-1-1794528000"
+    },
+    "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+    "runner": "main",
+    "session": "00000000-0000-0000-0000-000000000000",
+    "session_dir": "/tmp/sb/.claude-main",
+    "spend": {
+     "account": "main",
+     "check_minutes": 0,
+     "model": "sonnet",
+     "run_minutes": 0,
+     "tries": 1
+    },
+    "started": 1794528000.0,
+    "state": "landed",
+    "title": "A",
+    "tree": null,
+    "tries": 0,
+    "unclosed": true,
+    "verdict": "finished"
+   }
+  ],
+  "maps": [
+   "repo/one"
+  ],
+  "night": "night-20261113-010000",
+  "paused": false,
+  "repos": {},
+  "runs": {
+   "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
+  },
+  "seeded": true,
+  "stop_at": null,
+  "version": 10
+ },
+ "seen": [],
+ "timers": [],
+ "unlanded": []
+}

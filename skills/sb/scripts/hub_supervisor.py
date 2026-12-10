@@ -1414,11 +1414,17 @@ class Supervisor:
                          pid_start=None, started=None, rechecks=None, recheck_at=None, commit=res["commit"],
                          compiled=res.get("compiled"), drop=("played",), checked=None, note=res["note"])
             return
+        if state == "landed" and res.get("unclosed"):  # judged, only its close timed out: no second review, nothing asked
+            self._update(key, state="landed", unclosed=True, ended=None, landed_at=item.get("landed_at") or self.hub.now(),
+                         commit=res["commit"], checked=None, verdict=res["verdict"], review=res["review"], pid=None,
+                         pid_start=None, rechecks=None, recheck_at=None, note=res["note"],
+                         **({"look": res["look"]} if res.get("look") else {}))
+            return
         if state == "landed":  # the checks passed and the work landed: its map's second pass judges it (_reviews)
             # its compile and its play, each kept only when this landing had one: an earlier landing's never lingers
             got = cast("Mapping[str, Any]", res)  # cast: two optional keys read by name
             kept = {k: got[k] for k in ("compiled", "played") if got.get(k)}
-            self._update(key, drop=("unplayed", "unity_hangs") + tuple(k for k in ("compiled", "played") if k not in kept),
+            self._update(key, drop=("unplayed", "unity_hangs", "unclosed") + tuple(k for k in ("compiled", "played") if k not in kept),
                          state="landed", ended=None, landed_at=self.hub.now(), commit=res["commit"], **kept,
                          checked=res["checked"], pid=None,
                          pid_start=None, rechecks=None, recheck_at=None, verdict=None, review=None, note=res["note"])
@@ -3105,7 +3111,12 @@ class Supervisor:
             for item in group:
                 row = by.get(item["key"])
                 if row is None:
-                    self._end(item["key"], "skipped", note="no longer open: it was resolved or dropped before its review")
+                    if item.get("unclosed"):  # closed since: by hand, or by the resolve that ran past its time
+                        self._end(item["key"], "done", note="landed, and its ticket is closed now")
+                    else:
+                        self._end(item["key"], "skipped", note="no longer open: it was resolved or dropped before its review")
+                    continue
+                if item.get("unclosed"):  # judged already: it waits for its close alone
                     continue
                 change = hub_base.done_when_change(item.get("done_when_lock"), row.get("done_when"), self.hub.now())
                 if change:  # ticket 268: the review never reads a list its run was not handed; it waits for the owner

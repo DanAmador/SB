@@ -123,6 +123,12 @@ describe("fixtures written by the hub", () => {
     expect(item?.blocking).toEqual(["one/done.txt"]);
   });
 
+  it("takes a landed ticket whose close timed out (tests/test_hub_runner.py SlowCloseTest)", () => {
+    const body: unknown = JSON.parse(readFileSync(join(dir, "state", "unclosed.json"), "utf8"));
+    const item = State.parse(addLinks("GET /api/state", body, bare())).queue.items.find((i) => i.state === "landed");
+    expect(item?.kind === "ticket" ? item.unclosed : undefined).toBe(true);
+  });
+
   it("takes a ticket whose worker asked and waits for the answer (tests/test_hub_runner.py WorkerAsksTest)", () => {
     const body: unknown = JSON.parse(readFileSync(join(dir, "state", "asks.json"), "utf8"));
     const state = State.parse(addLinks("GET /api/state", body, bare()));

@@ -286,6 +286,9 @@ const itemFields = {
   verdict: Verdict.nullable().optional(),
   /** Set when it landed but its review could not start: why. The commit stays; Recheck runs the review again. */
   unreviewed: z.string().nullable().optional(),
+  /** Set on a landed item that was judged but whose ticket's close timed out every time: no second review runs, and
+   * it ends once the ticket is closed. */
+  unclosed: z.boolean().optional(),
   /** Its review file, <run>/<num>-review.md, once the review started. */
   review: z.string().nullable().optional(),
   /** The one more try its first review asked for (partly or not met): set once, there is no other. Dropped when

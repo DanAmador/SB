@@ -2067,7 +2067,9 @@ def cmd_resolve(args):
         t.save({**t.props, **stamp})
     body = m.body
     i = body.find("## Decisions so far")
-    if i < 0:
+    if line + "\n" in body + "\n":
+        pass  # a resolve stopped after it wrote the line (the hub's timeout) and run again: never listed twice
+    elif i < 0:
         body = body.rstrip() + "\n\n## Decisions so far\n\n" + line + "\n"
     else:
         nxt = body.find("\n## ", i + 4)
