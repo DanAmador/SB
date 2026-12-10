@@ -10,6 +10,7 @@ On a second or later try, read its Question, its Done when and only the newest c
 {title}.
 Why: {why}
 Do: {question}
+Where the code is now (looked up as this run started; after your own edits trust sem, not these lines):{where}
 Leave alone: {out}
 Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}
 For the tickets after this (what each ticket this one waited on left for it; check before you rely on it):{after}
@@ -67,6 +68,7 @@ To compare with a clean tree (before and after, say), never `git stash`, `checko
 ## {position}. {title} (ticket {num3})
 Why: {why}
 Do: {question}
+Where the code is now (looked up as this run started; after your own edits trust sem, not these lines):{where}
 Leave alone: {out}
 Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}
 For the tickets after this (what each ticket this one waited on left for it; check before you rely on it):{after}
