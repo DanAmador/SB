@@ -25,7 +25,8 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         state (open, claimed, waits for the owner); resolved and
                                         out-of-scope blockers are counted, not listed; --why: the
                                         shortest chain from that ticket to the goal
-    sbmap.py show     <map> <NNN>       succinct digest: status, type, blockers, question, done when
+    sbmap.py show     <map> <NNN> [--last]   succinct digest: status, type, blockers, question, done when; --last
+                                        keeps one comment, the newest naming a failed check or a review
     sbmap.py lanes    <map> [--max 2] [--json]
                                         open tickets split into parallel lanes by their paths and
                                         blockers, the rest serial (ticket 009's rule)
@@ -1037,6 +1038,29 @@ def cmd_link(args):
     print(m.ticket(args[1]).link("#" + m.ticket(args[1]).id))
 
 
+# how the comments that say what a try did wrong open: the hub's failed run (hub_run), its review's verdict, and the
+# review of a map's tickets together (hub_supervisor)
+OLD_REVIEW = "The sb hub's Opus review judged this ticket"  # how an older hub opened a verdict
+FAILURE_COMMENTS = (OLD_REVIEW, "The sb hub's run of this ticket failed", "The sb hub's review judged this ticket",
+                    "The Opus review of the map's tickets together found")
+
+
+def comment_entries(text):
+    """A `## Comments` section as [(entry, words)], oldest first: each dated `- **YYYY-MM-DD**: ` entry with its
+    continuation lines, and its words without that stamp."""
+    stamp = r"- \*\*\d{4}-\d{2}-\d{2}\*\*: "
+    return [(e.strip(), re.sub("^" + stamp, "", e.strip()))
+            for e in re.split(f"(?m)^(?={stamp})", text or "") if e.strip()]
+
+
+def rulings(sec):
+    """What was ruled on a ticket, for its worker's brief: each `## Not decided` entry with its `R:` line, then every
+    comment that starts with `R:`, oldest first. `sec`: the ticket's sections."""
+    out = [f"Not decided: {e['text']}" + (f"\nR: {e['ruling']}" if e["ruling"] else "")
+           for e in not_decided_entries(sec.get("Not decided", ""))]
+    return out + [words for _, words in comment_entries(sec.get("Comments", "")) if _RULING.match(words)]
+
+
 def cmd_show(args):
     m = load(args[0])
     t = m.ticket(args[1])
@@ -1065,6 +1089,9 @@ def cmd_show(args):
     if curr_sec:
         sections[curr_sec] = "\n".join(curr_lines).strip()
 
+    if "--last" in args:
+        failed = [e for e, words in comment_entries(sections.get("Comments", "")) if words.startswith(FAILURE_COMMENTS)]
+        sections["Comments"] = failed[-1] if failed else ""
     for sec in ["Not this ticket", "Question", "Contract", "Done when", "Answer", "Comments"]:
         if sec in sections and sections[sec]:
             print(f"\n## {sec}\n{sections[sec]}")
@@ -3452,6 +3479,7 @@ def cmd_tickets(args):
                 "has_done_when": bool(sec.get("Done when")), "done_when": sec.get("Done when", ""),
                 "question": sec.get("Question", ""), "out": sec.get("Not this ticket", ""),
                 "options": options_of(t.body), "ruling": str(t.props.get("ruling") or "") or None,
+                "rulings": rulings(sec),
                 "checks": checks, "checks_from": checks_from if checks else "",
                 "contracts": [{"title": t_b.title, "text": contract_text(t_b.body)}
                               for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]

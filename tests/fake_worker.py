@@ -464,7 +464,7 @@ def main():
         if mode == "slow":
             time.sleep(float(os.environ.get("FAKE_WORKER_SLEEP") or 2))
         if mode == "commit-done-when":  # the worker rewrites its own ticket's Done when (ticket 268), as sbmap lets it
-            found = re.search(r"^Read the ticket first: (.+?) show (\S+) (\d+)$", brief, re.M)
+            found = re.search(r"^- Write every ruling you make on the ticket: (.+?) comment (\S+) (\d+) ", brief, re.M)
             sbmap, map_, num = found.groups()
             words = os.environ.get("FAKE_DONE_WHEN") or "1. Command: pytest collects"
             vault = {"SB_VAULT": os.environ["FAKE_VAULT"]} if os.environ.get("FAKE_VAULT") else {}  # the hub's env drops SB_VAULT
@@ -476,7 +476,7 @@ def main():
         result({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
         return 0
     if mode == "resolve":
-        found = re.search(r"^Read the ticket first: (.+?) show (\S+) (\d+)$", brief, re.M)
+        found = re.search(r"^- Write every ruling you make on the ticket: (.+?) comment (\S+) (\d+) ", brief, re.M)
         sbmap, map_, num = found.groups()
         cmd = "python3 {} resolve {} {} --commit abc".format(sbmap, map_, num)
         hook = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]

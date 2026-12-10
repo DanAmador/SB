@@ -4,12 +4,10 @@
 Background: {background}
 
 Implement one ticket, alone, in {repo} on {branch}, unattended.
-Read the ticket first: {sbmap} show {map} {num3}
-On a second or later try, read its Question, its Done when and only the newest comment that names a failed check or a review: the older comments repeat it, and a pasted log's last lines hold the failing test.
-
 {title}.
 Why: {why}
 Do: {question}
+Rulings on this ticket (they win over the Do line):{rulings}
 Where the code is now (looked up as this run started; after your own edits trust sem, not these lines):{where}
 Leave alone: {out}
 Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}
@@ -44,7 +42,6 @@ These commands must all exit 0 when you finish:
 Background: {background}
 
 Implement the {count} tickets of one bundle, in the order below, alone, in {repo} on {branch}, unattended.
-Read each ticket first: {sbmap} show {map} <its number>. On a second or later try, read its Question, its Done when and only the newest comment that names a failed check or a review.
 Digest of this map, left by its review (the files, names and traps its tickets keep needing; check before you rely on it):{digest}
 
 {tickets}
@@ -68,6 +65,7 @@ To compare with a clean tree (before and after, say), never `git stash`, `checko
 ## {position}. {title} (ticket {num3})
 Why: {why}
 Do: {question}
+Rulings on this ticket (they win over the Do line):{rulings}
 Where the code is now (looked up as this run started; after your own edits trust sem, not these lines):{where}
 Leave alone: {out}
 Contracts you build on (decided by the tickets this one waits on; follow their names, shapes and files):{contracts}

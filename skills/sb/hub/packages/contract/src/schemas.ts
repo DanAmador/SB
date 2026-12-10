@@ -894,6 +894,9 @@ export const TicketRow = z.strictObject({
   options: z.array(z.strictObject({ text: z.string(), recommended: z.boolean() })).optional(),
   /** The owner's answer to a decision ticket (sbmap rule); null until they answer. */
   ruling: z.string().nullable().optional(),
+  /** What was ruled on it: its `## Not decided` entries with their `R:` lines, then its `R:` comments, oldest first;
+   * they go in the worker's brief. Optional while an older sbmap runs. */
+  rulings: z.array(z.string()).optional(),
   /** Why it cannot run alone tonight, one plain reason each; [] when ready. sbmap's not_ready (ticket 245) as the
    * hub judges it (ticket 246): only the light reasons for a ticket filed before the rules, or the not-ready ticket in
    * front of it. A ticket new to the queue with reasons is not queued. Optional while an older sbmap runs. */
