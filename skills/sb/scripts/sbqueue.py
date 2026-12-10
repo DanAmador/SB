@@ -747,12 +747,12 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
     values = {
         "ticket": ticket_text.strip() or "(sbmap could not show the ticket)", "repo": str(repo),
         "second_try": (f"This is the ticket's third and last try. Two earlier reviews judged the tries before it "
-                       f"short, the last one {redo.get('verdict')} ({redo.get('review') or 'not kept'}), and this try "
+                       f"short, the last one {(redo or {}).get('verdict')} ({(redo or {}).get('review') or 'not kept'}), and this try "
                        f"was told the tickets around its own: judge every try's commits together, as one piece of "
                        f"work, against the Done when. Code it left to a ticket after this one, named in its report, "
                        f"is not `not met` when that ticket's Done when covers it.") if third else
-                      (f"This is the ticket's second try. The first was judged {redo.get('verdict')} by an "
-                       f"earlier review ({redo.get('review') or 'not kept'}) and the second built on it: judge both "
+                      (f"This is the ticket's second try. The first was judged {(redo or {}).get('verdict')} by an "
+                       f"earlier review ({(redo or {}).get('review') or 'not kept'}) and the second built on it: judge both "
                        f"tries' commits together, as one piece of work, against the Done when.") if redo else "",
         "commit_line": commit_line,
         "diff_cmd": "`git -C {} show {}`".format(repo, " ".join(shas)) if shas else "",
