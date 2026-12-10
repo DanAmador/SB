@@ -1121,6 +1121,12 @@ class AfterSectionTest(unittest.TestCase):
         self.assertEqual(sbmap.after_section("## For the tickets after this\n\n<!-- none -->\n## X\n"), "")
         self.assertEqual(sbmap.after_section("## Self-checks\n- ok\n"), "")
 
+    def test_a_report_that_quotes_the_heading_early_gives_its_last_section(self):
+        import sbmap
+        text = ("# R\n\nThe brief asked for:\n## For the tickets after this\n- early\n\n"
+                "## Self-checks\n- ok\n\n## For the tickets after this\n- late\n")
+        self.assertEqual(sbmap.after_section(text), "- late")
+
 
 class TicketLoopTest(RunnerCase):
     def test_a_new_queue_starts_nothing_until_the_owner_resumes_it(self):

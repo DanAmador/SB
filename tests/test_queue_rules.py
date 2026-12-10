@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -271,6 +272,89 @@ class BriefTest(unittest.TestCase):
                   "fix what looks wrong before you commit", ".png", ".mp4", ".webm", "at most 6 files", "8 MB", "20 s",
                   "`## Pictures`", "nothing on screen"):
             self.assertIn(s, line)
+
+
+class WhereTest(unittest.TestCase):
+    """The brief's "Where the code is now" lines, looked up with sem from the ticket's names."""
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def fake_sem(self, body):
+        """A `sem` that runs `body` (sh), alone on PATH with the system's tools."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        sem = Path(tmp.name) / "sem"
+        sem.write_text("#!/bin/sh\n" + body)
+        sem.chmod(0o755)
+        self.path(tmp.name + os.pathsep + "/usr/bin:/bin")
+
+    def path(self, value):
+        patch = mock.patch.dict(os.environ, {"PATH": value})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def answers(self, found, callers):
+        self.fake_sem('case "$*" in\n*--callers*) cat <<\'EOF\'\n' + callers + "\nEOF\n;;\n*) echo '" +
+                      json.dumps(found) + "';;\nesac\n")
+
+    def fill(self, *names, **kw):
+        return brief(T(5, names=list(names), **kw), "words", "/runs", str(self.ROOT), "b")
+
+    FOUND = [{"name": "cmd_new", "file": "a/b.py", "start_line": 12, "end_line": 34}]
+
+    def test_the_brief_holds_the_file_lines_and_first_five_callers(self):
+        callers = "".join(f"  function c{n} x/y.py:{n}\n" for n in range(1, 8))
+        self.answers(self.FOUND, "function cmd_new a/b.py:12\n" + callers + "  … 4 more (raise --limit)\n"
+                     "  complete: no other textual path")
+        out = self.fill("cmd_new")
+        self.assertIn("Where the code is now (looked up as this run started; after your own edits trust sem, not these "
+                      "lines):\n- cmd_new: a/b.py 12-34\n  - x/y.py:1\n  - x/y.py:2\n  - x/y.py:3\n  - x/y.py:4\n"
+                      "  - x/y.py:5\n  - and 6 more\n", out)
+        self.assertNotIn("not complete", out)
+
+    def test_incomplete_callers_are_said_and_possible_callers_are_not_listed(self):
+        self.answers(self.FOUND, "function cmd_new a/b.py:12\n  (callers: none resolved by the static graph)\n"
+                     "  INCOMPLETE: the resolved callers above are not the whole set:\n"
+                     "    - 1 name used as a value\n    function maybe z.py:9 (L9 value use)")
+        out = self.fill("cmd_new")
+        self.assertIn("- cmd_new: a/b.py 12-34\n  - callers not complete: check with sem find --callers\n", out)
+        self.assertNotIn("z.py", out)
+
+    def test_a_name_sem_does_not_find_is_not_in_the_tree_yet(self):
+        self.answers([], "")
+        self.assertIn("\n- later: not in the tree yet\n", self.fill("later"))
+
+    def test_no_names_no_sem_a_failing_sem_or_a_slow_one_drop_the_line(self):
+        self.answers(self.FOUND, "")
+        self.assertNotIn("Where the code is now", self.fill())
+        self.fake_sem("exit 2\n")
+        self.assertNotIn("Where the code is now", self.fill("cmd_new"))
+        self.fake_sem("exec sleep 5\n")
+        with mock.patch("sbqueue.WHERE_SECONDS", 0.2):
+            self.assertNotIn("Where the code is now", self.fill("cmd_new"))
+        self.path("/nonexistent")
+        out = self.fill("cmd_new")
+        self.assertNotIn("Where the code is now", out)
+        self.assertIn("Do: Do the thing.", out)
+
+    def test_a_bundle_brief_looks_up_each_tickets_names(self):
+        self.answers(self.FOUND, "function cmd_new a/b.py:12\n  complete: yes")
+        out = bundle_brief([T(5, names=["cmd_new"]), T(6)], "words", "/runs", str(self.ROOT), "b")
+        self.assertEqual(out.count("Where the code is now"), 1)
+        self.assertIn("- cmd_new: a/b.py 12-34\n", out)
+
+    @unittest.skipUnless(shutil.which("sem"), "sem is not on PATH")
+    def test_the_real_sem_gives_this_repos_lines_for_one_and_for_several_definitions(self):
+        def find(name):
+            return json.loads(subprocess.run(["sem", "find", name, "--json"], cwd=self.ROOT, capture_output=True,
+                                             text=True, check=True).stdout)
+        one, several = find("cmd_new")[0], find("brief")
+        self.assertGreater(len(several), 1)
+        out = self.fill("cmd_new", "brief", "no_such_name_zzz")
+        self.assertIn(f"- cmd_new: {one['file']} {one['start_line']}-{one['end_line']}\n", out)
+        for d in several[:3]:
+            self.assertIn(f"- brief: {d['file']} {d['start_line']}-{d['end_line']}\n", out)
+        self.assertRegex(out, r"\n  - tests/test_\w+\.py:\d+\n")  # a resolved caller, parsed from sem's own text
+        self.assertIn("- no_such_name_zzz: not in the tree yet\n", out)
 
 
 def git(repo, *a):
