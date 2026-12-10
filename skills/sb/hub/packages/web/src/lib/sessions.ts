@@ -147,9 +147,13 @@ export function helperCards(state: State, ix: TicketIndex, ags: Agents = splitAg
   return new Map([...ags.kids].map(([chat, list]) => [chat, list.map((a) => cardOf(state, ix, a, "worker"))] as const));
 }
 
+/** The newest tool call of a trail: not a helper's, not a prompt or a stop. */
+export const newestCall = (actions: readonly TrailAction[]): TrailAction | undefined =>
+  [...actions].reverse().find((x) => !x.sub && x.tool !== "" && x.tool !== "Stop" && x.tool !== "Prompt");
+
 /** What the newest tool call did, in words: "Bash: pnpm typecheck"; null when the trail holds no tool call. */
 export function actionWords(actions: readonly TrailAction[]): string | null {
-  const a = [...actions].reverse().find((x) => !x.sub && x.tool !== "" && x.tool !== "Stop" && x.tool !== "Prompt");
+  const a = newestCall(actions);
   if (a === undefined) return null;
   const label = a.label.replace(/\s+/g, " ").trim();
   return label === "" ? a.tool : `${a.tool}: ${label}`;

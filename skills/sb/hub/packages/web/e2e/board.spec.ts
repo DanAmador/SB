@@ -278,7 +278,8 @@ test.describe("The run's graph", () => {
       // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
-      await page.emulateMedia({ colorScheme: scheme });
+      // at rest: a running box pulses to half opacity, and axe would measure whatever instant it caught
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto("/next/");
       await expect(night(page).getByTestId("night-bar")).toHaveCount(8);
       await page.waitForTimeout(800);
@@ -766,7 +767,11 @@ test.describe("The live run and its history", () => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     await page.goto("/next/");
-    await page.keyboard.press("3");
+    // a key pressed before the page takes keys is lost (twice at load in ticket 303's full check): press until History opens
+    await expect(async () => {
+      await page.keyboard.press("3");
+      await expect(page.getByRole("tablist", { name: "Views" }).getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
     const runs = page.getByRole("list", { name: "Runs" });
     await expect(runs.getByRole("listitem")).toHaveCount(2);
     await expect(runs.getByRole("listitem").first()).toContainText("Night of 2026-11-14, 22:45");
@@ -823,7 +828,7 @@ test.describe("The live run and its history", () => {
       // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
-      await page.emulateMedia({ colorScheme: scheme });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       for (const url of ["/next/", "/next/?view=history&night=n-old"]) {
         await page.goto(url);
         await page.waitForTimeout(700);
@@ -912,7 +917,7 @@ for (const [view, scheme] of [["run", "light"], ["run", "dark"], ["waits", "ligh
     // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
     test.slow();
     const { default: AxeBuilder } = await import("@axe-core/playwright");
-    await page.emulateMedia({ colorScheme: scheme });
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
     await page.goto(`/next/?view=${view}`);
     await expect(page.getByRole("tablist", { name: "Views" }).getByRole("tab", { selected: true })).toBeVisible();
     await page.waitForTimeout(500);
@@ -1263,7 +1268,7 @@ test.describe("Map view", () => {
       // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
-      await page.emulateMedia({ colorScheme: scheme });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto("/next/?project=demo&map=demo%2Fboard");
       await expect(page.getByTestId("map-graph").locator(".react-flow__node")).toHaveCount(9);
       await page.waitForTimeout(800);
@@ -1454,7 +1459,7 @@ test.describe("Ticket table", () => {
       // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
-      await page.emulateMedia({ colorScheme: scheme });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto(url);
       await expect(rowsOf(page).first()).toBeVisible();
       await tick(page, scheme === "light" ? "Batch B" : "Show the queue in order").check();
@@ -1561,7 +1566,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
       await page.setViewportSize({ width: w, height: w === 375 ? 800 : 900 });
-      await page.emulateMedia({ colorScheme: scheme });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto("/next/?rt=maps");
       await page.locator("li[data-key='demo/board#3']").getByRole("checkbox").check();
       await page.waitForTimeout(500);

@@ -352,7 +352,7 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
   const fixed = { draggable: false, connectable: false, selectable: false, focusable: false } as const;
   const boxNode = (b: NightBox | A.NightBox, w: number, h: number): Node<Data> => ({
     id: b.id, type: "box", position: { x: b.x, y: b.y }, width: w, height: h, draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
-    data: { n: nodeOf(b, w, h), map: b.map, ...(b.place === null && { foot: b.foot }), key: b.id, report: b.report, flash: changed.has(b.id), hue: b.hue, dashed: b.phase === "next" },
+    data: { n: nodeOf(b, w, h), map: b.map, ...(b.place === null && { foot: b.foot }), key: b.id, report: b.report, flash: changed.has(b.id), hue: b.hue, dashed: b.phase === "next", ...(frozen === undefined && { item: b.item }) },
   });
   const doneNode = (d: NightDone): Node => ({ id: DONE_ID, type: "done", position: { x: d.x, y: d.y }, width: NODE_W, height: NODE_H, data: { d, across: g.across }, ...fixed });
   const nodes: Node[] = g.across ? [
