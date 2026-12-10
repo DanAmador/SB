@@ -1348,7 +1348,7 @@ class Supervisor:
                 hub_git.drop_tree(repo, item["tree"], item.get("branch") or "")
             self._apply(item, {"state": "landed", "commit": sha, "checked": "its checks passed and it landed before "
                                "the hub restarted", "note": "landed before the hub restarted, not judged yet: the "
-                               "Opus review judges it when its map's run ends"})
+                               "Opus review judges it with its map's next batch"})
             return
         if not item.get("base_sha") or not item.get("log"):
             self._end(key, "failed", note="the hub restarted during its checks, and its base commit or log is not "
@@ -2420,8 +2420,8 @@ class Supervisor:
                     played = {"sha": head, "at": now, "by": "integrator",
                               "report": str(report) if report.is_file() else None}
                     res_m: Result = {**self.runner.result(
-                        it_m, "landed", "landed and played in Unity on {}; the Opus review judges it when its map's "
-                        "run ends".format(head[:9]), sub_m, m["sha"], m_checks),
+                        it_m, "landed", "landed and played in Unity on {}; the Opus review judges it with its map's "
+                        "next batch".format(head[:9]), sub_m, m["sha"], m_checks),
                         "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
                 else:
                     why_u = stage.get("unplayed") or "the integrator ended with no verdict"
@@ -2435,7 +2435,7 @@ class Supervisor:
                     else:
                         res_m = {**self.runner.result(
                             it_m, "landed", "landed and compiled on {}, nothing played in Unity ({}); the Opus review "
-                            "judges it when its map's run ends".format(compiled["sha"][:9], why_u),
+                            "judges it with its map's next batch".format(compiled["sha"][:9], why_u),
                             sub_m, m["sha"], m_checks),
                             "compiled": compiled, "checked": "the after-landing checks (compile only): nothing was played"}
                 b["done"].append({"key": k, "res": res_m})
@@ -3057,9 +3057,9 @@ class Supervisor:
             self.runner.rebuild_after(run["t"]["repo"], run.get("landed_on") or run.get("base"), res["commit"])
 
     def _reviews(self) -> None:
-        """A map's second pass: one per map at a time, started when the map's run has ended or on the owner's Review
-        now (ticket 096: once per map, no timer), judging the landed tickets no review holds
-        (`_start_reviews`); once it ended or ran past its limit, each ticket is judged: resolved, left open with
+        """A map's second pass: one per map at a time, started when the map's run has ended, once enough landed
+        tickets wait or have waited long enough, or on the owner's Review now, judging the landed tickets no review
+        holds (`_start_reviews`); once it ended or ran past its limit, each ticket is judged: resolved, left open with
         the findings, or `recheck` when its review could not run (`_review_end`). A review is a process like a worker:
         the tick never waits for it, and it holds no repo and no agent slot, so other tickets start meanwhile."""
         for m, rv in list(self.reviews.items()):
@@ -3209,10 +3209,10 @@ class Supervisor:
         that no running second pass holds (a hub that restarted, or one that saved the old state). A map gets it when
         its run has ended (no item of it queued, running or in checks; a paused queue's queued items do not count),
         or at once with `now` (the owner's Review now), or when one of them is left in `review` by a hub that
-        stopped while that review ran. A busy map is never reviewed on a timer (ticket 096: the
-        Opus pass runs once per map). One review at a time per map: a map with one running waits for it, and a
-        running review's tickets are never taken again, so a map-end review after a Review now takes only the
-        leftovers. Returns the maps started."""
+        stopped while that review ran. A busy map does not wait for its run to end either (ticket 295): it gets one
+        once REVIEW_AFTER_TICKETS landed tickets wait, or REVIEW_AFTER after the first of them landed. One review at
+        a time per map: a map with one running waits for it, and a running review's tickets are never taken again,
+        so each ticket is judged once and a later review takes only the leftovers. Returns the maps started."""
         with self.review_lock:
             return self._start_reviews_locked(now, only)
 
@@ -3277,9 +3277,12 @@ class Supervisor:
             # a ticket left in `review` (its review was running when the hub stopped) has its review started again;
             # a landed research or gate ticket is judged at once: what waits on it starts only after its verdict
             types = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
+            t = self.hub.now()
             groups = {m: g for m, g in groups.items() if m not in self.reviews and (
-                now or m not in busy or any(i["state"] == "review" or i["state"] == "landed"
-                                            and not sbqueue.frees_on_landing(types.get(i["key"])) for i in g))}
+                now or m not in busy or len(g) >= hub_base.REVIEW_AFTER_TICKETS
+                or t - min(i.get("landed_at") or t for i in g) >= hub_base.REVIEW_AFTER
+                or any(i["state"] == "review" or i["state"] == "landed"
+                       and not sbqueue.frees_on_landing(types.get(i["key"])) for i in g))}
         # why each landed ticket still waits: its map's running review, or the tickets its map's run has yet to end
         holds: dict[str, Mapping[str, Any]] = {
             key: {"reviewing": True} if m in self.reviews else busy.get(m, {})

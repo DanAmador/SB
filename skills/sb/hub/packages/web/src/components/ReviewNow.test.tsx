@@ -43,7 +43,7 @@ describe("the Review finished now button", () => {
     app(2);
     const b = await screen.findByRole("button", { name: "Review 2 finished now" });
     expect((b as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByText("Finished tickets are reviewed once, when their map's run ends.")).not.toBeNull();
+    expect(screen.getByText("A map's finished tickets are reviewed when its run ends, or sooner: at 4 tickets, or after an hour.")).not.toBeNull();
   });
 
   it("shows the count large at the top of Run, on the Flow tab too", async () => {

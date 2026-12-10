@@ -365,7 +365,7 @@ export function ReviewNow(): React.JSX.Element {
       <span data-testid="review-waiting" className="text-4xl leading-none font-semibold tabular-nums">{waiting}</span>
       <span className="flex min-w-40 flex-1 flex-col text-sm">
         <span className="font-medium">{waiting === 1 ? "finished ticket waits for its review" : "finished tickets wait for their review"}</span>
-        <span className="text-muted-foreground">Finished tickets are reviewed once, when their map's run ends.</span>
+        <span className="text-muted-foreground">A map's finished tickets are reviewed when its run ends, or sooner: at 4 tickets, or after an hour.</span>
         {said !== "" && <span>{said}</span>}
       </span>
       <Button variant="brand" size="lg" disabled={off} onClick={() => { void press(); }} className="w-full text-base sm:w-auto">

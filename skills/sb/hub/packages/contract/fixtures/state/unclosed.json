@@ -128,7 +128,7 @@
       "agent": "main",
       "at": 1794528000.0,
       "model": "sonnet",
-      "note": "landed, not judged yet: the Opus review judges it when its map's run ends",
+      "note": "landed, not judged yet: the Opus review judges it with its map's next batch",
       "state": "landed",
       "try": 1
      },

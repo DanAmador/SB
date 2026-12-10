@@ -897,8 +897,8 @@ class TicketRun:
     def finish(self, item: Mapping[str, Any], run: dict[str, Any], over: bool, recheck: bool = False,
                to: str | None = None) -> RunResult:
         """The result of a worker that ended (`over`: it ran past the limit and was killed): checked in code,
-        then `landed` (its commit and checks passed and its work landed: its map's second pass judges it when the
-        map's run ends, see review_start and review_end; `checked` is the hub's reason), retried, stopped for a limit or a logout, or failed with a
+        then `landed` (its commit and checks passed and its work landed: its map's second pass judges it once that
+        starts, see review_start and review_end; `checked` is the hub's reason), retried, stopped for a limit or a logout, or failed with a
         comment on the ticket. A check that exited 75 could not run: the result is `recheck`, the commit and the
         claim stay, the worker is not run again. `recheck`: only the checks run again (no stop or opus retry is
         looked for). `to`: the joined chat it goes to (ticket 172): a worktree ticket whose checks pass is `handed`
@@ -959,7 +959,7 @@ class TicketRun:
         if tree and not passed:
             reason += "\nIts work stays on branch {} in {}.".format(branch, tree)
         if passed:  # a worker that did the work lands, whatever it printed afterwards; its map's second pass judges it
-            wait = "landed, not judged yet: the Opus review judges it when its map's run ends"
+            wait = "landed, not judged yet: the Opus review judges it with its map's next batch"
             return {**self.result(item, "landed", wait, run, sha, checks), "checked": reason}
         # a failed run whose own output (not an earlier try's) names a usage limit or a logout is tried again
         if not over and not recheck:
@@ -1146,8 +1146,8 @@ class TicketRun:
         if run.get("stack_failed"):
             return self.fail(item, run, reason, sha, checks)
         if passed:
-            return {**self.result(item, "landed", "built by {}, landed, not judged yet: the Opus review judges it when its "
-                                  "map's run ends".format(chat), run, sha, checks), "checked": reason}
+            return {**self.result(item, "landed", "built by {}, landed, not judged yet: the Opus review judges it with its "
+                                  "map's next batch".format(chat), run, sha, checks), "checked": reason}
         return {**self.result(item, "chat", hub_base.firstline(reason), run, sha, checks), "checked": reason}
 
     def land(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> Landed:
@@ -1417,8 +1417,8 @@ class TicketRun:
         compiled = {"sha": hub_git._git(repo, "rev-parse", "HEAD") or head, "at": now}
         if verdict == "works":
             played = {"sha": head, "at": now, "by": "integrator", "report": str(report) if report.is_file() else None}
-            return {**self.result(item, "landed", "landed and played in Unity on {}; the Opus review judges it when its "
-                                  "map's run ends".format(head[:9]), run, head, checks),
+            return {**self.result(item, "landed", "landed and played in Unity on {}; the Opus review judges it with its "
+                                  "map's next batch".format(head[:9]), run, head, checks),
                     "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
         why = stage.get("unplayed") or "the integrator ended with no verdict"
         if stage.get("only"):  # a Unity pass that played nothing: the owner's again, never a second pass in a row
@@ -1429,8 +1429,8 @@ class TicketRun:
                     "In Play lines".format(compiled["sha"][:9], why))
             return {**self.result(item, "landed", note, run, head, checks), "unplayed": why,
                     "checked": "the after-landing checks (compile only): nothing was played", "compiled": compiled}
-        note = "landed and compiled on {}, nothing played in Unity ({}); the Opus review judges it when its map's " \
-               "run ends".format(compiled["sha"][:9], why)
+        note = "landed and compiled on {}, nothing played in Unity ({}); the Opus review judges it with its map's " \
+               "next batch".format(compiled["sha"][:9], why)
         return {**self.result(item, "landed", note, run, head, checks), "compiled": compiled,
                 "checked": "the after-landing checks (compile only): nothing was played"}
 

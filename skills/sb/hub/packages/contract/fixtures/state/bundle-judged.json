@@ -59,7 +59,7 @@
         "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
         "media": [],
         "model": "sonnet",
-        "note": "landed, not judged yet: the Opus review judges it when its map's run ends",
+        "note": "landed, not judged yet: the Opus review judges it with its map's next batch",
         "redo": null,
         "report": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.md",
         "retry": null,
