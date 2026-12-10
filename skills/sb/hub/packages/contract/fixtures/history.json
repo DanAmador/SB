@@ -16,6 +16,16 @@
         "project": "/fixture/hub/close-off",
         "prompt": "Close off the day",
         "repo": "/fixture/hub/close-off",
+        "stages": [
+          {
+            "agent": null,
+            "at": 1794528060.0,
+            "model": "sonnet",
+            "note": "",
+            "state": "queued",
+            "try": 1
+          }
+        ],
         "started": 1794528060.0,
         "state": "done",
         "title": "close-off",
@@ -32,6 +42,16 @@
         "pid": null,
         "pid_start": null,
         "rechecks": 6,
+        "stages": [
+          {
+            "agent": null,
+            "at": 1794528060.0,
+            "model": null,
+            "note": "",
+            "state": "queued",
+            "try": 1
+          }
+        ],
         "started": null,
         "state": "skipped",
         "title": "D",

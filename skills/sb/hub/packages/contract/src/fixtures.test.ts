@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ApiError, ROUTES, addLinks, type LinkContext, RepoProvider, State, answerSchema, bodySchema, routeOf, type RouteAnswer, type RouteName } from "./index.ts";
+import { ApiError, ROUTES, addLinks, itemLinks, type LinkContext, QueueItem, RepoProvider, State, answerSchema, bodySchema, routeOf, type RouteAnswer, type RouteName } from "./index.ts";
 
 const Fixture = z.strictObject({
   route: z.string().regex(/^(GET|POST) \/api\//),
@@ -117,10 +117,35 @@ describe("fixtures written by the hub", () => {
     expect(done.slice(1).map((d) => String(d.note).startsWith("back in the queue"))).toEqual([true, true]);
   });
 
+  it("takes the stages in the hub's own state file, two runs across a restart (tests/test_hub_stages.py, ticket 304)", () => {
+    // state.json as the hub saved it (not an /api/state answer): its queue items are what the contract's QueueItem reads
+    const body = JSON.parse(readFileSync(join(dir, "state", "stages.json"), "utf8")) as { queue: { items: unknown[] } };
+    // the server adds each item's `links` as it serves it (links.ts): added here the same way
+    const served = (items: unknown[]) => items.map((i) => ({ ...(i as object), links: itemLinks(i as Parameters<typeof itemLinks>[0], bare()) }));
+    const item = z.array(QueueItem).parse(served(body.queue.items)).find((i) => i.key === "repo/one#1");
+    const stages = item?.stages ?? [];
+    const states = stages.map((s) => s.state);
+    const again = states.lastIndexOf("queued");
+    expect(states.slice(0, again)).toContain("failed"); // the first run, kept across the restart
+    expect(states.slice(again)).toEqual(["queued", "running", "checking", "landing", "landed", "review"]);
+    expect(stages.filter((s) => s.state === "running").map((s) => s.try)).toEqual([1, 2, 3, 1]);
+    const times = stages.map((s) => s.at);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    const old = structuredClone(body.queue.items) as Record<string, unknown>[];
+    for (const i of old) delete i.stages; // an item written before ticket 304 has none
+    expect(z.array(QueueItem).safeParse(served(old)).success).toBe(true);
+  });
+
   it("takes a ticket whose landing waits for a clean checkout (tests/test_hub_runner.py UncleanCheckoutTest)", () => {
     const body: unknown = JSON.parse(readFileSync(join(dir, "state", "unclean.json"), "utf8"));
     const item = State.parse(addLinks("GET /api/state", body, bare())).queue.items.find((i) => i.state === "unclean");
     expect(item?.blocking).toEqual(["one/done.txt"]);
+  });
+
+  it("takes a landed ticket whose close timed out (tests/test_hub_runner.py SlowCloseTest)", () => {
+    const body: unknown = JSON.parse(readFileSync(join(dir, "state", "unclosed.json"), "utf8"));
+    const item = State.parse(addLinks("GET /api/state", body, bare())).queue.items.find((i) => i.state === "landed");
+    expect(item?.kind === "ticket" ? item.unclosed : undefined).toBe(true);
   });
 
   it("takes a ticket whose worker asked and waits for the answer (tests/test_hub_runner.py WorkerAsksTest)", () => {

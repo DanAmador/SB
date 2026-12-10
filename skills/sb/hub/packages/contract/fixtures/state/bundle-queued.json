@@ -39,6 +39,16 @@
     "key": "repo/one#1",
     "kind": "ticket",
     "note": "",
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     }
+    ],
     "started": null,
     "state": "queued",
     "title": "A",

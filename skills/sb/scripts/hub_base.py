@@ -202,11 +202,16 @@ def done_when_note(change: DoneWhenChange, landed: bool = False) -> str:
                change["was"] or "(empty)", change["now"] or "(empty)")
 
 
+SBMAP_TIMED_OUT = 124  # sbmap_call's exit code for a command that outlasted its time: slow, not refused
+
+
 def sbmap_call(*args: str) -> tuple[int, str, str]:
     """(exit code, stdout, stderr) of one sbmap command, run as the agents run it."""
     try:
         r = subprocess.run([sys.executable, str(SBMAP), *args], capture_output=True, text=True, errors="replace",
                            timeout=120)
+    except subprocess.TimeoutExpired as e:
+        return SBMAP_TIMED_OUT, "", str(e)
     except (OSError, subprocess.SubprocessError) as e:
         return 1, "", str(e)
     return r.returncode, r.stdout.strip(), r.stderr.strip()
@@ -329,9 +334,11 @@ REVIEW_MODEL = "opus"  # the second pass runs on Opus, whichever model did the w
 #             before anything else of its repo starts.
 #   stops     runs cut off by a usage limit or a logout, queued again at the front (STOPS_MAX)
 #   rechecks  a check that exited 75, or a review that could not run, run again alone (RECHECKS_MAX)
-#   redo      the one more try the Opus review asks for: its first verdict was partly or not met. The field holds the
-#             first try's commit and findings; once it is set there is no other, and a second verdict that is not
-#             finished leaves the ticket open, waiting for the owner. A verdict never reverts a commit.
+#   redo      the tries the Opus review asks for (REDOS_MAX): its verdict was partly or not met. The field holds the
+#             judged try's commit and findings, `n` (the reviews that sent it back) and every such try's `commits`.
+#             The second try goes first in the queue; the third goes last, on Opus, told the tickets around it; a
+#             third verdict that is not finished leaves the ticket open, waiting for the owner. A redo is a try too
+#             (TRIES_MAX). A verdict never reverts a commit.
 LOG_TAIL = 65536  # the end of a worker's log that is searched for a limit message
 
 

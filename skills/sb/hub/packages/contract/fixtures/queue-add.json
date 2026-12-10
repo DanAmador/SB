@@ -21,6 +21,16 @@
           "kind": "ticket",
           "night": "night-fixture-2",
           "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "D",

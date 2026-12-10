@@ -19,6 +19,7 @@ import { useGraphLayout } from "@/lib/layout.ts";
 import { useBoard } from "./context.tsx";
 import { clearSelection, selected, tick, useSelection } from "@/lib/select.ts";
 import { MapHead } from "./MapHead.tsx";
+import { holdWords } from "@/lib/nightGraph.ts";
 import { TicketTable } from "./TicketTable.tsx";
 
 export const WIDE = "(min-width: 768px)";
@@ -212,12 +213,13 @@ function Legend({ counts, pick }: { counts: Readonly<Record<MapState, number>>; 
   );
 }
 
-function List({ map, tickets, states, pick, minsOf }: { map: string; tickets: readonly MapTicket[]; states: ReadonlyMap<number, MapNode>; pick: MapState | null; minsOf: (n: MapNode) => number | null }): React.JSX.Element {
+function List({ map, tickets, states, pick, minsOf, heldOf }: { map: string; tickets: readonly MapTicket[]; states: ReadonlyMap<number, MapNode>; pick: MapState | null; minsOf: (n: MapNode) => number | null; heldOf: (n: MapNode) => string | null }): React.JSX.Element {
   return (
     <ol aria-label="Tickets of the map" className="flex flex-col gap-1.5">
       {tickets.map((t) => {
         const n = states.get(t.num);
         if (!n) return null;
+        const held = heldOf(n);
         return (
           <li key={t.num}>
             <button
@@ -228,7 +230,7 @@ function List({ map, tickets, states, pick, minsOf }: { map: string; tickets: re
               <span className="font-medium">{t.num} {t.title}</span>
               <span className="flex items-center gap-1 text-xs">
                 <StateGlyph s={n.state} />
-                <span className={cn(n.state === "running" && "font-semibold")}>{stateLine(n, minsOf(n))}</span>
+                <span className={cn(n.state === "running" && "font-semibold")}>{held === null ? stateLine(n, minsOf(n)) : `Review waits: ${held}`}</span>
                 {t.blocked_by.length > 0 && <span> · after {t.blocked_by.map((b) => (b.num === null ? b.title : b.map === map ? String(b.num) : `${b.map}#${String(b.num)}`)).join(", ")}</span>}
                 <Place n={n} />
               </span>
@@ -318,9 +320,18 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
     const key = keyOf(map, n.ticket);
     return minutesOf(state.queue.items.find((i) => i.key === key && i.state === "running")?.started, state.now);
   };
+  // a landed ticket's box and row say what holds its map's review (ticket 297)
+  const heldOf = (n: MapNode): string | null => {
+    const i = n.ticket === null ? undefined : state.queue.items.find((q) => q.key === keyOf(map, n.ticket ?? { num: -1 }));
+    return i === undefined ? null : holdWords(i);
+  };
+  const footWith = (n: MapNode): { foot?: string } => {
+    const held = heldOf(n);
+    return held === null || n.ticket === null ? {} : { foot: `${String(n.ticket.num)} · Held: ${held}` };
+  };
   const running = new Set(layout.nodes.filter((n) => n.state === "running" && n.ticket !== null).map((n) => n.id));
   const nodes: Node<Data>[] = layout.nodes.map((n) => ({
-    id: n.id, type: "box", position: { x: n.x, y: n.y }, width: n.w, height: n.h, data: { n, map, mins: minsOf(n), dim: dimmed(n, pick), ticked: keys.has(keyOf(map, n.ticket ?? { num: -1 })) }, selected: n.ticket !== null && keys.has(keyOf(map, n.ticket)), draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
+    id: n.id, type: "box", position: { x: n.x, y: n.y }, width: n.w, height: n.h, data: { n, map, ...footWith(n), mins: minsOf(n), dim: dimmed(n, pick), ticked: keys.has(keyOf(map, n.ticket ?? { num: -1 })) }, selected: n.ticket !== null && keys.has(keyOf(map, n.ticket)), draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
   }));
   // an arrow into or out of a running box takes the accent, so the eye follows what the run feeds
   const edges: Edge[] = layout.edges.map((e) => {
@@ -405,7 +416,7 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
           )}
         </div>
       ) : (
-        <List map={map} tickets={route.tickets} states={own} pick={pick} minsOf={minsOf} />
+        <List map={map} tickets={route.tickets} states={own} pick={pick} minsOf={minsOf} heldOf={heldOf} />
       )}
     </section>
   );

@@ -25,6 +25,16 @@
           "kind": "ticket",
           "night": "night-fixture",
           "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "E",
@@ -43,6 +53,16 @@
           "kind": "ticket",
           "night": "night-fixture",
           "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "F",
@@ -61,6 +81,16 @@
           "kind": "ticket",
           "night": "night-fixture",
           "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "C",
@@ -88,6 +118,32 @@
           ],
           "repo": "/fixture/repo",
           "runner": "spare",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            },
+            {
+              "agent": "spare",
+              "at": 1794528060.0,
+              "model": null,
+              "note": "stopping, by you: It edits the wrong checkout.",
+              "state": "running",
+              "try": 1
+            },
+            {
+              "agent": "spare",
+              "at": 1794528060.0,
+              "model": null,
+              "note": "stopped by you: It edits the wrong checkout.. No file is left changed in the checkout /fixture/repo.",
+              "state": "skipped",
+              "try": 1
+            }
+          ],
           "started": 1794528060.0,
           "state": "skipped",
           "stop_asked": {
@@ -119,6 +175,16 @@
           "project": "/fixture/repo",
           "prompt": "Audit the hub",
           "repo": "/fixture/repo",
+          "stages": [
+            {
+              "agent": "main",
+              "at": 1794528060.0,
+              "model": "opus",
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "audit",
