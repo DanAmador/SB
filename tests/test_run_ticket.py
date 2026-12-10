@@ -13,6 +13,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SCRIPT  # noqa: E402
@@ -55,6 +56,19 @@ class RunTicketCase(RunnerCase):
 
 
 class RunTicketTest(RunTicketCase):
+    def test_a_close_that_always_times_out_answers_landed_and_unclosed_as_the_contract_reads_it(self):
+        real = subprocess.run
+
+        def run(cmd, *a, **kw):
+            if "resolve" in cmd[2:3]:
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return real(cmd, *a, **kw)
+        with mock.patch.object(subprocess, "run", run):
+            res = self.run_ticket(agent="main")
+        self.assertEqual((res["state"], res["unclosed"], res["verdict"]), ("landed", True, "finished"), res["note"])
+        self.assertEqual(set(res), KEYS | {"unclosed"})
+        self.fixture("unclosed", res)
+
     def test_a_commit_is_checked_resolved_and_answered_with_its_checks_and_media(self):
         board = self.sup.runner.board("repo/one")
         media = Path(board).parent / "1-media"

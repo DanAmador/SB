@@ -128,6 +128,7 @@ class RunResult(TypedDict):
     fresh: NotRequired[bool]  # its session could not be resumed: it starts afresh
     look: NotRequired[LookNote]
     unreviewed: NotRequired[str]  # failed: its commit landed but its review could not start (why)
+    unclosed: NotRequired[bool]  # landed and judged, but every try to close the ticket timed out (see the note)
     compiled: NotRequired[dict[str, Any]]  # a Unity stage's after-landing checks passed: {sha, at} they compiled
     played: NotRequired[dict[str, Any]]  # its integrator played it (verdict works): {sha, at, by, report}
     unplayed: NotRequired[str]  # landed and compiled, but its In Play lines were not played: why; it waits for an integrator
@@ -183,6 +184,7 @@ class BuildRecord(TypedDict, total=False):
 # ticket whose only open items are those, pictures not shown or Owner items (sbqueue.judge_findings) lands as
 # "waits for your look"
 REVIEW_BY = "sb-hub review "  # + the map: the holder an older hub took for a whole review; freed when left over
+CLOSE_TRIES = 3  # a ticket's close that only times out is run this often, then the ticket is left landed, unclosed
 PLAY_BY = "sb-hub play "  # + the map: the holder of the Unity lock for one of the review's plays (hold)
 REVIEW_LOCK_WAIT = 600  # how long one play of a review waits for the repo's Unity lock before it gives up
 HOLD_POLL = 2.0  # seconds between two tries of a waiting hold
@@ -833,8 +835,8 @@ class TicketRun:
         if item.get("retry") and not sid:
             brief += hub_usage.retry_brief(item, tree, branch, item.get("first_base") or base,
                                  str(prev) if prev else None, str(progress))
-        if item.get("redo") and not sid:
-            brief += hub_usage.redo_brief(redo or {}) + hub_usage.earlier_text(progress, prev) + "\n"
+        if redo and not sid:
+            brief += hub_usage.redo_brief(redo) + hub_usage.earlier_text(progress, prev) + "\n"
         if asked and not sid:
             brief += hub_usage.ANSWERED_FRESH.format(q=asked.get("q") or "", answer=asked["answer"], base=base)
         if item.get("resume") and not sid:
@@ -1675,11 +1677,20 @@ class TicketRun:
         except OSError as e:
             print("sb hub queue: report for {}: {}".format(t["map"], e), file=sys.stderr, flush=True)
 
+    def close(self, *args: str) -> tuple[int, str, str]:
+        """One `sbmap resolve`, run again while it only times out (CLOSE_TRIES in all): a slow close is no error."""
+        for _ in range(CLOSE_TRIES):
+            rc, out, err = self.sbmap("resolve", *args)
+            if rc != hub_base.SBMAP_TIMED_OUT:
+                break
+        return rc, out, err
+
     def resolve(self, item: Mapping[str, Any], run: Mapping[str, Any], sha: str | None, reason: str = "",
                 checks: Sequence[CheckRecord] = (), review: str | None = None,
                 look: Sequence[str] | None = None, look_lines: Sequence[str] | None = None,
                 reviewed: str | None = None) -> RunResult:
-        """Resolve the ticket with its commit. `look`: the review's item lines only the owner can see (not played yet,
+        """Resolve the ticket with its commit. A close that timed out every time leaves it `landed` and `unclosed`,
+        never failed. `look`: the review's item lines only the owner can see (not played yet,
         not shown, an Owner item): it resolves as landed, waiting for the owner's look, and goes on the night's
         checklist note (result field `look`) with `look_lines` (sbqueue.look_lines; default: its In Play lines)."""
         key, t = item["key"], run["t"]
@@ -1698,6 +1709,12 @@ class TicketRun:
                 note = None
             return {**res, "note": "{}; {}{}".format(res["note"], LOOK, " on " + str(note) if note else ""),
                     "look": {"lines": list(look), "note": str(note) if note else None}}
+
+        def unclosed() -> RunResult:  # the checks passed: only the close is left, so nothing fails and nothing is asked
+            said = ("{}, but closing the ticket (`sbmap resolve {} {}`) timed out {} times: it stays landed and claimed "
+                    "until it is closed by hand".format("commit {} landed".format(sha[:9]) if sha else
+                                                        "the report is written", t["map"], nnn, CLOSE_TRIES))
+            return looked({**self.result(item, "landed", said, run, sha, checks, **judged), "unclosed": True})
         found, now_t = self.row(key)
         if found and not _hub_holds(now_t):
             return self.result(item, "skipped", "passed its checks, but the ticket changed while it ran ({})".format(
@@ -1719,8 +1736,10 @@ class TicketRun:
         # the second pass's verdict as properties a board shows; none given: sbmap marks a task `skipped`
         judged_by = ["--review", "met", "--review-file", review] if review else []
         if not sha:  # research that needed no commit: its findings are the report
-            rc, out, err = self.sbmap("resolve", t["map"], nnn, "--gist", t["title"], "--answer",
+            rc, out, err = self.close(t["map"], nnn, "--gist", t["title"], "--answer",
                                       "Checked by the sb hub in code: {}. {}".format(reason, tail), *judged_by)
+            if rc == hub_base.SBMAP_TIMED_OUT:
+                return unclosed()
             if rc != 0:
                 return {**self.fail(item, run, "the report is written, but sbmap resolve failed: " + (err or out), None,
                                     checks), **judged}
@@ -1731,11 +1750,14 @@ class TicketRun:
                "it has no check commands, so the Opus review of its Done when was its only check")
         answer = "Checked by the sb hub in code: commit {} carries `Ticket: {}/{:03d}` and {}. {}{} {}".format(
             sha, t["map"], int(t["num"]), ran, reason[:1].upper(), reason[1:] + ".", tail)
-        rc, out, err = self.sbmap("resolve", t["map"], nnn, "--gist", t["title"], "--answer", answer,
+        rc, out, err = self.close(t["map"], nnn, "--gist", t["title"], "--answer", answer,
                                   "--commit", sha, "--repo-root", t["repo"], *judged_by)
-        if rc != 0 and "remote" in err:  # sbmap stamps a commit only in a repo with an origin: name it in the gist
-            rc, out, err = self.sbmap("resolve", t["map"], nnn, "--gist", "{} ({})".format(t["title"], sha[:9]),
+        # a timeout's message quotes the whole command, the answer included: it is never read for "remote"
+        if rc not in (0, hub_base.SBMAP_TIMED_OUT) and "remote" in err:  # sbmap stamps a commit only in a repo with an origin: name it in the gist
+            rc, out, err = self.close(t["map"], nnn, "--gist", "{} ({})".format(t["title"], sha[:9]),
                                       "--answer", answer, *judged_by)
+        if rc == hub_base.SBMAP_TIMED_OUT:
+            return unclosed()
         if rc != 0:
             return {**self.fail(item, run, "checks passed, but sbmap resolve failed: " + (err or out), sha, checks),
                     **judged}

@@ -202,11 +202,16 @@ def done_when_note(change: DoneWhenChange, landed: bool = False) -> str:
                change["was"] or "(empty)", change["now"] or "(empty)")
 
 
+SBMAP_TIMED_OUT = 124  # sbmap_call's exit code for a command that outlasted its time: slow, not refused
+
+
 def sbmap_call(*args: str) -> tuple[int, str, str]:
     """(exit code, stdout, stderr) of one sbmap command, run as the agents run it."""
     try:
         r = subprocess.run([sys.executable, str(SBMAP), *args], capture_output=True, text=True, errors="replace",
                            timeout=120)
+    except subprocess.TimeoutExpired as e:
+        return SBMAP_TIMED_OUT, "", str(e)
     except (OSError, subprocess.SubprocessError) as e:
         return 1, "", str(e)
     return r.returncode, r.stdout.strip(), r.stderr.strip()

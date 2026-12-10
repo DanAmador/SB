@@ -420,8 +420,21 @@ function chatRunning(i: QueueItem): string {
   return `In ${who}`;
 }
 
+/** What a landed ticket's review waits for (ticket 297), in words; null when the hub says nothing holds it. */
+export function holdWords(i: QueueItem): string | null {
+  if (i.kind !== "ticket" || i.state !== "landed" || i.review_hold === undefined) return null;
+  const h = i.review_hold;
+  if (h.reviewing === true) return "this map's review is running";
+  if (h.counter_until !== undefined) return `counter-review till ${clock(h.counter_until)}`;
+  const parts = ([[h.queued, "queued"], [h.running, "running"], [h.checking, "in checks"], [h.recheck, "recheck"], [h.asks, "to answer"], [h.handed, "to integrate"]] as const)
+    .flatMap(([n, w]) => (n === undefined ? [] : [`${String(n)} ${w}`]));
+  return parts.length === 0 ? null : parts.join(", ");
+}
+
 /** A box's second line: where it is, and for a finished run how long it took. */
 export function footOf(i: QueueItem, p: number | null): string {
+  const held = holdWords(i);
+  if (held !== null) return `Held: ${held}`;
   if (p !== null) return `${STATE_WORDS[i.state]} ${String(p)}`;
   const words = i.runner === CHAT_RUNNER ? (i.state === "running" ? chatRunning(i) : i.state === "done" ? "Done in a chat" : "A chat stopped, still open") : landedShort(i) ? "Landed, needs your look" : i.kind === "ticket" && i.handed ? `To integrate · ${i.handed.to}` : STATE_WORDS[i.state];
   return i.started != null && i.ended != null && i.ended > i.started ? `${words} · ${took(i.ended - i.started)}` : words;

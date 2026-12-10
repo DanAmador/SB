@@ -98,6 +98,40 @@
      "run_minutes": 0,
      "tries": 1
     },
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "waits for you: Which name for the file?",
+      "state": "asks",
+      "try": 1
+     }
+    ],
     "started": null,
     "state": "asks",
     "title": "A",
@@ -149,6 +183,9 @@
     "rechecks": null,
     "repo": "/tmp/sb/repoA",
     "review": null,
+    "review_hold": {
+     "asks": 1
+    },
     "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
     "runner": "main",
     "session": "00000000-0000-0000-0000-000000000000",
@@ -160,6 +197,40 @@
      "run_minutes": 0,
      "tries": 1
     },
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "landed, not judged yet: the Opus review judges it with its map's next batch",
+      "state": "landed",
+      "try": 1
+     }
+    ],
     "started": 1794528000.0,
     "state": "landed",
     "title": "B",
@@ -179,7 +250,7 @@
   },
   "seeded": true,
   "stop_at": null,
-  "version": 14
+  "version": 15
  },
  "seen": [],
  "timers": [],

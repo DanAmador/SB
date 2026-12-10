@@ -13,6 +13,7 @@ import { countsLine, queueable, ranToday, runChecks, type MapState } from "@/lib
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { useBoard } from "./context.tsx";
+import { MapReview } from "./RunControls.tsx";
 
 const obsidian = (u: string | null | undefined): string | null => (u?.startsWith("obsidian://") === true ? u : null);
 
@@ -146,6 +147,7 @@ export function MapHead({ map, route, counts }: { map: string; route: MapRoute; 
           {can === 0 && <span className="text-xs text-muted-foreground">Nothing is left to queue.</span>}
         </div>
       )}
+      <MapReview map={map} />
       {result !== null && <p role="status" data-testid="map-queued" className="text-xs text-muted-foreground">{result}</p>}
     </header>
   );

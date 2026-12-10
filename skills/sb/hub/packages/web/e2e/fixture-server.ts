@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -193,6 +193,12 @@ const closeOff = {
 key: "job:close-off", kind: "job", agent: null, state: "landed", note: "", commit: null, tries: 0, started: start - 700, ended: null, model: null,
 project: "/demo", repo: "/demo", prompt: "close the night", hash: "abc", name: "close-off", title: "Close off the night", created: start - 3000, night: "n-live",
 } as Raw<QueueItem>;
+/** Two maps with landed tickets their runs still hold (ticket 297): only the per-map review test asks for them. */
+const held = [
+  { ...item("demo/board#2", "landed"), title: "Drag a ticket into the queue", started: start - 900, landed_at: start - 300, run: RUN, log: `${RUN}/2.log`, review_hold: { queued: 1, running: 2 } },
+  { ...item("demo/board#6", "landed"), title: "Fix the sheet's focus", started: start - 800, landed_at: start - 200, run: RUN, log: `${RUN}/6.log`, review_hold: { queued: 1, running: 2 } },
+  { ...item("other/site#1", "landed"), title: "Draw the shop window", started: start - 700, landed_at: start - 100, run: RUN, log: `${RUN}/s1.log`, review_hold: { counter_until: start + 1200 } },
+] as unknown as Raw<QueueItem>[];
 /** Two tickets between a worker and done, one in its checks and one in its second pass: only the Running now test asks for them. */
 const between = [
   { ...item("other/site#5", "landed"), title: "Stock the shop's shelves", started: start - 600, run: RUN, log: `${RUN}/s5.log` },
@@ -560,6 +566,23 @@ createServer((req, res) => {
     if (req.method === "GET" && path === "/api/__night-stops") { send(res, 200, stopCalls); return; }
     if (req.method === "GET" && path === "/api/__stops") { send(res, 200, stops); return; }
     if (req.method === "GET" && path === "/api/__calls") { send(res, 200, calls); return; }
+    if (req.method === "POST" && path === "/api/__held") { queue.items = [...queue.items.filter((i) => !held.some((b) => b.key === i.key)), ...held.map((i) => ({ ...i }))]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/review/now") {
+      // as the hub: that map's landed tickets move to review (every map's with none given), and its maps answer
+      const only = ReviewNowBody.parse(await body(req)).map;
+      const started = new Set<string>();
+      queue.items = queue.items.map((i) => {
+        const map = i.key.replace(/#\d+$/, "");
+        if (i.kind !== "ticket" || i.state !== "landed" || (only !== undefined && map !== only)) return i;
+        started.add(map);
+        const next = { ...i, state: "review" as const };
+        delete (next as { review_hold?: unknown }).review_hold;
+        return next;
+      });
+      queue.version += 1;
+      send(res, 200, ReviewNowAnswer.parse({ ok: true, started: [...started].sort() }));
+      return;
+    }
     if (req.method === "POST" && path === "/api/__between") { queue.items = [...queue.items.filter((i) => !between.some((b) => b.key === i.key)), ...between]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__hub") {
       const b = (await body(req)) as Pick<typeof queue, "hub_update" | "hub_pinned" | "failing_steps" | "tick_error"> & { timers?: typeof hubTimers };
@@ -575,7 +598,7 @@ createServer((req, res) => {
     if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__advance") { advance(); send(res, 200, { ok: true }); return; }
-    if (req.method === "POST" && path === "/api/__restore") { stops.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__restore") { stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "GET" && path === "/api/__actions") { send(res, 200, actions); return; }
     if (req.method === "POST" && path?.startsWith("/api/ticket/") === true) {
       const b = TicketActionBody.parse(await body(req));
