@@ -766,6 +766,8 @@ test.describe("The live run and its history", () => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     await page.goto("/next/");
+    // the number keys work once the app has drawn: a press right after load is lost on a loaded machine
+    await expect(head(page)).toHaveAttribute("data-live", "true");
     await page.keyboard.press("3");
     const runs = page.getByRole("list", { name: "Runs" });
     await expect(runs.getByRole("listitem")).toHaveCount(2);
