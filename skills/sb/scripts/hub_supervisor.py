@@ -1035,6 +1035,24 @@ class Supervisor:
 
     # ---- state, always under the hub's lock ----
 
+    def _to_back(self, key: str) -> None:
+        """Put a queued ticket after everything else queued, yet before the queued tickets that wait on it
+        (sbqueue.move's clamp), as the owner's drag would."""
+        try:
+            rows = self.hub.tickets()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            rows = []
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            queued = [i for i in q["items"] if i.get("kind") == "ticket" and i["state"] == "queued"]
+            by = {i["key"]: i for i in queued}
+            if key not in by:
+                return
+            moved = sbqueue.move([i["key"] for i in queued], key, len(queued), rows)
+            q["items"] = [i for i in q["items"] if i["key"] not in by] + [by[k] for k in moved]
+            q["version"] += 1
+            self.hub._save()
+
     def _update(self, key: str, front: bool = False, drop: Iterable[str] = (), **fields: Any) -> bool:
         """Change one item; `front` puts it first among the queued ones; the fields in `drop` are removed. A check's
         thread writes its own item only while that item is still in the same check (its `check` id, the version the
@@ -1568,16 +1586,21 @@ class Supervisor:
                          note=res["note"] + "; {} again at {}".format(what, hub_usage._hm(self.hub.now() + hub_base.RECHECK_EVERY)))
             return
         if state == "redo":  # the review's one more try: first in the queue, on the model it had, from the newest
-            # commit (its first try's included), told the findings; a stop's resume and an opus retry's reason go
+            # commit (its first try's included), told the findings; a stop's resume and an opus retry's reason go.
+            # Its third and last try (REDOS_MAX) goes after everything else queued, on Opus as every third try
+            # does (OPUS_FROM), told the tickets around it (hub_run.start)
+            last = hub_usage.redo_n(res["redo"]) >= 2
             fails = list(item.get("fails") or []) + [{"model": item.get("model") or "sonnet",
                                                        "why": hub_base.firstline(res["note"])[:300], "commit": res["commit"]}]
             # `Needs: unity-pass`: only live Unity evidence was missing, so _launch runs the integrator (_pass) on
             # main, never a worker who would code it again blind
             unity_pass = {"integrate_only": True} if (res["redo"] or {}).get("unity_pass") and hub_unity.is_unity(repo) else {}
-            self._update(key, front=True, drop=("resume", "retry"), state="queued", tries=len(fails), fails=fails,
+            self._update(key, front=not last, drop=("resume", "retry"), state="queued", tries=len(fails), fails=fails,
                          redo=res["redo"], commit=res["commit"], verdict=res["verdict"], review=res["review"],
                          first_base=None, checked=None, rechecks=None, recheck_at=None, pid=None, pid_start=None,
-                         started=None, ended=None, note=res["note"], **unity_pass)
+                         started=None, ended=None, note=res["note"], **unity_pass, **({"model": "opus"} if last else {}))
+            if last:
+                self._to_back(key)
             return
         if state == "retry":  # its next try: first in the queue, from its kept work (its worktree, or the checkout)
             fails = res["retry"]["fails"]

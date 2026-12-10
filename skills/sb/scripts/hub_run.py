@@ -78,8 +78,11 @@ class RetryAsk(TypedDict):
 
 
 class RedoAsk(TypedDict):
-    """The review-driven second try (review_end): the first try's commit, verdict and findings."""
+    """The review-driven later try (review_end): the judged try's commit, verdict and findings. `n`: the reviews that
+    sent it back so far (none: 1), `commits`: every such try's commit, oldest first (none: `commit` alone)."""
     commit: str | None
+    n: NotRequired[int]
+    commits: NotRequired[list[str]]
     verdict: str
     findings: list[str]
     review: str | None
@@ -791,7 +794,15 @@ class TicketRun:
         log = str(folder / "{}.log".format(int(t["num"])))
         # a stop, a restart or the review's one more try goes on with the try's own session (an opus retry is a new
         # one); with none to go on with, it starts afresh as below
-        going_on = item.get("resume") or asked or item.get("redo") and not item.get("retry")
+        last = hub_usage.redo_n(item.get("redo")) >= 2  # the review's third try: a session of its own, not the one that missed twice
+        going_on = item.get("resume") or asked or item.get("redo") and not item.get("retry") and not last
+        redo = item.get("redo")
+        if last and redo:
+            try:
+                rows = self.hub.tickets()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                rows = []
+            redo = {**redo, "around": sbqueue.around(t, rows, _plain_words(t))}
         if asked and asked.get("session"):  # the session that asked (ticket 134), in the worktree it asked in
             sid = hub_agents.resumable({**item, "session": asked["session"], "session_dir": asked.get("session_dir")}, inst, where)
         else:
@@ -802,7 +813,7 @@ class TicketRun:
         elif sid:
             r = item.get("resume")
             what = ("This session stopped {}{}; the hub resumed it.".format(r["why"], " on " + r["agent"] if r.get(
-                "agent") else "") if r else "Your work landed and the Opus review read it." + hub_usage.redo_brief(item["redo"]))
+                "agent") else "") if r else "Your work landed and the Opus review read it." + hub_usage.redo_brief(redo))
             brief = hub_usage.CONTINUE.format(what=what, base=base[:12], report=folder / "{}.md".format(int(t["num"])),
                                     ticket="{}/{}".format(t["map"], nnn))
         elif members:
@@ -823,7 +834,7 @@ class TicketRun:
             brief += hub_usage.retry_brief(item, tree, branch, item.get("first_base") or base,
                                  str(prev) if prev else None, str(progress))
         if item.get("redo") and not sid:
-            brief += hub_usage.redo_brief(item["redo"]) + hub_usage.earlier_text(progress, prev) + "\n"
+            brief += hub_usage.redo_brief(redo) + hub_usage.earlier_text(progress, prev) + "\n"
         if asked and not sid:
             brief += hub_usage.ANSWERED_FRESH.format(q=asked.get("q") or "", answer=asked["answer"], base=base)
         if item.get("resume") and not sid:
@@ -1781,9 +1792,9 @@ class TicketRun:
         for item, run, sha in entries:
             t = run["t"]
             rc, shown, err = self.sbmap("show", t["map"], "{:03d}".format(int(t["num"])))
-            # a review-driven second try is judged with the first try's commit: both, oldest first
+            # a review-driven later try is judged with the earlier tries' commits: all, oldest first
             redo = item.get("redo") or {}
-            shas = [c for c in dict.fromkeys((redo.get("commit"), sha)) if c]
+            shas = [c for c in dict.fromkeys((*hub_usage.redo_commits(redo), sha)) if c]
             diff = ""
             for c in shas:
                 rc2, one, err2 = hub_git._git_run(t["repo"], "show", "--stat", "--patch", "--format=fuller", c)
@@ -1887,44 +1898,55 @@ class TicketRun:
                                 look_lines=sbqueue.look_lines(t, judged), reviewed=(rv or {}).get("note"))
         if verdict == "finished":
             return self.resolve(item, run, sha, checked, checks, review=path, reviewed=(rv or {}).get("note"))
-        # partly or not met: the first time, one more try with the findings (`redo`, once); after that try,
-        # the ticket waits for the owner. Either way the findings go on the ticket and no commit is reverted.
-        first = not item.get("redo") and (item.get("tries") or 0) + 1 < hub_usage.TRIES_MAX  # the redo is a try too
-        if first and path:  # the second try's review writes <num>-review.md afresh: the first one is kept beside it
-            kept = Path(path).with_name("{}-review-1.md".format(int(t["num"])))
+        # partly or not met: one more try with the findings (`redo`), then a third and last one told the tickets
+        # around it (REDOS_MAX); after that, the ticket waits for the owner. Either way the findings go on the ticket
+        # and no commit is reverted.
+        nth = hub_usage.redo_n(item.get("redo"))  # reviews that sent it back before this one
+        first = nth < hub_usage.REDOS_MAX and (item.get("tries") or 0) + 1 < hub_usage.TRIES_MAX  # a redo is a try too
+        if first and path:  # the next try's review writes <num>-review.md afresh: this one is kept beside it
+            kept = Path(path).with_name("{}-review-{}.md".format(int(t["num"]), nth + 1))
             try:
                 os.replace(path, kept)
                 path = str(kept)
             except OSError:
                 pass
-        commits = [c[:9] for c in dict.fromkeys(((item.get("redo") or {}).get("commit"), sha)) if c]
+        every = [c for c in dict.fromkeys((*hub_usage.redo_commits(item.get("redo")), sha)) if c]
+        commits = [c[:9] for c in every]
         landed = ("The worker made no commit." if not commits else "The commit {} is left where it landed.".format(
             commits[0]) if len(commits) == 1 else "Both tries' commits, {} and {}, are left where they landed.".format(
-            *commits))
+            *commits) if len(commits) == 2 else "The tries' commits, {} and {}, are left where they landed.".format(
+            ", ".join(commits[:-1]), commits[-1]))
         # short only for live Unity evidence, its code fine: the integrator plays it on main, no worker codes it again
-        unity_pass = first and hub_unity.is_unity(t["repo"]) and sbqueue.review_needs_unity(text)
+        unity_pass = first and not nth and hub_unity.is_unity(t["repo"]) and sbqueue.review_needs_unity(text)
+        nth_try = ("first", "second", "third")[min(nth, 2)]
         then = ("It goes to a Unity pass: the integrator plays it on the main folder, no worker runs." if unity_pass
-                else "It gets one more try with these findings." if first else
-                "That was its second try: it waits for the owner.")
+                else "It gets one more try with these findings." if first and not nth else
+                "It gets a third and last try, after everything else queued, told these findings and the tickets "
+                "around it." if first else
+                "That was its {} try: it waits for the owner.".format(nth_try if nth else "second"))
         who = " {}.".format(rv["note"][:1].upper() + rv["note"][1:]) if rv and rv.get("note") else ""  # ticket 290
         text_c = "The sb hub's review judged this ticket {} against its Done when ({} on agent {}{}). {} {}{}\n  " \
                  "{}\n  Review: {}".format(
-                     verdict, item.get("model"), run.get("agent"), "" if first else ", second try", landed, then, who,
+                     verdict, item.get("model"), run.get("agent"),
+                     ", {} try".format(nth_try) if nth else "" if first else ", second try", landed, then, who,
                      "\n  ".join(findings) or "(the review lists no item)", path)
         self.sbmap("comment", t["map"], "{:03d}".format(int(t["num"])), "--text", text_c)
         self.sbmap("set", t["map"], "{:03d}".format(int(t["num"])), "review=" + verdict, "--no-sync")
         self.release(item["key"])
         if first:
             redo: RedoAsk = {"commit": sha, "verdict": verdict, "findings": not_met or findings,
-                    "review": path, "base": item.get("base_sha") or run.get("base")}
+                    "review": path, "base": (item.get("redo") or {}).get("base") or item.get("base_sha") or run.get("base")}
+            if nth:
+                redo["n"], redo["commits"] = nth + 1, every
             if unity_pass:
                 redo["unity_pass"] = True
             note = "judged {} by the Opus review; {}{}".format(
-                verdict, "a Unity pass plays it on main" if unity_pass else "one more try with its findings",
+                verdict, "a Unity pass plays it on main" if unity_pass else "one more try with its findings" if not nth
+                else "a third and last try, after everything else queued, told the tickets around it",
                 ": " + not_met[0][2:] if not_met else "")
             return self.result(item, "redo", note[:2000], run, sha, checks, verdict=verdict, review=path, redo=redo)
-        note = "judged {} by the Opus review after its second try{}".format(
-            verdict, ": " + not_met[0][2:] if not_met else "")
+        note = "judged {} by the Opus review after its {} try{}".format(
+            verdict, nth_try if nth else "second", ": " + not_met[0][2:] if not_met else "")
         return self.result(item, "failed", note[:2000], run, sha, checks, verdict=verdict, review=path)
 
     def fail(self, item: Mapping[str, Any], run: Mapping[str, Any], reason: str, sha: str | None,

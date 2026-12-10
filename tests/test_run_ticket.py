@@ -137,15 +137,21 @@ class RunTicketTest(RunTicketCase):
         self.assertIn("It gets one more try with these findings.", self.ticket_text(1))
         self.assertTrue(Path(res["review"]).is_file())
         self.fixture("redo", res)
-        # the caller runs it again with the redo it was given: the second partly fails, open with both findings
+        # the caller runs it again with the redo it was given: the second partly asks for the third and last try
         again = self.run_ticket(item={"tries": res["tries"], "redo": res["redo"]}, model=res["model"])
-        self.assertResult(again, "failed")
-        self.assertEqual((again["verdict"], again["redo"]), ("partly", res["redo"]))
-        self.assertTrue(again["note"].startswith("judged partly by the Opus review after its second try"), again["note"])
+        self.assertResult(again, "redo")
+        self.assertEqual((again["verdict"], again["redo"]["n"], again["redo"]["commits"][0]), ("partly", 2, res["commit"]))
+        self.assertTrue(again["note"].startswith("judged partly by the Opus review; a third and last try"), again["note"])
         self.assertIn(res["commit"], self.launched[-1]["brief"])
+        # the third partly fails, open with every finding
+        last = self.run_ticket(item={"tries": again["tries"], "redo": again["redo"]}, model="opus")
+        self.assertResult(last, "failed")
+        self.assertEqual((last["verdict"], last["redo"]), ("partly", again["redo"]))
+        self.assertTrue(last["note"].startswith("judged partly by the Opus review after its third try"), last["note"])
+        self.assertIn("## The tickets around this one", self.launched[-1]["brief"])
         self.assertEqual(self.open_tickets()[1]["status"], "open")
-        self.assertEqual(self.ticket_text(1).count("- It works.: not met"), 2)
-        self.fixture("judged-partly", again)
+        self.assertEqual(self.ticket_text(1).count("- It works.: not met"), 3)
+        self.fixture("judged-partly", last)
 
     def test_a_review_that_crashes_answers_recheck_and_keeps_the_commit_and_the_claim(self):
         self.verdicts["repo/one#1"] = "crash"

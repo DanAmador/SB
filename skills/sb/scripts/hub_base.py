@@ -329,9 +329,11 @@ REVIEW_MODEL = "opus"  # the second pass runs on Opus, whichever model did the w
 #             before anything else of its repo starts.
 #   stops     runs cut off by a usage limit or a logout, queued again at the front (STOPS_MAX)
 #   rechecks  a check that exited 75, or a review that could not run, run again alone (RECHECKS_MAX)
-#   redo      the one more try the Opus review asks for: its first verdict was partly or not met. The field holds the
-#             first try's commit and findings; once it is set there is no other, and a second verdict that is not
-#             finished leaves the ticket open, waiting for the owner. A verdict never reverts a commit.
+#   redo      the tries the Opus review asks for (REDOS_MAX): its verdict was partly or not met. The field holds the
+#             judged try's commit and findings, `n` (the reviews that sent it back) and every such try's `commits`.
+#             The second try goes first in the queue; the third goes last, on Opus, told the tickets around it; a
+#             third verdict that is not finished leaves the ticket open, waiting for the owner. A redo is a try too
+#             (TRIES_MAX). A verdict never reverts a commit.
 LOG_TAIL = 65536  # the end of a worker's log that is searched for a limit message
 
 

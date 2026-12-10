@@ -492,6 +492,41 @@ def _search_rule(t, repo):
             ". Read by line range, once: never reread a file or range already in your context.")
 
 
+AROUND_MAX = 12  # tickets named on each side of a third try's ticket; the rest are counted
+
+
+def around(t, tickets, map_plain_words=""):
+    """What a review's third try is told of the map around its ticket (hub_usage.REDO_LAST): what the map is for,
+    the tickets it waits on (before it: their work is in the tree) and the open tickets that wait on it (after it:
+    their work is not built yet), each with its files and the command that shows it. `tickets`: sbmap's rows, which
+    hold only open tickets, so a ticket before it with no row is resolved."""
+    by = {key(x): x for x in tickets}
+    mine = key(t)
+
+    def line(k, x, done):
+        m, _, n = k.rpartition("#")
+        show = f"`python3 {SBMAP} show {m} {int(n):03d}`"
+        if x is None:
+            return f"- {k} (resolved, its work is in the tree): {show}; its commits: `git log --grep 'Ticket: {m}/{int(n):03d}'`"
+        paths = ", ".join(x.get("paths") or []) or "no files named"
+        return f"- {k} {x.get('title') or ''} ({done}; {paths}): {show}"
+
+    before = [k for k in dict.fromkeys(_blocker_key(t, b, tickets) for b in t.get("blocked_by") or []) if k]
+    after = [k for k, x in by.items() if k != mine
+             and mine in {_blocker_key(x, b, tickets) for b in x.get("blocked_by") or []}]
+    out = ["\n## The tickets around this one\n"]
+    if map_plain_words:
+        out.append("What the map is for: " + " ".join(map_plain_words.split()) + "\n")
+    for head, keys, done in (
+            ("Before it (this ticket waits on them):", before, "open, not built yet"),
+            ("After it (they wait on this ticket, and are not built yet):", after, "open")):
+        out.append(head)
+        out += [line(k, by.get(k), done) for k in keys[:AROUND_MAX]] or ["- none"]
+        if len(keys) > AROUND_MAX:
+            out.append(f"- and {len(keys) - AROUND_MAX} more: `python3 {SBMAP} route {t['map']} {int(t['num']):03d}`")
+    return "\n".join(out) + "\n"
+
+
 def brief(t, map_plain_words, run_folder, repo, branch):
     """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
     A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
@@ -691,18 +726,32 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
     if len(diff) > diff_max:
         diff = diff[:diff_max] + f"\n... cut at {diff_max} characters: read the rest with git show"
     first = (redo or {}).get("commit")
-    if len(shas) > 1:
+    third = int((redo or {}).get("n") or 1) >= 2  # the review's third and last try (hub_usage.REDOS_MAX)
+    if third:
+        first = ((redo or {}).get("commits") or [first])[0]
+    if len(shas) > 2:
+        commit_line = f"Commits {', '.join(shas[:-1])} and {shas[-1]} (each try's, oldest first), in {repo}."
+    elif len(shas) > 1 and third:
+        commit_line = f"Commits {shas[0]} and {shas[1]} (the tries that made one, oldest first), in {repo}."
+    elif len(shas) > 1:
         commit_line = f"Commits {first} (the first try) and {second} (the second try), in {repo}."
     elif shas:
         commit_line = f"Commit {shas[0]}, in {repo}."
-        if redo:
+        if redo and third:
+            commit_line += " It is the only commit of the ticket's three tries."
+        elif redo:
             commit_line += (" It is the first try's: the second try made no commit." if shas[0] == first else
                             " The first try made no commit.")
     else:
         commit_line = "The worker made no commit: its report says no change was needed, or it was research."
     values = {
         "ticket": ticket_text.strip() or "(sbmap could not show the ticket)", "repo": str(repo),
-        "second_try": (f"This is the ticket's second and last try. The first was judged {redo.get('verdict')} by an "
+        "second_try": (f"This is the ticket's third and last try. Two earlier reviews judged the tries before it "
+                       f"short, the last one {redo.get('verdict')} ({redo.get('review') or 'not kept'}), and this try "
+                       f"was told the tickets around its own: judge every try's commits together, as one piece of "
+                       f"work, against the Done when. Code it left to a ticket after this one, named in its report, "
+                       f"is not `not met` when that ticket's Done when covers it.") if third else
+                      (f"This is the ticket's second try. The first was judged {redo.get('verdict')} by an "
                        f"earlier review ({redo.get('review') or 'not kept'}) and the second built on it: judge both "
                        f"tries' commits together, as one piece of work, against the Done when.") if redo else "",
         "commit_line": commit_line,
