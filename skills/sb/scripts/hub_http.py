@@ -298,7 +298,7 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                 elif path == "/api/agents/clear-quiet":
                     out = hub.agents_clear_quiet()
                 elif path == "/api/review/now":
-                    out = hub.review_now()
+                    out = hub.review_now(d.get("map"))
                 elif path == "/api/agents/scan":
                     out = {"ok": True, "installed": hub.agents_scan()}
                 elif path == "/api/agents/model":

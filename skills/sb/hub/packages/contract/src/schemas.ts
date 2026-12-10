@@ -331,6 +331,20 @@ const itemFields = {
   links: Links,
 };
 
+/** What a landed ticket's review waits for (ticket 297): its map's tickets the run has yet to end, counted by what
+ * they are at; or its map's review already running; or, until `counter_until`, room on another program (ticket 290). */
+export const ReviewHold = z.strictObject({
+  queued: z.number().int().optional(),
+  running: z.number().int().optional(),
+  checking: z.number().int().optional(),
+  recheck: z.number().int().optional(),
+  asks: z.number().int().optional(),
+  handed: z.number().int().optional(),
+  reviewing: z.boolean().optional(),
+  counter_until: Seconds.optional(),
+});
+export type ReviewHold = z.infer<typeof ReviewHold>;
+
 export const TicketItem = z.strictObject({
   ...itemFields,
   kind: z.literal("ticket"),
@@ -422,6 +436,8 @@ export const TicketItem = z.strictObject({
    * to its review). Nothing landed: it waits as recheck with no due time (or landed, unreviewed) for the owner to
    * accept the new list or put the old one back (POST /api/ticket/done_when_accept or done_when_restore). */
   done_when_changed: DoneWhenChange.optional(),
+  /** On a `landed` ticket: why its review has not started; absent when nothing holds it. */
+  review_hold: ReviewHold.optional(),
   /** That chat asked to land it or send it back; the hub does it at its next tick. */
   integrate_ask: z.strictObject({ action: z.enum(["land", "back"]), by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** While a joined chat builds it itself (`runner` "chat", `agent` that chat, ticket 173): the account choice it had
@@ -1211,6 +1227,8 @@ export const EventBody = z.strictObject({
 });
 export const EventAnswer = z.strictObject({ ok: z.literal(true), event: EventRow });
 export const ClearQuietAnswer = z.strictObject({ ok: z.literal(true), cleared: z.number().int() });
+/** POST /api/review/now: `map` starts that map's review alone; none starts every map's. */
+export const ReviewNowBody = z.strictObject({ map: z.string().min(1).optional() });
 /** POST /api/review/now: the maps whose review it started (none while each already runs one). */
 export const ReviewNowAnswer = z.strictObject({ ok: z.literal(true), started: z.array(z.string()) });
 export const ScanAnswer = z.strictObject({ ok: z.literal(true), installed: z.record(z.string(), Installed) });
