@@ -24,6 +24,14 @@
             "note": "",
             "state": "queued",
             "try": 1
+          },
+          {
+            "agent": null,
+            "at": 1794528060.0,
+            "model": "sonnet",
+            "note": "done",
+            "state": "done",
+            "try": 1
           }
         ],
         "started": 1794528060.0,
@@ -49,6 +57,14 @@
             "model": null,
             "note": "",
             "state": "queued",
+            "try": 1
+          },
+          {
+            "agent": null,
+            "at": 1794528060.0,
+            "model": null,
+            "note": "taken out of the queue by you (it was recheck)",
+            "state": "skipped",
             "try": 1
           }
         ],

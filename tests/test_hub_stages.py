@@ -125,12 +125,25 @@ class StagesTest(RunnerCase):
         state_fixture(stable_times(state), self.root, "stages.json")
 
 
+    def test_a_ticket_taken_out_of_the_queue_keeps_its_skipped_stage(self):
+        # queue_remove sets skipped and moves the item to `cleared` in one lock hold; history.db takes it on that save
+        # (the real hub's fixtures/history.json held repo/one#4 skipped with stages [queued] only before this)
+        self.only(1)  # queued; the supervisor has not ticked, so it has not started
+        self.assertEqual(self.hub.queue_remove(KEY)["removed"], [KEY])
+        got = self.hub.history.items(key=KEY)
+        self.assertEqual(len(got), 1, got)
+        stages = got[0]["stages"]
+        self.assertEqual([s["state"] for s in stages], ["queued", "skipped"], stages)
+        self.assertTrue(stages[-1]["note"].startswith("taken out of the queue by you"), stages)
+        self.assert_rising(stages)
+
+
 def stable_times(state):
     """The state with each time the stepping clock wrote made the same on every run (the number of reads varies with
     the machine's load): each stage's `at` becomes its rank, so the tracked fixture keeps its order and never churns."""
     def walk(v):
-        if isinstance(v, dict):
-            return {k: walk(x) for k, x in v.items()}
+        if isinstance(v, dict):  # log_start: where the run's log stood, a byte count that varies like the times
+            return {k: 0 if k == "log_start" else walk(x) for k, x in v.items()}
         if isinstance(v, list):
             return [walk(x) for x in v]
         if isinstance(v, float) and START <= v < START + 86400:

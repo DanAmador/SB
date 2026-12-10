@@ -692,11 +692,15 @@ class Hub:
             print("sb hub: not saved: {} changed since this process read it (the running hub owns it)".format(
                 self.home / "state.json"), file=sys.stderr, flush=True)
             return False
+        # each state change, whichever writer made it, before history.db takes what left the line: an item set to
+        # skipped and moved to `cleared` (queue_remove), or to a night's record (_night_settle), in the same lock hold
+        now = self.now()
+        q = self._data.get("queue") or {}
+        for item in (q.get("items") or []) + (q.get("cleared") or []) + [
+                i for n in self._data.get("nights") or [] for i in n.get("items") or []]:
+            note_stage(item, now)
         if self.sole_writer:
             self._to_history()
-        now = self.now()
-        for item in self._data.get("queue", {}).get("items") or []:  # each state change, whichever writer made it
-            note_stage(item, now)
         eid = getattr(self._ev, "id", None)
         if eid is not None:  # saved with the change it made: a restart never applies this row again (sbinbox)
             self._data["inbox_applied"] = max(eid, self._data.get("inbox_applied") or 0)
