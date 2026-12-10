@@ -3162,14 +3162,43 @@ class Supervisor:
         return {"state": "failed", "commit": item.get("commit"), "review": None, "verdict": None, "note": note,
                 "unreviewed": note, "checked": item.get("checked") or ""}
 
-    def review_now(self) -> list[str]:
+    def review_now(self, only: str | None = None) -> list[str]:
         """POST /api/review/now and `sbhub review-now`: start, at once, the review a map's end would start for every
-        map with landed tickets no review holds, busy or not. The maps started, sorted."""
+        map with landed tickets no review holds (`only`: that map alone), busy or not. The maps started, sorted."""
         if self.stopped:
             return []
-        return self._start_reviews(now=True)
+        return self._start_reviews(now=True, only=only)
 
-    def _start_reviews(self, now: bool = False) -> list[str]:
+    @staticmethod
+    def _holds_review(i: Item, paused: bool) -> str | None:
+        """What this item is, when it holds its map's review back (ticket 096: until the map's run has ended): the
+        word its landed tickets count it under (`review_hold`, ticket 297), else None."""
+        st = i["state"]
+        if st in ("running", "asks", "handed"):
+            return st
+        if st in hub_base.CHECKING:
+            return "checking"
+        if st == "queued" and not paused and i.get("night"):
+            return "queued"
+        # a recheck parked for the owner holds no review (ticket 209)
+        if st == "recheck" and i.get("checked") is None and not i.get("done_when_changed"):
+            return "recheck"
+        return None
+
+    def _say_holds(self, holds: Mapping[str, Mapping[str, Any]]) -> None:
+        """Write what each landed ticket's review waits for onto it (ticket 297), only when it changed."""
+        for key, hold in holds.items():
+            with self.hub._lock:
+                item = next((i for i in self.hub._data["queue"]["items"]
+                             if i["key"] == key and i["state"] == "landed"), None)
+                if item is None or (item.get("review_hold") or {}) == hold:
+                    continue
+            if hold:
+                self._update(key, review_hold=dict(hold))
+            else:
+                self._update(key, drop=("review_hold",))
+
+    def _start_reviews(self, now: bool = False, only: str | None = None) -> list[str]:
         """Start ONE second pass per map over its landed tickets: those in state `landed`, and any in state `review`
         that no running second pass holds (a hub that restarted, or one that saved the old state). A map gets it when
         its run has ended (no item of it queued, running or in checks; a paused queue's queued items do not count),
@@ -3179,7 +3208,7 @@ class Supervisor:
         running review's tickets are never taken again, so a map-end review after a Review now takes only the
         leftovers. Returns the maps started."""
         with self.review_lock:
-            return self._start_reviews_locked(now)
+            return self._start_reviews_locked(now, only)
 
     def _adopt_reviews(self) -> None:
         """A review an earlier hub started that still runs (its pid and start time are on its items, ticket 141) is
@@ -3218,38 +3247,48 @@ class Supervisor:
             for i in items:
                 self._update(i["key"], note=was + ", started before the hub restarted")
 
-    def _start_reviews_locked(self, now: bool) -> list[str]:
+    def _start_reviews_locked(self, now: bool, only: str | None = None) -> list[str]:
         self._adopt_reviews()
         self._play_locks_left()
         with self.hub._lock:
             q = self.hub._data["queue"]
             covered = {k for rv in self.reviews.values() for k in rv["keys"]}
-            groups, busy = {}, set()
+            groups, busy = {}, {}
+            landed: dict[str, list[str]] = {}  # map -> its landed tickets no review holds
             for i in q["items"]:
                 if i["kind"] != "ticket":
                     continue
                 m, st = sbqueue.map_of(i["key"]), i["state"]
                 if st in ("landed", "review") and i["key"] not in covered and not i.get("done_when_changed"):
                     groups.setdefault(m, []).append(dict(i))
-                elif st in ("asks", "handed") + hub_base.BUSY or st == "queued" and not q["paused"] and i.get("night") or (st == "recheck" and i.get("checked") is None
-                                    and not i.get("done_when_changed")):  # parked for the owner: it holds no review (ticket 209)
-                    busy.add(m)
+                    if st == "landed":
+                        landed.setdefault(m, []).append(i["key"])
+                else:
+                    word = self._holds_review(i, q["paused"])
+                    if word:
+                        count = busy.setdefault(m, {})
+                        count[word] = count.get(word, 0) + 1
             # a ticket left in `review` (its review was running when the hub stopped) has its review started again;
             # a landed research or gate ticket is judged at once: what waits on it starts only after its verdict
             types = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
             groups = {m: g for m, g in groups.items() if m not in self.reviews and (
                 now or m not in busy or any(i["state"] == "review" or i["state"] == "landed"
                                             and not sbqueue.frees_on_landing(types.get(i["key"])) for i in g))}
+        # why each landed ticket still waits: its map's running review, or the tickets its map's run has yet to end
+        holds: dict[str, Mapping[str, Any]] = {
+            key: {"reviewing": True} if m in self.reviews else busy.get(m, {})
+            for m, keys in landed.items() if m not in groups for key in keys}
         for m in [m for m in self.counter_waits if m not in groups]:  # its review started, or its map is busy again
             del self.counter_waits[m]
         started = []
-        if not groups:
-            return started
-        rows = self.hub._fresh_tickets()
+        rows = self.hub._fresh_tickets() if groups else None
         if rows is None:
-            return started  # the tickets could not be read: tried again at the next look
+            self._say_holds(holds)
+            return started  # nothing is due, or the tickets could not be read: tried again at the next look
         by = {sbqueue.key(t): t for t in rows}
         for m, group in groups.items():
+            if only is not None and m != only:
+                continue
             if any(by.get(i["key"]) and self.runner.rebuild.busy(by[i["key"]]["repo"]) for i in group):
                 continue  # the hub is about to restart on new code: no review starts on code it has not loaded
             entries = []
@@ -3260,13 +3299,16 @@ class Supervisor:
                     continue
                 change = hub_base.done_when_change(item.get("done_when_lock"), row.get("done_when"), self.hub.now())
                 if change:  # ticket 268: the review never reads a list its run was not handed; it waits for the owner
-                    self._update(item["key"], done_when_changed=change, note=hub_base.done_when_note(change, landed=True))
+                    self._update(item["key"], done_when_changed=change, note=hub_base.done_when_note(change, landed=True),
+                                 drop=("review_hold",))
                     continue
                 entries.append((item, self._review_run(item, row), item.get("commit")))
             if not entries:
                 continue
             pick = self._review_pick(m, entries, now)
             if pick is None:
+                until = self.counter_waits[m] + hub_agents.COUNTER_WAIT
+                holds.update({i["key"]: {"counter_until": until} for i, _, _ in entries})
                 continue  # it waits for another program than the one that built the work (ticket 290)
             unity = self._play_plan(m, entries)  # takes no lock: each of its plays does, for that play alone
             if unity and pick["kind"] != "claude":  # ruling on 290: only the reading moves; Claude plays the build
@@ -3299,7 +3341,11 @@ class Supervisor:
                       "at": rv["at"], "tree": rv.get("tree"), "repo": rv.get("repo")}
             for item, _, _ in entries:
                 self._update(item["key"], state="review", review=rv["files"][item["key"]], review_run=record,
-                             note=pick["note"])
+                             note=pick["note"], drop=("review_hold",))
+            # tickets of the map that landed after this look wait for this review
+            holds.update({key: {"reviewing": True} for key in landed.get(m, ())
+                          if key not in rv["keys"]})
+        self._say_holds(holds)
         return sorted(started)
 
     def _review_pick(self, m: str, entries: Sequence[tuple[Item, Run, str | None]], now: bool) -> dict[str, Any] | None:
