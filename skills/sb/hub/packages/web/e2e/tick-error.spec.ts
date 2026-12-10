@@ -32,9 +32,16 @@ test.beforeAll(async () => {
   expect(first).toBe(`sb hub on http://127.0.0.1:${String(port)}`);
 });
 
-test.afterAll(() => {
-  hub?.kill();
-  if (home !== "") rmSync(home, { recursive: true, force: true });
+test.afterAll(async () => {
+  // The hub writes into its home while it shuts down: wait for it to exit (5 s at most) before removing the folder,
+  // or rmSync meets a file written mid-removal and fails with ENOTEMPTY (seen under load on 2026-12-10).
+  const proc = hub;
+  if (proc !== null && proc.exitCode === null && proc.signalCode === null) {
+    const gone = new Promise<void>((ok) => { proc.once("exit", () => { ok(); }); });
+    proc.kill();
+    await Promise.race([gone, new Promise<void>((ok) => { setTimeout(ok, 5000); })]);
+  }
+  if (home !== "") rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
 async function onRealHub(page: Page): Promise<void> {
