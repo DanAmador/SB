@@ -601,8 +601,12 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.keyboard.press("1");
-  await page.keyboard.press("/");
-  await expect(page.getByRole("searchbox")).toBeFocused();
+  // the page looks for the Queue tab's search for one second after "/"; that tab took 0.6 to 0.9 s to draw on the
+  // test's dev server and failed past it under a full check's load: press again until the search has the focus
+  await expect(async () => {
+    await page.keyboard.press("/");
+    await expect(page.getByRole("searchbox")).toBeFocused({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
 });
 
 test("Active only leaves the projects and maps with something running or queued, and survives a reload", async ({ page }) => {
