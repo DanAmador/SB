@@ -105,14 +105,14 @@ class NewTicketsAndMaps(VaultCase):
         self.assertIn("note: 001: no `why`", out)
 
     def test_set_done_when_replaces_that_section_and_nothing_else(self):
-        self.sb("new", "monorepo/overrides", "--why", "Because.", "--title", "First", "--done-when", "1. Command: Old line.",
+        self.sb("new", "monorepo/overrides", "--why", "Because.", "--title", "First", "--done-when", "1. Command: Old test.",
                 "--question", "Q?", "--no-sync")
         self.sb("comment", "monorepo/overrides", "1", "--text", "A note.")
         path = "wayfinder/monorepo/overrides/issues/001 First.md"
         before = self.read(path)
-        self.sb("set", "monorepo/overrides", "1", "done_when=1. Command: New line.\\n2. Command: Second line.", "--no-sync")
+        self.sb("set", "monorepo/overrides", "1", "done_when=1. Command: New test.\\n2. Command: Second test.", "--no-sync")
         after = self.read(path)
-        self.assertEqual(after, before.replace("1. Command: Old line.", "1. Command: New line.\n2. Command: Second line."))
+        self.assertEqual(after, before.replace("1. Command: Old test.", "1. Command: New test.\n2. Command: Second test."))
         self.assertNotIn("done_when:", after.split("---\n", 2)[1])
 
     def test_block_refuses_a_loop_and_a_ticket_waiting_for_itself(self):

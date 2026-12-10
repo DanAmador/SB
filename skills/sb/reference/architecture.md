@@ -45,7 +45,8 @@ runnable check behind.
 5. The diagram is the one source of truth for that structure: a later change edits this ticket's
    Answer (dated), never a rival copy.
 6. Write its **Contract** (`sbmap set <map> <N> contract=...`): the names, shapes and files it
-   decided, in a few bullets. `sbmap resolve` refuses an architecture ticket without one (comments and
+   decided, and each seam's owner (which blocked ticket edits the lines two of them share), in a
+   few bullets. `sbmap resolve` refuses an architecture ticket without one (comments and
    `<placeholders>` left from the template count as none), and each ticket it blocks gets the
    Contract in its brief under "Contracts you build on".
 

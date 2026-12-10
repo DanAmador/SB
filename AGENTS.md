@@ -17,7 +17,7 @@ Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a
 - hub_rebuild.py: a landed change to 21-679, Rebuild 186-492, SwitchWatch 528-679, every stop of the 680-741
 - hub_run.py: the review plays the 176-621, one ticket from its 622-1929, TicketRun 642-1929, TicketRun.start 738-868
 - hub_state.py: a stuck queue worker 383-2968, Hub 528-2968, Hub.report 938-1020, Hub.ticket_action 2509-2618
-- hub_supervisor.py: Supervisor 137-3474, Supervisor._apply 1287-1416, Supervisor._start 2966-3194, Supervisor._set_waits 3231-3337
+- hub_supervisor.py: Supervisor 159-4190, Supervisor._apply 1466-1608, Supervisor._finish_unity_bundle 2074-2262, Supervisor._start_pass 3662-3896
 - hub_unity.py: the open scenes closed 31-161, Unity check lines 162-266, a flooded Editor 350-467, the owner working in 544-724
 - sbmap.py: read commands 651-1226, write commands 1393-2054, migration 2365-2967, review comments on a 3243-3585
 - sbqueue.py: only a ready ticket 100-243, stack layers 244-486, bundles 487-1127, review_section 650-755
@@ -32,5 +32,6 @@ Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a
 - Tests rewrite the tracked contract fixtures: stage by name (`git add path`), never `git add -A` or `git commit -a`.
 - The shell is zsh: put lists in arrays, not space-separated strings; a glob with no match is an error.
 - Never restart the hub with `launchctl kickstart -k`: its SIGTERM ends the workers. Use `skills/sb/scripts/sbhub_service.sh restart`.
+- Shared files that collide at landing: `sbhub.py`, `guard_git.py`, `hub_supervisor.py`, `README.md`. A ticket that may edit one lists it in its `paths`, so the queue runs it alone on that file.
 - Edit, don't rewrite, the large scripts; the line ranges above drift, so find code by section name with grep.
 - Never `git stash`, checkout/restore, `reset --hard`, switch or rebase in a shared checkout; use a throwaway worktree.

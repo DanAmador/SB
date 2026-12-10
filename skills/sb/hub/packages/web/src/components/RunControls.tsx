@@ -346,16 +346,31 @@ export function ReviewNow(): React.JSX.Element {
     say(out);
     setSaid(!out.ok ? "" : out.started.length === 0 ? "No review started: each map with finished tickets already has one running." : `Review started on ${out.started.map(nameOf).join(", ")}.`);
   };
+  if (waiting === 0) {
+    return (
+      <div data-testid="review-now" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <Button variant="outline" size="sm" disabled onClick={() => { void press(); }}>
+          <IconChecklist aria-hidden />
+          Review finished now
+        </Button>
+        <span className="text-muted-foreground">No finished ticket waits for a review.</span>
+        {said !== "" && <span>{said}</span>}
+      </div>
+    );
+  }
+  // tickets wait: a banner at the top of Run, on every tab, with the count large
   return (
-    <div data-testid="review-now" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-      <Button variant="outline" size="sm" disabled={off} onClick={() => { void press(); }}>
-        <IconChecklist aria-hidden />
-        {waiting === 0 ? "Review finished now" : `Review ${String(waiting)} finished now`}
-      </Button>
-      <span className="text-muted-foreground">
-        {waiting === 0 ? "No finished ticket waits for a review." : "Finished tickets are reviewed once, when their map's run ends."}
+    <div data-testid="review-now" className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-brand/40 bg-brand/10 px-4 py-3">
+      <span data-testid="review-waiting" className="text-4xl leading-none font-semibold tabular-nums">{waiting}</span>
+      <span className="flex min-w-40 flex-1 flex-col text-sm">
+        <span className="font-medium">{waiting === 1 ? "finished ticket waits for its review" : "finished tickets wait for their review"}</span>
+        <span className="text-muted-foreground">Finished tickets are reviewed once, when their map's run ends.</span>
+        {said !== "" && <span>{said}</span>}
       </span>
-      {said !== "" && <span>{said}</span>}
+      <Button variant="brand" size="lg" disabled={off} onClick={() => { void press(); }} className="w-full text-base sm:w-auto">
+        <IconChecklist aria-hidden />
+        {`Review ${String(waiting)} finished now`}
+      </Button>
     </div>
   );
 }

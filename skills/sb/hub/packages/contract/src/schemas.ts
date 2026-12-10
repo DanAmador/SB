@@ -175,14 +175,19 @@ export type ItemState = z.infer<typeof ItemState>;
 export const Verdict = z.enum(["finished", "partly", "not met"]);
 export type Verdict = z.infer<typeof Verdict>;
 
-/** The one more try a first review that was not finished asks for: the first try's commit, verdict and findings. */
+/** The try a review that was not finished asks for: the judged try's commit, verdict and findings. The second try
+ * goes first in the queue; the third and last goes after everything else queued, told the tickets around it. */
 export const Redo = z.strictObject({
-  /** null: the first try made no commit (its report said no change was needed). */
+  /** null: the judged try made no commit (its report said no change was needed). */
   commit: z.string().nullable(),
+  /** The reviews that sent the ticket back so far; absent: 1 (its second try is next), 2: its third and last. */
+  n: z.number().int().optional(),
+  /** With `n` 2: the commit of every try so far, oldest first, each once. */
+  commits: z.array(z.string()).optional(),
   verdict: z.enum(["partly", "not met"]),
   /** The review's not-met lines (all its lines when none says not met), each starting "- ". */
   findings: z.array(z.string()),
-  /** The first review's file, kept as <num>-review-1.md. */
+  /** That review's file, kept as <num>-review-<n>.md. */
   review: z.string().nullable(),
   /** The first try's base commit. */
   base: z.string().nullable(),
@@ -213,9 +218,10 @@ export const CheckRun = z.strictObject({
 });
 export type CheckRun = z.infer<typeof CheckRun>;
 
-/** What a queued item waits for. `with` names the ticket (files, after) or map (after) it waits on. */
+/** What a queued item waits for. `with` names the ticket (files, after) or map (after) it waits on. `hub`: one of its
+ * repo's steps keeps failing in the hub, so the repo is held (Queue.repo_holds, ticket 223). */
 export const Waits = z.strictObject({
-  kind: z.enum(["files", "limit", "after", "account", "paused", "time", "build", "start", "unity"]),
+  kind: z.enum(["files", "limit", "after", "account", "paused", "time", "build", "start", "unity", "hub"]),
   with: z.string().nullable(),
   text: z.string(),
 });
@@ -563,6 +569,21 @@ export const Queue = z.strictObject({
    * (null when the hub restarted onto newer code instead). Gone once the step runs clean. */
   failing_steps: z
     .record(z.string(), z.strictObject({ error: z.string(), since: Seconds, asked: z.string().nullable() }))
+    .optional(),
+  /** Repo -> its hold, while one of its steps (start, finish, check, recheck, land, review) has failed the same way
+   * three passes in a row (sbhub `_hold_repo`, ticket 223): nothing new starts in it, the other repos go on. `key`:
+   * the item it failed on last; `asked`: the owner's question, whose Retry lifts it (a hub restart does too). */
+  repo_holds: z
+    .record(
+      z.string(),
+      z.strictObject({
+        step: z.string(),
+        error: z.string(),
+        since: Seconds,
+        key: z.string().nullable(),
+        asked: z.string().nullable(),
+      }),
+    )
     .optional(),
   /** Set while the queue loop's passes end in an error (sbhub `Supervisor.tick_error`, ticket 224): the error, how many
    * passes in a row ended in it, and since when. Gone once a pass ends well. */

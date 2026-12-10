@@ -354,7 +354,7 @@ class PlayedTest(RunnerCase):
         patcher = mock.patch.multiple(sbhub, LAND_LOCK_POLL=0.05, LAND_LOCK_WAIT=30, UNITY_POLL=0)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.sb("set", "repo/one", "001", "done_when=1. Command: It works.\\n2. " + self.PLAY, "--no-sync")
+        self.sb("set", "repo/one", "001", "done_when=1. Command: the test works.\\n2. " + self.PLAY, "--no-sync")
         self.integrator_error = None  # an OSError the launch of every integrator raises (it could not start)
         self.tries = 0  # integrator launches that raised it
 
@@ -455,7 +455,7 @@ class PlayedTest(RunnerCase):
         self.assertIn(1, self.open_tickets())
 
     def test_with_no_in_play_line_a_silent_integrator_lands_compiled_not_played(self):
-        self.sb("set", "repo/one", "001", "done_when=1. Command: It works.", "--no-sync")
+        self.sb("set", "repo/one", "001", "done_when=1. Command: the test works.", "--no-sync")
         self.os.environ["FAKE_INTEGRATE"] = "silent"
         self.only(1)
         self.until(lambda: (self.items()["repo/one#1"].get("compiled") or {}).get("sha")

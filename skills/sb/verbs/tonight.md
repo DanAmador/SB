@@ -23,8 +23,9 @@ Without a running hub, see *No hub* at the end.
      running is stale.
    - The pool: `sbhub agents --scan`. Each account's headless login must work: an expired one
      shows as *sign in* on the page; the owner signs in (`CLAUDE_CONFIG_DIR=<dir> claude`, `/login`).
-2. **Reconcile the map against the code.** For every frontier and claimed ticket, grep the log for
-   its `Ticket:` trailer, the hashes it names and its nouns; read the code it names.
+2. **Reconcile the map against the code.** For every frontier and claimed ticket,
+   `git log --oneline --grep "Ticket: <map folder>/<NNN>"` and the hashes it names; read the code
+   it names with `sem find <name> --context`, never a whole file.
    - Done already → resolve it with the commit as evidence.
    - Partly done → it stays open; size only the remainder.
    - Superseded → fold it into its replacement, or rule it out of scope.
@@ -33,9 +34,11 @@ Without a running hub, see *No hub* at the end.
    - **Checks** per map from the contract's fast loop: `sbmap mapset <map> checks="cmd; cmd"`. A
      check that fails on today's tree fails every ticket: fix it first as the night's first ticket,
      or leave it out until that ticket lands.
-   - Every pick needs a `Done when` a command can check and `paths` (where the worker starts; it may
-     edit other files it needs, and the verdict names them): `sbmap set <map> <NNN> paths=a,b` from the
-     code it names.
+   - Every pick needs a `Done when` a command can check ([chart](chart.md) step 5: two to four
+     items, each `Command:` item naming its test or command) and `paths`: every file it may edit,
+     shared ones included, since the queue runs two tickets side by side only when their paths share
+     nothing. `sem find <name> --callers` on what it changes gives them;
+     `sbmap set <map> <NNN> paths=a,b`.
    - `tier=opus` on a ticket judged complex, by [models.md](../reference/models.md), with the
      reason as a comment ("Opus: migrates serialized assets and changes 9 callers").
    - Hours from this repo's commits closest in kind, ~1.5 h each. The pool's pacing decides how many
@@ -54,7 +57,7 @@ Without a running hub, see *No hub* at the end.
    [capture](capture.md) step 4 comes first: say each item back ("You will see <this>. It leaves
    <that> alone."), ask one question at a time each with a ➡️, put what stays open in
    `sbmap new ... --not-decided "<open question>"`, and confirm a ticket you inferred on its own,
-   never inside the batch "go". Its Done when items start `Command:`, `In Play:` or `Owner:`.
+   never inside the batch "go". Its Done when items start `Command:`, `In Play:`, `Picture:` or `Owner:`, by [chart](chart.md) step 5.
    Then `sbmap ready <map>` on the picks: only a ready ticket is queued; list the rest with why.
 
    Chat, nothing else: what "go" queues (ticket count, accounts, about until when), the board's

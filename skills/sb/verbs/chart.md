@@ -4,7 +4,8 @@ A brain-dump becomes a vault map: a destination, the decisions it needs, and tic
 later run alone. This replaces the wayfinder skill's *Chart the map*: load no other skill's files.
 
 1. **Scan existing context:** other maps' Decisions (`sbmap maps --repo <path>`) and the repo's
-   ADRs. Say in one line what bears on it.
+   ADRs. Code the idea names: `sem find <name> --context`, never a whole file. Say in one line
+   what bears on it.
 2. **Grill:** destination first, then breadth-first. Every question carries ➡️ a recommendation.
    A question that shapes the design (what it is for, what it touches, what it leaves out) is
    asked **one at a time**, and the next waits for its answer. Plain facts (a path, a name, a
@@ -25,8 +26,11 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
      (`sbmap comment`); a different one is filed again with `--not-a-duplicate` ([search.md](../reference/search.md)).
    - Each sized to one session (~1.5 h). Fewer, bigger-reason tickets beat many slices: a slice
      whose why is only "part of X" belongs in X's Question as a step.
-   - `--paths`: the files or folders it will change, when the code already says. `sbmap lanes` runs
-     tickets with disjoint paths in parallel; a ticket without paths runs alone.
+   - `--paths`: every file it may edit, the shared ones too (a registry, a counter file, the
+     README, its test file). Find them, never guess: `sem find <name> --callers` for each function
+     it changes, and `sem impact <name>` for what reaches it. `sbmap lanes` runs tickets side by
+     side only when their paths share nothing, so a file left off is a conflict at landing; a
+     ticket without paths runs alone.
    - Structural decisions are `architecture` tickets.
      One resolves only with a written `## Contract` (`--contract`, or `sbmap set ... contract=...`): the
      names, shapes and files it decided, which every ticket it blocks gets in its brief.
@@ -39,9 +43,20 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    - **One layer per ticket.** The hub's code and its contract in one ticket, the page that shows it in
      the next, `--blocked-by` the first. Tickets that edit the same file get a `--blocked-by` chain now,
      so they never meet at landing.
-   - **Every Done when item starts with a label**: `Command:` (a command's output or exit code),
+   - **A seam has one owner.** When two tickets edit the two sides of a call (a function and its
+     callers, a schema and its reader), the Question of each says who edits the shared lines:
+     "Seam: this ticket changes the callers in hub_run.py; 235 leaves them." No seam line means no
+     side-by-side run: chain them with `--blocked-by`.
+   - **Scope is never a Done when item.** "Touch only this file" and "git diff shows only X" go in
+     `--out`. As a Done when item, a scope line can contradict the item beside it, and then no try
+     can pass.
+   - **Every Done when item starts with a label**: `Command:` (names the thing to run and what it
+     shows: a test file, a test's name or a shell line),
      `In Play:` (played in the Editor), `Picture:` (seen on a screenshot) or `Owner:` (only the owner can
-     judge it). Exactly one label an item; `sbmap new` and `sbmap set done_when=` refuse a list with an
+     judge it). A `Command:` item with nothing to run ("Command: no Any where the shape is known") is
+     a rule, not a check: rewrite it until it names a test or a command ("Command: tests/test_typed.py
+     fails on a signature with Any"), or move it into the Question; `sbmap new` refuses one
+     that names nothing (`sbmap set done_when=` only warns), and `sbmap ready` lists "would land better" advice for older tickets. Exactly one label an item; `sbmap new` and `sbmap set done_when=` refuse a list with an
      item that has none (or two, or no numbered list) and name each line. In a Unity repo, anything seen,
      felt or happening in a match is `In Play:` unless the item says why it is not.
    - **A proof ticket** (a film, a picture) is never a blocker of a code ticket: the code ticket
@@ -56,10 +71,18 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
      command per line). Set the map's `checks` (`sbmap mapset <map> checks="cmd; cmd"`) only when this
      map needs something different. A Done when item no command can check is judged by the reviewer.
      Write it as a numbered list (`1. …\n2. …`), one test or command per item, so a reviewer ticks
-     each one. Then:
-     - **A real-data line** whenever the code reads what another part makes: "Real data: a test
-       feeds it what `<that part>` really writes, not a hand-written fixture." Tests on data the
-       worker wrote themself pass while the real thing fails.
+     each one. **Two to four items, one claim each, about 80 words in all.** An item with "and"
+     between two things to check is two items; a fifth item means two tickets, or a step that
+     belongs in the Question. An item is something one worker can make true in one sitting, with no
+     person and no waiting: one that needs a real night, a real time limit, a tap on a phone or an
+     answer from the page gets a test with a fake clock or a recorded event (say so in the item), or
+     its own `--check owner` ticket. "Every" and "no … anywhere" name the list or the command that
+     finds them all ("every row of `sbmap tickets --json`"). Then:
+     - **A real-data line** whenever the code reads what another part makes: "Command: a test
+       feeds it `<the file or the command that makes the data>`, not a hand-written fixture." Name
+       the file (`contract/fixtures/state.json`) or the command (`sbmap tickets --json`): "real
+       data" alone lets the worker and the reviewer each pick their own. Tests on data the worker
+       wrote themself pass while the real thing fails.
      - **A next-step line** whenever the ticket keeps or changes something that lives on: what
        happens to it when the ticket is queued again, stopped, or the hub restarts.
      - **A shared-word line** when the ticket changes a state or word other tickets use: "every open
@@ -110,9 +133,14 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    title + why (`sbmap info <map>`), nothing else, and fix what fails before step 10:
    - [ ] The owner's words are quoted (`--said`) wherever they gave a reason.
    - [ ] Each why says the problem and what the owner will see, in plain words: no class names, internal codes or bare ticket numbers (a measurement with its unit is fine).
-   - [ ] Each Done-when is a numbered list a worker can check by running something; an Editor check
-         is its own `In Play:` item, and any other looking is a `--check owner` ticket of its own.
-   - [ ] A ticket whose code reads another part's data has a real-data line.
+   - [ ] Each Done-when is a numbered list of two to four items, one claim each; every `Command:`
+         item names a test or a command; an Editor check is its own `In Play:` item, and any other
+         looking is a `--check owner` ticket of its own.
+   - [ ] No Done-when item is a scope rule, and none needs a person, a real night or a wait.
+   - [ ] A ticket whose code reads another part's data has a real-data line that names the file or
+         the command.
+   - [ ] `--paths` lists every file the ticket may edit, and two tickets that share a call have a
+         seam line or a `--blocked-by`.
    - [ ] No ticket's why is only "part of X".
    - [ ] At most 3 open questions remain (grilling tickets or Not yet specified), each with a ➡️ default.
    - [ ] Every ticket serves the Destination.

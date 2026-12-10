@@ -1,5 +1,5 @@
 You are implementing one ticket in `<repo path>`, branch `<branch>`. The standing rules (rulings,
-cheap code search (`sem find <name>` first, CodeGraph for a question, grep last; read once), build the least, git, the report) live in the `implementer` agent.
+cheap code search (`sem find <name>` first, `sem impact` and `sem diff` for a change, CodeGraph for a question, `sem grep` for text, plain grep last; read once), build the least, git, the report) live in the `implementer` agent.
 
 ## The ticket
 

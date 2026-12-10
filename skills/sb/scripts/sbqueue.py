@@ -18,6 +18,7 @@ CHECK_TIMEOUT = 20 * 60
 EX_TEMPFAIL = 75  # a check exits it when the tool it needs did not answer: it could not run, it did not fail
 NOT_RUN = "check could not run"
 SETUP_WRONG = "the check is set up wrong"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")  # a terminal's colour and cursor codes: never kept from a check's output
 # a check line starting with this runs in the checkout itself once the ticket's work landed there, under the repo's
 # Unity lock (sbhub TicketRun._land): sk4te's compile asks the one open Unity, which has the checkout open
 AFTER_LANDING = "after-landing: "
@@ -479,14 +480,51 @@ def _search_rule(t, repo):
     steps = []
     if sem:
         steps.append("`sem find NAME --context` when you know a name (code, callers and callees in one call; "
-                     "`--callers`, `--refs`, `--in PATH`; it reads your own edits)")
+                     "`--callers`, `--refs`, `--in PATH`; it reads your own edits), `sem impact NAME` before you change "
+                     "a signature, and `sem diff` for the functions your change touched")
     if cg:
         steps.append(f"`codegraph explore -p {cg} \"SYMBOL NAMES or a question\"` when you have a question but no "
                      "name" + (", or when sem marks callers INCOMPLETE" if sem else "") +
                      " (it is the main checkout's index: your own edits are not in it)")
-    steps.append("grep only for text that is not a code name, or when the above came back empty")
+    steps.append("grep only for text that is not a code name, or when the above came back empty" +
+                 (", and as `sem grep 'TEXT' [PATH]` (plain grep or rg only when that fails)" if sem else ""))
     return ("; ".join(f"{n}. {x}" if len(steps) > 1 else x for n, x in enumerate(steps, 1)) +
             ". Read by line range, once: never reread a file or range already in your context.")
+
+
+AROUND_MAX = 12  # tickets named on each side of a third try's ticket; the rest are counted
+
+
+def around(t, tickets, map_plain_words=""):
+    """What a review's third try is told of the map around its ticket (hub_usage.REDO_LAST): what the map is for,
+    the tickets it waits on (before it: their work is in the tree) and the open tickets that wait on it (after it:
+    their work is not built yet), each with its files and the command that shows it. `tickets`: sbmap's rows, which
+    hold only open tickets, so a ticket before it with no row is resolved."""
+    by = {key(x): x for x in tickets}
+    mine = key(t)
+
+    def line(k, x, done):
+        m, _, n = k.rpartition("#")
+        show = f"`python3 {SBMAP} show {m} {int(n):03d}`"
+        if x is None:
+            return f"- {k} (resolved, its work is in the tree): {show}; its commits: `git log --grep 'Ticket: {m}/{int(n):03d}'`"
+        paths = ", ".join(x.get("paths") or []) or "no files named"
+        return f"- {k} {x.get('title') or ''} ({done}; {paths}): {show}"
+
+    before = [k for k in dict.fromkeys(_blocker_key(t, b, tickets) for b in t.get("blocked_by") or []) if k]
+    after = [k for k, x in by.items() if k != mine
+             and mine in {_blocker_key(x, b, tickets) for b in x.get("blocked_by") or []}]
+    out = ["\n## The tickets around this one\n"]
+    if map_plain_words:
+        out.append("What the map is for: " + " ".join(map_plain_words.split()) + "\n")
+    for head, keys, done in (
+            ("Before it (this ticket waits on them):", before, "open, not built yet"),
+            ("After it (they wait on this ticket, and are not built yet):", after, "open")):
+        out.append(head)
+        out += [line(k, by.get(k), done) for k in keys[:AROUND_MAX]] or ["- none"]
+        if len(keys) > AROUND_MAX:
+            out.append(f"- and {len(keys) - AROUND_MAX} more: `python3 {SBMAP} route {t['map']} {int(t['num']):03d}`")
+    return "\n".join(out) + "\n"
 
 
 def brief(t, map_plain_words, run_folder, repo, branch):
@@ -688,18 +726,32 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
     if len(diff) > diff_max:
         diff = diff[:diff_max] + f"\n... cut at {diff_max} characters: read the rest with git show"
     first = (redo or {}).get("commit")
-    if len(shas) > 1:
+    third = int((redo or {}).get("n") or 1) >= 2  # the review's third and last try (hub_usage.REDOS_MAX)
+    if third:
+        first = ((redo or {}).get("commits") or [first])[0]
+    if len(shas) > 2:
+        commit_line = f"Commits {', '.join(shas[:-1])} and {shas[-1]} (each try's, oldest first), in {repo}."
+    elif len(shas) > 1 and third:
+        commit_line = f"Commits {shas[0]} and {shas[1]} (the tries that made one, oldest first), in {repo}."
+    elif len(shas) > 1:
         commit_line = f"Commits {first} (the first try) and {second} (the second try), in {repo}."
     elif shas:
         commit_line = f"Commit {shas[0]}, in {repo}."
-        if redo:
+        if redo and third:
+            commit_line += " It is the only commit of the ticket's three tries."
+        elif redo:
             commit_line += (" It is the first try's: the second try made no commit." if shas[0] == first else
                             " The first try made no commit.")
     else:
         commit_line = "The worker made no commit: its report says no change was needed, or it was research."
     values = {
         "ticket": ticket_text.strip() or "(sbmap could not show the ticket)", "repo": str(repo),
-        "second_try": (f"This is the ticket's second and last try. The first was judged {redo.get('verdict')} by an "
+        "second_try": (f"This is the ticket's third and last try. Two earlier reviews judged the tries before it "
+                       f"short, the last one {redo.get('verdict')} ({redo.get('review') or 'not kept'}), and this try "
+                       f"was told the tickets around its own: judge every try's commits together, as one piece of "
+                       f"work, against the Done when. Code it left to a ticket after this one, named in its report, "
+                       f"is not `not met` when that ticket's Done when covers it.") if third else
+                      (f"This is the ticket's second try. The first was judged {redo.get('verdict')} by an "
                        f"earlier review ({redo.get('review') or 'not kept'}) and the second built on it: judge both "
                        f"tries' commits together, as one piece of work, against the Done when.") if redo else "",
         "commit_line": commit_line,
@@ -745,6 +797,9 @@ PLAY_BUSY = """## The In Play lines: not played yet
 
 Some tickets list In Play lines, but {why}, so the Editor is not yours: do not touch it. Write each In Play line as
 `{not_played}`, never `not met`, and judge every other item as usual."""
+
+# the review's line naming who built the work and who judges it (ticket 290)
+PROGRAMS = "Who built it and who judges it: {}. Read the work for what its builder could not see in its own work."
 
 PLAY_LABEL = "- `In Play:`: played as the In Play lines above say; one you could not play is `{}`.".format(NOT_PLAYED)
 
@@ -805,19 +860,21 @@ needing, each with one line on what it is, then the traps workers hit. Keep what
 digest{old}, drop what no longer is. Each worker of this map starts with it."""
 
 
-def review_brief(sections, repo, unity=None, fit=None, digest=None):
+def review_brief(sections, repo, unity=None, fit=None, programs=None, digest=None):
     """The second pass's prompt for one map's run: templates/review-brief.md with each landed ticket's
     `review_section` in it, one review file per ticket. `unity`: {lock, by, hold} when a ticket has In Play lines and
     the review plays them one held command at a time (`hold`, the `sbhub.py hold` line each Editor command goes after,
     under the holder `by`; ticket 255); {lock, held, who} from an older hub: `held`, the hub holds the repo's Unity
     lock for the whole review, which plays them; else `who` holds it, and the review
     marks them not played yet (no `who`: it runs outside the hub's queue and holds no lock). `fit`: the file the
-    review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more).
+    review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more). `programs`: the
+    hub's note naming the program that built the work and the one this review runs on (ticket 290). A `unity` with
+    `why` (and no `hold`): the review does not play, for that reason.
     `digest`: the map's digest.md path, which the review writes or rewrites (ticket 288)."""
     sections = list(sections)
     play = ""
     if unity:
-        why = ("the repo's Unity lock `{}` has been held by {} for over ten minutes".format(unity.get("lock"),
+        why = unity["why"] if unity.get("why") else ("the repo's Unity lock `{}` has been held by {} for over ten minutes".format(unity.get("lock"),
                                                                                           unity["who"])
                if unity.get("who") else "this review runs outside the hub's queue, without the repo's Unity lock")
         text = PLAY_SESSIONS if unity.get("hold") else PLAY_HELD if unity.get("held") else PLAY_BUSY
@@ -829,7 +886,8 @@ def review_brief(sections, repo, unity=None, fit=None, digest=None):
               "digest": DIGEST_ASK.format(path=digest, max=DIGEST_MAX, old=" (it is there when the file exists)")
               if digest else "",
               "fit": FIT.format(count=len(sections), path=fit) if fit else "",
-              "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else ""}
+              "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else "",
+              "programs": PROGRAMS.format(programs) if programs else ""}
     return _fill(REVIEW_TEMPLATE, values)
 
 
@@ -1077,7 +1135,7 @@ def _run_checks(checks, cwd, run, changed="", unity=None):
         except subprocess.TimeoutExpired:
             return f"check timed out after 20 minutes: {cmd}"
         if r.returncode != 0:
-            tail = "\n".join(((r.stdout or "") + (r.stderr or "")).splitlines()[-20:])
+            tail = "\n".join(ANSI.sub("", (r.stdout or "") + (r.stderr or "")).splitlines()[-20:])
             if unreachable_unity(cwd, tail):
                 return f"check failed: {cmd}\n{SETUP_WRONG}: Unity has no instance for {cwd}\n{tail}"
             if r.returncode == EX_TEMPFAIL:

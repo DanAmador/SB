@@ -1,15 +1,18 @@
 <!-- The prompt of a map's second pass, which the hub fills once the map's run has finished and every ticket it
      landed passed its checks (`sbqueue.review_brief`, one `review_section` per ticket, and the fit section for two
-     tickets or more), and runs on Opus whichever model did the work. A line whose value is empty is dropped. This comment is not sent. A name the hub cannot
+     tickets or more), and runs on an agent of another program than the one that built the work (ticket 290). A line whose value is empty is dropped. This comment is not sent. A name the hub cannot
      fill is an error, so add none. -->
 You are the second pass on {count} ticket{s} of an unattended night run, in {repo}. A worker did each ticket; the
 hub checked that its commit carries the ticket's name and that every check exited 0. You decide, ticket by ticket,
 whether the work meets the ticket's Done when. Only your verdict closes a ticket. Judge each ticket on its own
 commits; a later ticket may build on an earlier one.
+{programs}
 
 Change no code, commit nothing, resolve, claim or comment on no ticket, and run nothing that writes to the
 repo. You may read any file, run `git show`, `git log` and `git diff`, and run the ticket's checks or tests to
-see for yourself. The only files you write are the review files named below, one per ticket, and the map's digest when one is named below.
+see for yourself. Read a change by function first: `sem diff <commit>~1..<commit>` lists what it added and changed,
+`sem find <name> --context` shows one of them with its callers, and `sem find <name> --callers` finds the real
+code that uses it. Open a whole file only when those leave a question. The only files you write are the review files named below, one per ticket, and the map's digest when one is named below.
 
 {tickets}
 {play}
@@ -39,9 +42,17 @@ for nor against the ticket: when every other item is met, the verdict is finishe
 goes on the owner's list of checks to play.
 
 Tests that pass on data the worker wrote (a fixture, a fake) show the code agrees with that data, not with the
-rest of the system. For each ticket, check at least one item against what the real code produces: call the part
+rest of the system. For each ticket, check at least one item against what the real code produces: an item that
+names its file or command is checked against that one; otherwise call the part
 that makes the data, read the state the hub really writes, or compare the fixture with the code that serves it.
 Say which case you checked in that item's line. A case the real data has and no test covers is not met.
+
+A change that works can still be the wrong change. For each function the change added, look for code the repo
+already has that does the same: `sem find` on its name and on the plain word for what it does, and
+`codegraph_explore "<what it does>"` where the repo has `.codegraph/`. A copy of existing code is `not met` on the
+item it serves, naming both places (`src/a.py:40 copies parse_key, src/b.py:12`). For each function the change
+altered, read its callers (`sem find <name> --callers`): a caller outside the ticket that the change breaks is
+`not met` the same way. A remark on style or naming that names no such file is not a finding: leave it out.
 
 Read each worker's report section `## Decided without you` first: a behaviour it lists that the ticket did
 not name, or a "Not decided" entry the change settled, is `not met` with the file and what it decided.
