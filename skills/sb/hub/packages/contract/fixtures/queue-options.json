@@ -18,6 +18,16 @@
           "kind": "ticket",
           "night": "night-20261113-010100",
           "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "E",
@@ -31,6 +41,16 @@
           "kind": "ticket",
           "night": "night-20261113-010100",
           "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "F",
@@ -44,6 +64,16 @@
           "kind": "ticket",
           "night": "night-20261113-010100",
           "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "C",
@@ -57,6 +87,16 @@
           "kind": "ticket",
           "night": "night-20261113-010100",
           "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "queued",
           "title": "B",

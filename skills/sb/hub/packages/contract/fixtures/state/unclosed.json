@@ -99,6 +99,56 @@
      "run_minutes": 0,
      "tries": 1
     },
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "landed, not judged yet: the Opus review judges it when its map's run ends",
+      "state": "landed",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "the review runs on main (Claude, opus): Claude built the work, Claude reviews it; not a counter-review: no other program than Claude is installed; it waited 0 minutes",
+      "state": "review",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "commit 000000000 landed, but closing the ticket (`sbmap resolve repo/one 001`) timed out 3 times: it stays landed and claimed until it is closed by hand",
+      "state": "landed",
+      "try": 1
+     }
+    ],
     "started": 1794528000.0,
     "state": "landed",
     "title": "A",

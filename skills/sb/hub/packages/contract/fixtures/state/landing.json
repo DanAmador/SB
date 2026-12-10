@@ -84,6 +84,40 @@
     "runner": "main",
     "session": "00000000-0000-0000-0000-000000000000",
     "session_dir": "/tmp/sb/.claude-main",
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its checks passed; it lands",
+      "state": "landing",
+      "try": 1
+     }
+    ],
     "started": 1794528000.0,
     "state": "landing",
     "title": "A",

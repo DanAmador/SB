@@ -1,0 +1,277 @@
+{
+ "agents": {},
+ "aliases": {},
+ "charge": {},
+ "installed": {
+  "main": {
+   "dir": "/tmp/sb/.claude-main",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null,
+   "models": {
+    "haiku": "haiku",
+    "opus": "opus",
+    "sonnet": "sonnet"
+   },
+   "probed": 1794528000.0
+  },
+  "spare": {
+   "dir": "/tmp/sb/.claude-spare",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null,
+   "models": {
+    "haiku": "haiku",
+    "opus": "opus",
+    "sonnet": "sonnet"
+   }
+  }
+ },
+ "locks": {},
+ "messages": {},
+ "nights": [
+  {
+   "by": null,
+   "drain": true,
+   "ended": null,
+   "how": null,
+   "id": "night-20261113-010000-2",
+   "name": "Night of 2026-11-13, 01:00",
+   "not_reached": [],
+   "started": 1794528000.0,
+   "state": "live"
+  }
+ ],
+ "questions": {},
+ "queue": {
+  "agent": "main",
+  "bases": {
+   "/tmp/sb/repoA": {
+    "project": "repo",
+    "sha": "0000000000000000000000000000000000000000"
+   }
+  },
+  "items": [
+   {
+    "after": [],
+    "agent": null,
+    "base_sha": "0000000000000000000000000000000000000000",
+    "branch": "sb/repo-one-001",
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "000000000000",
+     "over": false,
+     "recheck": false,
+     "sha": "0000000000000000000000000000000000000000"
+    },
+    "checked": "commit and checks all good",
+    "checks": [
+     {
+      "cmd": "true",
+      "code": 0,
+      "secs": 0,
+      "tail": ""
+     }
+    ],
+    "commit": "0000000000000000000000000000000000000000",
+    "done_when_lock": {
+     "hash": "a332a8eb2feec9df5d2163bc12ac2a3b67bd8f9844fd91b1257eae6a2f0b9937",
+     "text": "1. Command: the test works."
+    },
+    "ended": null,
+    "first_base": "0000000000000000000000000000000000000000",
+    "key": "repo/one#1",
+    "kind": "ticket",
+    "landed_at": 1794528000.0,
+    "layer": null,
+    "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
+    "log_start": 4402,
+    "map": "repo/one",
+    "map_title": "repo/one",
+    "model": "sonnet",
+    "night": "night-20261113-010000-2",
+    "note": "the review runs on main (Claude, opus): Claude built the work, Claude reviews it; not a counter-review: no other program than Claude is installed; it waited 0 minutes",
+    "paths": [
+     "one/"
+    ],
+    "pid": null,
+    "pid_start": null,
+    "rechecks": null,
+    "repo": "/tmp/sb/repoA",
+    "review": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review.md",
+    "review_run": {
+     "agent": "main",
+     "at": 1794528000.0,
+     "fit": null,
+     "limit": 900,
+     "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review.log",
+     "pid": 0,
+     "pid_start": "Mon Nov 16 10:05:45 2026",
+     "repo": "/tmp/sb/repoA",
+     "start": 0,
+     "tree": "/tmp/sb/hub/review-trees/repoA-repo-one-1-1794528000"
+    },
+    "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+    "runner": "main",
+    "session": "00000000-0000-0000-0000-000000000000",
+    "session_dir": "/tmp/sb/.claude-main",
+    "spend": {
+     "account": "main",
+     "check_minutes": 0,
+     "model": "sonnet",
+     "run_minutes": 0,
+     "tries": 1
+    },
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528001.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528002.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528003.0,
+      "model": "sonnet",
+      "note": "try 1 of 3 failed, try 2 on sonnet: no commit after 000000000",
+      "state": "queued",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528004.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528005.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528006.0,
+      "model": "opus",
+      "note": "try 2 of 3 failed, try 3 on opus: no commit after 000000000",
+      "state": "queued",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528007.0,
+      "model": "opus",
+      "note": "starting",
+      "state": "running",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528008.0,
+      "model": "opus",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528009.0,
+      "model": "opus",
+      "note": "no commit after 000000000\nIts work stays on branch sb/repo-one-001 in /tmp/sb/hub/worktrees/repoA-000000/repo-one-001.\nIt waits for you after the same failure 3 tries in a row with no new commit. Every try:\ntry 1 (sonnet): no commit after 000000000\ntry 2 (sonnet): no commit after 000000000\ntry 3 (opus): no commit after 000000000",
+      "state": "failed",
+      "try": 3
+     },
+     {
+      "agent": null,
+      "at": 1794528010.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528011.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528012.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528013.0,
+      "model": "sonnet",
+      "note": "its checks passed; it lands",
+      "state": "landing",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528014.0,
+      "model": "sonnet",
+      "note": "landed, not judged yet: the Opus review judges it when its map's run ends",
+      "state": "landed",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528015.0,
+      "model": "sonnet",
+      "note": "the review runs on main (Claude, opus): Claude built the work, Claude reviews it; not a counter-review: no other program than Claude is installed; it waited 0 minutes",
+      "state": "review",
+      "try": 1
+     }
+    ],
+    "started": 1794528000.0,
+    "state": "review",
+    "title": "A",
+    "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001",
+    "tries": 0,
+    "verdict": null
+   }
+  ],
+  "maps": [
+   "repo/one"
+  ],
+  "night": "night-20261113-010000-2",
+  "paused": false,
+  "repos": {},
+  "runs": {
+   "repo/one": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2026-11-13-one.md"
+  },
+  "seeded": true,
+  "version": 34
+ },
+ "seen": []
+}

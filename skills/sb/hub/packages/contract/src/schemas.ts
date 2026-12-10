@@ -234,6 +234,20 @@ export type DoneWhenLock = z.infer<typeof DoneWhenLock>;
 export const DoneWhenChange = z.strictObject({ was: z.string(), now: z.string(), at: Seconds });
 export type DoneWhenChange = z.infer<typeof DoneWhenChange>;
 
+/** One stage an item went through (hub_state.note_stage, ticket 304): appended each time its state changes, and when a
+ * new try runs. `at` is the hub's clock; `try` counts from 1 (a queued or running item is on `tries` + 1, any other
+ * state keeps the try before it); `agent` is the account it ran on (its runner, else its pinned agent); `note` is the
+ * item's note at that moment. */
+export const Stage = z.strictObject({
+  state: ItemState,
+  at: Seconds,
+  try: z.number().int(),
+  model: z.string().nullable().optional(),
+  agent: z.string().nullable().optional(),
+  note: z.string(),
+});
+export type Stage = z.infer<typeof Stage>;
+
 const itemFields = {
   key: z.string(),
   agent: z.string().nullable(),
@@ -244,6 +258,9 @@ const itemFields = {
   started: Seconds.nullable(),
   ended: Seconds.nullable(),
   title: z.string().optional(),
+  /** Every stage it went through, oldest first, at most 80 (the oldest dropped); kept across hub restarts and when the
+   * owner queues it again. Absent on an item written before ticket 304. */
+  stages: z.array(Stage).optional(),
   /** The id of the night it belongs to; absent while it waits for Start, and from the hub's own jobs. */
   night: z.string().optional(),
   repo: z.string().optional(),

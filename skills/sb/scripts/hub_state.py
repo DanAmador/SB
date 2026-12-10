@@ -27,6 +27,32 @@ import sbruns
 # A queue item (a ticket or a job): hub_run, the supervisor and sbqueue write its keys too, and loops here pop and
 # copy them by name, so it stays a plain dict until those modules are typed and one TypedDict can hold them all.
 QueueItem = dict[str, Any]
+STAGES_MAX = 80  # an item's `stages` keeps its newest this many, across restarts and the owner's queuing it again
+
+
+def note_stage(item: QueueItem, at: float) -> bool:
+    """Append to `item["stages"]` (the contract's Stage, oldest first) when its state differs from the newest entry's,
+    or when a new try runs (running on a try the newest entry does not name). Called on every item at each save
+    (Hub._save), so a state set by any writer is recorded once; `at` is the hub's clock then. A queued or running
+    item is on try `tries` + 1 (`tries` counts its failed ones); any other state keeps the try of the entry before
+    it. True when it appended."""
+    state = item.get("state")
+    if not state:
+        return False
+    stages = item.get("stages") or []
+    last = stages[-1] if stages else None
+    if state in ("queued", "running") or last is None:
+        n = int(item.get("tries") or 0) + 1
+    else:
+        n = last["try"]
+    if last is not None and last["state"] == state and (state != "running" or last["try"] == n):
+        return False
+    stages.append({"state": state, "at": at, "try": n, "model": item.get("model"),
+                   "agent": item.get("runner") or item.get("agent"), "note": item.get("note") or ""})
+    item["stages"] = stages[-STAGES_MAX:]
+    return True
+
+
 # An open ticket as `sbmap tickets --json` lists it: sbmap and sbqueue own its keys.
 TicketRow = Mapping[str, Any]
 # A session's row in state.json's `agents`: report() writes AGENT_FIELDS into it by name, so a TypedDict cannot say it.
@@ -668,6 +694,9 @@ class Hub:
             return False
         if self.sole_writer:
             self._to_history()
+        now = self.now()
+        for item in self._data.get("queue", {}).get("items") or []:  # each state change, whichever writer made it
+            note_stage(item, now)
         eid = getattr(self._ev, "id", None)
         if eid is not None:  # saved with the change it made: a restart never applies this row again (sbinbox)
             self._data["inbox_applied"] = max(eid, self._data.get("inbox_applied") or 0)
@@ -1919,7 +1948,8 @@ class Hub:
         if last is None:
             last = self.history.find(key, nights_only=True)
         if last is not None:
-            return {**fresh, **(self._kept_by_stop(last) if last.get("state") == "skipped" else {})}
+            stages = {"stages": list(last["stages"])} if last.get("stages") else {}  # the new run appends
+            return {**fresh, **stages, **(self._kept_by_stop(last) if last.get("state") == "skipped" else {})}
         return fresh
 
     def _afresh(self, item: QueueItem | None) -> QueueItem | None:
