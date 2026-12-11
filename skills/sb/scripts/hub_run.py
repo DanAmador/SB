@@ -1323,9 +1323,7 @@ class TicketRun:
             # main moved while its checks ran: when no file main gained since is one of its own or beside one, it lands
             # on top at once, unchecked again; the after-landing checks judge the two together (they back it out)
             gained = set(hub_git._git(t["repo"], "diff", "--name-only", checked, head).split()) if checked else None
-            near = {os.path.dirname(f) for f in touched}  # a file in one of its folders counts as its own
-            if gained is not None and after and quick < hub_git.LAND_QUICK and not any(
-                    f in touched or os.path.dirname(f) in near for f in gained):
+            if gained is not None and after and quick < hub_git.LAND_QUICK and not hub_git.gained_meets(gained, touched):
                 quick += 1
                 passed, reason, sha = sbqueue.verdict({**first, "checks": []}, tree, head, report=report,
                                                         first_base=run.get("first_base"))

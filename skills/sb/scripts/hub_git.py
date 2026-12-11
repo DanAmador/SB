@@ -828,6 +828,14 @@ def rebase_tree(tree: str | Path, onto: str, where: str = "the checkout's branch
     return "git rebase onto {} failed: {}".format(onto[:9], hub_base.firstline(err or out))
 
 
+def gained_meets(gained: Iterable[str], touched: Iterable[str]) -> bool:
+    """True when a file main gained while a ticket's checks ran is one the ticket changed or lies in one of its
+    folders: its checks then run again; with none, it lands on top unchecked again."""
+    touched = list(touched)
+    near = {os.path.dirname(f) for f in touched}
+    return any(f in touched or os.path.dirname(f) in near for f in gained)
+
+
 def refused(err: str | None) -> list[str]:
     """The files git named when it refused to overwrite unsaved changes (git lists each on a tab-indented line)."""
     return re.findall(r"^\t(.+)$", err or "", re.M)

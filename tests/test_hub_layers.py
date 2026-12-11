@@ -2,7 +2,10 @@
 ticket's `layer` is the branch it is built on. The hub cuts the ticket's worktree from its layer's tip, lands it by
 moving only the layer branch (the main folder never changes), merges the layer up into every branch above it with
 merge commits, runs tickets of one layer side by side and lands them one at a time, and runs lower layers first.
-Same harness as test_hub_worktrees: Supervisor.tick() by hand, a temp vault, temp repos, tests/fake_worker.py."""
+Same harness as test_hub_worktrees: Supervisor.tick() by hand, a temp vault, temp repos, tests/fake_worker.py.
+
+Ticket 316: one test starts a hub (a layer ticket lands on its layer and merges up); the other decisions are unit
+tests of merge_up, merge_fixed, move_layer, rebase_tree and sbqueue's layer rules on a bare temp stack (MergeUpTest)."""
 import json
 import os
 import re
@@ -80,8 +83,10 @@ class LayerTest(RunnerCase):
         self.assertEqual(git(self.repo, "status", "--porcelain"), "?? owner.txt")
         self.assertFalse((self.repo / "one").exists())
 
-    def test_sbmap_keeps_the_layer_and_the_stack_and_refuses_a_layer_off_the_stack(self):
-        self.layer(1, "L2")
+    def test_landing_moves_only_its_layer_and_merges_it_up_the_stack(self):
+        own1, own3 = self.checkout("L1"), self.checkout("L3")  # L2 is checked out nowhere: its ref moves alone
+        before = {b: tip(self.repo, b) for b in STACK}
+        self.layer(1, "L2")  # sbmap keeps the layer and the stack, and refuses a layer off the stack
         row = self.open_tickets()[1]
         self.assertEqual((row["layer"], row["stack"]), ("L2", list(STACK)))
         self.assertIsNone(self.open_tickets()[2]["layer"])
@@ -90,29 +95,13 @@ class LayerTest(RunnerCase):
         self.assertIn("not in the map's stack", r.stderr)
         self.layer(1, "")  # empty: no layer
         self.assertIsNone(self.open_tickets()[1]["layer"])
-
-    def test_a_layer_ticket_starts_in_its_own_worktree_from_its_layers_tip(self):
-        self.layer(1, "L2")
-        self.mode = "hang"
-        self.only(1)
-        self.sup.tick()
-        self.assertEqual(self.state_of("repo/one#1"), "running")
-        item = self.items()["repo/one#1"]
-        self.assertTrue(item["tree"] and Path(item["tree"]).is_dir())
-        self.assertEqual(item["layer"], "L2")
-        self.assertEqual(git(Path(item["tree"]), "rev-parse", "HEAD"), tip(self.repo, "L2"))
-        self.assertNotEqual(tip(self.repo, "L2"), self.main_head)
-        self.assertIn("layer `L2`", self.launched[0]["brief"])
-        self.main_untouched()
-
-    def test_landing_moves_only_its_layer_and_merges_it_up_the_stack(self):
-        own1, own3 = self.checkout("L1"), self.checkout("L3")  # L2 is checked out nowhere: its ref moves alone
-        before = {b: tip(self.repo, b) for b in STACK}
         self.layer(1, "L1")
         self.only(1)
         self.until(lambda: self.state_of("repo/one#1") == "done")
         item = self.items()["repo/one#1"]
         sha = item["commit"]
+        self.assertEqual(item["layer"], "L1")
+        self.assertIn("layer `L1`", self.launched[0]["brief"])  # its worker is told the layer it builds on
         self.assertEqual(tip(self.repo, "L1"), sha)  # fast-forwarded in its worktree
         self.assertIn("landed on the stack layer `L1`", self.reviewed[-1]["brief"])  # the review reads the layer
         self.assertIn("show L1:<path>", self.reviewed[-1]["brief"])
@@ -126,162 +115,6 @@ class LayerTest(RunnerCase):
         self.assertTrue((own3 / "one" / "done.txt").exists())  # merged in the worktree that has L3
         self.assertFalse(Path(item["tree"]).exists())
         self.assertEqual(git(self.repo, "branch", "--list", "sb/*"), "")
-        self.main_untouched()
-
-    def test_a_conflict_up_the_stack_fails_the_ticket_naming_the_branch(self):
-        own3 = self.checkout("L3")
-        (own3 / "one").mkdir()
-        (own3 / "one" / "done.txt").write_text("L3's own line\n")
-        git(own3, "add", ".")
-        git(own3, "commit", "-q", "-m", "L3 writes one/done.txt")
-        l3 = tip(self.repo, "L3")
-        self.layer(1, "L1")
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "failed")
-        item = self.items()["repo/one#1"]
-        self.assertIn("merging L2 into L3 conflicts in one/done.txt", item["note"])
-        self.assertIn("the merge fixer's report: ", item["note"])  # the fake fixer is stuck by default
-        workers = [x for x in self.launched if not x["brief"].startswith("# Merge ")]
-        self.assertEqual(len(workers), 1)  # its work is on its layer: never tried again
-        self.assertTrue(has(self.repo, "L1", item["commit"]) and has(self.repo, "L2", item["commit"]))
-        self.assertEqual(tip(self.repo, "L3"), l3)
-        self.assertEqual(git(own3, "status", "--porcelain"), "")  # the merge was aborted
-        self.assertEqual(self.open_tickets()[1]["status"], "open")
-        self.main_untouched()
-
-    def clash(self):
-        """The 26 Nov night's shape (ticket 200): L1 deletes old.txt, which L2 changes, and both change the one line of
-        shared.txt. Both files were on every layer first; L3 has no change of its own to them. Each check run appends
-        its folder to ran.txt, and a merge with broken.txt in it fails the checks."""
-        self.ran = self.root / "ran.txt"
-        self.sb("mapset", "repo/one", "checks=pwd >> {}; test ! -e broken.txt".format(self.ran))
-        tree = self.root / "edit"
-
-        def commit(branch, edit, msg=None):
-            where = sbhub.checked_out(str(self.repo), branch)
-            d = Path(where) if where else tree
-            if not where:
-                git(self.repo, "worktree", "add", "-q", str(tree), branch)
-            edit(d)
-            if msg:
-                git(d, "add", "-A")
-                git(d, "commit", "-q", "-m", msg)
-            if not where:
-                git(self.repo, "worktree", "remove", str(tree))
-        commit("L1", lambda d: ((d / "old.txt").write_text("old\n"), (d / "shared.txt").write_text("one line\n")),
-               "L1 adds old.txt and shared.txt")
-        for low, up in (("L1", "L2"), ("L2", "L3")):
-            commit(up, lambda d, low=low: git(d, "merge", "-q", "--no-edit", low))
-        commit("L1", lambda d: (git(d, "rm", "-q", "old.txt"), (d / "shared.txt").write_text("L1's line\n")),
-               "L1 drops old.txt and rewrites shared.txt")
-        commit("L2", lambda d: ((d / "old.txt").write_text("old, changed by L2\n"),
-                                (d / "shared.txt").write_text("L2's line\n")), "L2 changes old.txt and shared.txt")
-        os.environ["FAKE_MERGE_CALLS"] = str(self.root / "merge-calls.txt")
-        self.addCleanup(os.environ.pop, "FAKE_MERGE_CALLS", None)
-
-    def test_a_conflict_up_the_stack_goes_to_the_merge_fixer_and_every_layer_above_gets_one_merge(self):
-        own3 = self.checkout("L3")  # L2 is checked out nowhere: its merge is written without a checkout
-        self.clash()
-        os.environ["FAKE_MERGE"] = "merged"
-        self.addCleanup(os.environ.pop, "FAKE_MERGE", None)
-        before = {b: tip(self.repo, b) for b in STACK}
-        self.layer(1, "L1")
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        item = self.items()["repo/one#1"]
-        sha = item["commit"]
-        fixers = [x for x in self.launched if x["brief"].startswith("# Merge ")]
-        self.assertEqual(len(fixers), 1)  # L1 into L2 conflicts; L2 into L3 is clean, so no fixer there
-        self.assertEqual(fixers[0]["model"], "opus")
-        self.assertIn("`old.txt`", fixers[0]["brief"])
-        self.assertIn("`shared.txt`", fixers[0]["brief"])
-        said = (Path(item["log"]).parent / "1.md").read_text()  # the hub's verdict on the run's report
-        self.assertIn("merge fixer settled the conflict merging into L2", said)
-        self.assertTrue((Path(item["log"]).parent / "1-merge-L2.md").is_file())
-        for b in ("L2", "L3"):  # one merge commit each, on top of what the layer had
-            top = tip(self.repo, b)
-            self.assertEqual(parents(self.repo, top), [before[b], tip(self.repo, "L1" if b == "L2" else "L2")], b)
-            self.assertTrue(has(self.repo, b, sha), b)
-            self.assertEqual(git(self.repo, "show", "{}:shared.txt".format(b)), "L1's line")
-            self.assertNotIn("old.txt", git(self.repo, "ls-tree", "--name-only", b).split())
-        self.assertEqual(tip(self.repo, "L3"), git(own3, "rev-parse", "HEAD"))  # fast-forwarded where it is checked out
-        self.assertEqual(git(own3, "status", "--porcelain"), "")
-        self.assertEqual((own3 / "shared.txt").read_text(), "L1's line\n")
-        # the checks ran on the ticket's tree and on each merged layer, every one exited 0
-        ran = self.ran.read_text().split()
-        self.assertEqual(len(ran), 3, ran)
-        self.assertTrue(all("merge-L2-001" in r or "merge-L3-001" in r for r in ran[1:]), ran)
-        self.assertEqual(len(item["checks"]), 6)
-        self.assertEqual({c["code"] for c in item["checks"]}, {0})
-        self.assertFalse(any(Path(r).exists() for r in ran))  # the hub's merge worktrees are gone
-        self.assertEqual(git(self.repo, "worktree", "list").count("\n"), 1)  # main and wt-L3 only
-        self.assertNotIn(1, self.open_tickets())  # resolved
-        self.main_untouched()
-
-    def test_a_merge_the_fixer_cannot_make_pass_fails_the_ticket_naming_the_files_and_its_report(self):
-        own2 = self.checkout("L2")  # merged in its worktree first; that merge is aborted
-        self.clash()
-        os.environ["FAKE_MERGE"] = "break"
-        self.addCleanup(os.environ.pop, "FAKE_MERGE", None)
-        l2, l3 = tip(self.repo, "L2"), tip(self.repo, "L3")
-        self.layer(1, "L1")
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "failed")
-        item = self.items()["repo/one#1"]
-        self.assertIn("merging L1 into L2 conflicts in ", item["note"])
-        self.assertIn("old.txt", item["note"])
-        self.assertIn("shared.txt", item["note"])
-        self.assertIn("its checks do not pass on L2", item["note"])
-        report = re.search(r"the merge fixer's report: (\S+\.md)", item["note"]).group(1)
-        self.assertTrue(Path(report).is_file())
-        self.assertTrue(report.endswith("1-merge-L2.md"))
-        self.assertEqual((tip(self.repo, "L2"), tip(self.repo, "L3")), (l2, l3))  # nothing above moved
-        self.assertTrue(has(self.repo, "L1", item["commit"]))
-        self.assertEqual(git(own2, "status", "--porcelain"), "")
-        workers = [x for x in self.launched if not x["brief"].startswith("# Merge ")]
-        self.assertEqual(len(workers), 1)
-        self.assertEqual(self.open_tickets()[1]["status"], "open")
-        self.main_untouched()
-
-    def test_tickets_of_one_layer_run_at_once_and_land_one_after_the_other(self):
-        self.layer(1, "L1")
-        self.layer(2, "L1")
-        self.modes = {"repo/one#1": "slow", "repo/one#2": "slow"}
-        os.environ["FAKE_WORKER_SLEEP"] = "1.5"
-        self.hub.queue_set(["repo/one#1", "repo/one#2"], self.hub.state()["queue"]["version"])
-        self.hub.queue_item_agent("repo/one#2", "spare")
-        go(self.hub)
-        self.sup.tick()
-        self.assertEqual([self.state_of("repo/one#1"), self.state_of("repo/one#2")], ["running", "running"])
-        trees = {self.items()["repo/one#{}".format(n)]["tree"] for n in (1, 2)}
-        self.assertEqual(len(trees), 2)
-        self.until(lambda: all(self.state_of("repo/one#{}".format(n)) == "done" for n in (1, 2)))
-        a, b = (self.items()["repo/one#{}".format(n)]["commit"] for n in (1, 2))
-        self.assertEqual(git(self.repo, "rev-list", "--count", "{}..L1".format(self.main_head)), "3")  # own, a, b
-        later = tip(self.repo, "L1")
-        self.assertIn(later, (a, b))
-        earlier = b if later == a else a
-        self.assertEqual(parents(self.repo, later), [earlier])  # the second rebased onto the first: a line
-        for br in ("L2", "L3"):
-            self.assertTrue(has(self.repo, br, a) and has(self.repo, br, b), br)
-        self.main_untouched()
-
-    def test_a_lower_layer_runs_before_a_higher_one(self):
-        self.layer(1, "L2")
-        self.layer(2, "L1")
-        self.modes = {"repo/one#2": "slow"}
-        os.environ["FAKE_WORKER_SLEEP"] = "1"
-        self.hub.queue_set(["repo/one#1", "repo/one#2"], self.hub.state()["queue"]["version"])
-        self.hub.queue_item_agent("repo/one#1", "spare")
-        go(self.hub)
-        self.sup.tick()
-        self.assertEqual([self.state_of("repo/one#1"), self.state_of("repo/one#2")], ["queued", "running"])
-        self.assertIn("lower layer L1", self.items()["repo/one#1"]["waits"]["text"])
-        self.until(lambda: all(self.state_of("repo/one#{}".format(n)) == "done" for n in (1, 2)))
-        low, high = (self.items()["repo/one#{}".format(n)]["commit"] for n in (2, 1))
-        self.assertTrue(subprocess.run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", low, high]).returncode
-                        == 0)  # the higher one was built on the lower one's work, merged up into L2
-        self.assertTrue(has(self.repo, "L3", high) and not has(self.repo, "L1", high))
         self.main_untouched()
 
 
@@ -360,6 +193,129 @@ class MergeUpTest(unittest.TestCase):
         self.assertIsNone(sbqueue.lower_layer_first(t, items, by))
         self.assertEqual(sbqueue.layers_above({"layer": "L1", "stack": list(STACK)}), ["L2", "L3"])
         self.assertIn("not in its map's stack", sbqueue.layer_problem({"layer": "L9", "stack": list(STACK)}))
+
+    def clash(self):
+        """The 26 Nov night's shape (ticket 200): L1 deletes old.txt, which L2 changes, and both change the one line of
+        shared.txt. Both files were on every layer first; L3 has no change of its own to them."""
+        tree = self.repo.parent / "edit"
+
+        def commit(branch, edit, msg=None):
+            where = sbhub.checked_out(str(self.repo), branch)
+            d = Path(where) if where else tree
+            if not where:
+                git(self.repo, "worktree", "add", "-q", str(tree), branch)
+            edit(d)
+            if msg:
+                git(d, "add", "-A")
+                git(d, "commit", "-q", "-m", msg)
+            if not where:
+                git(self.repo, "worktree", "remove", str(tree))
+        commit("L1", lambda d: ((d / "old.txt").write_text("old\n"), (d / "shared.txt").write_text("one line\n")),
+               "L1 adds old.txt and shared.txt")
+        for low, up in (("L1", "L2"), ("L2", "L3")):
+            commit(up, lambda d, low=low: git(d, "merge", "-q", "--no-edit", low))
+        commit("L1", lambda d: (git(d, "rm", "-q", "old.txt"), (d / "shared.txt").write_text("L1's line\n")),
+               "L1 drops old.txt and rewrites shared.txt")
+        commit("L2", lambda d: ((d / "old.txt").write_text("old, changed by L2\n"),
+                                (d / "shared.txt").write_text("L2's line\n")), "L2 changes old.txt and shared.txt")
+
+    def fixer(self, calls):
+        """A merge fixer that settles the clash the way the fake worker does: L1's line, old.txt gone."""
+        def fix(where, files):
+            calls.append(list(files))
+            git(where, "rm", "-q", "-f", "old.txt")
+            (Path(where) / "shared.txt").write_text("L1's line\n")
+            git(where, "add", "-A")
+            git(where, "commit", "-q", "--no-edit")
+            return None
+        return fix
+
+    def merge_with(self, checks, calls):
+        report = self.repo.parent / "1-merge-L2.md"
+        report.write_text("settled\n")
+        fix_tree = str(self.repo.parent / "fix")
+        return fix_tree, lambda low, up, lt, ut, files: sbhub.merge_fixed(
+            str(self.repo), low, up, lt, ut, files, fix_tree, checks, self.fixer(calls), report)
+
+    def test_a_conflict_up_the_stack_goes_to_the_merge_fixer_and_every_layer_above_gets_one_merge(self):
+        own3 = self.repo.parent / "own3"
+        git(self.repo, "worktree", "add", "-q", str(own3), "L3")  # L2 is checked out nowhere: its merge is written without a checkout
+        self.clash()
+        before = {b: tip(self.repo, b) for b in STACK}
+        calls = []
+        fix_tree, fix = self.merge_with(["true"], calls)
+        merged, why = sbhub.merge_up(str(self.repo), list(STACK), fix)
+        self.assertEqual((merged, why), (["L2", "L3"], None))
+        self.assertEqual(calls, [["old.txt", "shared.txt"]])  # L1 into L2 conflicts; L2 into L3 is clean: no fixer there
+        for b in ("L2", "L3"):  # one merge commit each, on top of what the layer had
+            top = tip(self.repo, b)
+            self.assertEqual(parents(self.repo, top), [before[b], tip(self.repo, "L1" if b == "L2" else "L2")], b)
+            self.assertEqual(git(self.repo, "show", "{}:shared.txt".format(b)), "L1's line")
+            self.assertNotIn("old.txt", git(self.repo, "ls-tree", "--name-only", b).split())
+        self.assertEqual(tip(self.repo, "L3"), git(own3, "rev-parse", "HEAD"))  # fast-forwarded where it is checked out
+        self.assertEqual(git(own3, "status", "--porcelain"), "")
+        self.assertEqual((own3 / "shared.txt").read_text(), "L1's line\n")
+        self.assertFalse(Path(fix_tree).exists())  # the hub's merge worktree is gone
+        self.assertEqual(git(self.repo, "worktree", "list").count("\n"), 1)  # main and own3 only
+
+    def test_a_merge_the_fixer_cannot_make_pass_fails_the_ticket_naming_the_files_and_its_report(self):
+        self.clash()
+        l2, l3 = tip(self.repo, "L2"), tip(self.repo, "L3")
+        fix_tree, fix = self.merge_with(["false"], [])  # its checks do not pass on the merge
+        merged, why = sbhub.merge_up(str(self.repo), list(STACK), fix)
+        self.assertEqual(merged, [])
+        self.assertIn("merging L1 into L2 conflicts in ", why)
+        self.assertIn("old.txt", why)
+        self.assertIn("shared.txt", why)
+        self.assertIn("its checks do not pass on L2", why)
+        self.assertRegex(why, r"the merge fixer's report: \S+1-merge-L2\.md")
+        self.assertEqual((tip(self.repo, "L2"), tip(self.repo, "L3")), (l2, l3))  # nothing above moved
+        self.assertFalse(Path(fix_tree).exists())
+
+    def test_a_conflict_the_fixer_gives_up_on_stops_the_merge_up_with_its_reason(self):
+        self.clash()
+        l2 = tip(self.repo, "L2")
+        merged, why = sbhub.merge_up(str(self.repo), list(STACK), lambda *a: "merging L1 into L2 conflicts in old.txt; "
+                                     "the merge fixer left the merge unfinished")
+        self.assertEqual(merged, [])
+        self.assertIn("merging L1 into L2 conflicts in old.txt", why)
+        self.assertEqual(tip(self.repo, "L2"), l2)
+
+    def test_a_layer_ticket_is_cut_from_its_layers_tip_not_from_main(self):
+        l2 = sbhub.layer_tip(str(self.repo), "L2")
+        self.assertEqual(l2, tip(self.repo, "L2"))
+        self.assertNotEqual(l2, git(self.repo, "rev-parse", "main"))
+        tree = self.repo.parent / "home" / "t1"
+        self.assertIsNone(sbhub.make_tree(str(self.repo), str(tree), "sb/t1", l2))
+        self.assertEqual(git(tree, "rev-parse", "HEAD"), l2)
+        self.assertIsNone(sbhub.layer_tip(str(self.repo), "nope"))
+
+    def test_tickets_of_one_layer_run_at_once_and_land_one_after_the_other(self):
+        self.assertEqual(sbhub.layer_parallel(str(self.repo)), sbhub.LAYER_PARALLEL)  # run at once, up to 4 by default
+        git(self.repo, "config", "sb.parallel", "2")
+        self.assertEqual(sbhub.layer_parallel(str(self.repo)), 2)
+        old = tip(self.repo, "L1")
+        trees = {}
+        for n in (1, 2):
+            trees[n] = self.repo.parent / "t{}".format(n)
+            self.assertIsNone(sbhub.make_tree(str(self.repo), str(trees[n]), "sb/t{}".format(n), old))
+            (trees[n] / "t{}.txt".format(n)).write_text("x\n")
+            git(trees[n], "add", ".")
+            git(trees[n], "commit", "-q", "-m", "ticket {}".format(n))
+        a = git(trees[1], "rev-parse", "HEAD")
+        with sbhub.layer_lock(str(self.repo), "L1", wait=0) as first:  # one landing per layer at a time
+            self.assertTrue(first)
+            with sbhub.layer_lock(str(self.repo), "L1", wait=0) as second:
+                self.assertFalse(second)
+        self.assertIsNone(sbhub.move_layer(str(self.repo), "L1", old, a))
+        self.assertEqual(sbhub.move_layer(str(self.repo), "L1", old, git(trees[2], "rev-parse", "HEAD")), sbhub.MOVED)
+        self.assertIsNone(sbhub.rebase_tree(trees[2], a, "layer L1"))  # the second is rebased onto the first
+        b = git(trees[2], "rev-parse", "HEAD")
+        self.assertIsNone(sbhub.move_layer(str(self.repo), "L1", a, b))
+        self.assertEqual(parents(self.repo, b), [a])  # a line
+        self.assertEqual(git(self.repo, "rev-list", "--count", "{}..L1".format(old)), "2")
+
+
 
 
 class ReadyTreeTest(unittest.TestCase):
