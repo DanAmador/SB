@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PRIORITY = "SABCDEF"
@@ -445,11 +446,67 @@ NO_CHECKS_BRIEF = ("- none: this ticket has no check commands. After you finish,
                    "item yourself before you commit (run it, look at the result) and say how under ## Self-checks.")
 
 
-def _ticket_values(t, run_folder):
-    """The {name}s of one ticket in a worker's brief, filled from its row alone."""
+WHERE_SECONDS = 5  # all of one brief's sem lookups; past it the line is dropped
+WHERE_DEFINITIONS = 3  # definitions listed for a name that has several
+WHERE_CALLERS = 5
+
+
+def _where(t, repo, deadline):
+    """Where each of the ticket's `names` is in checkout `repo` now, and who calls it, as sem says; "" with no names,
+    no checkout, no sem on PATH, a sem that fails or a `deadline` (time.monotonic) passed, so the run starts anyway."""
+    names, sem = t.get("names"), shutil.which("sem")
+    if not (names and repo and sem):
+        return ""
+
+    def run(*args):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(sem, WHERE_SECONDS)
+        return subprocess.run([sem, "find", *args], cwd=repo, capture_output=True, text=True, errors="replace",
+                              timeout=left)
+
+    out = []
+    try:
+        for name in names:
+            found = run("--json", "--", name)
+            if found.returncode:
+                return ""
+            defs = json.loads(found.stdout)
+            if not defs:
+                out.append(f"- {name}: not in the tree yet")
+                continue
+            for d in defs[:WHERE_DEFINITIONS]:
+                out.append(f"- {name}: {d['file']} {d['start_line']}-{d['end_line']}")
+                # a name with several definitions is narrowed to this one by its line and file
+                one = [f"{d['name']}@{d['start_line']}", "--in", d["file"]] if len(defs) > 1 else ["--", name]
+                out += _callers(run("--callers", *one))
+            if len(defs) > WHERE_DEFINITIONS:
+                out.append(f"- {name}: and {len(defs) - WHERE_DEFINITIONS} more definitions")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return ""
+    return "\n" + "\n".join(out)
+
+
+def _callers(done):
+    """The lines under a name from a `sem find --callers` run. Its resolved callers are indented two spaces, as is
+    the count of those it left out; the possible callers below them are indented further and are not listed."""
+    unsure = ["  - callers not complete: check with sem find --callers"]
+    if done.returncode:
+        return unsure
+    callers = re.findall(r"^  (?! )[^(\n].* (\S+:\d+)$", done.stdout, re.M)
+    hidden = re.search(r"^  … (\d+) more", done.stdout, re.M)
+    more = max(len(callers) - WHERE_CALLERS, 0) + (int(hidden.group(1)) if hidden else 0)
+    return ([f"  - {c}" for c in callers[:WHERE_CALLERS]] + ([f"  - and {more} more"] if more else []) +
+            (unsure if "INCOMPLETE" in done.stdout else []))
+
+
+def _ticket_values(t, run_folder, repo=None, deadline=0.0):
+    """The {name}s of one ticket in a worker's brief, filled from its row alone; `{where}` is looked up in the
+    worker's checkout `repo` until `deadline`, and empty without one."""
     num = int(t["num"])
     return {
         "map": t["map"], "num": str(num), "num3": f"{num:03d}", "title": t["title"], "why": t["why"],
+        "where": _where(t, repo, deadline),
         "question": t["question"], "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
         "done_when": t["done_when"], "checks": "\n".join(f"- {c}" for c in t["checks"]) or NO_CHECKS_BRIEF,
         "run_folder": str(run_folder),
@@ -492,11 +549,47 @@ def _search_rule(t, repo):
             ". Read by line range, once: never reread a file or range already in your context.")
 
 
+AROUND_MAX = 12  # tickets named on each side of a third try's ticket; the rest are counted
+
+
+def around(t, tickets, map_plain_words=""):
+    """What a review's third try is told of the map around its ticket (hub_usage.REDO_LAST): what the map is for,
+    the tickets it waits on (before it: their work is in the tree) and the open tickets that wait on it (after it:
+    their work is not built yet), each with its files and the command that shows it. `tickets`: sbmap's rows, which
+    hold only open tickets, so a ticket before it with no row is resolved."""
+    by = {key(x): x for x in tickets}
+    mine = key(t)
+
+    def line(k, x, done):
+        m, _, n = k.rpartition("#")
+        show = f"`python3 {SBMAP} show {m} {int(n):03d}`"
+        if x is None:
+            return f"- {k} (resolved, its work is in the tree): {show}; its commits: `git log --grep 'Ticket: {m}/{int(n):03d}'`"
+        paths = ", ".join(x.get("paths") or []) or "no files named"
+        return f"- {k} {x.get('title') or ''} ({done}; {paths}): {show}"
+
+    before = [k for k in dict.fromkeys(_blocker_key(t, b, tickets) for b in t.get("blocked_by") or []) if k]
+    after = [k for k, x in by.items() if k != mine
+             and mine in {_blocker_key(x, b, tickets) for b in x.get("blocked_by") or []}]
+    out = ["\n## The tickets around this one\n"]
+    if map_plain_words:
+        out.append("What the map is for: " + " ".join(map_plain_words.split()) + "\n")
+    for head, keys, done in (
+            ("Before it (this ticket waits on them):", before, "open, not built yet"),
+            ("After it (they wait on this ticket, and are not built yet):", after, "open")):
+        out.append(head)
+        out += [line(k, by.get(k), done) for k in keys[:AROUND_MAX]] or ["- none"]
+        if len(keys) > AROUND_MAX:
+            out.append(f"- and {len(keys) - AROUND_MAX} more: `python3 {SBMAP} route {t['map']} {int(t['num']):03d}`")
+    return "\n".join(out) + "\n"
+
+
 def brief(t, map_plain_words, run_folder, repo, branch):
     """The worker's prompt: templates/session-brief.md with each {name} filled from the ticket alone.
     A line whose value is empty (no paths, say) is dropped; a name the template uses and this does not fill is a bug."""
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
-              "search_rule": _search_rule(t, repo), **_ticket_values(t, run_folder)}
+              "search_rule": _search_rule(t, repo),
+              **_ticket_values(t, run_folder, repo, time.monotonic() + WHERE_SECONDS)}
     return _fill(BRIEF_TEMPLATE, values)
 
 
@@ -505,9 +598,9 @@ def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
     why, work, files, done-when, checks, commit line and report, in bundle order, and the rule: one commit per
     ticket naming its number, its checks after each, stop at the first that fails. `tickets`: the rows in order."""
     tickets = list(tickets)
-    parts = []
+    parts, deadline = [], time.monotonic() + WHERE_SECONDS
     for n, t in enumerate(tickets, 1):
-        parts.append(_fill(BRIEF_TEMPLATE, {**_ticket_values(t, run_folder), "position": str(n)},
+        parts.append(_fill(BRIEF_TEMPLATE, {**_ticket_values(t, run_folder, repo, deadline), "position": str(n)},
                            form="bundle ticket").rstrip("\n"))
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
               "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
@@ -691,18 +784,32 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
     if len(diff) > diff_max:
         diff = diff[:diff_max] + f"\n... cut at {diff_max} characters: read the rest with git show"
     first = (redo or {}).get("commit")
-    if len(shas) > 1:
+    third = int((redo or {}).get("n") or 1) >= 2  # the review's third and last try (hub_usage.REDOS_MAX)
+    if third:
+        first = ((redo or {}).get("commits") or [first])[0]
+    if len(shas) > 2:
+        commit_line = f"Commits {', '.join(shas[:-1])} and {shas[-1]} (each try's, oldest first), in {repo}."
+    elif len(shas) > 1 and third:
+        commit_line = f"Commits {shas[0]} and {shas[1]} (the tries that made one, oldest first), in {repo}."
+    elif len(shas) > 1:
         commit_line = f"Commits {first} (the first try) and {second} (the second try), in {repo}."
     elif shas:
         commit_line = f"Commit {shas[0]}, in {repo}."
-        if redo:
+        if redo and third:
+            commit_line += " It is the only commit of the ticket's three tries."
+        elif redo:
             commit_line += (" It is the first try's: the second try made no commit." if shas[0] == first else
                             " The first try made no commit.")
     else:
         commit_line = "The worker made no commit: its report says no change was needed, or it was research."
     values = {
         "ticket": ticket_text.strip() or "(sbmap could not show the ticket)", "repo": str(repo),
-        "second_try": (f"This is the ticket's second and last try. The first was judged {redo.get('verdict')} by an "
+        "second_try": (f"This is the ticket's third and last try. Two earlier reviews judged the tries before it "
+                       f"short, the last one {(redo or {}).get('verdict')} ({(redo or {}).get('review') or 'not kept'}), and this try "
+                       f"was told the tickets around its own: judge every try's commits together, as one piece of "
+                       f"work, against the Done when. Code it left to a ticket after this one, named in its report, "
+                       f"is not `not met` when that ticket's Done when covers it.") if third and redo else
+                      (f"This is the ticket's second try. The first was judged {redo.get('verdict')} by an "
                        f"earlier review ({redo.get('review') or 'not kept'}) and the second built on it: judge both "
                        f"tries' commits together, as one piece of work, against the Done when.") if redo else "",
         "commit_line": commit_line,

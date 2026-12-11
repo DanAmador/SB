@@ -12,6 +12,24 @@
         "pid": null,
         "pid_start": null,
         "rechecks": 6,
+        "stages": [
+          {
+            "agent": null,
+            "at": 1794528060.0,
+            "model": null,
+            "note": "",
+            "state": "queued",
+            "try": 1
+          },
+          {
+            "agent": null,
+            "at": 1794528060.0,
+            "model": null,
+            "note": "taken out of the queue by you (it was recheck)",
+            "state": "skipped",
+            "try": 1
+          }
+        ],
         "started": null,
         "state": "skipped",
         "title": "D",

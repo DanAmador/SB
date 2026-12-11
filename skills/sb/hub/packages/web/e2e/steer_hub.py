@@ -27,7 +27,7 @@ if sys.argv[1] == "setup":
     sbmap("init", "steer/lab", "--title", "The steer lab", "--why", "A map to steer.", "--destination", "Somewhere.", "--repo", sys.argv[2])
     sbmap("mapset", "steer/lab", "checks=true")
     for title, why in (("Lay the base", "First."), ("Build the wall", "Second."), ("Paint the wall", "Third.")):
-        sbmap("new", "steer/lab", "--title", title, "--why", why, "--done-when", "1. Command: It stands.", "--paths", "src/", "--no-sync")
+        sbmap("new", "steer/lab", "--title", title, "--why", why, "--done-when", "1. Command: python3 tests/test_base.py passes.", "--paths", "src/", "--no-sync")
     sbmap("block", "steer/lab", "3", "2", "--no-sync")
 elif sys.argv[1] == "rows":
     print(json.dumps(hub().tickets(fresh=True)))

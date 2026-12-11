@@ -278,7 +278,8 @@ test.describe("The run's graph", () => {
       // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
-      await page.emulateMedia({ colorScheme: scheme });
+      // at rest: a running box pulses to half opacity, and axe would measure whatever instant it caught
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto("/next/");
       await expect(night(page).getByTestId("night-bar")).toHaveCount(8);
       await page.waitForTimeout(800);
@@ -600,8 +601,12 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.keyboard.press("1");
-  await page.keyboard.press("/");
-  await expect(page.getByRole("searchbox")).toBeFocused();
+  // the page looks for the Queue tab's search for one second after "/"; that tab took 0.6 to 0.9 s to draw on the
+  // test's dev server and failed past it under a full check's load: press again until the search has the focus
+  await expect(async () => {
+    await page.keyboard.press("/");
+    await expect(page.getByRole("searchbox")).toBeFocused({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
 });
 
 test("Active only leaves the projects and maps with something running or queued, and survives a reload", async ({ page }) => {
@@ -766,6 +771,8 @@ test.describe("The live run and its history", () => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     await page.goto("/next/");
+    // the number keys work once the app has drawn: a press right after load is lost on a loaded machine
+    await expect(head(page)).toHaveAttribute("data-live", "true");
     await page.keyboard.press("3");
     const runs = page.getByRole("list", { name: "Runs" });
     await expect(runs.getByRole("listitem")).toHaveCount(2);
@@ -823,7 +830,7 @@ test.describe("The live run and its history", () => {
       // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
-      await page.emulateMedia({ colorScheme: scheme });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       for (const url of ["/next/", "/next/?view=history&night=n-old"]) {
         await page.goto(url);
         await page.waitForTimeout(700);
@@ -912,7 +919,7 @@ for (const [view, scheme] of [["run", "light"], ["run", "dark"], ["waits", "ligh
     // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
     test.slow();
     const { default: AxeBuilder } = await import("@axe-core/playwright");
-    await page.emulateMedia({ colorScheme: scheme });
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
     await page.goto(`/next/?view=${view}`);
     await expect(page.getByRole("tablist", { name: "Views" }).getByRole("tab", { selected: true })).toBeVisible();
     await page.waitForTimeout(500);
@@ -1263,7 +1270,7 @@ test.describe("Map view", () => {
       // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
-      await page.emulateMedia({ colorScheme: scheme });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto("/next/?project=demo&map=demo%2Fboard");
       await expect(page.getByTestId("map-graph").locator(".react-flow__node")).toHaveCount(9);
       await page.waitForTimeout(800);
@@ -1454,7 +1461,7 @@ test.describe("Ticket table", () => {
       // A whole-page axe scan ran past 30 s at load 42 (ticket 153's hub check); slow() gives it 90 s.
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
-      await page.emulateMedia({ colorScheme: scheme });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto(url);
       await expect(rowsOf(page).first()).toBeVisible();
       await tick(page, scheme === "light" ? "Batch B" : "Show the queue in order").check();
@@ -1520,7 +1527,8 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
     await expect(spare.getByRole("switch")).toHaveAttribute("aria-checked", "false");
     await spare.getByRole("switch").click();
     await expect(spare.getByRole("switch")).toHaveAttribute("aria-checked", "true");
-    expect((await calls(page)).agents.at(-1)).toEqual(["main", "spare"]);
+    // the switch turns on from the predicted state before its POST lands: wait for the call, not read it once
+    await expect.poll(async () => (await calls(page)).agents.at(-1)).toEqual(["main", "spare"]);
     await spare.getByRole("switch").click();
     await expect(spare.getByRole("switch")).toHaveAttribute("aria-checked", "false");
     // the last account cannot be switched off
@@ -1561,7 +1569,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
       test.slow();
       const { default: AxeBuilder } = await import("@axe-core/playwright");
       await page.setViewportSize({ width: w, height: w === 375 ? 800 : 900 });
-      await page.emulateMedia({ colorScheme: scheme });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto("/next/?rt=maps");
       await page.locator("li[data-key='demo/board#3']").getByRole("checkbox").check();
       await page.waitForTimeout(500);
@@ -1574,7 +1582,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
   }
 });
 
-test("Review finished now: off while no ticket waits for a review, on with the count once one has landed, and says the review comes at the map's end", async ({ page, request }) => {
+test("Review finished now: off while no ticket waits for a review, on with the count once one has landed, and says when a map's review comes", async ({ page, request }) => {
   await request.post("/api/__restore");
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto("/next/?rt=maps");
@@ -1583,8 +1591,80 @@ test("Review finished now: off while no ticket waits for a review, on with the c
   await request.post("/api/__between");
   const one = page.getByRole("button", { name: "Review 1 finished now" });
   await expect(one).toBeEnabled({ timeout: 10_000 });
-  await expect(page.getByTestId("review-now")).toContainText("reviewed once, when their map's run ends");
+  await expect(page.getByTestId("review-now")).toContainText("finished tickets are reviewed when its run ends");
   const dir = process.env.SB_SHOTS;
+  await page.getByTestId("review-now").scrollIntoViewIfNeeded();
   if (dir !== undefined) await page.screenshot({ path: `${dir}/126-phone.png` });
+  await request.post("/api/__restore");
+});
+
+test("A finished ticket says what holds its map's review, and its map's button reviews that map alone", async ({ page, request }) => {
+  await request.post("/api/__restore");
+  await request.post("/api/__held");
+  const dir = process.env.SB_SHOTS;
+  const states = async (): Promise<Record<string, string>> => {
+    const s = (await (await request.get("/api/state")).json()) as { queue: { items: { key: string; state: string }[] } };
+    return Object.fromEntries(s.queue.items.filter((i) => ["demo/board#2", "demo/board#6", "other/site#1"].includes(i.key)).map((i) => [i.key, i.state]));
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // the map view: the header's button, the box and the table's row say what holds it
+  await page.goto("/next/?project=demo&map=demo%2Fboard");
+  const head = page.getByTestId("map-head");
+  await expect(head).toContainText("2 finished tickets wait for review, held by: 1 queued, 2 running");
+  await expect(head.getByRole("button", { name: "Review this map now" })).toBeEnabled();
+  await expect(page.getByTestId("map-graph")).toContainText("Held: 1 queued, 2 running");
+  if (dir !== undefined) {
+    await head.screenshot({ path: `${dir}/map-head.png` });
+    await page.getByTestId("map-graph").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${dir}/map-view.png` });
+  }
+  await page.getByRole("radio", { name: "Table" }).click();
+  await expect(page.locator("tr[data-key='demo/board#2']")).toContainText("Review waits: 1 queued, 2 running");
+
+  // the run's graph: a frame a map, each with its own button
+  await page.goto("/next/");
+  const frames = page.getByTestId("map-frame");
+  await expect(frames).toHaveCount(2);
+  const demo = frames.filter({ hasText: "The demo board" });
+  const site = frames.filter({ hasText: "The shop site" });
+  await expect(demo).toContainText("held by: 1 queued, 2 running");
+  await expect(site).toContainText("held by: counter-review till ");
+  await expect(page.getByTestId("night-graph")).toContainText("Held: 1 queued, 2 running");
+  await expect(page.getByTestId("night-graph")).toContainText("Held: counter-review till ");
+  if (dir !== undefined) {
+    await page.screenshot({ path: `${dir}/run-graph.png` });
+    await page.getByTestId("night-bar").filter({ hasText: "counter-review" }).scrollIntoViewIfNeeded();
+    await page.getByTestId("night-graph").screenshot({ path: `${dir}/counter-bar.png` });
+  }
+
+  await demo.getByRole("button", { name: "Review this map now" }).click();
+  await expect.poll(states).toEqual({ "demo/board#2": "review", "demo/board#6": "review", "other/site#1": "landed" });
+  await expect(frames).toHaveCount(1);
+
+  // the Maps tab's button still starts what is left
+  await page.goto("/next/?rt=maps");
+  await page.getByRole("button", { name: "Review 1 finished now" }).click();
+  await expect.poll(states).toEqual({ "demo/board#2": "review", "demo/board#6": "review", "other/site#1": "review" });
+
+  // a narrow screen's list names it too
+  await request.post("/api/__held");
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto("/next/?project=demo&map=demo%2Fboard");
+  const list = page.getByRole("list", { name: "Tickets of the map" });
+  await expect(list).toContainText("Review waits: 1 queued, 2 running");
+  if (dir !== undefined) {
+    await list.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${dir}/phone-map.png` });
+  }
+  await request.post("/api/__restore");
+});
+
+test("Review this map now is off on a read-only page", async ({ page, request }) => {
+  await request.post("/api/__restore");
+  await request.post("/api/__held");
+  await page.addInitScript(() => { Object.assign(window, { __SB_WIDGET__: true }); });
+  await page.goto("/next/?project=demo&map=demo%2Fboard");
+  await expect(page.getByTestId("map-head").getByRole("button", { name: "Review this map now" })).toBeDisabled();
   await request.post("/api/__restore");
 });

@@ -25,7 +25,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const app = (landed: number, posts: string[] = []): void => {
+const app = (landed: number, posts: string[] = [], rt: "maps" | "flow" = "maps"): void => {
   vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
     if (init?.method === "POST") {
       posts.push(input);
@@ -33,8 +33,8 @@ const app = (landed: number, posts: string[] = []): void => {
     }
     return Promise.resolve(input.startsWith("/api/state") ? json(stateWith(landed)) : json({ ok: false }, 404));
   }));
-  // the button sits in Run's Maps tab
-  setLink({ rt: "maps" });
+  // the button sits above Run's tabs, so every tab shows it
+  setLink({ rt });
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
 };
 
@@ -43,7 +43,14 @@ describe("the Review finished now button", () => {
     app(2);
     const b = await screen.findByRole("button", { name: "Review 2 finished now" });
     expect((b as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByText("Finished tickets are reviewed once, when their map's run ends.")).not.toBeNull();
+    expect(screen.getByText("A map's finished tickets are reviewed when its run ends, or sooner: at 4 tickets, or after an hour.")).not.toBeNull();
+  });
+
+  it("shows the count large at the top of Run, on the Flow tab too", async () => {
+    app(2, [], "flow");
+    await screen.findByRole("button", { name: "Review 2 finished now" });
+    expect(screen.getByTestId("review-waiting").textContent).toBe("2");
+    expect(screen.getByText("finished tickets wait for their review")).not.toBeNull();
   });
 
   it("is off when nothing waits", async () => {

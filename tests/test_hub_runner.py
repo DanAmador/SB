@@ -1121,6 +1121,12 @@ class AfterSectionTest(unittest.TestCase):
         self.assertEqual(sbmap.after_section("## For the tickets after this\n\n<!-- none -->\n## X\n"), "")
         self.assertEqual(sbmap.after_section("## Self-checks\n- ok\n"), "")
 
+    def test_a_report_that_quotes_the_heading_early_gives_its_last_section(self):
+        import sbmap
+        text = ("# R\n\nThe brief asked for:\n## For the tickets after this\n- early\n\n"
+                "## Self-checks\n- ok\n\n## For the tickets after this\n- late\n")
+        self.assertEqual(sbmap.after_section(text), "- late")
+
 
 class TicketLoopTest(RunnerCase):
     def test_a_new_queue_starts_nothing_until_the_owner_resumes_it(self):
@@ -1240,6 +1246,10 @@ class TicketLoopTest(RunnerCase):
         """After six rechecks it fails and waits for the owner (ticket 103): its map is free again, so the map's
         landed ticket is judged, and Recheck still takes it up."""
         self.sb("set", "repo/one", "001", "tier=opus", "checks=" + self.flaky(99), "--no-sync")
+        # the six rechecks take an hour, so #2's review starts under them (ticket 295): it runs on past the press
+        self.verdicts = {"repo/one#2": "slow"}
+        os.environ["FAKE_REVIEW_SLEEP"] = "8"
+        self.addCleanup(os.environ.pop, "FAKE_REVIEW_SLEEP", None)
         self.resume()
         self.until(lambda: self.state_of("repo/one#1") == "recheck")
         self.until(lambda: self.state_of("repo/one#2") == "landed")
@@ -1250,7 +1260,7 @@ class TicketLoopTest(RunnerCase):
         self.assertIn("press Recheck", item["note"])
         self.assertEqual(self.open_tickets()[1]["status"], "open")  # let go: it waits for the owner
         self.assertEqual(self.calls(), 1 + sbhub.RECHECKS_MAX)
-        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#2"]])  # the map-end review judges the landed one
+        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#2"]])  # one review judged the landed one
         self.hub.ticket_action("recheck", "repo/one#1")  # pressed before the run ends (an ended run's items leave the line)
         self.sup.tick()
         self.assertEqual((self.calls(), self.items()["repo/one#1"]["rechecks"]), (2 + sbhub.RECHECKS_MAX, 1))
@@ -1387,14 +1397,16 @@ class ReviewTest(RunnerCase):
             item, sha = self.items()["repo/one#{}".format(num)], self.sha(num)
             self.assertEqual((item["verdict"], item["commit"]), (verdict, sha))
             self.assertTrue(item["note"].startswith(
-                "judged {} by the Opus review after its second try: It works.".format(verdict)), item["note"])
+                "judged {} by the Opus review after its third try: It works.".format(verdict)), item["note"])
             self.assertEqual((tickets[num]["status"], tickets[num]["claimed_by"]), ("open", None))
             text = self.ticket_text(num)
             self.assertIn("review judged this ticket {} against its Done when".format(verdict), text)
             self.assertIn("- It works.: not met: the fake reviewer found no test for it", text)
             self.assertIn("review: {}\n".format(verdict), text)
-            first = item["redo"]["commit"]
-            self.assertIn("Both tries' commits, {} and {}, are left where they landed.".format(first[:9], sha[:9]), text)
+            first, second = item["redo"]["commits"]
+            self.assertIn("Both tries' commits, {} and {}, are left where they landed.".format(first[:9], second[:9]), text)
+            self.assertIn("The tries' commits, {}, {} and {}, are left where they landed.".format(
+                first[:9], second[:9], sha[:9]), text)
             log = git(self.repos["repo/one"], "log", "--format=%H")
             self.assertIn(sha, log)  # the commits stay
             self.assertIn(first, log)
@@ -1664,13 +1676,13 @@ class ReviewTest(RunnerCase):
     def test_a_ticket_that_waits_on_a_landed_one_starts_and_both_are_judged_at_the_map_end(self):
         # the owner's default: what comes after a landed-but-unjudged ticket may start, the review judging it later
         self.sb("block", "repo/one", "002", "1", "--no-sync")
-        self.verdicts = {"repo/one#1": ["not met", "not met"]}
+        self.verdicts = {"repo/one#1": ["not met", "not met", "not met"]}
         self.only(1, 2)
         self.until(lambda: self.state_of("repo/one#2") == "running")
         self.assertEqual((self.state_of("repo/one#1"), self.reviewed), ("landed", []))
         self.until(lambda: self.state_of("repo/one#1") == "failed")
-        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#1", "repo/one#2"], ["repo/one#1"]])
-        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#2", "repo/one#1"])
+        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#1", "repo/one#2"], ["repo/one#1"], ["repo/one#1"]])
+        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1", "repo/one#2", "repo/one#1", "repo/one#1"])
         self.assertEqual(self.state_of("repo/one#2"), "done")
 
     def test_a_worker_may_write_its_maps_research_folder(self):
@@ -1695,8 +1707,68 @@ class ReviewTest(RunnerCase):
         self.assertIn("blocked", self.items()["repo/one#2"]["note"])
 
 
+class SlowCloseTest(RunnerCase):
+    """Ticket 296: a close (`sbmap resolve`) that only times out never marks a ticket failed."""
+
+    ticket_text, sha, tick_later = ReviewTest.ticket_text, ReviewTest.sha, ReviewTest.tick_later
+
+    def slow_close(self, times):
+        """The first `times` closes run for real and then time out, as one killed late would; the calls, by ticket."""
+        calls, real = [], subprocess.run
+
+        def run(cmd, *a, **kw):
+            if "resolve" not in cmd[2:3]:
+                return real(cmd, *a, **kw)
+            calls.append(cmd[4])
+            if len(calls) > times:
+                return real(cmd, *a, **kw)
+            real(cmd, *a, **kw)
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        patcher = mock.patch.object(subprocess, "run", run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def test_a_close_that_times_out_once_is_run_again_and_the_ticket_is_done(self):
+        calls = self.slow_close(1)
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") in ("done", "failed"))
+        self.assertEqual(self.state_of("repo/one#1"), "done", self.items()["repo/one#1"]["note"])
+        self.assertEqual(calls, ["001", "001"])
+        self.assertNotIn(1, self.open_tickets())
+        text = (self.vault / "wayfinder/repo/one/map.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("issues/done/001"), 1)  # the first, killed late, had listed it: not twice
+
+    def test_a_close_that_always_times_out_leaves_the_ticket_landed_with_a_note_and_asks_nothing(self):
+        real = subprocess.run
+        calls = []
+
+        def run(cmd, *a, **kw):  # never gets as far as writing anything
+            if "resolve" not in cmd[2:3]:
+                return real(cmd, *a, **kw)
+            calls.append(cmd[4])
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        with mock.patch.object(subprocess, "run", run):
+            self.only(1)
+            self.until(lambda: self.items().get("repo/one#1", {}).get("unclosed"))
+            for _ in range(5):
+                self.tick_later(3600)
+        state_fixture(settled_state(self.hub), self.root, "unclosed.json")  # the board reads it (fixtures.test.ts)
+        item = self.items()["repo/one#1"]
+        self.assertEqual((item["state"], item["verdict"], item["commit"]), ("landed", "finished", self.sha(1)))
+        self.assertIn("closing the ticket (`sbmap resolve repo/one 001`) timed out 3 times", item["note"])
+        self.assertEqual((calls, len(self.reviewed)), (["001"] * 3, 1))  # no second review, no further close
+        self.assertEqual((self.hub.state()["questions"], item.get("asks")), ({}, None))
+        self.assertTrue(self.open_tickets()[1]["claimed_by"].startswith("hub main"))
+        self.assertNotIn("failed", self.ticket_text(1))
+        # closed by hand: the item ends
+        self.sb("resolve", "repo/one", "001", "--gist", "A", "--answer", "by hand")
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(len(self.reviewed), 1)
+
+
 class MapReviewTest(RunnerCase):
-    """One second pass per map, once the map's run has ended: a ticket whose checks pass lands, holds nothing, and the
+    """One second pass per map, here once the map's run has ended: a ticket whose checks pass lands, holds nothing, and the
     next one starts at once; the review then judges every landed ticket together."""
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "one/")),)  # both own the same path
 
@@ -1924,8 +1996,8 @@ class CounterReviewTest(RunnerCase):
 
 
 class OncePerMapReviewTest(RunnerCase):
-    """The Opus second pass runs once per map (ticket 096): a busy map's landed tickets wait, however long, until its
-    run ends, and then one review takes them all, with a section on how they fit together that goes on the run
+    """The Opus second pass judges each landed ticket once (ticket 096): a busy map's few, recently landed tickets
+    wait until its run ends, and then one review takes them all, with a section on how they fit together that goes on the run
     board and on each ticket it names. POST /api/review/now starts a map's review at once, busy or not."""
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "three/")),
             ("repo/two", "repoB", ("D", "four/"), ("E", "five/")))
@@ -1956,12 +2028,12 @@ class OncePerMapReviewTest(RunnerCase):
         f = next(iter(sorted((self.vault / "wayfinder" / "repo/one" / "issues").glob("**/{:03d}*.md".format(num)))))
         return f.read_text(encoding="utf-8")
 
-    def test_a_busy_map_is_not_reviewed_however_long_its_tickets_wait_and_its_end_reviews_all_of_them_once(self):
+    def test_a_busy_maps_landed_tickets_wait_under_an_hour_and_its_end_reviews_all_of_them_once(self):
         self.modes = {"repo/one#3": "slow"}
         os.environ["FAKE_WORKER_SLEEP"] = "4"
         self.addCleanup(os.environ.pop, "FAKE_WORKER_SLEEP", None)
         self.two_landed_and_one_running()
-        self.landed_ago(120, "repo/one#1", "repo/one#2")  # two hours: the old 25-minute timer would have fired
+        self.landed_ago(59, "repo/one#1", "repo/one#2")
         for _ in range(5):
             self.sup.tick()
         self.assertEqual((self.reviewed, self.sup.reviews), ([], {}))
@@ -2041,6 +2113,54 @@ class OncePerMapReviewTest(RunnerCase):
         self.assertEqual((r.returncode, r.stdout), (0, "review started: none\n"))
 
 
+class BusyMapReviewTest(RunnerCase):
+    """A busy map's review does not wait for its run to end (ticket 295): four landed tickets or an hour since the
+    first of them landed, whichever comes first, and never a second review of a map beside a running one."""
+    MAPS = (("repo/one", "repoA", *((t, t.lower() + "/") for t in "ABCDEFG")),)
+
+    def reviewed_keys(self):
+        return [x["keys"] for x in self.reviewed]
+
+    def keys(self, *nums):
+        return ["repo/one#{}".format(n) for n in nums]
+
+    def test_four_landed_tickets_start_the_review_while_the_map_still_has_work(self):
+        self.modes = {"repo/one#5": "hang"}  # 6 stays queued behind it
+        self.only(1, 2, 3, 4, 5, 6)
+        self.until(lambda: self.reviewed and self.state_of("repo/one#5") == "running")
+        self.assertEqual(self.reviewed_keys(), [self.keys(1, 2, 3, 4)])  # at four, not before
+        self.assertEqual(self.state_of("repo/one#6"), "queued")
+
+    def test_one_landed_ticket_is_reviewed_an_hour_after_it_landed_while_the_map_is_busy(self):
+        self.modes = {"repo/one#2": "hang"}
+        self.only(1, 2)
+        self.until(lambda: [self.state_of(k) for k in self.keys(1, 2)] == ["landed", "running"])
+        self.clock.t += 59 * 60
+        self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [])
+        self.clock.t += 60
+        self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [self.keys(1)])
+        self.assertEqual(self.state_of("repo/one#2"), "running")  # the map was still busy
+
+    def test_a_map_with_a_review_running_gets_no_second_one_however_many_tickets_wait(self):
+        self.modes = {"repo/one#7": "hang"}
+        self.verdicts = {"repo/one#1": "slow"}
+        os.environ["FAKE_REVIEW_SLEEP"] = "60"
+        self.addCleanup(os.environ.pop, "FAKE_REVIEW_SLEEP", None)
+        self.only(1, 2, 3, 4, 5, 6, 7)
+        self.until(lambda: [self.state_of(k) for k in self.keys(5, 6, 7)] == ["landed", "landed", "running"])
+        self.assertEqual(self.reviewed_keys(), [self.keys(1, 2, 3, 4)])
+        running = self.sup.reviews["repo/one"]
+        self.clock.t += 61 * 60  # past the hour for 5 and 6; the review itself is past its limit only after the tick
+        running["at"] = self.clock.t
+        for _ in range(3):
+            self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [self.keys(1, 2, 3, 4)])
+        self.assertIs(self.sup.reviews["repo/one"], running)
+        self.assertEqual([self.state_of(k) for k in self.keys(5, 6)], ["landed", "landed"])
+
+
 class ReviewRetryTest(RunnerCase):
     """A ticket the review judges partly or not met gets one more try (the item's `redo`), briefed with the review's
     findings and its first commit; if that falls short too, it stays open and waits for the owner."""
@@ -2104,38 +2224,82 @@ class ReviewRetryTest(RunnerCase):
         self.assertIn(second, done)
         self.assertIn("It gets one more try with these findings.", done)
 
-    def test_not_met_twice_ends_after_two_runs_open_with_both_findings_and_waiting_for_the_owner(self):
+    def test_not_met_three_times_ends_after_three_runs_open_with_every_finding_and_waiting_for_the_owner(self):
         self.verdicts = {"repo/one#1": "not met"}
         self.only_one()
         self.until(lambda: self.state_of("repo/one#1") == "failed")
         for _ in range(3):  # nothing more starts for it
             self.sup.tick()
-        self.assertEqual(len(self.runs()), 2)
-        self.assertEqual(len([x for x in self.reviewed if x["key"] == "repo/one#1"]), 2)
-        first, second = self.shas(1)
+        self.assertEqual(len(self.runs()), 3)
+        self.assertEqual(len([x for x in self.reviewed if x["key"] == "repo/one#1"]), 3)
+        first, second, third = self.shas(1)
         t = self.open_tickets()[1]
         self.assertEqual((t["status"], t["claimed_by"]), ("open", None))
         text = self.ticket_text(1)
-        self.assertEqual(text.count("- It works.: not met: the fake reviewer found no test for it"), 2)
+        self.assertEqual(text.count("- It works.: not met: the fake reviewer found no test for it"), 3)
         self.assertIn("It gets one more try with these findings.", text)
         self.assertIn("second try). Both tries' commits", text)
-        self.assertIn("That was its second try: it waits for the owner.", text)
-        self.assertIn(Path(self.items()["repo/one#1"]["redo"]["review"]).name, text)  # the first review, kept
-        log = git(self.repos["repo/one"], "log", "--format=%H")
-        self.assertTrue(first in log and second in log)  # nothing reverted
-        # it ends `failed` with its verdict: the page lists ended failed runs under Waits for you (board.ts waitsFor)
+        self.assertIn("It gets a third and last try, after everything else queued, told these findings and the "
+                      "tickets around it.", text)
+        self.assertIn("third try). The tries' commits, {}, {} and {}, are left".format(
+            first[:9], second[:9], third[:9]), text)
+        self.assertIn("That was its third try: it waits for the owner.", text)
         item = self.items()["repo/one#1"]
-        self.assertEqual((item["state"], item["verdict"], item["commit"]), ("failed", "not met", second))
+        # each review is kept beside the next; the last redo names the second review and every earlier commit
+        self.assertEqual((Path(item["redo"]["review"]).name, item["redo"]["n"], item["redo"]["commits"]),
+                         ("1-review-2.md", 2, [first, second]))
+        self.assertTrue(Path(item["redo"]["review"]).with_name("1-review-1.md").is_file())
+        self.assertIn("1-review-2.md", text)
+        log = git(self.repos["repo/one"], "log", "--format=%H")
+        self.assertTrue(first in log and second in log and third in log)  # nothing reverted
+        # it ends `failed` with its verdict: the page lists ended failed runs under Waits for you (board.ts waitsFor)
+        self.assertEqual((item["state"], item["verdict"], item["commit"]), ("failed", "not met", third))
         self.assertIsNotNone(item["ended"])
-        self.assertTrue(item["note"].startswith("judged not met by the Opus review after its second try"), item["note"])
+        self.assertTrue(item["note"].startswith("judged not met by the Opus review after its third try"), item["note"])
+
+    def test_the_third_try_is_a_new_opus_session_told_the_findings_and_the_tickets_around_it(self):
+        self.sessions, self.verdicts = True, {"repo/one#1": ["not met", "partly", "finished"]}
+        self.only_one()
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        runs, (first, second, third) = self.runs(), self.shas(1)
+        self.assertEqual([x["model"] for x in runs], ["sonnet", "sonnet", "opus"])
+        brief = runs[2]["brief"]
+        self.assertFalse(brief.startswith("Your work landed"), brief[:80])  # the whole brief: a session of its own
+        self.assertIn("## This is the ticket's third and last try", brief)
+        self.assertIn("The earlier tries made commits {} and {}, already in this branch".format(first, second), brief)
+        self.assertIn("the last one partly", brief)
+        self.assertIn("- It works.: not met: the fake reviewer found no test for it", brief)
+        self.assertIn("## The tickets around this one", brief)
+        self.assertIn("Before it (this ticket waits on them):", brief)
+        self.assertIn("After it (they wait on this ticket, and are not built yet):", brief)
+        self.assertNotIn("The tickets around this one", runs[1]["brief"])  # the second try is not told them
+        rv = [x["brief"] for x in self.reviewed if x["key"] == "repo/one#1"]
+        self.assertEqual(len(rv), 3)
+        self.assertIn("This is the ticket's third and last try.", rv[2])
+        self.assertIn("Commits {}, {} and {} (each try's, oldest first)".format(first, second, third), rv[2])
+        self.assertIn("show {} {} {}`".format(first, second, third), rv[2])
+        self.assertNotIn(1, self.open_tickets())  # resolved
+
+    def test_the_third_try_goes_after_everything_else_queued(self):
+        queued = lambda: [i["key"] for i in self.hub.state()["queue"]["items"] if i["state"] == "queued"]
+        self.tick_all()  # queued, nothing started
+        self.assertEqual(queued(), ["repo/one#1", "repo/one#2"])
+        self.sup._apply(self.items()["repo/one#1"], {
+            "state": "redo", "note": "judged not met by the Opus review; a third and last try", "commit": None,
+            "verdict": "not met", "review": None,
+            "redo": {"commit": None, "verdict": "not met", "findings": [], "review": None, "base": None, "n": 2,
+                     "commits": []}})
+        self.assertEqual(queued(), ["repo/one#2", "repo/one#1"])  # ticket 2 does not wait on it: it goes first
+        item = self.items()["repo/one#1"]
+        self.assertEqual((item["model"], item["redo"]["n"], item["tries"]), ("opus", 2, 1))
 
     def test_partly_is_handled_as_not_met(self):
         self.verdicts = {"repo/one#1": "partly", "repo/one#2": ["partly", "finished"]}
         self.resume()
         self.until(lambda: self.state_of("repo/one#1") == "failed" and self.state_of("repo/one#2") == "done")
-        for key, num in (("repo/one#1", 1), ("repo/one#2", 2)):
+        for key, num, tries in (("repo/one#1", 1, 3), ("repo/one#2", 2, 2)):
             runs = self.runs(key)
-            self.assertEqual(len(runs), 2, key)
+            self.assertEqual(len(runs), tries, key)
             self.assert_second_brief(runs[1]["brief"], self.shas(num)[0], "partly")
             self.assertEqual(self.items()[key]["redo"]["verdict"], "partly")
         self.assertEqual(self.open_tickets()[1]["status"], "open")
@@ -2385,9 +2549,9 @@ class NoCommandsTest(RunnerCase):
         line = "It works.: not met: the fake reviewer found no test for it"
         for num, verdict in ((1, "partly"), (2, "not met")):
             item = self.items()["repo/one#{}".format(num)]
-            self.assertEqual(len([x for x in self.launched if x["key"] == item["key"]]), 2)  # the try failed: one more
+            self.assertEqual(len([x for x in self.launched if x["key"] == item["key"]]), 3)  # the try failed: two more
             self.assertEqual(item["redo"]["findings"], ["- " + line])
-            self.assertEqual(item["note"], "judged {} by the Opus review after its second try: {}".format(verdict, line))
+            self.assertEqual(item["note"], "judged {} by the Opus review after its third try: {}".format(verdict, line))
             self.assertEqual(self.open_tickets()[num]["status"], "open")
 
 
@@ -2828,14 +2992,15 @@ class WorkerAsksTest(RunnerCase):
         self.assertIn('"pause": true', Path(self.launched[0]["log"]).read_text(encoding="utf-8"))
         # its slot is free: #2 runs and lands meanwhile, while #1 still waits (no time limit: a week on)
         self.until(lambda: self.state_of("repo/one#2") in ("landed", "done"))
+        self.assertEqual(self.reviewed, [])  # under an hour, its map's second pass waits for it
+        # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
+        state_fixture(settled_state(self.hub), self.root, "asks.json")
         self.clock.t += 7 * 86400
         for _ in range(3):
             self.sup.tick()
         self.assertEqual(self.state_of("repo/one#1"), "asks")
         self.assertIsNone(self.hub.state()["questions"][asks["qid"]]["answer"])
-        self.assertEqual(self.reviewed, [])  # its map's second pass waits for it: it keeps its place in the map
-        # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
-        state_fixture(settled_state(self.hub), self.root, "asks.json")
+        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#2"]])  # #2 waits no longer than that (295)
 
     def test_an_answer_resumes_the_same_session_in_the_same_worktree(self):
         git(self.repos["repo/one"], "config", "sb.parallel", "2")  # its own worktree, as side-by-side tickets get

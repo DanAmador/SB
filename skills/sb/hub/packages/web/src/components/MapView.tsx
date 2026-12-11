@@ -7,16 +7,19 @@ import { Background, Controls, Handle, MarkerType, Panel, Position, ReactFlow, S
 import "@xyflow/react/dist/style.css";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type * as React from "react";
-import type { MapTicket } from "@sb-hub/contract";
+import type { MapTicket, QueueItem } from "@sb-hub/contract";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useMapRoute } from "@/lib/hub.ts";
+import { useMapRoute, useTrail } from "@/lib/hub.ts";
+import { sessionOf } from "@/lib/board.ts";
+import { liveLine } from "@/lib/nightGraph.ts";
 import { setLink, useLink } from "@/lib/link.ts";
-import { dimmed, layoutMap, reachKeys, MAP_STATES, MAP_STATE_WORDS, minutesOf, pickedState, stateCounts, type MapNode, type MapState } from "@/lib/map.ts";
+import { dimmed, layoutMap, reachKeys, MAP_STATES, MAP_STATE_WORDS, minutesOf, NODE_H, pickedState, stateCounts, type MapNode, type MapState } from "@/lib/map.ts";
 import { cn } from "@/lib/utils";
 import { useGraphLayout } from "@/lib/layout.ts";
 import { useBoard } from "./context.tsx";
 import { clearSelection, selected, tick, useSelection } from "@/lib/select.ts";
 import { MapHead } from "./MapHead.tsx";
+import { holdWords } from "@/lib/nightGraph.ts";
 import { TicketTable } from "./TicketTable.tsx";
 
 export const WIDE = "(min-width: 768px)";
@@ -93,6 +96,23 @@ export interface Data extends Record<string, unknown> {
   /** The run's graph: its map's colour, a thick left edge; dashed for a ticket still to come. */
   hue?: string;
   dashed?: boolean;
+  /** A run graph's queue item, while the run is not over: its box says what happens to it now. */
+  item?: QueueItem;
+}
+
+/** The bottom line of a run graph box while its ticket is worked on; nothing for the others. */
+export function LiveLine({ item }: { item: QueueItem }): React.JSX.Element | null {
+  const { state } = useBoard();
+  const trail = useTrail(sessionOf(item), item.state === "running").data;
+  const live = liveLine(item, trail?.actions ?? [], state.now, state.queue.agent);
+  if (live === null) return null;
+  return (
+    <span data-testid="live-line" title={[live.words, live.who, live.age].filter(Boolean).join(" · ")} className="-mx-1 flex items-baseline gap-1 text-[9px] leading-3 whitespace-nowrap">
+      <span className="min-w-0 grow basis-16 truncate">{live.words}</span>
+      {live.who !== "" && <span className="min-w-0 truncate opacity-85">{live.who}</span>}
+      {live.age !== "" && <span className={cn("shrink-0 tabular-nums", live.old ? "rounded-sm bg-card px-0.5 font-semibold text-warn" : "opacity-85")}>{live.age}</span>}
+    </span>
+  );
 }
 
 export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
@@ -102,6 +122,8 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
   const dim = data.dim === true;
   const ticked = data.ticked === true;
   const t = n.ticket;
+  const item = data.item;
+  const live = item !== undefined && (item.state === "running" || item.state === "checking" || item.state === "landing" || item.state === "review");
   const open = (ev: React.MouseEvent): void => {
     // Shift-click ticks; a plain click opens the panel
     if (ev.shiftKey) {
@@ -131,12 +153,16 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
       >
         <span className="flex items-start gap-1.5">
           <TypeGlyph type={t?.type ?? null} />
-          <span className="line-clamp-2 leading-snug font-medium">{n.title}</span>
+          {/* the live line takes the title's second line, unless the box is tall enough for both */}
+          <span className={cn("leading-snug font-medium", live && n.h < NODE_H + 16 ? "line-clamp-1" : "line-clamp-2")}>{n.title}</span>
         </span>
-        <span className="flex items-center gap-1 text-[10px] leading-none">
-          {t !== null && <StateGlyph s={n.state} />}
-          <span className={cn("truncate", n.state === "running" && "font-semibold")}>{data.foot ?? footOf(n, mins)}</span>
-          <Place n={n} />
+        <span className="flex w-full flex-col gap-1">
+          <span className="flex items-center gap-1 text-[10px] leading-none">
+            {t !== null && <StateGlyph s={n.state} />}
+            <span className={cn("truncate", n.state === "running" && "font-semibold")}>{data.foot ?? footOf(n, mins)}</span>
+            <Place n={n} />
+          </span>
+          {item !== undefined && <LiveLine item={item} />}
         </span>
         {ticked && (
           <span className="absolute -top-2 -right-2 flex size-5 items-center justify-center rounded-full bg-foreground text-background">
@@ -187,12 +213,13 @@ function Legend({ counts, pick }: { counts: Readonly<Record<MapState, number>>; 
   );
 }
 
-function List({ map, tickets, states, pick, minsOf }: { map: string; tickets: readonly MapTicket[]; states: ReadonlyMap<number, MapNode>; pick: MapState | null; minsOf: (n: MapNode) => number | null }): React.JSX.Element {
+function List({ map, tickets, states, pick, minsOf, heldOf }: { map: string; tickets: readonly MapTicket[]; states: ReadonlyMap<number, MapNode>; pick: MapState | null; minsOf: (n: MapNode) => number | null; heldOf: (n: MapNode) => string | null }): React.JSX.Element {
   return (
     <ol aria-label="Tickets of the map" className="flex flex-col gap-1.5">
       {tickets.map((t) => {
         const n = states.get(t.num);
         if (!n) return null;
+        const held = heldOf(n);
         return (
           <li key={t.num}>
             <button
@@ -203,7 +230,7 @@ function List({ map, tickets, states, pick, minsOf }: { map: string; tickets: re
               <span className="font-medium">{t.num} {t.title}</span>
               <span className="flex items-center gap-1 text-xs">
                 <StateGlyph s={n.state} />
-                <span className={cn(n.state === "running" && "font-semibold")}>{stateLine(n, minsOf(n))}</span>
+                <span className={cn(n.state === "running" && "font-semibold")}>{held === null ? stateLine(n, minsOf(n)) : `Review waits: ${held}`}</span>
                 {t.blocked_by.length > 0 && <span> · after {t.blocked_by.map((b) => (b.num === null ? b.title : b.map === map ? String(b.num) : `${b.map}#${String(b.num)}`)).join(", ")}</span>}
                 <Place n={n} />
               </span>
@@ -293,9 +320,18 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
     const key = keyOf(map, n.ticket);
     return minutesOf(state.queue.items.find((i) => i.key === key && i.state === "running")?.started, state.now);
   };
+  // a landed ticket's box and row say what holds its map's review (ticket 297)
+  const heldOf = (n: MapNode): string | null => {
+    const i = n.ticket === null ? undefined : state.queue.items.find((q) => q.key === keyOf(map, n.ticket ?? { num: -1 }));
+    return i === undefined ? null : holdWords(i);
+  };
+  const footWith = (n: MapNode): { foot?: string } => {
+    const held = heldOf(n);
+    return held === null || n.ticket === null ? {} : { foot: `${String(n.ticket.num)} · Held: ${held}` };
+  };
   const running = new Set(layout.nodes.filter((n) => n.state === "running" && n.ticket !== null).map((n) => n.id));
   const nodes: Node<Data>[] = layout.nodes.map((n) => ({
-    id: n.id, type: "box", position: { x: n.x, y: n.y }, width: n.w, height: n.h, data: { n, map, mins: minsOf(n), dim: dimmed(n, pick), ticked: keys.has(keyOf(map, n.ticket ?? { num: -1 })) }, selected: n.ticket !== null && keys.has(keyOf(map, n.ticket)), draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
+    id: n.id, type: "box", position: { x: n.x, y: n.y }, width: n.w, height: n.h, data: { n, map, ...footWith(n), mins: minsOf(n), dim: dimmed(n, pick), ticked: keys.has(keyOf(map, n.ticket ?? { num: -1 })) }, selected: n.ticket !== null && keys.has(keyOf(map, n.ticket)), draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
   }));
   // an arrow into or out of a running box takes the accent, so the eye follows what the run feeds
   const edges: Edge[] = layout.edges.map((e) => {
@@ -380,7 +416,7 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
           )}
         </div>
       ) : (
-        <List map={map} tickets={route.tickets} states={own} pick={pick} minsOf={minsOf} />
+        <List map={map} tickets={route.tickets} states={own} pick={pick} minsOf={minsOf} heldOf={heldOf} />
       )}
     </section>
   );

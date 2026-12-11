@@ -175,14 +175,19 @@ export type ItemState = z.infer<typeof ItemState>;
 export const Verdict = z.enum(["finished", "partly", "not met"]);
 export type Verdict = z.infer<typeof Verdict>;
 
-/** The one more try a first review that was not finished asks for: the first try's commit, verdict and findings. */
+/** The try a review that was not finished asks for: the judged try's commit, verdict and findings. The second try
+ * goes first in the queue; the third and last goes after everything else queued, told the tickets around it. */
 export const Redo = z.strictObject({
-  /** null: the first try made no commit (its report said no change was needed). */
+  /** null: the judged try made no commit (its report said no change was needed). */
   commit: z.string().nullable(),
+  /** The reviews that sent the ticket back so far; absent: 1 (its second try is next), 2: its third and last. */
+  n: z.number().int().optional(),
+  /** With `n` 2: the commit of every try so far, oldest first, each once. */
+  commits: z.array(z.string()).optional(),
   verdict: z.enum(["partly", "not met"]),
   /** The review's not-met lines (all its lines when none says not met), each starting "- ". */
   findings: z.array(z.string()),
-  /** The first review's file, kept as <num>-review-1.md. */
+  /** That review's file, kept as <num>-review-<n>.md. */
   review: z.string().nullable(),
   /** The first try's base commit. */
   base: z.string().nullable(),
@@ -229,6 +234,20 @@ export type DoneWhenLock = z.infer<typeof DoneWhenLock>;
 export const DoneWhenChange = z.strictObject({ was: z.string(), now: z.string(), at: Seconds });
 export type DoneWhenChange = z.infer<typeof DoneWhenChange>;
 
+/** One stage an item went through (hub_state.note_stage, ticket 304): appended each time its state changes, and when a
+ * new try runs. `at` is the hub's clock; `try` counts from 1 (a queued or running item is on `tries` + 1, any other
+ * state keeps the try before it); `agent` is the account it ran on (its runner, else its pinned agent); `note` is the
+ * item's note at that moment. */
+export const Stage = z.strictObject({
+  state: ItemState,
+  at: Seconds,
+  try: z.number().int(),
+  model: z.string().nullable().optional(),
+  agent: z.string().nullable().optional(),
+  note: z.string(),
+});
+export type Stage = z.infer<typeof Stage>;
+
 const itemFields = {
   key: z.string(),
   agent: z.string().nullable(),
@@ -239,6 +258,9 @@ const itemFields = {
   started: Seconds.nullable(),
   ended: Seconds.nullable(),
   title: z.string().optional(),
+  /** Every stage it went through, oldest first, at most 80 (the oldest dropped); kept across hub restarts and when the
+   * owner queues it again. Absent on an item written before ticket 304. */
+  stages: z.array(Stage).optional(),
   /** The id of the night it belongs to; absent while it waits for Start, and from the hub's own jobs. */
   night: z.string().optional(),
   repo: z.string().optional(),
@@ -287,6 +309,9 @@ const itemFields = {
   verdict: Verdict.nullable().optional(),
   /** Set when it landed but its review could not start: why. The commit stays; Recheck runs the review again. */
   unreviewed: z.string().nullable().optional(),
+  /** Set on a landed item that was judged but whose ticket's close timed out every time: no second review runs, and
+   * it ends once the ticket is closed. */
+  unclosed: z.boolean().optional(),
   /** Its review file, <run>/<num>-review.md, once the review started. */
   review: z.string().nullable().optional(),
   /** The one more try its first review asked for (partly or not met): set once, there is no other. Dropped when
@@ -322,6 +347,20 @@ const itemFields = {
   /** obsidian:// links to its notes, added by the TypeScript server (links.ts). */
   links: Links,
 };
+
+/** What a landed ticket's review waits for (ticket 297): its map's tickets the run has yet to end, counted by what
+ * they are at; or its map's review already running; or, until `counter_until`, room on another program (ticket 290). */
+export const ReviewHold = z.strictObject({
+  queued: z.number().int().optional(),
+  running: z.number().int().optional(),
+  checking: z.number().int().optional(),
+  recheck: z.number().int().optional(),
+  asks: z.number().int().optional(),
+  handed: z.number().int().optional(),
+  reviewing: z.boolean().optional(),
+  counter_until: Seconds.optional(),
+});
+export type ReviewHold = z.infer<typeof ReviewHold>;
 
 export const TicketItem = z.strictObject({
   ...itemFields,
@@ -414,6 +453,8 @@ export const TicketItem = z.strictObject({
    * to its review). Nothing landed: it waits as recheck with no due time (or landed, unreviewed) for the owner to
    * accept the new list or put the old one back (POST /api/ticket/done_when_accept or done_when_restore). */
   done_when_changed: DoneWhenChange.optional(),
+  /** On a `landed` ticket: why its review has not started; absent when nothing holds it. */
+  review_hold: ReviewHold.optional(),
   /** That chat asked to land it or send it back; the hub does it at its next tick. */
   integrate_ask: z.strictObject({ action: z.enum(["land", "back"]), by: z.string(), note: z.string(), at: Seconds }).optional(),
   /** While a joined chat builds it itself (`runner` "chat", `agent` that chat, ticket 173): the account choice it had
@@ -836,6 +877,9 @@ export const TicketRow = z.strictObject({
   blocked_by: z.array(z.union([z.number().int(), z.string()])),
   blocked_by_open: z.array(z.union([z.number().int(), z.string()])),
   paths: z.array(z.string()),
+  /** The functions and classes it changes (`sbmap new --names`), [] when it names none; optional while an older
+   * sbmap runs. */
+  names: z.array(z.string()).optional(),
   tier: z.string(),
   /** Its stack layer (a git branch of its map's `stack`) and that stack, bottom to top (ticket 194); optional while
    * an older hub runs. */
@@ -1203,6 +1247,8 @@ export const EventBody = z.strictObject({
 });
 export const EventAnswer = z.strictObject({ ok: z.literal(true), event: EventRow });
 export const ClearQuietAnswer = z.strictObject({ ok: z.literal(true), cleared: z.number().int() });
+/** POST /api/review/now: `map` starts that map's review alone; none starts every map's. */
+export const ReviewNowBody = z.strictObject({ map: z.string().min(1).optional() });
 /** POST /api/review/now: the maps whose review it started (none while each already runs one). */
 export const ReviewNowAnswer = z.strictObject({ ok: z.literal(true), started: z.array(z.string()) });
 export const ScanAnswer = z.strictObject({ ok: z.literal(true), installed: z.record(z.string(), Installed) });

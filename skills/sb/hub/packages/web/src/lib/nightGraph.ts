@@ -9,9 +9,10 @@
  * project, one ticket per project at a time unless the project runs more at once). Every 'after' is an arrow, also
  * across projects, and each project's last ticket points at one Done box. Pure: no React, no DOM.
  */
-import type { MapRoute, Queue, QueueItem, TicketRow } from "@sb-hub/contract";
-import { CHAT_RUNNER, ESTIMATE, folder, itemInScope, landedShort, itemMapKey, itemTitle, mapTitle, projOf, type Scope } from "./board.ts";
+import type { MapRoute, Queue, QueueItem, TicketRow, TrailAction } from "@sb-hub/contract";
+import { accountOf, ago, CHAT_RUNNER, ESTIMATE, folder, itemInScope, landedShort, itemMapKey, itemTitle, mapTitle, projOf, SILENT, type Scope } from "./board.ts";
 import { mapState, NODE_H, NODE_W, type MapState } from "./map.ts";
+import { actionWords, newestCall } from "./sessions.ts";
 
 /** Between rows, and between boxes side by side in a column. */
 export const GAP = 24;
@@ -420,11 +421,48 @@ function chatRunning(i: QueueItem): string {
   return `In ${who}`;
 }
 
+/** What a landed ticket's review waits for (ticket 297), in words; null when the hub says nothing holds it. */
+export function holdWords(i: QueueItem): string | null {
+  if (i.kind !== "ticket" || i.state !== "landed" || i.review_hold === undefined) return null;
+  const h = i.review_hold;
+  if (h.reviewing === true) return "this map's review is running";
+  if (h.counter_until !== undefined) return `counter-review till ${clock(h.counter_until)}`;
+  const parts = ([[h.queued, "queued"], [h.running, "running"], [h.checking, "in checks"], [h.recheck, "recheck"], [h.asks, "to answer"], [h.handed, "to integrate"]] as const)
+    .flatMap(([n, w]) => (n === undefined ? [] : [`${String(n)} ${w}`]));
+  return parts.length === 0 ? null : parts.join(", ");
+}
+
 /** A box's second line: where it is, and for a finished run how long it took. */
 export function footOf(i: QueueItem, p: number | null): string {
+  const held = holdWords(i);
+  if (held !== null) return `Held: ${held}`;
   if (p !== null) return `${STATE_WORDS[i.state]} ${String(p)}`;
   const words = i.runner === CHAT_RUNNER ? (i.state === "running" ? chatRunning(i) : i.state === "done" ? "Done in a chat" : "A chat stopped, still open") : landedShort(i) ? "Landed, needs your look" : i.kind === "ticket" && i.handed ? `To integrate · ${i.handed.to}` : STATE_WORDS[i.state];
   return i.started != null && i.ended != null && i.ended > i.started ? `${words} · ${took(i.ended - i.started)}` : words;
+}
+
+/** A box's live line: what happens to its ticket right now. */
+export interface Live {
+  words: string;
+  /** Agent, model and, from the second one on, the try; "" outside a worker's run. */
+  who: string;
+  /** How long since the worker's last action; "" when there is none. */
+  age: string;
+  /** That action is over 5 minutes old. */
+  old: boolean;
+}
+/**
+ * The live line of a running, checking, landing or in-review item, else null. Running: its worker's newest action
+ * (`actions`, the trail), who runs it and how long ago. The others have no trail: the item's own note.
+ */
+export function liveLine(i: QueueItem, actions: readonly TrailAction[], now: number, queueAgent: string | null | undefined): Live | null {
+  const note = i.note.split("\n")[0] ?? "";
+  if (i.state === "checking" || i.state === "landing" || i.state === "review") return note === "" ? null : { words: note, who: "", age: "", old: false };
+  if (i.state !== "running") return null;
+  const call = newestCall(actions);
+  const at = call === undefined ? null : (call.end ?? call.start);
+  const who = [accountOf(i, queueAgent), i.model ?? "", i.tries > 0 ? `try ${String(i.tries + 1)}` : ""].filter(Boolean).join(" · ");
+  return { words: actionWords(actions) ?? (note || "starting"), who, age: at === null ? "" : ago(now, at), old: at !== null && now - at > SILENT };
 }
 
 /** What both layouts share: one item per key, the 'after' arrows among them, the cards and the chips, what is shown. */

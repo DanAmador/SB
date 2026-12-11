@@ -558,6 +558,8 @@ export const SILENT = 300;
 export const CHAT_RUNNER = "chat";
 /** The session that works on a running item: a queue worker goes by the item's key, a chat by its own id. */
 export const sessionOf = (i: QueueItem): string => (i.runner === CHAT_RUNNER && i.agent !== null ? i.agent : i.key);
+/** Who works on an item: its account, else the run's, or "in a chat". */
+export const accountOf = (i: QueueItem, queueAgent: string | null | undefined): string => (i.runner === CHAT_RUNNER ? "in a chat" : (i.runner ?? i.agent ?? queueAgent ?? ""));
 
 export type RunTone = "ok" | "quiet" | "stuck" | "blocked";
 export interface RunRow {
@@ -601,7 +603,7 @@ export function runRows(state: State, ix: TicketIndex): RunRow[] {
         map,
         mapName: map.split("/").pop() ?? "",
         project: itemProject(i, t),
-        account: i.runner === CHAT_RUNNER ? "in a chat" : (i.runner ?? i.agent ?? state.queue.agent ?? ""),
+        account: accountOf(i, state.queue.agent),
         runFor: state.now - started,
         last: (a?.note ?? firstLine(i.note)) || "starting",
         lastAt,

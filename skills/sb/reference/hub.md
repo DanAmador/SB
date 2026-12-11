@@ -215,11 +215,23 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   first. A failed try's retry (the Opus one too) starts a new session, told every earlier try's commit
   and the last report. No session kept, its file missing or older than a day, or a resume that ends
   with an error before any turn: the try starts afresh with the whole brief and the old log's path.
+- **The review's tries**: a ticket judged `partly` or `not met` gets one more try, first in the queue, in its
+  worker's session, told the lines not met. Judged short again, it gets a third and last try (`REDOS_MAX`): after
+  everything else queued (before the queued tickets that wait on it), on Opus, in a session of its own, told the
+  findings and the tickets around its own: what the map is for, the tickets it waits on and the open tickets that
+  wait on it, each with its files (`sbqueue.around`). It uses what a ticket before it built and leaves to a ticket
+  after it what is that ticket's work. Each review judges every try's commits together and is kept as
+  `<num>-review-<n>.md`. After the third, or once the ticket has had `TRIES_MAX` tries of any kind, it stays open
+  and waits for the owner. No verdict reverts a commit. The review also judges `not met` a change that copies code
+  the repo already has, or breaks a caller outside the ticket, naming both places.
 - **Review**: a ticket whose checks pass lands (`landed`, with `landed_at`) and waits for its map's Opus
-  review, once per map (ticket 096: no timer), which judges every landed ticket no review holds. It starts when
-  the map's run ends. `POST /api/review/now {}` (`sbhub review-now`, the page's Review now) starts it at once for
-  every map with landed tickets, busy or not, and answers `{ok, started: [maps]}`; a map whose review runs starts
-  nothing new, and the map-end review then takes only the leftovers. A review of two tickets or more also writes
+  review, once per map at a time, which judges every landed ticket no review holds, each ticket once. It starts
+  when the map's run ends, or sooner on a busy map: once four landed tickets wait for it, or an hour after the first
+  of them landed (ticket 295). `POST /api/review/now {}` (`sbhub review-now`, the Maps tab's Review finished now) starts it
+  at once for every map with landed tickets, busy or not, and answers `{ok, started: [maps]}`; `{map}`
+  (`--map`, the page's Review this map now) starts that map's alone. A landed ticket's `review_hold` says what it
+  waits for: its map's tickets by what they are at (`queued`, `running`, `checking`, `recheck`, `asks`, `handed`),
+  `reviewing`, or `counter_until`. A map whose review runs starts nothing new, and the next review then takes only the leftovers. A review of two tickets or more also writes
   how they fit together (`<run>/review-fit.md`); the hub appends its lines to the map's run board and comments
   each line on the tickets it names (`#<num>`). It closes and reopens nothing. No review starts while the hub
   rebuilds its own code. A review running when the hub stops is started afresh, once, by the next hub, even on a
@@ -340,7 +352,7 @@ Commands (`scripts/sbhub.py`):
 | `queue pause\|resume` | hold or release the queue |
 | `queue agents <name>...` | the night's pool, in preference order |
 | `queue job --project P --agent A [--model M] [--name N] (--prompt T \| --prompt-file F)` | a one-off job |
-| `review-now` | start the review of every map with landed, unreviewed tickets, now |
+| `review-now [--map M]` | start the review of every map with landed, unreviewed tickets (or of M alone), now |
 | `agents [--scan]` | installed agents and each one's model per tier; `--scan` finds `~/.claude*` configs, `agy` and `~/.codex*` |
 | `agents --model NAME:TIER=MODEL` | the model an agent runs for a tier, e.g. `agy:opus=claude-opus-5-5-medium`; `agy:opus=` puts back its default |
 

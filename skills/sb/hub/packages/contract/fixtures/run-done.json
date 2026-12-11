@@ -29,6 +29,16 @@
           "kind": "ticket",
           "night": "night-fixture-2",
           "note": "sess-1 asked to send it back: name it better",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "sess-1 asked to send it back: name it better",
+              "state": "handed",
+              "try": 1
+            }
+          ],
           "started": null,
           "state": "handed",
           "tries": 0
@@ -48,6 +58,16 @@
           "night": "night-fixture-2",
           "note": "sess-1 says it is built: its checks run",
           "runner": "chat",
+          "stages": [
+            {
+              "agent": "chat",
+              "at": 1794528060.0,
+              "model": null,
+              "note": "sess-1 says it is built: its checks run",
+              "state": "running",
+              "try": 1
+            }
+          ],
           "started": 1794528060.0,
           "state": "running",
           "tries": 0

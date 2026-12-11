@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { State, TicketRow } from "@sb-hub/contract";
 import { NODE_H, NODE_W } from "./map.ts";
-import { atOnceOf, BAR_GAP, chunkGraph, CHUNK_W, clock, countsLine, DONE_ID, focusOf, frozenInfo, spanOf, GAP, HEAD, infoOf, LEFT, nightGraph, pathsMeet, pathsOf, projectOf, ROW_H, tangle, type ChunkGraph, type ChunkInput, type NightInput, type TicketInfo } from "./nightGraph.ts";
-import type { Queue } from "@sb-hub/contract";
+import { atOnceOf, BAR_GAP, chunkGraph, CHUNK_W, clock, countsLine, DONE_ID, focusOf, frozenInfo, spanOf, GAP, HEAD, infoOf, LEFT, liveLine, nightGraph, pathsMeet, pathsOf, projectOf, ROW_H, tangle, type ChunkGraph, type ChunkInput, type NightInput, type TicketInfo } from "./nightGraph.ts";
+import type { Queue, TrailAction } from "@sb-hub/contract";
 import { addLinks, NightDetail } from "@sb-hub/contract";
 
 const links = (report: string | null) => ({ ticket: null, map: null, board: null, report, log: null });
@@ -686,5 +686,23 @@ describe("nightGraph, queued tickets folded per map (linked-maps 263)", () => {
   it("leaves a hidden map out of the folds", () => {
     const g = fRun({ fold: true, hidden: new Set(["alpha/zed"]) });
     expect(g.folds.map((f) => f.id)).toEqual(["fold:alpha/one"]);
+  });
+});
+
+describe("liveLine (ticket 303)", () => {
+  const action = (end: number): TrailAction => ({ tool: "Bash", label: "pnpm  typecheck", start: end - 1, end, ok: true, sub: false });
+  const running = it_("alpha/one#1", "running", { runner: "main", model: "opus" });
+
+  it("ages the newest action, and marks it past 5 minutes", () => {
+    expect(liveLine(running, [action(1000)], 1020, null)).toEqual({ words: "Bash: pnpm typecheck", who: "main · opus", age: "20s ago", old: false });
+    expect(liveLine(running, [action(1000)], 1300, null)?.old).toBe(false);
+    expect(liveLine(running, [action(1000)], 1301, null)?.old).toBe(true);
+  });
+
+  it("says starting before the first action, and nothing for a state with no line", () => {
+    expect(liveLine(running, [], 1000, null)).toMatchObject({ words: "starting", age: "", old: false });
+    expect(liveLine(it_("alpha/one#1", "queued", { note: "n" }), [], 1000, null)).toBeNull();
+    expect(liveLine(it_("alpha/one#1", "landing", { note: "merging\nmore" }), [], 1000, null)?.words).toBe("merging");
+    expect(liveLine(it_("alpha/one#1", "review"), [], 1000, null)).toBeNull();
   });
 });

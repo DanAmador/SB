@@ -1,0 +1,31 @@
+{
+ "agent": "main",
+ "base": "0000000000000000000000000000000000000000",
+ "branch": null,
+ "checks": [
+  {
+   "cmd": "true",
+   "code": 0,
+   "secs": 0.5,
+   "tail": ""
+  }
+ ],
+ "commit": "0000000000000000000000000000000000000000",
+ "key": "repo/one#1",
+ "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
+ "media": [],
+ "model": "sonnet",
+ "note": "commit 000000000 landed, but closing the ticket (`sbmap resolve repo/one 001`) timed out 3 times: it stays landed and claimed until it is closed by hand",
+ "redo": null,
+ "report": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.md",
+ "retry": null,
+ "review": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review.md",
+ "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+ "state": "landed",
+ "stop": null,
+ "stops": 0,
+ "tree": null,
+ "tries": 1,
+ "unclosed": true,
+ "verdict": "finished"
+}

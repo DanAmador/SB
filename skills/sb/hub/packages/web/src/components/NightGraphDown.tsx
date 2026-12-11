@@ -24,6 +24,7 @@ import { ProjectChips, ScrollRow, tally } from "./bits.tsx";
 import { Box, StateGlyph, TONE, useWide, type Data } from "./MapView.tsx";
 import { useNow } from "./QuestionCard.tsx";
 import { useBoard } from "./context.tsx";
+import { MapReviews } from "./RunControls.tsx";
 
 /** The queue item as the map graph's node: the same box, drawn by the same code. */
 function nodeOf(b: NightBox | A.NightBox, w: number, h: number): MapNode {
@@ -352,7 +353,7 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
   const fixed = { draggable: false, connectable: false, selectable: false, focusable: false } as const;
   const boxNode = (b: NightBox | A.NightBox, w: number, h: number): Node<Data> => ({
     id: b.id, type: "box", position: { x: b.x, y: b.y }, width: w, height: h, draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
-    data: { n: nodeOf(b, w, h), map: b.map, ...(b.place === null && { foot: b.foot }), key: b.id, report: b.report, flash: changed.has(b.id), hue: b.hue, dashed: b.phase === "next" },
+    data: { n: nodeOf(b, w, h), map: b.map, ...(b.place === null && { foot: b.foot }), key: b.id, report: b.report, flash: changed.has(b.id), hue: b.hue, dashed: b.phase === "next", ...(frozen === undefined && { item: b.item }) },
   });
   const doneNode = (d: NightDone): Node => ({ id: DONE_ID, type: "done", position: { x: d.x, y: d.y }, width: NODE_W, height: NODE_H, data: { d, across: g.across }, ...fixed });
   const nodes: Node[] = g.across ? [
@@ -415,6 +416,7 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
         {title ?? "The run"}
         <span className="text-xs font-normal text-muted-foreground" data-testid="run-counts">{g.line}</span>
       </h2>
+      {frozen === undefined && <MapReviews frames={g.frames} />}
       {wide ? (
         <div ref={frame} data-testid="night-graph" className="flex h-[calc(100dvh-17rem)] min-h-96 w-full flex-col overflow-hidden rounded-lg border bg-card">
           <div className="min-h-0 flex-1">

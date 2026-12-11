@@ -892,8 +892,8 @@ class UnityKind(hub_kinds.PlainKind):
         compiled = {"sha": hub_git._git(repo, "rev-parse", "HEAD") or head, "at": now}
         if verdict == "works":
             played = {"sha": head, "at": now, "by": "integrator", "report": str(report) if report.is_file() else None}
-            return {**runner.result(item, "landed", "landed and played in Unity on {}; the Opus review judges it when its "
-                                  "map's run ends".format(head[:9]), run, head, checks),
+            return {**runner.result(item, "landed", "landed and played in Unity on {}; the Opus review judges it with its "
+                                  "map's next batch".format(head[:9]), run, head, checks),
                     "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
         why = stage.get("unplayed") or "the integrator ended with no verdict"
         if stage.get("only"):  # a Unity pass that played nothing: the owner's again, never a second pass in a row
@@ -904,8 +904,8 @@ class UnityKind(hub_kinds.PlainKind):
                     "In Play lines".format(compiled["sha"][:9], why))
             return {**runner.result(item, "landed", note, run, head, checks), "unplayed": why,
                     "checked": "the after-landing checks (compile only): nothing was played", "compiled": compiled}
-        note = "landed and compiled on {}, nothing played in Unity ({}); the Opus review judges it when its map's " \
-               "run ends".format(compiled["sha"][:9], why)
+        note = "landed and compiled on {}, nothing played in Unity ({}); the Opus review judges it with its map's " \
+               "next batch".format(compiled["sha"][:9], why)
         return {**runner.result(item, "landed", note, run, head, checks), "compiled": compiled,
                 "checked": "the after-landing checks (compile only): nothing was played"}
 
@@ -1343,8 +1343,8 @@ class UnityKind(hub_kinds.PlainKind):
                     played = {"sha": head, "at": now, "by": "integrator",
                               "report": str(report) if report.is_file() else None}
                     res_m: Mapping[str, Any] = {**sup.runner.result(
-                        it_m, "landed", "landed and played in Unity on {}; the Opus review judges it when its map's "
-                        "run ends".format(head[:9]), sub_m, m["sha"], m_checks),
+                        it_m, "landed", "landed and played in Unity on {}; the Opus review judges it with its map's "
+                        "next batch".format(head[:9]), sub_m, m["sha"], m_checks),
                         "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
                 else:
                     why_u = stage.get("unplayed") or "the integrator ended with no verdict"
@@ -1358,7 +1358,7 @@ class UnityKind(hub_kinds.PlainKind):
                     else:
                         res_m = {**sup.runner.result(
                             it_m, "landed", "landed and compiled on {}, nothing played in Unity ({}); the Opus review "
-                            "judges it when its map's run ends".format(compiled["sha"][:9], why_u),
+                            "judges it with its map's next batch".format(compiled["sha"][:9], why_u),
                             sub_m, m["sha"], m_checks),
                             "compiled": compiled, "checked": "the after-landing checks (compile only): nothing was played"}
                 b["done"].append({"key": k, "res": res_m})

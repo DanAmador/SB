@@ -14,13 +14,14 @@ import { useMapRoutes } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { liveItems } from "@/lib/night.ts";
 import { NODE_H, NODE_W } from "@/lib/map.ts";
-import { atOnceOf, BAR_GAP, BAR_H, chunkGraph, CLOCK_H, DONE_ID, frozenInfo, infoOf, LEFT, pathsOf, type ChunkBar, type ChunkGraph, type ChunkMemo, type NightFrame } from "@/lib/nightGraph.ts";
+import { atOnceOf, BAR_GAP, BAR_H, chunkGraph, CLOCK_H, DONE_ID, frozenInfo, infoOf, holdWords, LEFT, pathsOf, type ChunkBar, type ChunkGraph, type ChunkMemo, type NightFrame } from "@/lib/nightGraph.ts";
 import { cn } from "@/lib/utils";
 import { itemProject } from "@/lib/board.ts";
 import { ProjectChips, ScrollRow, tally } from "./bits.tsx";
-import { StateGlyph, TONE, useWide } from "./MapView.tsx";
+import { LiveLine, StateGlyph, TONE, useWide } from "./MapView.tsx";
 import { useNow } from "./QuestionCard.tsx";
 import { useBoard } from "./context.tsx";
+import { MapReviews } from "./RunControls.tsx";
 
 /** One chip per map (spans, not list rows, so j and k skip them): pressed shows it, unpressed hides it with its arrows; the arrow opens the map's own graph. */
 function Chips({ frames, hide, fit }: { frames: readonly NightFrame[]; hide: (map: string) => void; fit?: (project: string) => void }): React.JSX.Element {
@@ -131,9 +132,11 @@ const MIN_RUNNING_W = 40;
 interface Drawn { x: number; w: number }
 const drawnOf = (b: ChunkBar, nowX: number | null): Drawn => ({ x: b.x, w: b.item.state === "running" && nowX !== null ? Math.max(MIN_RUNNING_W, nowX - b.x) : b.w });
 
-function Bar({ b, d, flash }: { b: ChunkBar; d: Drawn; flash: boolean }): React.JSX.Element {
+function Bar({ b, d, flash, live }: { b: ChunkBar; d: Drawn; flash: boolean; live: boolean }): React.JSX.Element {
+  // a held bar (ticket 297) gives what holds it two lines: one cuts it off at this width
+  const held = holdWords(b.item) !== null;
   return (
-    <div data-testid="night-bar" data-key={b.id} title={b.title} className="absolute" style={{ left: d.x, top: b.y, width: d.w, height: BAR_H }}>
+    <div data-testid="night-bar" data-key={b.id} title={held ? `${b.title} · ${b.foot}` : b.title} className="absolute" style={{ left: d.x, top: b.y, width: d.w, height: BAR_H }}>
       <button
         type="button"
         onClick={() => { setLink({ t: b.id }); }}
@@ -148,9 +151,10 @@ function Bar({ b, d, flash }: { b: ChunkBar; d: Drawn; flash: boolean }): React.
       >
         <span className="block w-full truncate leading-snug font-medium">{b.title}</span>
         <span className="flex w-full items-center gap-1 text-[10px] leading-none">
-          <StateGlyph s={b.state} />
-          <span className={cn("truncate", b.item.state === "running" && "font-semibold")}>{b.foot}</span>
+          {!held && <StateGlyph s={b.state} />}
+          <span className={cn(held ? "line-clamp-2 leading-[1.15]" : "truncate", b.item.state === "running" && "font-semibold")}>{b.foot}</span>
         </span>
+        {live && <LiveLine item={b.item} />}
       </button>
       {b.report !== null && (
         <a href={b.report} aria-label="Report" title="Open the report in Obsidian" className="absolute right-1.5 bottom-1 inline-flex items-center gap-0.5 rounded bg-card/80 px-1 text-[10px] text-brand underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
@@ -203,7 +207,7 @@ function Arrows({ g, drawn }: { g: ChunkGraph; drawn: ReadonlyMap<string, Drawn>
 }
 
 /** The graph itself: one scrolling frame, clocks sticky on top, project names sticky at the left. */
-function Chunks({ g, changed }: { g: ChunkGraph; changed: ReadonlySet<string> }): React.JSX.Element {
+function Chunks({ g, changed, live }: { g: ChunkGraph; changed: ReadonlySet<string>; live: boolean }): React.JSX.Element {
   const drawn = new Map(g.bars.map((b) => [b.id, drawnOf(b, g.nowX)] as const));
   const [opened] = useState(() => new WeakSet<HTMLElement>());
   // opens with the now line a third from the left
@@ -240,7 +244,7 @@ function Chunks({ g, changed }: { g: ChunkGraph; changed: ReadonlySet<string> })
           </div>
         ))}
         <Arrows g={g} drawn={drawn} />
-        {g.bars.map((b) => <Bar key={b.id} b={b} d={drawn.get(b.id) ?? { x: b.x, w: b.w }} flash={changed.has(b.id)} />)}
+        {g.bars.map((b) => <Bar key={b.id} b={b} d={drawn.get(b.id) ?? { x: b.x, w: b.w }} flash={changed.has(b.id)} live={live} />)}
         {g.notes.map((n) => (
           <span key={`${n.project}:${String(n.chunk)}`} data-testid="night-note" title={n.text} className="absolute truncate text-[10px] leading-3 text-warn" style={{ left: n.x + 4, top: n.y, width: 120 - BAR_GAP }}>
             {n.text}
@@ -330,7 +334,8 @@ export function NightGraphAcross({ items: given, title, frozen }: { items?: read
       </h2>
       {chips}
       <Chips frames={g.frames} hide={hide} {...(wide && { fit })} />
-      {wide ? <Chunks g={g} changed={changed} /> : <List frames={g.frames} />}
+      {frozen === undefined && <MapReviews frames={g.frames} />}
+      {wide ? <Chunks g={g} changed={changed} live={frozen === undefined} /> : <List frames={g.frames} />}
     </section>
   );
 }

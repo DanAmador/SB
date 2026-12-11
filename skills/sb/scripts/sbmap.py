@@ -69,6 +69,9 @@ Bases see the whole route. It answers what an agent should never compute or type
                             [--option "<choice>" ... --default <N>]   (grilling and architecture need
                                         two options or more, one of them the ➡️ default)
                             [--blocked-by 622,623] [--paths src/a.py,docs/] [--comments "..."] [--no-sync]
+                            [--names parse_config,Loader]
+                                        the functions and classes it changes; each is looked up with
+                                        `sem find` in the map's repo, and one not found is warned about
                             [--said "<the owner's exact words, dated and quoted at the top>"]
                             [--not-a-duplicate] [--not-decided "<an open question>" ...]
                                         full ticket creation with properties, wikilinks & auto-sync; with
@@ -102,6 +105,7 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         stack of git branches, bottom to top, each merged into the next);
                                         `set` also takes tier=sonnet|opus, checks="..." and layer=<branch>
                                         (one of the map's stack; empty: none) on a ticket
+                                        and names=a,b (as --names; empty drops it)
     sbmap.py claim    <map> <NNN> --by "<session or harness/model>" [--no-sync]
     sbmap.py block    <map> <NNN> <refs, comma separated: numbers, map folder names, or none> [--no-sync]
     sbmap.py move     <map> <NNN> --to <map> [--no-sync]
@@ -195,7 +199,7 @@ SHAPES = {  # mermaid node shape per ticket type
 TICKET_KEYS = ["wayfinder", "operonId", "number", "title", "why", "project", "aliases", "status", "type",
                "priority", "tier", "check", "ruling", "created", "filed_during", "completed", "review", "review_note",
                "map", "blocked_by", "claimed_by", "bundle", "bundle_position",
-               "paths", "layer", "repo", "commit", "ref", "pr", "github", "tags"]
+               "paths", "names", "layer", "repo", "commit", "ref", "pr", "github", "tags"]
 MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "github", "tags"]
 # Operon's priorities are letters, S highest, C its default; sbmap takes either the letter or a word
 OPERON_PRIORITIES = ("S", "A", "B", "C", "D", "E", "F")
@@ -372,6 +376,8 @@ class Ticket:
         self.position = int(fields["bundle_position"]) if self.bundle and str(fields.get("bundle_position", "")).isdigit() else None
         raw = fields.get("paths") or []
         self.paths = raw if isinstance(raw, list) else split_list(raw)
+        raw = fields.get("names") or []
+        self.names = raw if isinstance(raw, list) else split_list(raw)
         # `## Answer` is the convention; tickets moved from GitHub carry `## Resolved in ...`
         # or the resolution as their last comment.
         self.has_answer = bool(re.search(r"^## (Answer|Resolved|Comments)\b", self.text, re.M))
@@ -1042,6 +1048,8 @@ def cmd_show(args):
     blockers = ", ".join(t.blocked_by) if t.blocked_by else "none"
     claimed = f" | claimed: {t.claimed_by}" if t.claimed_by else ""
     print(f"status: {t.status} | type: {t.type} | priority: {t.props.get('priority', 'C')}{claimed}")
+    if t.names:
+        print(f"names: {', '.join(t.names)}")
     print(f"blocked by: {blockers}")
 
     sections = {}
@@ -1569,6 +1577,33 @@ def look_alikes(m, title, why):
     return [(c, t) for c, t in hits if t.status in ("open", "claimed")]
 
 
+def check_names(m, names):
+    """Say which of a ticket's `names` (the functions and classes it changes) `sem find` does not see in the
+    map's repo. It only warns: a ticket may name a function it creates, and the names are stored either way."""
+    if not names:
+        return
+    sem = shutil.which("sem")
+    if not sem:
+        print("sbmap: sem is missing, so the names are stored unchecked", file=sys.stderr)
+        return
+    problem = repo_problem(m)
+    repo = Path(str(m.props.get("repo") or "")).expanduser()
+    if problem or not repo.is_dir():
+        print(f"sbmap: names stored unchecked: {problem or f'the repo {repo} is not on this machine'}", file=sys.stderr)
+        return
+    for name in names:
+        try:
+            p = subprocess.run([sem, "find", "--json", "--", name], cwd=repo, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=60)
+            found = json.loads(p.stdout) if p.returncode == 0 else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            found = None
+        if found is None:
+            print(f"sbmap: sem could not look up '{name}', so it is stored unchecked", file=sys.stderr)
+        elif not found:
+            print(f"sbmap: warning: sem finds no '{name}' in {repo} (kept: the ticket may create it)", file=sys.stderr)
+
+
 def cmd_new(args):
     m = load(args[0])
     title = opt(args, "--title") or sys.exit("sbmap: --title is required")
@@ -1603,6 +1638,9 @@ def cmd_new(args):
                          extra=extra)
     if opt(args, "--paths"):
         props["paths"] = split_list(opt(args, "--paths"))
+    names = split_list(opt(args, "--names", "") or "")
+    if names:
+        props["names"] = names
 
     q_text = question.replace("\\n", "\n").strip() if question else ""
     dw_text = done_when.replace("\\n", "\n").strip() if done_when else ""
@@ -1622,6 +1660,7 @@ def cmd_new(args):
 
     write_atomic(path, dump_fm(props, TICKET_KEYS) + body)
     print(path)
+    check_names(m, names)
     if "--no-sync" not in args:
         cmd_diagram([args[0], "--write"])
 
@@ -1796,6 +1835,11 @@ def cmd_set(args):
             v = operon_priority(v)
         if k == "paths":
             v = split_list(v)
+        if k == "names":
+            v = split_list(v)
+            if not v:
+                props.pop("names", None)
+                continue
         if k == "tier":
             one_of("tier", v, TIERS)
         if k == "check":
@@ -1818,6 +1862,8 @@ def cmd_set(args):
         props.pop("claimed_by", None)
     t.save(props, body) if body is not None else t.save(props)
     print(f"{t.id}: " + ", ".join(kv_args))
+    if any(kv.startswith("names=") for kv in kv_args):
+        check_names(m, props.get("names") or [])
     if any(kv.startswith("status=") for kv in kv_args):
         m = load(args[0])
         moves = ticket_moves(m, [m.ticket(args[1])])
@@ -2067,7 +2113,9 @@ def cmd_resolve(args):
         t.save({**t.props, **stamp})
     body = m.body
     i = body.find("## Decisions so far")
-    if i < 0:
+    if line + "\n" in body + "\n":
+        pass  # a resolve stopped after it wrote the line (the hub's timeout) and run again: never listed twice
+    elif i < 0:
         body = body.rstrip() + "\n\n## Decisions so far\n\n" + line + "\n"
     else:
         nxt = body.find("\n## ", i + 4)
@@ -3397,7 +3445,7 @@ def cmd_tickets(args):
                 "type": t.type, "status": t.status, "priority": t.props.get("priority") or None,
                 "blocked_by": [b for b, _ in blockers],
                 "blocked_by_open": [b for b, cleared in blockers if not cleared],
-                "paths": t.paths, "tier": str(t.props.get("tier") or "sonnet"),
+                "paths": t.paths, "names": t.names, "tier": str(t.props.get("tier") or "sonnet"),
                 "layer": str(t.props.get("layer") or "").strip() or None, "stack": stack_of(m),
                 "check": str(t.props.get("check") or "tests"),
                 "agent": str(t.props.get("agent") or "") or None,
