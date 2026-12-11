@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Run the suite with each test class in its own process, several at once, largest classes first.
 
-    python3 tests/run_parallel.py [-j N] [--times FILE] [pattern]
+    python3 tests/run_parallel.py [-j N] [pattern]
 
 Most tests wait (on a hub, git, a fake worker's sleep) rather than compute, so this takes the suite from
 about 8 minutes to about 2. A class that fails in the pool runs once more, alone, after it: one that passes then
 failed only under load (its first output is printed as a flake); one that fails again is a failure. Exit 0 only when
-every class passed, at once or alone; a failing class's output is printed whole. --times writes each class's time to
-a TSV, slowest first, and prints the ten costliest test files.
+every class passed, at once or alone; a failing class's output is printed whole.
 """
 import argparse
 import os
@@ -51,24 +50,9 @@ def run(group):
     return group, r.returncode, ran, skipped, time.time() - start, r.stderr + r.stdout
 
 
-def write_times(path, results):
-    """One TSV row per class, slowest first, and the ten costliest test files on stderr."""
-    rows = sorted(results, key=lambda r: -r[4])
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("class\tseconds\ttests\tskipped\texit\n")
-        for group, code, ran, skipped, seconds, _ in rows:
-            f.write("{}\t{:.2f}\t{}\t{}\t{}\n".format(group, seconds, ran, skipped, code))
-    files = Counter()
-    for r in rows:
-        files[r[0].split(".")[0] + ".py"] += r[4]
-    for name, seconds in files.most_common(10):
-        print("{} {:.1f}s".format(name, seconds), file=sys.stderr)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("-j", type=int, default=os.cpu_count() or 4, help="classes at once (default: CPU count)")
-    ap.add_argument("--times", metavar="FILE", help="write each class's time to this TSV, print the costliest files")
     ap.add_argument("pattern", nargs="?", default="test*.py")
     a = ap.parse_args()
     start = time.time()
@@ -78,13 +62,11 @@ def main():
         return 5  # what `unittest discover` exits with when it finds none
     with ThreadPoolExecutor(max(1, a.j)) as pool:
         results = list(pool.map(run, todo))
-    failed, flaky, timed = [], [], []
+    failed, flaky = [], []
     for r in results:
         if r[1] == 0:
-            timed.append(r)
             continue
         again = run(r[0])  # alone: nothing else of the suite runs now
-        timed.append(again[:4] + (r[4] + again[4], again[5]))  # the rerun's verdict, both runs' time
         if again[1] == 0:
             flaky.append(r)
         else:
@@ -93,8 +75,6 @@ def main():
         print("=" * 70, "\nFLAKE (failed at once, passed alone): " + group, "\n" + out, file=sys.stderr)
     for group, _, _, _, _, out in failed:
         print("=" * 70, "\nFAILED: " + group, "\n" + out, file=sys.stderr)
-    if a.times:
-        write_times(a.times, timed)
     ran, skipped = sum(r[2] for r in results), sum(r[3] for r in results)
     slow = sorted(results, key=lambda r: -r[4])[:3]
     print("Slowest classes: " + ", ".join("{} {:.0f}s".format(r[0], r[4]) for r in slow), file=sys.stderr)
