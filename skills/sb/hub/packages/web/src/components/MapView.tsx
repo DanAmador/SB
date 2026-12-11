@@ -102,32 +102,43 @@ const STRIPE: Readonly<Record<MapState, string>> = {
   "out of scope": "border-l-muted-foreground/40",
 };
 
-/** The box's stages, top to bottom; the title sits in the first. Too thin a band keeps its words for hover. */
+/** The title's line over the top of a box cut into bands. */
+const TITLE_H = 18;
+/**
+ * The box's stages, top to bottom, each as tall as its time; the title sits over the top. A band gets its words when
+ * it has room for them below the title (and above the live line); a row of thin ones gets one line for the row.
+ */
 function Bands({ bands, title, type, link, live }: { bands: readonly Band[]; title: string; type: string | null; link: boolean; live: boolean }): React.JSX.Element {
+  const words = (k: number, y: number, h: number): { pad: number; room: boolean } => {
+    const pad = Math.max(0, TITLE_H - y);
+    return { pad, room: h - pad - (live && k === bands.length - 1 ? BAND_H : 0) >= 12 };
+  };
   return (
     <span className="absolute inset-0 overflow-hidden rounded-[inherit]">
       {bands.map((b, k) => {
-        // the least height its words need: under the title, and over the live line
-        const need = (k === 0 ? 27 : 12) + (live && k === bands.length - 1 ? BAND_H : 0);
+        const own = words(k, b.y, b.h);
+        const run = b.run !== undefined ? words(k, b.y, b.run.h) : null;
         return (
         <span
           key={k}
           data-testid="stage-band"
           data-tone={b.tone}
           title={b.label}
-          className={cn("absolute right-0 left-0.5 flex flex-col overflow-hidden border-l-4 pr-1.5 pl-1.5", STRIPE[b.tone], k > 0 && "border-t border-t-border", b.failed && "bg-destructive-soft")}
-          style={{ top: b.y, height: b.h }}
+          className={cn("absolute right-0 left-0.5 flex flex-col overflow-visible border-l-4 pr-1.5 pl-1.5", STRIPE[b.tone], k > 0 && b.h >= BAND_H && "border-t border-t-border", b.failed && "bg-destructive-soft")}
+          style={{ top: b.y, height: b.h, paddingTop: own.room ? own.pad : run?.pad }}
         >
-          {k === 0 && (
-            <span className="flex h-4 shrink-0 items-center gap-1.5">
-              <TypeGlyph type={type} />
-              <span className="truncate leading-4 font-medium">{title}</span>
-            </span>
-          )}
-          {b.h >= need && <span className={cn("shrink-0 truncate text-[10px] leading-[13px]", link && k === bands.length - 1 && "pr-12")}>{b.label}</span>}
+          {own.room ? (
+            <span className={cn("shrink-0 truncate text-[10px] leading-[13px]", link && k === bands.length - 1 && "pr-12")}>{b.label}</span>
+          ) : run?.room === true && b.run !== undefined ? (
+            <span data-testid="stage-run" title={b.run.label} className="relative z-[1] shrink-0 truncate text-[10px] leading-[13px] text-muted-foreground">{b.run.label}</span>
+          ) : null}
         </span>
         );
       })}
+      <span className="absolute top-0 right-0 left-0.5 z-[2] flex h-[18px] items-center gap-1.5 border-l-4 border-l-transparent bg-card pr-1.5 pl-1.5">
+        <TypeGlyph type={type} />
+        <span className="truncate leading-4 font-medium">{title}</span>
+      </span>
     </span>
   );
 }

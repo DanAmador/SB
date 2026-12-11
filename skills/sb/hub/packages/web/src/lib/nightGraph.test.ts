@@ -722,20 +722,26 @@ describe("stageBands", () => {
     expect(b.map((x) => x.tone)).toEqual(["running", "running", "running", "running", "done"]);
   });
 
-  it("draws a 1-minute stage 14 px tall and keeps every band in the box", () => {
+  it("draws a 1-minute stage as tall as a minute on the axis, and a row of short ones gets one line", () => {
     // 2 h in a box of 368 px: a minute is 3 px
     const px = (t: number): number => ((t - T) / H) * HR;
     const i = it_("alpha/one#1", "done", { started: T, ended: T + 2 * H, stages: [stage("running", T), stage("checking", T + H), stage("landing", T + H + 60), stage("review", T + 2 * H - 60), stage("done", T + 2 * H)] });
     const b = stageBands(i, 0, 2 * HR, px, T + 2 * H) ?? [];
-    expect(b[1]).toMatchObject({ y: HR, h: 14 });
-    expect(b[2]?.y).toBe(HR + 14);
-    expect(b.every((x) => x.h >= 14 && x.y >= 0 && x.y + x.h <= 2 * HR)).toBe(true);
+    expect(b.map((x) => x.y)).toEqual([0, HR, HR + HR / 60, 2 * HR - HR / 60, 2 * HR]);
+    expect(b[1]?.h).toBeCloseTo(HR / 60);
+    expect(b.every((x) => x.y >= 0 && x.y + x.h <= 2 * HR)).toBe(true);
     expect(sum(b)).toBe(2 * HR);
-    // more stages than fit share the box
-    const tight = stageBands(i, 0, 60, px, T + 2 * H) ?? [];
-    expect(sum(tight)).toBeCloseTo(60);
-    expect(tight.every((x) => x.h > 0 && x.y + x.h <= 60.001)).toBe(true);
-    expect(tight[0]?.h).toBeGreaterThanOrEqual(16); // the title's line stays
+    // a checks-landing-recheck loop of 1-minute stages: true to time, and one line for the row on its first band
+    const loop = [stage("running", T)];
+    for (let k = 0; k < 10; k += 1) loop.push(stage("checking", T + H + k * 180), stage("landing", T + H + k * 180 + 60), stage("recheck", T + H + k * 180 + 120));
+    loop.push(stage("landed", T + H + 1800), stage("done", T + 3 * H));
+    const j = it_("alpha/one#2", "done", { started: T, ended: T + 3 * H, stages: loop });
+    const c = stageBands(j, 0, 3 * HR, px, T + 3 * H) ?? [];
+    expect(c[1]?.h).toBeCloseTo(HR / 60);
+    expect(c[1]?.run).toMatchObject({ label: "Checks, Landing, Recheck · 30 stages · 30 min" });
+    expect(c[1]?.run?.h).toBeCloseTo(HR / 2);
+    expect(c.filter((x) => x.run !== undefined)).toHaveLength(1);
+    expect(c.at(-2)?.h).toBeCloseTo(1.5 * HR); // waits review: an hour and a half
   });
 
   it("colours a try that failed, from what a real hub recorded", () => {

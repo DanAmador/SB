@@ -120,10 +120,8 @@ const BAND_WORDS: Readonly<Record<QueueItem["state"], string>> = {
   failed: "Failed",
   skipped: "Stopped",
 };
-/** A stage band's least height, and what the first (it holds the title) and a last one under a live line need. */
+/** The least height a band needs for its line of words; a thinner one is drawn true to its time, with no words. */
 export const BAND_H = 14;
-export const BAND_HEAD_H = 30;
-export const BAND_FOOT_H = 28;
 /** One stage of a box on the down graph: `y` from the top of the box's inside, `h` its height. */
 export interface Band {
   y: number;
@@ -133,28 +131,22 @@ export interface Band {
   /** Part of a try that failed. */
   failed: boolean;
   label: string;
+  /** On the first of a row of bands each thinner than BAND_H: the row's height and one line for all of it. */
+  run?: { h: number; label: string };
 }
 /**
  * A box's stages as bands down its inside, which starts at `top` on the graph's time axis `yAt` and is `height` tall:
- * each starts at its time and ends where the next starts, the last at the bottom (the item's end, or now). A stage
- * shorter than BAND_H is drawn that tall and pushes the others, never out of the box; one older than the box (a first
- * try: the box starts at the last run) sits at its top. More than fit share the height. Null without stages.
+ * each starts at its time and ends where the next starts, the last at the bottom (the item's end, or now), so a
+ * band's height is its stage's time on the axis beside it. One older than the box (a first try: the box starts at the
+ * last run) sits at its top. A row of thin bands gets one line for the whole row on its first. Null without stages.
  */
 export function stageBands(i: QueueItem, top: number, height: number, yAt: (t: number) => number, now: number): Band[] | null {
   const stages = i.stages ?? [];
   if (stages.length === 0) return null;
   const n = stages.length;
-  const live = i.state === "running" || i.state === "checking" || i.state === "landing" || i.state === "review";
-  // what each wants, and of it what it keeps when they do not all fit: the title's line and the live line's
-  const want = stages.map((_, k) => Math.max(BAND_H, k === 0 ? BAND_HEAD_H : 0, k === n - 1 && live ? BAND_FOOT_H : 0));
-  const keep = stages.map((_, k) => (k === 0 ? 16 : 0) + (k === n - 1 && live ? BAND_H : 0));
-  const sum = (v: readonly number[]): number => v.reduce((a, b) => a + b, 0);
-  const share = Math.max(0, Math.min(1, (height - sum(keep)) / (sum(want) - sum(keep))));
-  const mins = want.map((w, k) => (keep[k] ?? 0) + (w - (keep[k] ?? 0)) * share);
   const ys = stages.map((s, k) => (k === 0 ? 0 : Math.min(height, Math.max(0, yAt(s.at) - top))));
   ys.push(height);
-  for (let k = 1; k < n; k += 1) ys[k] = Math.max(ys[k] ?? 0, (ys[k - 1] ?? 0) + (mins[k - 1] ?? 0));
-  for (let k = n - 1; k > 0; k -= 1) ys[k] = Math.min(ys[k] ?? 0, (ys[k + 1] ?? height) - (mins[k] ?? 0));
+  for (let k = 1; k <= n; k += 1) ys[k] = Math.max(ys[k] ?? 0, ys[k - 1] ?? 0);
   // a try failed when a higher one follows it, or it ends failed (an owner's new go starts at 1 again)
   const failed: boolean[] = [];
   for (let from = 0, to = 0; from < n; from = to) {
@@ -163,7 +155,7 @@ export function stageBands(i: QueueItem, top: number, height: number, yAt: (t: n
     const lost = (stages[to]?.try ?? 0) > (stages[from]?.try ?? 0) || (part.some((s) => s.state === "failed") && !(to === n && landedShort(i)));
     for (const s of part) failed.push(lost && s.state !== "queued");
   }
-  return stages.map((s, k) => {
+  const bands: Band[] = stages.map((s, k) => {
     const end = stages[k + 1]?.at ?? i.ended ?? now;
     const over = s.state === "done" || s.state === "failed" || s.state === "skipped";
     const y = ys[k] ?? 0;
@@ -175,6 +167,22 @@ export function stageBands(i: QueueItem, top: number, height: number, yAt: (t: n
       label: [word, s.try > 1 ? `try ${String(s.try)}` : "", s.model ?? "", over ? "" : took(end - s.at)].filter(Boolean).join(" · "),
     };
   });
+  // a row of thin bands: its stage words in order of first sight, how many, and the time it took
+  for (let from = 0; from < n; ) {
+    let to = from;
+    while (to < n && (bands[to]?.h ?? 0) < BAND_H) to += 1;
+    const next = Math.max(to, from + 1);
+    if (to - from < 2) {
+      from = next;
+      continue;
+    }
+    const words = [...new Set(stages.slice(from, to).map((s) => BAND_WORDS[s.state]))].join(", ");
+    const span = (stages[to]?.at ?? i.ended ?? now) - (stages[from]?.at ?? 0);
+    const first = bands[from];
+    if (first !== undefined) first.run = { h: (ys[to] ?? height) - (ys[from] ?? 0), label: `${words} · ${String(to - from)} stages · ${took(span)}` };
+    from = next;
+  }
+  return bands;
 }
 
 /** The map's own state word for an item, through the map graph's one state function. */
