@@ -104,6 +104,79 @@ const STATE_WORDS: Readonly<Record<QueueItem["state"], string>> = {
   skipped: "Stopped",
 };
 
+/** The state word a stage band says. */
+const BAND_WORDS: Readonly<Record<QueueItem["state"], string>> = {
+  queued: "Queued",
+  running: "Build",
+  asks: "Asks you",
+  checking: "Checks",
+  landing: "Landing",
+  landed: "Waits review",
+  review: "Review",
+  recheck: "Recheck",
+  unclean: "Waits checkout",
+  handed: "To integrate",
+  done: "Done",
+  failed: "Failed",
+  skipped: "Stopped",
+};
+/** A stage band's least height, and what the first (it holds the title) and a last one under a live line need. */
+export const BAND_H = 14;
+export const BAND_HEAD_H = 30;
+export const BAND_FOOT_H = 28;
+/** One stage of a box on the down graph: `y` from the top of the box's inside, `h` its height. */
+export interface Band {
+  y: number;
+  h: number;
+  /** Its stripe's colour, as a box state. */
+  tone: MapState;
+  /** Part of a try that failed. */
+  failed: boolean;
+  label: string;
+}
+/**
+ * A box's stages as bands down its inside, which starts at `top` on the graph's time axis `yAt` and is `height` tall:
+ * each starts at its time and ends where the next starts, the last at the bottom (the item's end, or now). A stage
+ * shorter than BAND_H is drawn that tall and pushes the others, never out of the box; one older than the box (a first
+ * try: the box starts at the last run) sits at its top. More than fit share the height. Null without stages.
+ */
+export function stageBands(i: QueueItem, top: number, height: number, yAt: (t: number) => number, now: number): Band[] | null {
+  const stages = i.stages ?? [];
+  if (stages.length === 0) return null;
+  const n = stages.length;
+  const live = i.state === "running" || i.state === "checking" || i.state === "landing" || i.state === "review";
+  // what each wants, and of it what it keeps when they do not all fit: the title's line and the live line's
+  const want = stages.map((_, k) => Math.max(BAND_H, k === 0 ? BAND_HEAD_H : 0, k === n - 1 && live ? BAND_FOOT_H : 0));
+  const keep = stages.map((_, k) => (k === 0 ? 16 : 0) + (k === n - 1 && live ? BAND_H : 0));
+  const sum = (v: readonly number[]): number => v.reduce((a, b) => a + b, 0);
+  const share = Math.max(0, Math.min(1, (height - sum(keep)) / (sum(want) - sum(keep))));
+  const mins = want.map((w, k) => (keep[k] ?? 0) + (w - (keep[k] ?? 0)) * share);
+  const ys = stages.map((s, k) => (k === 0 ? 0 : Math.min(height, Math.max(0, yAt(s.at) - top))));
+  ys.push(height);
+  for (let k = 1; k < n; k += 1) ys[k] = Math.max(ys[k] ?? 0, (ys[k - 1] ?? 0) + (mins[k - 1] ?? 0));
+  for (let k = n - 1; k > 0; k -= 1) ys[k] = Math.min(ys[k] ?? 0, (ys[k + 1] ?? height) - (mins[k] ?? 0));
+  // a try failed when a higher one follows it, or it ends failed (an owner's new go starts at 1 again)
+  const failed: boolean[] = [];
+  for (let from = 0, to = 0; from < n; from = to) {
+    while (to < n && stages[to]?.try === stages[from]?.try) to += 1;
+    const part = stages.slice(from, to);
+    const lost = (stages[to]?.try ?? 0) > (stages[from]?.try ?? 0) || (part.some((s) => s.state === "failed") && !(to === n && landedShort(i)));
+    for (const s of part) failed.push(lost && s.state !== "queued");
+  }
+  return stages.map((s, k) => {
+    const end = stages[k + 1]?.at ?? i.ended ?? now;
+    const over = s.state === "done" || s.state === "failed" || s.state === "skipped";
+    const y = ys[k] ?? 0;
+    const word = k === n - 1 && i.state === "failed" && landedShort(i) ? "Landed, needs your look" : BAND_WORDS[s.state];
+    return {
+      y, h: (ys[k + 1] ?? height) - y,
+      tone: failed[k] === true ? "no checks" : boxState({ ...i, state: s.state }, null),
+      failed: failed[k] === true,
+      label: [word, s.try > 1 ? `try ${String(s.try)}` : "", s.model ?? "", over ? "" : took(end - s.at)].filter(Boolean).join(" · "),
+    };
+  });
+}
+
 /** The map's own state word for an item, through the map graph's one state function. */
 export function boxState(i: QueueItem, place: number | null): MapState {
   switch (i.state) {
@@ -191,6 +264,8 @@ export interface NightBox extends NightCard {
   y: number;
   /** Its height: as long as its run took on the timeline, at least NODE_H; NODE_H for a queued one. */
   h: number;
+  /** Its stages as bands, for a box on the time axis whose item kept them. */
+  bands?: Band[];
 }
 /** One map of the run: its chip above the graph and its group in the phone's list. */
 export interface NightFrame {
@@ -662,7 +737,9 @@ export function nightGraph(input: NightInput): NightGraph {
   const boxes: NightBox[] = shown.filter((i) => !lead.has(i.key)).map((i) => {
     const { y, h } = where.get(i.key) ?? { y: HEAD, h: NODE_H };
     const l = laneOf.get(i.key) ?? 0;
-    return { ...cardOf(i), phase: phaseOf(i), row: levels.indexOf(y), lane: l, x: xOf(i, l), y, h };
+    // a queued or waiting box does not sit at its time: no bands. 2: the box's border
+    const bands = phaseOf(i) === "next" || timeless(i) ? null : stageBands(i, y + 2, h - 4, yAt, nowT);
+    return { ...cardOf(i), phase: phaseOf(i), row: levels.indexOf(y), lane: l, x: xOf(i, l), y, h, ...(bands !== null && { bands }) };
   });
   const titleOf = (m: string): string => frames.find((f) => f.map === m)?.title ?? (m.split("/").pop() ?? m);
   const hueOf = (m: string): string => frames.find((f) => f.map === m)?.hue ?? JOB_HUE;
