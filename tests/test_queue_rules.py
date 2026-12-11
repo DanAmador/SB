@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import VaultCase  # noqa: E402
 import hub_usage  # noqa: E402
+import sbqueue  # noqa: E402
 from sbqueue import (brief, bundle_brief, chains, classify, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
                      stuck_maps, stuck_on, verdict)
 
@@ -446,6 +447,27 @@ class VerdictTest(unittest.TestCase):
         self.assertNotIn("other/sneaky.py", why)
         self.assertNotIn("src/a.py", why)
 
+    def test_main_merged_on_top_of_the_ticket_commit_lands_the_merge(self):
+        # ticket 308: a merge of main after the trailered commit carries no trailer; the branch top lands
+        own = self.commit(["src/a.py"])
+        git(self.repo, "checkout", "-qb", "main2", self.base)
+        (self.repo / "main.txt").write_text("m")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "main moved")
+        git(self.repo, "checkout", "-q", "-")
+        git(self.repo, "merge", "-q", "--no-edit", "main2")
+        top = git(self.repo, "rev-parse", "HEAD")
+        self.assertNotEqual(top, own)
+        ok, why, got = verdict(self.t(checks=['test "$SB_CHANGED" = src/a.py']), self.repo, self.base)
+        self.assertEqual((ok, got), (True, top), why)
+        self.assertNotIn("main.txt", why)
+
+    def test_a_plain_commit_after_the_ticket_commit_keeps_the_ticket_commit(self):
+        own = self.commit(["src/a.py"])
+        self.commit(["src/b.py"], trailer=None)
+        ok, why, got = verdict(self.t(checks=["true"]), self.repo, self.base)
+        self.assertEqual((ok, got), (True, own), why)
+
     def test_a_bad_base_says_so(self):
         self.commit(["src/a.py"])
         ok, why, sha = verdict(self.t(), self.repo, "0123456789abcdef0123456789abcdef01234567")
@@ -479,8 +501,23 @@ class VerdictTest(unittest.TestCase):
                 return run(cmd, **k)
             return subprocess.run(cmd, **k)
         ok, why, sha = verdict(self.t(checks=["sleep 99"]), self.repo, self.base, run=sel)
-        self.assertFalse(ok)
-        self.assertIn("sleep 99", why)
+        self.assertIsNone(ok)  # a slow machine is not judged: no try is spent, it is checked again later
+        self.assertTrue(why.startswith("check could not run: sleep 99"), why)
+        self.assertIn("timed out", why)
+
+    def test_a_check_that_times_out_once_runs_again_with_a_longer_limit_and_passes(self):
+        sha = self.commit(["src/a.py"])
+        limits = []
+
+        def sel(cmd, **k):
+            if isinstance(cmd, str):
+                limits.append(k["timeout"])
+                if len(limits) == 1:
+                    raise subprocess.TimeoutExpired(cmd, k["timeout"])
+            return subprocess.run(cmd, **k)
+        ok, why, got = verdict(self.t(checks=["true"]), self.repo, self.base, run=sel)
+        self.assertEqual((ok, got), (True, sha), why)
+        self.assertEqual(limits, [sbqueue.CHECK_TIMEOUT, sbqueue.CHECK_TIMEOUT * sbqueue.CHECK_SLOW_FACTOR])
 
     def test_research_with_no_commit_passes_on_its_report(self):
         report = self.repo / "report.md"

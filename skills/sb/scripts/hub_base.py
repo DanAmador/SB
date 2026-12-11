@@ -121,7 +121,7 @@ def _recording(checks: list[CheckRecord]) -> Callable[..., subprocess.CompletedP
             r = _stoppable_run(cmd, **kw)
         except subprocess.TimeoutExpired:
             checks.append({"cmd": cmd, "code": None, "secs": round(time.time() - began, 1),
-                           "tail": "timed out after 20 minutes"})
+                           "tail": "timed out after {:g} minutes".format((kw.get("timeout") or 0) / 60)})
             raise
         out = ((r.stdout or "") + (r.stderr or "")).splitlines()[-CHECK_TAIL:]
         checks.append({"cmd": cmd, "code": r.returncode, "secs": round(time.time() - began, 1),

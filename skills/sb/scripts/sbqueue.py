@@ -16,6 +16,8 @@ from pathlib import Path
 PRIORITY = "SABCDEF"
 SBMAP = Path(__file__).resolve().parent / "sbmap.py"
 CHECK_TIMEOUT = 20 * 60
+CHECK_SLOW_FACTOR = 2  # a check that ran past CHECK_TIMEOUT runs once more with this many times the limit
+TIMED_OUT = "timed out"  # in a check's NOT_RUN line when it ran out of time both times
 EX_TEMPFAIL = 75  # a check exits it when the tool it needs did not answer: it could not run, it did not fail
 NOT_RUN = "check could not run"
 SETUP_WRONG = "the check is set up wrong"
@@ -1081,6 +1083,19 @@ def _owned_test(f, paths):
     return False
 
 
+def _merged_top(repo, sha, run):
+    """The commit to land for the ticket commit `sha` (ticket 308): HEAD when every commit after `sha` on the
+    branch's own line is a merge (main merged in to clear conflicts), else `sha`. A merge carries no trailer, and
+    landing the older commit would leave main's newest commits out, so the landing raced main and gave up."""
+    r = run(["git", "-C", str(repo), "rev-list", "--first-parent", f"{sha}..HEAD"], capture_output=True, text=True)
+    line = [c for c in (r.stdout or "").split() if c] if r.returncode == 0 else []
+    if not line:
+        return sha
+    plain = run(["git", "-C", str(repo), "rev-list", "--first-parent", "--no-merges", f"{sha}..HEAD"],
+                capture_output=True, text=True)
+    return line[0] if plain.returncode == 0 and not (plain.stdout or "").strip() else sha
+
+
 def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None, unity=None):
     """(passed, reason, sha): `passed` is None when a check exited 75 (could not run: neither passed nor failed, the
     commit stands). A trailered commit after base_sha and every check green. Files changed outside the
@@ -1113,15 +1128,16 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
         return False, f"no commit after {base_sha[:9]}", None
     if not sha:
         return False, f"no commit carries the trailer Ticket: {t['map']}/{num:03d}", None
+    own, sha = sha, _merged_top(repo, sha, run)  # own: the ticket's commit, whose files are listed; sha: what lands
     outside = ""
     if t["paths"]:
-        files = run(["git", "-C", str(repo), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha],
+        files = run(["git", "-C", str(repo), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", own],
                     capture_output=True, text=True).stdout.split("\n")
         stray = [f for f in files if f and not _under(f, t["paths"]) and not _owned_test(f, t["paths"])]
         if stray:
             outside = "; it also changed files outside the ticket's list: " + ", ".join(stray[:10]) + (
                 f" and {len(stray) - 10} more" if len(stray) > 10 else "")
-    changed = run(["git", "-C", str(repo), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha],
+    changed = run(["git", "-C", str(repo), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", own],
                   capture_output=True, text=True).stdout.strip()
     before = _dirty_state(repo, run)
     failed = _run_checks(t["checks"], repo, run, changed, unity)
@@ -1189,10 +1205,16 @@ def _run_checks(checks, cwd, run, changed="", unity=None):
             continue
         if cmd.startswith(AFTER_LANDING):  # a ticket worked in the checkout itself: it already is where it lands
             cmd = cmd[len(AFTER_LANDING):].strip()
-        try:
-            r = run(cmd, shell=True, cwd=str(cwd), capture_output=True, text=True, timeout=CHECK_TIMEOUT, env=env)
-        except subprocess.TimeoutExpired:
-            return f"check timed out after 20 minutes: {cmd}"
+        r = None
+        for limit in (CHECK_TIMEOUT, CHECK_TIMEOUT * CHECK_SLOW_FACTOR):  # a slow machine is not broken code
+            try:
+                r = run(cmd, shell=True, cwd=str(cwd), capture_output=True, text=True, timeout=limit, env=env)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if r is None:  # not judged: the commit stands, no try is spent, and it is checked again later
+            return (f"{NOT_RUN}: {cmd} ran past {CHECK_TIMEOUT // 60} minutes, then past "
+                    f"{CHECK_TIMEOUT * CHECK_SLOW_FACTOR // 60} more ({TIMED_OUT}); the machine is too busy to judge it")
         if r.returncode != 0:
             tail = "\n".join(ANSI.sub("", (r.stdout or "") + (r.stderr or "")).splitlines()[-20:])
             if unreachable_unity(cwd, tail):

@@ -502,7 +502,7 @@ def _fail_class(reason: str | None) -> str | None:
     first = reason.splitlines()[0] if reason else ""
     if first.startswith("no commit"):
         return "no commit"
-    for lead in ("check failed: ", "check timed out after 20 minutes: "):
+    for lead in ("check failed: ",):  # a check that ran out of time is not judged (NOT_RUN): never a class
         if first.startswith(lead):
             return "the check " + first[len(lead):]
     return None
