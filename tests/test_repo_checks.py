@@ -82,6 +82,15 @@ class ChangedPathsChooseChecksTest(VaultCase):
         for p in (".sb/checks", ".sb/check.py", "package.json", "pyrightconfig.json", "", "\n"):
             self.assertEqual(self.kinds(p), (True, True), repr(p))
 
+    def test_a_package_file_turns_the_install_tests_on(self):
+        for p in ("skills/sb/hub/pnpm-lock.yaml", "skills/sb/hub/package.json",
+                  "skills/sb/hub/packages/web/package.json", "package.json"):
+            python = [c for c in self.check.choose(p + "\n") if "run_parallel" in c]
+            self.assertEqual(python, ["SB_TEST_INSTALLS=1 python3 tests/run_parallel.py"], p)
+        for p in ("skills/sb/scripts/sbmap.py", ".sb/check.py"):
+            python = [c for c in self.check.choose(p) if "run_parallel" in c]
+            self.assertEqual(python, ["python3 tests/run_parallel.py"], p)
+
     def test_unrelated_path_runs_nothing(self):
         self.assertEqual(self.check.choose("README.md\n"), [])
         self.assertEqual(self.check.choose("skills/sb/hubris/x"), [])
@@ -103,7 +112,7 @@ class ChangedPathsChooseChecksTest(VaultCase):
         cmds = []
         self.check.main(["--all"], env={"SB_CHANGED": "README.md"}, run=lambda c, shell: cmds.append(c) or type("R", (), {"returncode": 0})(),
                         out=__import__("io").StringIO())
-        self.assertEqual(sorted(cmds), sorted(self.check.PNPM + self.check.PYTHON))
+        self.assertEqual(sorted(cmds), sorted(self.check.PNPM + self.check.PYTHON_INSTALLS))
         pnpm = [c for c in cmds if c in self.check.PNPM]
         self.assertEqual(pnpm, self.check.PNPM)  # the pnpm lines keep their order
 
@@ -128,7 +137,7 @@ class ChangedPathsChooseChecksTest(VaultCase):
         code = self.check.main(["--all"], env={}, run=run, out=out, err=io.StringIO())
         self.assertEqual(code, 0)
         self.assertTrue(seen["build_saw_python"])  # the suite ran while the pnpm chain was still going
-        self.assertIn("python3 tests/run_parallel.py said hi\n", out.getvalue())  # each command's output, whole
+        self.assertIn("SB_TEST_INSTALLS=1 python3 tests/run_parallel.py said hi\n", out.getvalue())  # each command's output, whole
 
     def test_a_failure_in_one_chain_lets_the_other_finish_and_names_it(self):
         import io
@@ -140,7 +149,7 @@ class ChangedPathsChooseChecksTest(VaultCase):
 
         self.assertEqual(self.check.main(["--all"], env={}, run=run, out=io.StringIO(), err=err), 1)
         self.assertIn("pnpm --dir skills/sb/hub build", ran)
-        self.assertEqual(err.getvalue().strip(), "check.py: FAILED: python3 tests/run_parallel.py")
+        self.assertEqual(err.getvalue().strip(), "check.py: FAILED: SB_TEST_INSTALLS=1 python3 tests/run_parallel.py")
 
     def test_real_script_reads_what_the_queue_hands_it(self):
         # sbqueue._run_checks is what really sets SB_CHANGED; run the real script through it, as the hub does

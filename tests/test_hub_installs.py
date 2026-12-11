@@ -284,6 +284,7 @@ def _real_pnpm_offline():
     return shutil.which("pnpm") is not None and (REAL_HUB / "pnpm-lock.yaml").is_file()
 
 
+@unittest.skipUnless(os.environ.get("SB_TEST_INSTALLS") == "1", "a real pnpm install: set SB_TEST_INSTALLS=1")
 @unittest.skipUnless(_real_pnpm_offline(), "needs pnpm and this repo's hub lock file")
 class RealPnpmTest(unittest.TestCase):
     """The incident of 2026-12-02 with real pnpm and this repo's real lock file: an install run in a worktree through
