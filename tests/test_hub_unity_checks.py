@@ -6,7 +6,6 @@ real output, recorded from the live Editor."""
 import json
 import os
 import shlex
-import shutil
 import sys
 import tempfile
 import threading
@@ -16,9 +15,12 @@ from pathlib import Path
 from unittest import mock
 
 from test_hub_runner import TEMPLATES, RunnerCase, git, state_fixture
+from test_hub_unity_stage import SupCase
+import hub_git
+import hub_undo
 import sbhub
 import sbqueue
-from sbhub import Hub, Supervisor, TicketRun
+from sbhub import Hub, TicketRun
 
 FAKE = Path(__file__).resolve().parent / "fixtures" / "unity" / "fake_unity.py"
 DETACH = json.loads((FAKE.parent / "detach.json").read_text())
@@ -36,10 +38,6 @@ def fake_unity_on_path(folder):
     f = folder / "unity"
     f.write_text("#!/bin/sh\nexec {} {} \"$@\"\n".format(shlex.quote(sys.executable), shlex.quote(str(FAKE))))
     f.chmod(0o755)
-
-
-class Crash(BaseException):
-    """The hub process dying mid-check (not an Exception, so nothing in the hub catches it)."""
 
 
 class UnityLineTest(unittest.TestCase):
@@ -205,9 +203,10 @@ unity: sb_check
 
 
 class UnityLandingTest(RunnerCase):
-    """The lines in a real landing: tickets made through sbmap, the repo's .sb/checks read by sbmap, the hub's own
-    landing and state file, the fake worker. A repo without ProjectSettings has no Unity stage, so only the lines'
-    own locking is at work."""
+    """The lines in a real landing of a Unity project: tickets made through sbmap, the repo's .sb/checks read by
+    sbmap, the hub's own landing and state file, the fake worker and integrator. The integrator's stage keeps the
+    lock as before; once it ends, the lock is let go for the `unity:` line and taken again for the session's one
+    command."""
     MAPS = (("repo/one", "game", ("A", "one/"), ("B", "two/")),)
 
     def setUp(self):
@@ -217,16 +216,21 @@ class UnityLandingTest(RunnerCase):
         self.sb("mapset", "repo/one", "checks=")
         (self.repo / ".sb").mkdir(exist_ok=True)
         (self.repo / ".sb" / "checks").write_text(CHECKS)
-        git(self.repo, "add", ".sb")
+        (self.repo / "ProjectSettings").mkdir()
+        (self.repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.7.0b10\n")
+        git(self.repo, "add", ".sb", "ProjectSettings")
         git(self.repo, "commit", "-q", "-m", "checks")
         fake_unity_on_path(self.root / "bin")  # the harness's bin is first on PATH
         self.log, self.state = self.root / "unity.jsonl", self.root / "hub" / "state.json"
-        env = mock.patch.dict(os.environ, FAKE_UNITY_LOG=str(self.log), FAKE_UNITY_STATE=str(self.state))
+        self.calls_of = self.root / "integrate.jsonl"
+        env = mock.patch.dict(os.environ, FAKE_UNITY_LOG=str(self.log), FAKE_UNITY_STATE=str(self.state),
+                              FAKE_INTEGRATE_CALLS=str(self.calls_of), FAKE_COMPILE_STATE=str(self.state))
         env.start()
         self.addCleanup(env.stop)
-        for k in ("FAKE_UNITY_WAIT", "FAKE_UNITY_SLEEP", "FAKE_UNITY_DETACH"):
+        for k in ("FAKE_UNITY_WAIT", "FAKE_UNITY_SLEEP", "FAKE_UNITY_DETACH", "FAKE_INTEGRATE", "FAKE_INTEGRATE_DIRTY",
+                  "FAKE_INTEGRATE_SLEEP"):
             os.environ.pop(k, None)
-        patcher = mock.patch.multiple(sbhub, LAND_LOCK_POLL=0.05, LAND_LOCK_WAIT=30)
+        patcher = mock.patch.multiple(sbhub, LAND_LOCK_POLL=0.05, LAND_LOCK_WAIT=30, UNITY_POLL=0)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.lock = "unity:" + self.repo.name
@@ -234,24 +238,25 @@ class UnityLandingTest(RunnerCase):
     def calls(self):
         return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
 
-    def restart(self):
-        self.sup.procs.clear()  # this hub is gone: the next one finds only what it saved
-        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
-        sup = Supervisor(hub)
-        sup.close_off = False
-        self.addCleanup(sup.stop)
-        self.hub, self.sup = hub, sup
-
-    def test_sbmap_hands_the_hub_the_lines_with_their_marks(self):
+    def test_it_lands_with_the_lock_held_only_for_the_stage_and_the_session_line(self):
         row = next(t for t in self.hub.tickets(fresh=True) if t["num"] == 1)
-        self.assertEqual(row["checks"], ["unity-session: sb_compile", "unity: sb_check"])
+        self.assertEqual(row["checks"], ["unity-session: sb_compile", "unity: sb_check"])  # sbmap keeps the marks
+        mid, real = [], sbhub.unity_check
 
-    def test_it_lands_with_the_lock_held_only_for_the_session_line(self):
+        def seen(line, cwd, run=None, wait=None):
+            if line.startswith(sbqueue.UNITY) and not mid:
+                mid.append(self.hub.state())  # the hub as the page reads it while a `unity:` line runs
+            return real(line, cwd, run, wait)
         before = git(self.repo, "rev-parse", "HEAD")
         self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        send, wait, check, check_wait = self.calls()
+        with mock.patch.object(sbhub, "unity_check", seen):
+            self.until(lambda: self.state_of("repo/one#1") == "done")
+        [stage] = [json.loads(l) for l in self.calls_of.read_text().splitlines()]
+        self.assertEqual(stage["locks"][self.lock]["by"], "sb-hub landing repo/one#1")  # the stage held it
+        # the stage's own take of the lock asks Unity to drop unsaved scenes first (`command eval`, not a job)
+        send, wait, check, check_wait = [c for c in self.calls() if c["argv"][:2] != ["command", "eval"]]
         self.assertEqual((send["argv"][1], check["argv"][1]), ("sb_compile", "sb_check"))
+        self.assertGreaterEqual(send["at"], stage["end"])  # the lines ran once the integrator ended
         for c in (send, wait):  # the recompile under the landing's lock
             self.assertEqual(c["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
         for c in (check, check_wait):  # the read-only check with no lock at all
@@ -261,100 +266,80 @@ class UnityLandingTest(RunnerCase):
         self.assertEqual(git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD"), "")
         self.assertEqual(self.hub.state()["locks"], {})
         self.assertNotIn("checking", self.hub.state()["queue"])
+        [state] = mid  # mid-check, with no lock: a hub that stopped here backs the landing out (UnlandTest)
+        self.assertEqual(state["locks"], {})
+        self.assertEqual(state["queue"]["checking"]["repo/one#1"]["key"], "repo/one#1")
+        state_fixture(state, self.root, "checking.json")  # the page must read a hub mid-check too
+
+
+class AfterLandingTest(SupCase):
+    """TicketRun.after_landing with a kind's lines only: the landing lets go of the Editor while they run, is kept in
+    the queue's `checking` meanwhile, and a job Unity lost is not judged: the landing is backed out to land again."""
 
     def test_a_lost_job_backs_the_landing_out_to_land_again_with_no_try_spent(self):
-        os.environ["FAKE_UNITY_WAIT"] = "ok,lost,lost,ok"
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "recheck")
-        item = self.items()["repo/one#1"]
-        self.assertIn(sbqueue.NOT_RUN, item["note"])
-        self.assertLessEqual(item.get("tries") or 0, 1)  # not a failed try: the code was not judged
-        self.assertEqual(len(git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD").split()), 1)
-        self.assertEqual(self.hub.state()["locks"], {})
+        lost = "{}: unity: sb_check: {}".format(sbqueue.NOT_RUN, sbhub.UNITY_LOST)
+        seen, undone = [], []
 
-    def crash_in(self, kind):
-        """Run ticket 1 until its `kind` line is in Unity, then the hub dies there: its state file as it was then."""
-        snap = self.root / "state-at-crash.json"
-        real = sbhub.unity_check
-
-        def die(line, cwd, run=None, wait=None):
-            if line.startswith(kind):
-                shutil.copy(self.state, snap)
-                raise Crash()
-            return real(line, cwd, run, wait)
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.only(1)
-        with mock.patch.object(sbhub, "unity_check", die):
-            with self.assertRaises(Crash):
-                self.until(lambda: False)
-        shutil.copy(snap, self.state)  # a killed hub runs no `finally`: what it saved last is all there is
-        self.assertNotEqual(git(self.repo, "rev-parse", "HEAD"), before)  # landed, unchecked
-        return json.loads(self.state.read_text())
-
-    def test_a_restart_during_a_unity_line_leaves_no_lock_and_the_landing_is_backed_out_and_lands_again(self):
-        saved = self.crash_in(sbqueue.UNITY)
-        self.assertEqual(saved["locks"], {})  # it never took one
-        self.assertIn("repo/one#1", saved["queue"]["checking"])
-        workers = len(self.launched)
-        self.restart()
-        state_fixture(self.hub.state(), self.root, "checking.json")  # the page must read a hub mid-check too
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertEqual(len(self.launched), workers)  # landed again without running its worker
-        self.assertEqual(len(git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD").split()), 1)
-        self.assertEqual((self.repo / "one" / "done.txt").read_text().count("work for"), 1)
-        self.assertEqual(self.hub.state()["locks"], {})
+        def run_checks(cmds, repo, run, changed, landing=None):
+            seen.append((self.locks(), dict(self.hub._data["queue"].get("checking") or {})))
+            return lost
+        landing = {"key": "game/m#1", "repo": str(self.repo), "before": "a" * 40, "sha": "b" * 40, "own": [],
+                   "branch": "sb/m-1", "tree": None}
+        self.assertTrue(self.hub.lock(self.lock, hub_git._landing_by(landing), landing=landing)["ok"])
+        for target, name, fake in ((self.sup.runner, "run_checks", run_checks),
+                                   (self.sup.runner, "last_errors", lambda repo: "no errors known"),
+                                   (hub_git, "_git", lambda *a, **k: ""),
+                                   (hub_undo, "undo_landing", lambda l, why: undone.append(why)),
+                                   (hub_undo, "dropped_of", lambda repo, revert: "")):
+            p = mock.patch.object(target, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+        passed, why = self.sup.runner.after_landing(landing, ["unity: sb_check"], [])
+        self.assertIsNone(passed)  # not judged: it lands again at its recheck, no try spent
+        self.assertIn(sbhub.UNITY_LOST, why)
+        self.assertIn("the hub backed it out", why)
+        self.assertEqual(len(undone), 1)
+        [(locks, checking)] = seen
+        self.assertEqual(locks, {})  # its `unity:` line takes no lock
+        self.assertEqual(checking["game/m#1"]["key"], "game/m#1")
         self.assertNotIn("checking", self.hub.state()["queue"])
-
-    def test_a_restart_during_a_session_line_is_cleared_by_the_after_landing_recovery(self):
-        saved = self.crash_in(sbqueue.UNITY_SESSION)
-        self.assertEqual(saved["locks"][self.lock]["landing"]["key"], "repo/one#1")  # the lock with its landing
-        self.restart()
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertEqual(len(git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD").split()), 1)
-        self.assertEqual(self.hub.state()["locks"], {})
-        self.assertNotIn("checking", self.hub.state()["queue"])
+        self.assertEqual(self.locks(), {})
 
 
-class UnityStageLinesTest(UnityLandingTest):
-    """A Unity project (it has ProjectSettings): the integrator's stage keeps the lock as before; once it ends, the
-    lock is let go for the `unity:` line and taken again for the session's one command."""
-    MAPS = (("repo/one", "game", ("A", "one/"), ("B", "two/")),)
+class UnlandTest(SupCase):
+    """A hub that stopped mid-check: the next one backs the landing out and it lands again without its worker,
+    whether it stopped in a `unity:` line (no lock, the landing kept in `checking`) or a session line (the lock
+    held with its landing)."""
 
     def setUp(self):
         super().setUp()
-        (self.repo / "ProjectSettings").mkdir()
-        (self.repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.7.0b10\n")
-        git(self.repo, "add", "ProjectSettings")
-        git(self.repo, "commit", "-q", "-m", "a unity project")
-        self.calls_of = self.root / "integrate.jsonl"
-        env = mock.patch.dict(os.environ, FAKE_INTEGRATE_CALLS=str(self.calls_of), FAKE_COMPILE_STATE=str(self.state))
-        env.start()
-        self.addCleanup(env.stop)
-        for k in ("FAKE_INTEGRATE", "FAKE_INTEGRATE_DIRTY", "FAKE_INTEGRATE_SLEEP"):
-            os.environ.pop(k, None)
-        patcher = mock.patch.multiple(sbhub, UNITY_POLL=0)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.undone = []
+        p = mock.patch.object(hub_undo, "undo_landing", lambda l, why: self.undone.append((l["key"], why)))
+        p.start()
+        self.addCleanup(p.stop)
+        self.landing = {"key": "game/m#1", "repo": str(self.repo), "before": "a" * 40, "sha": "b" * 40, "own": []}
+        self.add(state="checking")
 
-    def test_it_lands_with_the_lock_held_only_for_the_session_line(self):
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        [stage] = [json.loads(l) for l in self.calls_of.read_text().splitlines()]
-        self.assertEqual(stage["locks"][self.lock]["by"], "sb-hub landing repo/one#1")  # the stage held it
-        # the stage's own take of the lock asks Unity to drop unsaved scenes first (`command eval`, not a job)
-        send, wait, check, check_wait = [c for c in self.calls() if c["argv"][:2] != ["command", "eval"]]
-        self.assertGreaterEqual(send["at"], stage["end"])  # the lines ran once the integrator ended
-        for c in (send, wait):
-            self.assertEqual(c["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
-        for c in (check, check_wait):
-            self.assertEqual(c["locks"], {})
-        self.assertEqual(self.hub.state()["locks"], {})
+    def lands_again(self):
+        self.sup._unland()
+        self.assertEqual(self.undone, [("game/m#1", "the hub stopped before its after-landing checks passed")])
+        got = self.item()
+        self.assertEqual((got["state"], got["note"]),
+                         ("recheck", "the hub stopped while it landed: backed out, it lands again"))
+        self.assertEqual(self.due(), self.clock())
+        self.assertEqual(self.locks(), {})
+        self.assertNotIn("checking", self.hub.state()["queue"])
 
-    # the base class's other landing tests are its own; the stage's restarts are test_hub_unity_stage's
-    test_a_lost_job_backs_the_landing_out_to_land_again_with_no_try_spent = None
-    test_a_restart_during_a_unity_line_leaves_no_lock_and_the_landing_is_backed_out_and_lands_again = None
-    test_a_restart_during_a_session_line_is_cleared_by_the_after_landing_recovery = None
-    test_sbmap_hands_the_hub_the_lines_with_their_marks = None
+    def test_a_restart_during_a_unity_line_backs_out_the_landing_kept_in_checking(self):
+        with self.hub._lock:
+            self.hub._data["queue"]["checking"] = {"game/m#1": dict(self.landing)}
+        self.lands_again()
+
+    def test_a_restart_during_a_session_line_backs_out_the_landing_that_held_the_lock(self):
+        self.assertTrue(self.hub.lock(self.lock, hub_git._landing_by(self.landing), landing=self.landing)["ok"])
+        with self.hub._lock:
+            self.hub._data["queue"]["checking"] = {"game/m#1": dict(self.landing)}  # both: backed out once
+        self.lands_again()
 
 
 if __name__ == "__main__":

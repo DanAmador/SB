@@ -653,6 +653,21 @@ def stop_of(run: Mapping[str, Any], now: float) -> StopRecord | None:
     return None if until is None else {"kind": "limit", "agent": run["agent"], "until": until}
 
 
+def judged_while_down(t: Mapping[str, Any], over: bool) -> bool:
+    """A ticket judged even while its repo's tool does not answer: a research ticket has no stage (ticket 193), and
+    a run past its limit fails whatever the tool says. Any other waits, no try spent (ticket 189)."""
+    return over or t.get("type") == "research"
+
+
+def with_integrator_report(report_text: str, integ: str | Path, integ_text: str) -> str:
+    """The report the review reads for a ticket: the worker's, then the integrator's (what it played and fixed on
+    main) under its own heading with its path, when it wrote one."""
+    if not integ_text.strip():
+        return report_text
+    return "{}\n\n### The integrator's report ({})\n\n{}".format(
+        report_text.rstrip() or "(the worker wrote no report)", integ, integ_text.strip())
+
+
 class TicketRun:
     """Start a ticket's worker (`start`) and judge it once it ended (`finish`). It claims, briefs, launches, checks,
     resolves or comments, and releases through sbmap; it never touches the hub's queue state: the caller applies the
@@ -923,7 +938,7 @@ class TicketRun:
         tree, branch = run.get("tree"), run.get("branch")
         checks: list[CheckRecord] = []
         # a research ticket has no stage: it is judged while the repo's tool is down (ticket 193)
-        down = None if over or t.get("type") == "research" else self.down(t["repo"])
+        down = None if judged_while_down(t, over) else self.down(t["repo"])
         if down:  # nothing is checked or landed while the repo's tool does not answer: no try, it waits (ticket 189)
             return self.result(item, "recheck", down, run, item.get("commit"), checks)
         changed = None if over else self.done_when_changed(item, run)
@@ -1793,9 +1808,7 @@ class TicketRun:
                 integ_text = integ.read_text(encoding="utf-8", errors="replace") if integ.is_file() else ""
             except OSError:
                 integ_text = ""
-            if integ_text.strip():
-                report_text = "{}\n\n### The integrator's report ({})\n\n{}".format(
-                    report_text.rstrip() or "(the worker wrote no report)", integ, integ_text.strip())
+            report_text = with_integrator_report(report_text, integ, integ_text)
             review = Path(self.review_file(run, t))  # pyright: ignore[reportArgumentType]  # review_file is None only without run["folder"], read on the `folder =` line above
             review.unlink(missing_ok=True)
             files[item["key"]] = str(review)

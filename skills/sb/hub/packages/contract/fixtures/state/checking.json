@@ -8,23 +8,13 @@
    "kind": "claude",
    "limited_until": null,
    "model": null,
-   "models": {
-    "haiku": "haiku",
-    "opus": "opus",
-    "sonnet": "sonnet"
-   },
    "probed": 1794528000.0
   },
   "spare": {
    "dir": "/tmp/sb/.claude-spare",
    "kind": "claude",
    "limited_until": null,
-   "model": null,
-   "models": {
-    "haiku": "haiku",
-    "opus": "opus",
-    "sonnet": "sonnet"
-   }
+   "model": null
   }
  },
  "locks": {},
@@ -61,16 +51,27 @@
      "from": "running",
      "id": "000000000000",
      "over": false,
-     "recheck": false,
-     "sha": "0000000000000000000000000000000000000000"
+     "recheck": false
     },
-    "commit": null,
+    "checks": [],
+    "commit": "0000000000000000000000000000000000000000",
     "done_when_lock": {
      "hash": "a332a8eb2feec9df5d2163bc12ac2a3b67bd8f9844fd91b1257eae6a2f0b9937",
      "text": "1. Command: the test works."
     },
     "ended": null,
     "first_base": "0000000000000000000000000000000000000000",
+    "integrate": {
+     "before": "0000000000000000000000000000000000000000",
+     "branch": "sb/repo-one-001",
+     "dirty": [],
+     "folder": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+     "key": "repo/one#1",
+     "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-integrate.log",
+     "repo": "/tmp/sb/game",
+     "sha": "0000000000000000000000000000000000000000",
+     "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001"
+    },
     "key": "repo/one#1",
     "kind": "ticket",
     "layer": null,
@@ -80,7 +81,7 @@
     "map_title": "repo/one",
     "model": "sonnet",
     "night": "night-20261113-010000",
-    "note": "its checks passed; it lands",
+    "note": "its worker ended; its checks run",
     "paths": [
      "one/"
     ],
@@ -91,6 +92,13 @@
     "runner": "main",
     "session": "00000000-0000-0000-0000-000000000000",
     "session_dir": "/tmp/sb/.claude-main",
+    "spend": {
+     "account": "main",
+     "check_minutes": 0,
+     "model": "sonnet",
+     "run_minutes": 0,
+     "tries": 1
+    },
     "stages": [
      {
       "agent": null,
@@ -123,10 +131,26 @@
       "note": "its checks passed; it lands",
       "state": "landing",
       "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "in its Unity stage: the integrator builds and plays it on the main folder",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
      }
     ],
     "started": 1794528000.0,
-    "state": "landing",
+    "state": "checking",
     "title": "A",
     "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001",
     "tries": 0
@@ -149,7 +173,7 @@
   },
   "seeded": true,
   "stop_at": null,
-  "version": 6
+  "version": 10
  },
  "seen": [],
  "timers": [],

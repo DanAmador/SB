@@ -16,7 +16,10 @@ from unittest import mock
 
 from test_hub_runner import TEMPLATES, RunnerCase, git, go
 from test_hub_unity_checks import fake_unity_on_path
+from test_hub_unity_stage import SupCase
 from test_hub_worktrees import FAKE_COMPILE, SK4TE_CHECKS
+import hub_kinds
+import hub_run
 import hub_unity
 import sbhub
 import sbqueue
@@ -227,6 +230,11 @@ class UnityDownTest(RunnerCase):
                                       notify=lambda title, text: self.told.append(text))
         patcher.start()
         self.addCleanup(patcher.stop)
+        # no Logs/Editor.log in the project: the hub would watch the owner's own Editor.log for a flood, FLOOD_WINDOW
+        # seconds on each ask (FloodTest and AskTest have the flood)
+        patcher = mock.patch.object(hub_unity, "EDITOR_LOG", self.root / "no-Editor.log")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def stages(self):
         return [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
@@ -248,78 +256,6 @@ class UnityDownTest(RunnerCase):
 
     def waiting(self, key):
         return self.items().get(key, {}).get("unity_down") == str(self.repo)
-
-    def recompiles(self):
-        rows = [json.loads(l) for l in self.ulog.read_text().splitlines()] if self.ulog.exists() else []
-        return [r for r in rows if r["argv"][:2] == ["command", "recompile"]]
-
-    def editor_log(self, flood):
-        """The project's Editor.log (Logs/ is ignored, as in a Unity project): quiet, or with `flood`, a thread
-        appending the real flood stack far more than 1,000 times a minute until a recompile reaches the Editor."""
-        (self.repo / ".gitignore").write_text("Logs/\n")
-        git(self.repo, "add", ".gitignore")
-        git(self.repo, "commit", "-q", "-m", "ignore Unity's logs")
-        log = self.repo / "Logs" / "Editor.log"
-        log.parent.mkdir(exist_ok=True)
-        log.write_text("Unity Editor version:    6000.7.0b10 (4f3c1c5c4346)\n")
-        if not flood:
-            return
-        stop = threading.Event()
-        self.addCleanup(stop.set)
-
-        def write():
-            while not stop.is_set() and not self.recompiles():
-                with log.open("a") as f:
-                    f.write(FLOOD_STACK * 100)
-                time.sleep(0.02)
-        threading.Thread(target=write, daemon=True).start()
-
-    def timed_out(self):
-        """Every editor_status times out, as the hub's probe saw on 2026-12-08 (the fake hangs past UNITY_PROBE)."""
-        os.environ.update(FAKE_UNITY_STATUS="hang", FAKE_UNITY_HANG="10")
-        patcher = mock.patch.multiple(hub_unity, UNITY_PROBE=2, FLOOD_WINDOW=0.5)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def test_a_flooded_unity_is_reloaded_once_not_marked_down_and_its_landing_stays(self):
-        # 2026-12-08: a check left hooked into EditorApplication.update threw four times a frame for nine hours; the
-        # hub read Unity as down, undid eight landings and parked six finished tickets
-        self.timed_out()
-        self.editor_log(flood=True)
-        os.environ["FAKE_INTEGRATE"] = "no unity,works"
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "done", timeout=240)
-        self.assertEqual(len(self.recompiles()), 1)  # its scripts reloaded once
-        self.assertIn("--detach", self.recompiles()[0]["argv"])
-        self.assertIsNone(self.down())  # never marked down
-        self.assertEqual(self.unity_told(), [])
-        self.assertEqual(len(self.stages()), 2)  # its Unity stage ran again on the same landing
-        self.assertNotIn("Undoes:", git(self.repo, "log", "--format=%B"))  # nothing backed out
-        self.assertLessEqual(self.items()["repo/one#1"].get("tries") or 0, 1)
-        self.assertEqual(len(self.workers()), 1)
-        for brief in [l["brief"] for l in self.launched]:  # every brief it sent: the worker's and both integrators'
-            self.assertIn(hub_unity.UNHOOK, brief)
-        self.assertEqual(self.hub.state()["locks"], {})
-
-    def test_commands_that_time_out_with_a_quiet_editor_log_still_mark_unity_down(self):
-        self.timed_out()
-        self.editor_log(flood=False)
-        os.environ["FAKE_INTEGRATE"] = "no unity"
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.only(1)
-        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
-        self.assertIn("did not answer", self.down()["why"])
-        self.assertEqual(self.recompiles(), [])
-        self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # backed out, as today
-        self.assertEqual(len(self.unity_told()), 1, self.told)
-
-    def test_a_flood_seen_when_the_hub_asks_is_reloaded_and_not_down(self):
-        self.timed_out()
-        self.editor_log(flood=True)
-        self.sup.kinds.get(sbhub.UnityKind).ask(self.sup, self.repo)
-        self.assertIsNone(self.down())
-        self.assertEqual(len(self.recompiles()), 1)
-        self.assertEqual(self.unity_told(), [])
 
     def test_no_unity_pauses_the_repo_until_editor_status_answers_and_no_try_is_spent(self):
         os.environ.update(FAKE_UNITY_STATUS="down", FAKE_INTEGRATE="no unity")
@@ -363,141 +299,147 @@ class UnityDownTest(RunnerCase):
         self.assertEqual(len(self.unity_told()), 1, self.told)
         self.assertEqual(self.hub.state()["locks"], {})
 
-    def test_an_editor_that_answers_after_no_unity_changes_nothing(self):
-        os.environ["FAKE_INTEGRATE"] = "no unity"
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "recheck", timeout=120)
-        self.assertEqual(len(self.asked()), 1)
-        self.assertIsNone(self.down())
-        item = self.items()["repo/one#1"]
-        self.assertIn(sbhub.NO_UNITY, item["note"])  # the usual recheck: it lands again
-        self.assertNotIn("unity_down", item)
-        self.assertEqual(self.unity_told(), [])
 
-    def test_a_unity_pass_waits_while_unity_does_not_answer(self):
-        self.verdicts["repo/one#1"] = "partly"
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=180)
-        stages = len(self.stages())
+class AskTest(SupCase):
+    """UnityKind.ask: the hub asks editor_status itself; a flooded Editor is reloaded instead of marked down, and the
+    owner hears once per stretch of silence."""
+
+    def setUp(self):
+        super().setUp()
+        self.answer, self.flood, self.reloads = "", "", []
+        for name, fake in (("editor_answers", lambda repo: self.answer),
+                           ("flood_reload", lambda repo, now, run=None: self.reloads.append(repo) or self.flood)):
+            p = mock.patch.object(hub_unity, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def record(self):
+        return self.kind.record(self.hub, self.repo)
+
+    def test_an_editor_that_does_not_answer_is_down_and_the_owner_is_told_once(self):
+        # editor_status timing out with a quiet Editor.log (2026-12-08's probe) is down, as today
+        self.answer = "editor_status did not answer in {}s".format(hub_unity.UNITY_PROBE)
+        self.kind.ask(self.sup, self.repo)
+        since = self.clock()
+        self.clock.t += hub_unity.UNITY_DOWN_POLL
+        self.kind.ask(self.sup, self.repo)
+        down = self.record()
+        self.assertEqual((down["since"], down["at"]), (since, self.clock()))  # since the first time it was asked
+        self.assertIn("did not answer", down["why"])
+        self.assertEqual(self.reloads, [self.repo, self.repo])  # a flood was looked for, none found
+        self.assertEqual(self.kind.down(self.hub.state()["queue"], self.repo),
+                         "waits for Unity: not answering since " + sbhub._hm(since))
+        told = self.told_now(1)
+        time.sleep(0.05)
+        self.assertEqual(len(self.told), 1, told)
+        self.assertIn("Unity is not answering", told[0])
+
+    def test_a_flood_seen_when_the_hub_asks_is_reloaded_and_not_down(self):
+        # 2026-12-08: a check left hooked into EditorApplication.update threw four times a frame for nine hours; the
+        # hub read Unity as down, undid eight landings and parked six finished tickets
+        self.answer = "editor_status did not answer in {}s".format(hub_unity.UNITY_PROBE)
+        self.flood = "Unity's Editor.log repeats one exception; its scripts were reloaded"
+        self.kind.ask(self.sup, self.repo)
+        self.assertIsNone(self.record())
+        self.assertEqual(self.reloads, [self.repo])
+        time.sleep(0.05)
+        self.assertEqual(self.told, [])
+
+    def test_an_editor_that_answers_changes_nothing_and_ends_a_stretch(self):
+        self.kind.ask(self.sup, self.repo)
+        self.assertNotIn("unity_down", self.hub.state()["queue"])
+        self.assertEqual(self.reloads, [])  # an Editor that answers is not looked at for a flood
+        self.answer = "no answer"
+        self.kind.ask(self.sup, self.repo)
+        self.answer = ""
+        self.kind.ask(self.sup, self.repo)
+        self.assertIsNone(self.record())
+        self.assertNotIn("unity_down", self.hub.state()["queue"])
+
+    def test_a_dialog_is_down_and_not_reloaded(self):
+        self.answer = hub_unity.DIALOG_HOLDS + ": Save scene?"
+        self.flood = "would reload"
+        self.kind.ask(self.sup, self.repo)
+        self.assertIsNotNone(self.record())
+        self.assertEqual(self.reloads, [])
+
+
+class UnityBackTest(SupCase):
+    """UnityKind.watch and back: once the Editor answers, each ticket it held goes on at once with no try spent."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+        p = mock.patch.object(self.kind, "ask", lambda sup, repo: self.asked.append(repo))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def set_down(self):
         with self.hub._lock:
             self.hub._data["queue"]["unity_down"] = {str(self.repo): {"since": self.clock(), "at": self.clock(),
                                                                       "why": "no answer"}}
-        os.environ["FAKE_UNITY_STATUS"] = "down"
-        self.verdicts["repo/one#1"] = "finished"
-        self.hub.queue_integrate(["repo/one#1"])
-        go(self.hub)
-        w = self.until(lambda: self.items()["repo/one#1"].get("waits"))
-        for _ in range(5):
-            self.sup.tick()
-        self.assertEqual(len(self.stages()), stages)  # no integrator started
-        self.assertEqual(self.items()["repo/one#1"]["state"], "queued")
-        self.assertEqual(w["kind"], "unity")
-        self.assertTrue(w["text"].startswith("waits for Unity: not answering since "), w)
-        os.environ["FAKE_UNITY_STATUS"] = ""
-        self.clock.t += sbhub.UNITY_DOWN_POLL
-        self.until(lambda: len(self.stages()) == stages + 1, timeout=120)
 
-    def test_a_ticket_whose_unity_stage_loses_unity_twice_fails_for_the_owner(self):
-        # 2026-12-07, sk4te/dots#1885: its Play hung Unity at 14:21 and 15:32; each time it was "Unity is not
-        # answering", no try spent, and it waited to land a third time as soon as Unity answered
-        os.environ.update(FAKE_UNITY_STATUS="down", FAKE_INTEGRATE="no unity", FAKE_INTEGRATE_SLEEP="2")
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.only(1)
-        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
-        self.assertEqual(self.items()["repo/one#1"].get("unity_hangs"), 1)
-        os.environ["FAKE_UNITY_STATUS"] = ""  # Unity answers again: it lands and plays a second time...
-        self.clock.t += sbhub.UNITY_DOWN_POLL
-        self.until(lambda: self.items()["repo/one#1"].get("integrate") and self.state_of("repo/one#1") == "running",
-                   timeout=180)
-        os.environ["FAKE_UNITY_STATUS"] = "down"  # ...and that Play hangs Unity again
-        self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=180)
-        item = self.items()["repo/one#1"]
-        self.assertIn("2 times in a row", item["note"])
-        self.assertIn("press Recheck", item["note"])
-        self.assertEqual(item["unity_hangs"], 2)
-        self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # backed out both times
-        self.assertNotEqual(self.open_tickets()[1]["status"], "claimed")  # its claim is released: the owner's again
-        self.assertEqual(self.hub.state()["locks"], {})
-        self.assertTrue(any("2 times" in t for t in self.told), self.told)
+    def test_while_down_it_asks_again_every_poll_and_once_up_the_waiting_ticket_lands_now(self):
+        self.set_down()
+        self.add(state="recheck", unity_down=str(self.repo), tries=1)
+        self.kind.watch(self.sup)
+        self.assertEqual(self.asked, [])  # asked at most every UNITY_DOWN_POLL
+        self.assertEqual(self.item()["unity_down"], str(self.repo))
+        self.clock.t += hub_unity.UNITY_DOWN_POLL
+        self.kind.watch(self.sup)
+        for _ in range(100):
+            if self.asked:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.asked, [str(self.repo)])
+        with self.hub._lock:
+            del self.hub._data["queue"]["unity_down"]  # the Editor answered
+        self.kind.watch(self.sup)
+        got = self.item()
+        self.assertNotIn("unity_down", got)
+        self.assertEqual((got["state"], got["tries"], got["note"]), ("recheck", 1, "Unity answers again: it lands now"))
+        self.assertEqual(self.due(), self.clock())
 
-    def test_one_lost_unity_then_a_landing_that_works_clears_the_count(self):
-        os.environ.update(FAKE_UNITY_STATUS="down", FAKE_INTEGRATE="no unity")
-        self.only(1)
-        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
-        os.environ.update(FAKE_UNITY_STATUS="", FAKE_INTEGRATE="works")
-        self.clock.t += sbhub.UNITY_DOWN_POLL
-        self.until(lambda: self.state_of("repo/one#1") == "done", timeout=240)
-        self.assertNotIn("unity_hangs", self.items()["repo/one#1"])
+    def test_a_restarted_editor_sends_its_waiting_tickets_on(self):
+        self.set_down()
+        self.add(state="recheck", unity_down=str(self.repo))
+        self.kind.back(self.sup, str(self.repo))
+        self.assertIsNone(self.kind.record(self.hub, self.repo))
+        self.assertNotIn("unity_down", self.item())
+        self.assertEqual(self.due(), self.clock())
 
-    def test_nothing_lands_while_the_owner_works_in_unity_and_it_lands_once_they_leave(self):
-        # 2026-12-07: about 100 landings a day reloaded and played in the Editor the owner was using, which read as
-        # Unity freezing
-        before = git(self.repo, "rev-parse", "HEAD")
-        at_unity = mock.patch.object(hub_unity, "owner_in_unity",
-                                     lambda run=None: "{}: {}".format(sbhub.UNITY_WAIT, hub_unity.OWNER_IN_UNITY_NOTE))
-        at_unity.start()
-        self.only(1)
-        self.until(lambda: "you are working in Unity" in (self.items().get("repo/one#1", {}).get("note") or ""),
-                   timeout=180)
-        item = self.items()["repo/one#1"]
-        self.assertEqual(item["state"], "recheck")
-        self.assertIn("with no try spent", item["note"])
-        self.assertFalse(item.get("rechecks"))
-        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)  # the main folder is untouched
-        self.assertEqual(self.stages(), [])  # no integrator played anything
-        self.assertEqual(self.hub.state()["locks"], {})
-        at_unity.stop()
-        self.clock.t += sbhub.UNITY_POLL + 1
-        self.until(lambda: self.state_of("repo/one#1") == "done", timeout=240)
-        self.assertEqual(len(self.stages()), 1)
-        self.assertLessEqual(self.items()["repo/one#1"].get("tries") or 0, 1)
 
-    def test_a_research_ticket_is_judged_while_unity_is_down_and_a_task_ticket_still_waits(self):
-        self.sb("new", "repo/one", "--title", "Sales figures", "--why", "Because.", "--done-when", "1. Command: A test note.",
-                "--type", "research", "--paths", "three/", "--no-sync")
+class OwnerAtUnityTest(SupCase):
+    """2026-12-07: about 100 landings a day reloaded and played in the Editor the owner was using, which read as Unity
+    freezing. While they work in Unity a landing waits, no try spent (OwnerInUnityTest has when that is)."""
+
+    def test_a_landing_waits_while_the_owner_works_in_unity_with_no_try_spent(self):
+        busy = "{}: {}".format(hub_unity.UNITY_WAIT, hub_unity.OWNER_IN_UNITY_NOTE)
+        with mock.patch.object(hub_unity, "owner_in_unity", lambda run=None: busy):
+            self.assertEqual(self.kind.busy(self.repo), busy)
+        self.assertEqual(hub_kinds.PlainKind().busy(self.repo), "")
+        item = self.add()
+        res = hub_run.TicketRun.result(item, "recheck", "could not land yet: " + busy, None, None)
+        self.assertTrue(self.kind.applied(self.sup, item, res, str(self.repo)))
+        got = self.item()
+        self.assertEqual(got["state"], "recheck")
+        self.assertIn("you are working in Unity", got["note"])
+        self.assertIn("with no try spent", got["note"])
+        self.assertFalse(got.get("rechecks"))
+        self.assertEqual(self.due(), self.clock() + hub_unity.UNITY_POLL)  # it looks again after UNITY_POLL
+
+
+class ResearchWhileDownTest(SupCase):
+    def test_a_research_ticket_is_judged_while_unity_is_down_and_a_task_ticket_waits(self):
         with self.hub._lock:
             self.hub._data["queue"]["unity_down"] = {str(self.repo): {"since": self.clock(), "at": self.clock(),
                                                                       "why": "no answer"}}
-        self.modes["repo/one#3"] = "no-change"
-        self.only(3)  # a map's second pass judges its run when it ends: the research ticket alone is that run
-        self.until(lambda: self.state_of("repo/one#3") == "done", timeout=180)
-        self.only(1)
-        self.until(lambda: self.waiting("repo/one#1"), timeout=180)
-        research, task = self.items()["repo/one#3"], self.items()["repo/one#1"]
-        self.assertNotIn("unity_down", research)
-        self.assertEqual(task["state"], "recheck")
-        self.assertIn("waits for Unity", task["note"])
-        self.assertLessEqual(task.get("tries") or 0, 1)  # waiting spent no try
-        self.assertFalse(task.get("rechecks"))
-        self.assertNotIn(3, self.open_tickets())  # the research ticket was resolved
-        self.assertIsNotNone(self.down())
-
-    def test_a_landing_unity_could_not_reach_gives_the_lock_back_once_main_is_backed_out(self):
-        # 2026-11-22, sk4te/build-mode#1390: the revert landed, putting the work back on its branch failed, and the
-        # Unity lock stayed held until a person freed it
-        os.environ["FAKE_INTEGRATE"] = "no unity"
-        before = git(self.repo, "rev-parse", "HEAD")
-        with mock.patch.object(sbhub, "put_back", lambda *a: "git cherry-pick of its commits onto the revert failed: "
-                                                              "CONFLICT"):
-            self.only(1)
-            self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=120)
-        self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # the main folder is backed out
-        self.assertNotIn(sbhub.unity_lock(self.repo), self.hub.state()["locks"])
-        note = self.items()["repo/one#1"]["note"]
-        self.assertIn(sbhub.NO_UNITY, note)
-        self.assertIn("The {} lock was given back".format(sbhub.unity_lock(self.repo)), note)
-        self.assertNotIn(sbhub.UNDO_FAILED, note)
-
-    def test_a_landing_whose_revert_itself_failed_holds_its_map_not_the_unity_lock(self):
-        # ticket 192: the lock is free and only the map waits (test_hub_undo has the whole story)
-        os.environ["FAKE_INTEGRATE"] = "no unity"
-        with mock.patch.object(sbhub, "revert_landing", lambda *a, **k: ("git merge --ff-only of the revert failed: "
-                                                                         "boom", None)):
-            self.only(1)
-            self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=120)
-        self.assertNotIn(sbhub.unity_lock(self.repo), self.hub.state()["locks"])
-        self.assertIn(sbhub.UNDO_FAILED, self.items()["repo/one#1"]["note"])
-        self.assertEqual(self.hub.state()["queue"]["undo_failed"]["repo/one#1"]["map"], "repo/one")
+        self.assertTrue(self.sup.runner.down(self.repo).startswith("waits for Unity: not answering since "))
+        self.assertIsNone(self.sup.runner.down(self.root / "plain"))
+        self.assertTrue(hub_run.judged_while_down({"type": "research"}, False))  # no stage: judged now
+        self.assertFalse(hub_run.judged_while_down({"type": "task"}, False))
+        self.assertFalse(hub_run.judged_while_down({}, False))
+        self.assertTrue(hub_run.judged_while_down({"type": "task"}, True))  # past its limit: it fails anyway
 
 
 class ScenesClosedTest(unittest.TestCase):

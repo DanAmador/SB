@@ -4,13 +4,24 @@ fixes what is broken, and only then is the ticket judged. One ticket at a time: 
 no try spent. Same harness as test_hub_worktrees (tests/fake_worker.py is the worker and the integrator)."""
 import json
 import os
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from test_hub_runner import TEMPLATES, RunnerCase, git, go
 from test_hub_worktrees import FAKE_COMPILE, SK4TE_CHECKS
+import hub_agents
+import hub_git
+import hub_http
+import hub_kinds
+import hub_run
+import hub_supervisor
+import hub_undo
+import hub_unity
 import sbhub
 import sbqueue
 from sbhub import Hub, Supervisor
@@ -84,224 +95,6 @@ class UnityStageTest(RunnerCase):
         self.assertNotIn("integrate", self.items()["repo/one#1"])
         self.assertNotIn(1, self.open_tickets())
 
-    def test_an_integrator_that_cannot_make_it_work_backs_the_whole_stage_out_and_the_worker_tries_again(self):
-        os.environ["FAKE_INTEGRATE"] = "broken"
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.only(1)
-        self.until(lambda: len(self.workers()) == 2)
-        self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # main's files as before the landing
-        retry = self.workers()[1]["brief"]
-        self.assertIn("the integrator could not make it work in Unity", retry)
-        self.assertIn("1-integrate.md", retry)  # told to read the integrator's report
-        self.assertEqual(self.compiles(), [])  # nothing compiled a stage the integrator called broken
-        self.until(lambda: self.hub.state()["locks"] == {})
-
-    def test_the_first_unity_stage_runs_on_sonnet_and_the_stage_after_a_failed_one_on_opus(self):
-        os.environ["FAKE_INTEGRATE"] = "broken"
-        self.only(1)
-        self.until(lambda: len(self.workers()) == 2)
-        os.environ["FAKE_INTEGRATE"] = "works"
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        integrators = [l["model"] for l in self.launched if l["brief"].startswith("# Bring ")]
-        self.assertEqual(integrators, ["sonnet", "opus"])
-        self.assertEqual([w["model"] for w in self.workers()], ["sonnet", "sonnet"])  # the worker's own tier stays
-
-    def chat_commit(self):
-        """Someone else's commit on main while a Unity stage holds the Editor (sk4te 2026-11-17 18:38: a chat
-        session's tools/play and pen fix)."""
-        (self.repo / "chat.txt").write_text("a chat session's work\n")
-        git(self.repo, "add", "chat.txt")
-        git(self.repo, "commit", "-q", "-m", "fix(tools): a chat session's own fix")
-        return git(self.repo, "rev-parse", "HEAD")
-
-    def back_out(self):
-        [sha] = git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD").split()
-        return sha
-
-    def test_a_back_out_undoes_only_the_ticket_and_its_integrator_never_a_commit_made_meanwhile(self):
-        os.environ.update(FAKE_INTEGRATE="tried", FAKE_INTEGRATE_SLEEP="1.5")
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.only(1)
-        self.until(lambda: self.items()["repo/one#1"].get("integrate"))
-        # the landing is main's first commit after before: HEAD is already the integrator's fix on a busy machine
-        landed = git(self.repo, "rev-list", "--first-parent", "--reverse", before + "..HEAD").split()[0]
-        chat = self.chat_commit()
-        self.until(lambda: len(self.workers()) == 2)
-        revert = self.back_out()
-        self.assertEqual(git(self.repo, "diff", "--name-only", revert + "^", revert).split(),
-                         ["fix.txt", "one/done.txt"])  # the ticket's file and the integrator's, nothing else
-        self.assertEqual(git(self.repo, "show", "HEAD:chat.txt"), "a chat session's work")
-        fix = git(self.repo, "log", "--format=%H", "--grep=^fix(integrate)", before + "..HEAD").split()
-        undoes = [l.split()[1] for l in git(self.repo, "log", "-1", "--format=%B", revert).splitlines()
-                  if l.startswith("Undoes: ")]
-        self.assertEqual(sorted(undoes), sorted(fix + [landed]))
-        self.assertNotIn(chat, undoes)
-
-    def test_a_restart_backs_out_only_the_stage_and_keeps_a_commit_made_meanwhile(self):
-        os.environ["FAKE_INTEGRATE_SLEEP"] = "30"
-        self.only(1)
-        self.until(lambda: self.items()["repo/one#1"].get("integrate"))
-        run = self.sup.procs.pop("repo/one#1")
-        sbhub._kill_group(run["p"], grace=0)  # the integrator dies with its hub
-        chat = self.chat_commit()
-        os.environ["FAKE_INTEGRATE_SLEEP"] = "0"
-        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
-        sup = Supervisor(hub)
-        sup.close_off = False
-        self.addCleanup(sup.stop)
-        self.hub, self.sup = hub, sup
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertNotIn("chat.txt", git(self.repo, "diff", "--name-only", self.back_out() + "^", self.back_out()))
-        self.assertEqual(git(self.repo, "show", "HEAD:chat.txt"), "a chat session's work")
-        self.assertEqual(git(self.repo, "merge-base", "--is-ancestor", chat, "HEAD"), "")
-
-    def test_a_second_ticket_waits_for_the_editor_with_no_try_spent_and_the_stages_never_overlap(self):
-        os.environ["FAKE_INTEGRATE_SLEEP"] = "1.5"
-        self.only(1, 2)
-        self.until(lambda: self.state_of("repo/one#1") == "done" and self.state_of("repo/one#2") == "done",
-                   timeout=240)
-        a, b = sorted(self.stages(), key=lambda s: s["start"])
-        self.assertGreaterEqual(b["start"], a["end"])  # one Unity stage at a time
-        self.assertEqual(len(self.workers()), 2)  # each worker ran once: waiting was no try
-        for key in ("repo/one#1", "repo/one#2"):
-            self.assertLessEqual(self.items()[key].get("tries") or 0, 1)
-        self.assertEqual(self.hub.state()["locks"], {})
-
-    def test_a_hub_restart_during_a_stage_whose_integrator_died_backs_it_out_and_lands_it_again(self):
-        os.environ["FAKE_INTEGRATE_SLEEP"] = "30"
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.only(1)
-        self.until(lambda: self.items()["repo/one#1"].get("integrate"))
-        run = self.sup.procs.pop("repo/one#1")
-        sbhub._kill_group(run["p"], grace=0)  # the integrator dies with its hub
-        self.assertNotEqual(git(self.repo, "rev-parse", "HEAD"), before)
-        os.environ["FAKE_INTEGRATE_SLEEP"] = "0"
-        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
-        sup = Supervisor(hub)
-        sup.close_off = False
-        self.addCleanup(sup.stop)
-        self.hub, self.sup = hub, sup
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertEqual(len(self.workers()), 1)  # landed again without running its worker
-        self.assertEqual(len(self.launched) - len(self.workers()), 2)  # a second integrator, to the end
-        self.assertEqual(len(git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD").split()), 1)
-        self.assertEqual(hub.state()["locks"], {})
-
-    def restart_mid_stage(self):
-        """The hub stops while ticket 1's integrator runs and a new hub (same home) starts: the integrator lives on."""
-        os.environ["FAKE_INTEGRATE_SLEEP"] = "3"
-        self.only(1)
-        self.until(lambda: self.items()["repo/one#1"].get("integrate"))
-        self.sup.procs.pop("repo/one#1")  # the old hub is gone; its integrator is not killed
-        hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
-        sup = Supervisor(hub)
-        sup.close_off = False
-        self.addCleanup(sup.stop)
-        self.hub, self.sup = hub, sup
-
-    def test_a_running_stage_adopted_after_a_restart_lands_when_its_integrator_says_works(self):
-        # ticket 164, Done when 4: the new hub adopts the live integrator and lands it on the new code
-        os.environ["FAKE_INTEGRATE_DIRTY"] = "Player.prefab"  # not the stage's file: left as Unity wrote it
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.restart_mid_stage()
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertEqual(len(self.stages()), 1)  # the adopted integrator, not a second one
-        self.assertEqual(git(self.repo, "log", "--format=%s", before + "..HEAD").splitlines(),
-                         ["fix(integrate): it builds", "feat: work"])
-        self.assertIn("written by Unity during Play", (self.repo / "Player.prefab").read_text())
-        self.assertEqual(self.hub.state()["locks"], {})
-
-    def test_a_running_stage_adopted_after_a_restart_backs_out_by_name_and_the_retry_carries_its_work(self):
-        os.environ["FAKE_INTEGRATE"] = "tried"  # it commits a fix, then says broken
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.restart_mid_stage()
-        self.until(lambda: len(self.workers()) == 2)
-        self.assertEqual(git(self.repo, "diff", before, "HEAD"), "")  # main's files as before the landing
-        revert = self.back_out()
-        item = self.items()["repo/one#1"]
-        branch = item.get("branch") or "sb/one-1"
-        on_branch = git(self.repo, "log", "--format=%s", revert + ".." + branch).splitlines()
-        self.assertIn("feat: work", on_branch)  # its own commit put back on its branch by id
-        self.assertNotIn("fix(integrate): it builds", on_branch)  # the integrator's fix is not carried
-        self.assertEqual(self.hub.state()["locks"], {})
-
-
-    def failed_in_main(self):
-        """Ticket 1 landed and played, then judged partly by its review twice (as party-playtest's were): failed,
-        open again, its work in main."""
-        self.verdicts["repo/one#1"] = "partly"
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "failed", timeout=180)
-        self.assertIn(1, self.open_tickets())
-        return git(self.repo, "rev-parse", "HEAD")
-
-    def test_a_unity_pass_plays_a_failed_ticket_on_main_with_no_worker_and_it_lands(self):
-        before = self.failed_in_main()
-        workers, stages = len(self.workers()), len(self.stages())
-        self.verdicts["repo/one#1"] = "finished"  # the review judges it again after the pass, met this time
-        self.hub.queue_integrate(["repo/one#1"])
-        go(self.hub)
-        self.until(lambda: len(self.stages()) == stages + 1 and self.state_of("repo/one#1") == "done")
-        self.assertEqual(len(self.workers()), workers)  # no worker ran
-        brief = self.launched[-1]["brief"]
-        self.assertIn("Its work landed earlier", brief)
-        stage = self.stages()[-1]
-        self.assertEqual(stage["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
-        self.assertEqual(git(self.repo, "log", "--format=%s", before + "..HEAD"), "fix(integrate): it builds")
-        self.assertEqual(self.hub.state()["locks"], {})
-        self.assertNotIn("integrate_only", self.items()["repo/one#1"])
-        self.assertNotIn(1, self.open_tickets())  # resolved by the review after the pass
-
-    def test_a_unity_pass_that_cannot_fix_it_undoes_its_fixes_and_goes_back_to_the_owner(self):
-        before = self.failed_in_main()
-        workers, stages = len(self.workers()), len(self.stages())
-        os.environ["FAKE_INTEGRATE"] = "broken"
-        self.hub.queue_integrate(["repo/one#1"])
-        go(self.hub)
-        self.until(lambda: len(self.stages()) == stages + 1 and self.state_of("repo/one#1") == "failed")
-        self.assertEqual(len(self.workers()), workers)
-        self.assertIn("the Unity pass: the integrator could not make it work", self.items()["repo/one#1"]["note"])
-        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)  # nothing to undo: no empty revert either
-        self.assertEqual(self.hub.state()["locks"], {})
-
-    def test_the_review_reads_the_integrators_report_beside_the_workers(self):
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        [review] = self.reviewed
-        folder = Path(self.items()["repo/one#1"]["run"])
-        self.assertIn("### The integrator's report ({})".format(folder / "1-integrate.md"), review["brief"])
-        self.assertIn("VERDICT: works", review["brief"])  # the report itself, not only its path
-        worker, integ = review["brief"].index("Write your review to:"), review["brief"].index("The integrator's report")
-        self.assertLess(integ, worker)  # inside the ticket's own section, after the worker's report
-        self.assertIn("never run Unity's Test Runner", review["brief"])  # a Unity project's review rules
-        self.assertIn("\nNeeds: unity-pass\n", review["brief"])
-
-    def test_needs_unity_pass_sends_the_ticket_to_its_integrator_and_no_worker_runs_again(self):
-        self.verdicts["repo/one#1"] = ["unity-pass", "finished"]
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "done" and len(self.reviewed) == 2, timeout=180)
-        self.assertEqual(len(self.workers()), 1)  # the redo was the integrator's, never a blind worker
-        integrators = [l for l in self.launched if l["brief"].startswith("# Bring ")]
-        self.assertEqual(len(integrators), 2)
-        self.assertIn("Its work landed earlier", integrators[1]["brief"])  # a Unity pass, on main
-        item = self.items()["repo/one#1"]
-        self.assertTrue(item["redo"]["unity_pass"])
-        self.assertIn("Needs: unity-pass", Path(item["redo"]["review"]).read_text(encoding="utf-8"))
-        self.assertNotIn("integrate_only", item)
-        self.assertNotIn(1, self.open_tickets())  # the review after the pass resolved it
-        self.assertEqual(self.hub.state()["locks"], {})
-
-    def test_only_a_failed_unity_ticket_can_be_queued_for_a_pass(self):
-        with self.assertRaises(ValueError):
-            self.hub.queue_integrate(["repo/one#2"])
-
-    def test_a_refused_pass_changes_none_of_the_tickets_it_named(self):
-        self.failed_in_main()
-        with self.assertRaises(ValueError):
-            self.hub.queue_integrate(["repo/one#1", "repo/one#2"])  # 2 never ran
-        self.assertEqual(self.state_of("repo/one#1"), "failed")
-        self.assertFalse(any(i.get("integrate_only") for i in self.hub._data["queue"]["items"]))
-
 
 class NeedsUnityTest(unittest.TestCase):
     def test_the_review_asks_for_a_unity_pass_only_on_a_line_of_its_own(self):
@@ -311,17 +104,6 @@ class NeedsUnityTest(unittest.TestCase):
         for text in ("", None, "Verdict: partly", "- it needs a unity-pass later: not met",
                      "Needs: unity-pass and a fix", "Needs: a worker"):
             self.assertFalse(sbqueue.review_needs_unity(text), text)
-
-
-class NeedsUnityOffUnityTest(RunnerCase):
-    MAPS = (("repo/one", "game", ("A", "one/")),)
-
-    def test_outside_a_unity_project_the_line_changes_nothing_and_the_worker_tries_again(self):
-        self.verdicts["repo/one#1"] = ["unity-pass", "finished"]
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "done" and len(self.reviewed) == 2, timeout=180)
-        self.assertEqual(len(self.launched), 2)  # its worker ran again: no Unity, no pass
-        self.assertNotIn("unity_pass", self.items()["repo/one#1"]["redo"])
 
 
 class GuardTest(unittest.TestCase):
@@ -337,133 +119,533 @@ class GuardTest(unittest.TestCase):
             self.assertIsNone(guard_git.refusal("unity command recompile", ".", main=lambda d: False, env=env))
 
 
-class UnityBundleStageTest(RunnerCase):
-    """Ticket 284: a Unity project's tickets run as bundles, with one compile of the last commit and one integrate
-    run playing every ticket's In Play lines in bundle order."""
-    MAPS = (("repo/one", "game", ("First", "one/"), ("Second", "two/"), ("Third", "three/")),)
-    KEYS = ["repo/one#1", "repo/one#2", "repo/one#3"]
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class SupCase(unittest.TestCase):
+    """A real Hub and Supervisor in a temp folder, no map, no git: a Unity project's folder (ProjectSettings only) for
+    the kind's decisions to run on. sbmap and the owner's phone are recorded, not reached."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / "game"
+        (self.repo / "ProjectSettings").mkdir(parents=True)
+        (self.repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
+        self.clock = Clock(1_765_000_000.0)
+        self.hub = Hub(self.root / "hub", now=self.clock)
+        self.addCleanup(self.hub.inbox.close)
+        self.hub._fresh_tickets = lambda: []  # no vault: the queue's own items are all there is
+        self.sup = Supervisor(self.hub, port=4321)
+        self.sup.close_off = False
+        self.addCleanup(self.sup.stop)
+        self.kind = self.sup.kinds.get(sbhub.UnityKind)
+        self.told, self.released, self.sbmapped = [], [], []
+        for target, name, fake in ((hub_http, "notify", lambda title, text: self.told.append(text)),
+                                   (self.sup, "_release", self.released.append),
+                                   (self.sup.runner, "release", self.released.append),
+                                   (self.sup.runner, "sbmap", lambda *a: self.sbmapped.append(a) or (0, "", ""))):
+            p = mock.patch.object(target, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+        self.lock = hub_unity.unity_lock(self.repo)
+
+    def add(self, key="game/m#1", **kw):
+        item = {"key": key, "kind": "ticket", "repo": str(self.repo), "state": "running", "map": key.split("#")[0],
+                "model": "sonnet", **kw}
+        with self.hub._lock:
+            self.hub._data["queue"]["items"].append(item)
+        return dict(item)
+
+    def item(self, key="game/m#1"):
+        with self.hub._lock:
+            return dict(next(i for i in self.hub._data["queue"]["items"] if i["key"] == key))
+
+    def due(self, key="game/m#1"):
+        """When its recheck is due: the hub keeps the time in its timers table, not on the item."""
+        return self.hub.inbox.timer_due("recheck", key)
+
+    def locks(self):
+        with self.hub._lock:
+            return dict(self.hub._data["locks"])
+
+    def told_now(self, n):
+        """The owner's messages once `n` have arrived (notify runs on a thread of its own)."""
+        for _ in range(100):
+            if len(self.told) >= n:
+                break
+            time.sleep(0.01)
+        return list(self.told)
+
+
+class StageResultTest(SupCase):
+    """UnityKind.stage_result: what a Unity stage's end makes of its ticket, from the integrator's VERDICT line, with
+    the real TicketRun answering. Git is stood in for: the back-out itself is StageGitTest's."""
 
     def setUp(self):
         super().setUp()
-        self.repo = self.repos["repo/one"]
-        git(self.repo, "config", "sb.parallel", "2")
-        self.sb("mapset", "repo/one", "checks=")  # the repo's .sb/checks decides, as in sk4te
-        (self.repo / ".sb").mkdir(exist_ok=True)
-        (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS)
-        (self.repo / ".sb" / "checks-compile.py").write_text(FAKE_COMPILE)
-        (self.repo / "ProjectSettings").mkdir()
-        (self.repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
-        (self.repo / "Player.prefab").write_text("prefab\n")
-        git(self.repo, "add", ".sb", "ProjectSettings", "Player.prefab")
-        git(self.repo, "commit", "-q", "-m", "a unity project")
-        self.log, self.calls = self.root / "compile.jsonl", self.root / "integrate.jsonl"
-        env = mock.patch.dict(os.environ, FAKE_COMPILE_LOG=str(self.log), FAKE_INTEGRATE_CALLS=str(self.calls),
-                              FAKE_COMPILE_STATE=str(self.root / "hub" / "state.json"))
-        env.start()
-        self.addCleanup(env.stop)
-        for k in ("FAKE_INTEGRATE", "FAKE_INTEGRATE_DIRTY", "FAKE_INTEGRATE_SLEEP", "FAKE_COMPILE"):
-            os.environ.pop(k, None)
-        patcher = mock.patch.multiple(sbhub, LAND_LOCK_POLL=0.05, LAND_LOCK_WAIT=30, UNITY_POLL=0)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.lock = "unity:" + self.repo.name
-        for num, line in ((1, "1. In Play: First moves cleanly"),
-                          (2, "1. In Play: Second jumps 2m"),
-                          (3, "1. In Play: Third lands smoothly")):
-            self.sb("set", "repo/one", "{:03d}".format(num), "done_when=" + line, "--no-sync")
-        self.sb("bundle", "repo/one", "1,2,3", "--name", "trio")
-        self.hub.tickets(fresh=True)
+        self.folder = self.root / "run"
+        self.folder.mkdir()
+        self.undone, self.held, self.dropped, self.after_ran = [], [], [], []
+        self.undo_err, self.backed, self.flood, self.after = None, False, "", None
+        self.head = "c" * 40  # HEAD once the integrator's fix is in
+        for target, name, fake in (
+                (hub_undo, "tidy_stage", lambda *a: []),
+                (hub_undo, "stage_commits", lambda repo, sha, key: ["f" * 40]),
+                (hub_undo, "undo_landing", lambda landing, why: self.undone.append((landing, why)) or self.undo_err),
+                (hub_undo, "main_backed_out", lambda landing: self.backed),
+                (hub_undo, "dropped_of", lambda repo, revert: ""),
+                (hub_undo, "hold_undo", lambda hub, landing, err: self.held.append(err)),
+                (hub_git, "_git", lambda repo, *a, **k: self.head if a[:1] == ("rev-parse",) else ""),
+                (hub_git, "drop_tree", lambda *a: self.dropped.append(a)),
+                (hub_unity, "flood_reload", lambda repo, now, run=None: self.flood),
+                (self.sup.runner, "after_landing",
+                 lambda landing, lines, checks: self.after_ran.append((landing, lines)) or self.after)):
+            p = mock.patch.object(target, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
 
-    def stages(self):
-        return [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+    def judge(self, verdict, over=False, only=False, done_when="1. Command: it builds"):
+        if verdict:
+            (self.folder / "1-integrate.md").write_text("## What I played\n\nIt runs.\n\nVERDICT: {}\n".format(verdict))
+        stage = {"key": "game/m#1", "repo": str(self.repo), "before": "a" * 40, "sha": "b" * 40,
+                 "tree": str(self.root / "tree"), "branch": "sb/m-1", "folder": str(self.folder), "dirty": [],
+                 **({"only": True} if only else {})}
+        self.assertTrue(self.hub.lock(self.lock, hub_git._landing_by(stage), landing=stage)["ok"])
+        item = self.add(integrate=stage)
+        run = {"t": {"num": 1, "map": "game/m", "title": "A", "repo": str(self.repo), "done_when": done_when,
+                     "checks": ["after-landing: python3 .sb/checks-compile.py"]},
+               "agent": "claude", "log": str(self.folder / "1.log"), "folder": str(self.folder)}
+        return self.kind.stage_result(self.sup.runner, item, run, over)
 
-    def compiles(self):
-        return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+    def test_works_runs_the_after_landing_checks_with_the_fixes_in_and_lands_played(self):
+        res = self.judge("works")
+        self.assertEqual(res["state"], "landed")
+        [(landing, lines)] = self.after_ran
+        self.assertEqual(lines, ["python3 .sb/checks-compile.py"])
+        self.assertEqual(landing["own"], ["f" * 40])  # the integrator's fix is the stage's own commit
+        self.assertEqual(res["played"]["sha"], self.head)  # played on the commit with the integrator's fix in
+        self.assertEqual(res["played"]["by"], "integrator")
+        self.assertEqual(self.undone, [])
+        self.assertEqual(len(self.dropped), 1)  # its worktree goes
 
-    def workers(self):
-        return [l for l in self.launched if not l["brief"].startswith("# Bring ")]
+    def test_broken_backs_the_whole_stage_out_frees_the_editor_and_the_worker_tries_again_on_opus_stages(self):
+        self.assertEqual(hub_unity.integrate_model({"fails": []}), hub_unity.INTEGRATE_MODEL)  # a first stage: Sonnet
+        res = self.judge("broken")
+        self.assertEqual(res["state"], "retry")
+        [(landing, why)] = self.undone
+        self.assertEqual((landing["before"], landing["sha"], landing["own"]), ("a" * 40, "b" * 40, ["f" * 40]))
+        self.assertEqual(why, "the integrator could not make it work in Unity")
+        self.assertIn("1-integrate.md", res["retry"]["reason"])  # the retry is told to read the integrator's report
+        self.assertEqual(self.after_ran, [])  # nothing compiled a stage the integrator called broken
+        self.assertEqual(self.locks(), {})
+        self.assertEqual(hub_unity.integrate_model({"fails": res["retry"]["fails"]}), hub_unity.INTEGRATE_RETRY_MODEL)
+        self.assertEqual(res["retry"]["model"], "sonnet")  # the worker's own tier stays
 
-    def test_a_unity_bundle_of_three_runs_one_worker_one_compile_one_integrate_and_lands_all_three(self):
-        before = git(self.repo, "rev-parse", "HEAD")
-        self.only(1)
-        self.until(lambda: all(self.state_of(k) == "done" for k in self.KEYS), timeout=180)
-        # One worker for all three tickets
-        self.assertEqual([w["key"] for w in self.workers()], ["repo/one#1"])
-        # Three commits landed on main
-        commits = git(self.repo, "log", "--format=%H", before + "..HEAD").split()
-        self.assertEqual(len(commits), 3)
-        # One compile (of the bundle's last commit) and one integrate run
-        compiles = self.compiles()
-        self.assertEqual(len(compiles), 1)
-        self.assertEqual(compiles[0]["head"], commits[0])
-        stages = self.stages()
-        self.assertEqual(len(stages), 1)
-        self.assertTrue(stages[0].get("bundle"))
-        self.assertEqual(stages[0]["tickets"], ["repo/one/001", "repo/one/002", "repo/one/003"])
-        self.assertEqual(stages[0]["locks"][self.lock]["by"], "sb-hub landing repo/one#1")
-        # The integrator's brief listed every ticket's In Play line in bundle order
-        [integ_launch] = [l for l in self.launched if l["brief"].startswith("# Bring ")]
-        brief = integ_launch["brief"]
-        i1 = brief.index("In Play: First moves cleanly")
-        i2 = brief.index("In Play: Second jumps 2m")
-        i3 = brief.index("In Play: Third lands smoothly")
-        self.assertTrue(i1 < i2 < i3)
-        # All three tickets are played, landed, and resolved by one Opus review
-        items = self.items()
-        for k in self.KEYS:
-            self.assertEqual(items[k].get("from_bundle"), "trio")
-            self.assertNotIn("bundle", items[k])
-            self.assertTrue(items[k].get("compiled"))
-            self.assertTrue(items[k].get("played"))
-        self.assertEqual(self.hub.state()["locks"], {})
-        self.assertEqual([r["keys"] for r in self.reviewed], [self.KEYS])
-        self.assertEqual(self.open_tickets(), {})
+    def test_an_integrator_past_its_limit_is_broken_whatever_it_wrote(self):
+        res = self.judge("works", over=True)
+        self.assertEqual(res["state"], "retry")
+        self.assertIn("the integrator ran past", self.undone[0][1])
 
-    def test_when_the_second_tickets_play_line_fails_first_stays_landed_and_rest_go_back_as_single_items(self):
+    def test_no_unity_backs_out_with_no_try_spent_and_lands_again(self):
+        res = self.judge("no unity")
+        self.assertEqual(res["state"], "recheck")
+        self.assertEqual(res["note"], hub_unity.NO_UNITY + "; backed out, it lands again")
+        self.assertEqual(len(self.undone), 1)
+        self.assertEqual(self.locks(), {})
+
+    def test_a_flooded_editor_keeps_its_landing_and_runs_its_stage_again(self):
+        # 2026-12-08: a check left hooked into EditorApplication.update threw four times a frame for nine hours
+        self.flood = "Unity's Editor.log repeats one exception; its scripts were reloaded"
+        res = self.judge("no unity")
+        self.assertEqual(res["state"], "integrate")
+        self.assertEqual(res["integrate"]["sha"], "b" * 40)
+        self.assertEqual(self.undone, [])  # nothing backed out
+        self.assertIn(self.lock, self.locks())  # the stage keeps the Editor
+
+    def test_no_unity_whose_put_back_failed_gives_the_lock_back_once_main_is_backed_out(self):
+        # 2026-11-22, sk4te/build-mode#1390: the revert landed, putting the work back on its branch failed
+        self.undo_err, self.backed = "git cherry-pick of its commits onto the revert failed: CONFLICT", True
+        res = self.judge("no unity")
+        self.assertEqual(res["state"], "failed")
+        self.assertIn(hub_unity.NO_UNITY, res["note"])
+        self.assertIn("The {} lock was given back".format(self.lock), res["note"])
+        self.assertNotIn(hub_git.UNDO_FAILED, res["note"])
+        self.assertEqual(self.locks(), {})
+        self.assertEqual(self.held, [])
+
+    def test_a_revert_that_failed_holds_its_map_for_the_owner(self):
+        # ticket 192: hold_undo frees the lock and holds the map (test_hub_undo has the whole story)
+        self.undo_err = "git merge --ff-only of the revert failed: boom"
+        res = self.judge("no unity")
+        self.assertEqual(res["state"], "failed")
+        self.assertIn(hub_git.UNDO_FAILED, res["note"])
+        self.assertEqual(self.held, [self.undo_err])
+
+    def test_a_unity_pass_that_works_lands_and_one_that_cannot_fix_it_goes_back_to_the_owner(self):
+        self.assertEqual(self.judge("works", only=True)["state"], "landed")
+        self.hub.unlock(self.lock, "sb-hub landing game/m#1")
+        with self.hub._lock:
+            self.hub._data["queue"]["items"].clear()
+        res = self.judge("broken", only=True)
+        self.assertEqual(res["state"], "failed")  # no worker: the owner's again
+        self.assertTrue(res["note"].startswith("the Unity pass: the integrator could not make it work"), res["note"])
+        self.assertEqual(len(self.undone), 1)
+        self.assertEqual(self.locks(), {})
+
+    def test_no_verdict_with_an_in_play_line_lands_compiled_and_waits_for_a_player(self):
+        res = self.judge(None, done_when="1. In Play: the player jumps 2m")
+        self.assertEqual(res["state"], "landed")
+        self.assertEqual(res["unplayed"], "the integrator ended with no verdict")
+        self.assertNotIn("played", res)
+
+
+class AppliedTest(SupCase):
+    """UnityKind.applied: a result that waits for the Editor or lost it goes back on the queue with no try spent."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+        p = mock.patch.object(self.kind, "ask", lambda sup, repo: self.asked.append(repo))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def result(self, item, state, note):
+        return hub_run.TicketRun.result(item, state, note, None, "d" * 40)
+
+    def down(self):
+        with self.hub._lock:
+            self.hub._data["queue"]["unity_down"] = {str(self.repo): {"since": self.clock(), "at": self.clock(),
+                                                                      "why": "no answer"}}
+
+    def test_a_ticket_that_waits_for_another_tickets_stage_is_rechecked_with_no_try(self):
+        item = self.add()
+        res = self.result(item, "recheck", "could not land yet: " + self.kind.stage_wait("game/m#2"))
+        self.assertTrue(self.kind.applied(self.sup, item, res, str(self.repo)))
+        got = self.item()
+        self.assertEqual(got["state"], "recheck")
+        self.assertEqual(self.due(), self.clock() + hub_unity.UNITY_POLL)
+        self.assertTrue(got["note"].endswith("it lands when the Editor is free, with no try spent"), got["note"])
+        self.assertNotIn("tries", got)
+        self.assertEqual(self.asked, [])  # Unity was reached: nothing to ask
+
+    def test_a_stage_that_lost_unity_waits_while_it_is_down_and_a_second_loss_fails_for_the_owner(self):
+        # 2026-12-07, sk4te/dots#1885: its Play hung Unity at 14:21 and 15:32
+        self.down()
+        item = self.add()
+        res = self.result(item, "recheck", hub_unity.NO_UNITY + "; backed out, it lands again")
+        self.assertTrue(self.kind.applied(self.sup, item, res, str(self.repo)))
+        self.assertEqual(self.asked, [str(self.repo)])  # Unity was not reached: the hub asks it itself
+        got = self.item()
+        self.assertEqual((got["state"], got["unity_down"], got["unity_hangs"]), ("recheck", str(self.repo), 1))
+        self.assertTrue(got["note"].startswith("waits for Unity: not answering since " + sbhub._hm(self.clock())))
+        self.assertIn("with no try spent", got["note"])
+        self.assertIsNone(self.due())  # it waits for Unity, not for a timer
+        self.assertTrue(self.kind.applied(self.sup, got, res, str(self.repo)))
+        got = self.item()
+        self.assertEqual((got["state"], got["unity_hangs"]), ("failed", 2))
+        self.assertIn("2 times in a row", got["note"])
+        self.assertIn("press Recheck", got["note"])
+        self.assertIn("game/m#1", self.released)  # its claim goes back to the owner
+        self.assertTrue(any("2 times" in t for t in self.told_now(1)), self.told)
+
+    def test_a_finding_in_unity_is_not_a_missing_editor(self):
+        item = self.add()
+        res = self.result(item, "recheck", "check failed: unity: sb_check\nmissing script on Player")
+        self.assertFalse(self.kind.applied(self.sup, item, res, str(self.repo)))
+        self.assertEqual(self.asked, [])
+
+    def test_a_landing_that_works_clears_the_hang_count(self):
+        item = self.add(unity_hangs=1)
+        self.sup._apply(item, {**self.result(item, "landed", "landed and played"), "checked": "works"})
+        self.assertEqual(self.item()["state"], "landed")
+        self.assertNotIn("unity_hangs", self.item())
+
+
+class UndoStageTest(SupCase):
+    """UnityKind.undo_stage (a restarted hub whose integrator died, or the owner's stop): the stage backed out whole,
+    the Editor's lock let go, and the ticket lands again without running its worker."""
+
+    def setUp(self):
+        super().setUp()
+        self.undone, self.held, self.err = [], [], None
+        for target, name, fake in (
+                (hub_undo, "tidy_stage", lambda *a: []),
+                (hub_undo, "stage_commits", lambda repo, sha, key: ["f" * 40]),
+                (hub_undo, "undo_landing", lambda landing, why: self.undone.append((landing, why)) or self.err),
+                (hub_undo, "hold_undo", lambda hub, landing, err: self.held.append(err))):
+            p = mock.patch.object(target, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def staged(self, **more):
+        stage = {"key": "game/m#1", "repo": str(self.repo), "before": "a" * 40, "sha": "b" * 40, "tree": None,
+                 "branch": "sb/m-1", **more}
+        self.assertTrue(self.hub.lock(self.lock, hub_git._landing_by(stage), landing=stage)["ok"])
+        return self.add(integrate=stage, pid=4242)
+
+    def test_a_stage_whose_integrator_died_lands_again_with_no_worker(self):
+        item = self.staged()
+        self.kind.undo_stage(self.sup, item, "the hub stopped during its Unity stage", "/tmp/its-tree")
+        [(landing, why)] = self.undone
+        self.assertEqual((landing["own"], landing["tree"]), (["f" * 40], "/tmp/its-tree"))
+        got = self.item()
+        self.assertEqual((got["state"], self.due()), ("recheck", self.clock()))
+        self.assertEqual(got["note"], "the hub stopped during its Unity stage: backed out, it lands again")
+        self.assertNotIn("integrate", got)
+        self.assertEqual(self.locks(), {})
+
+    def test_a_pass_backed_out_runs_again(self):
+        self.kind.undo_stage(self.sup, self.staged(only=True), "the hub stopped during its Unity stage")
+        got = self.item()
+        self.assertEqual(got["state"], "queued")
+        self.assertIn("the pass runs again", got["note"])
+
+    def test_a_stage_that_could_not_be_backed_out_is_held_for_the_owner(self):
+        self.err = "git merge --ff-only of the revert failed: boom"
+        self.kind.undo_stage(self.sup, self.staged(), "the hub stopped during its Unity stage")
+        self.assertEqual(self.held, [self.err])
+        self.assertIn("integrate", self.item())  # left as it is for the owner
+
+    def test_a_restarted_hub_adopts_an_integrator_still_running_and_backs_out_one_that_died(self):
+        me = os.getpid()
+        self.assertTrue(hub_supervisor.stage_still_runs({"pid": me, "pid_start": hub_agents._proc_start(me)}))
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        self.assertFalse(hub_supervisor.stage_still_runs({"pid": gone.pid, "pid_start": "Mon Nov 16 10:05:45 2026"}))
+        self.assertFalse(hub_supervisor.stage_still_runs({"pid": me, "pid_start": "Mon Nov 16 10:05:45 2026"}))
+        self.assertFalse(hub_supervisor.stage_still_runs({}))
+
+
+class StageGitTest(unittest.TestCase):
+    """The back-out of a Unity stage on a small git repo (no hub): only the ticket's landing and its integrator's
+    fix are undone, never a commit someone made meanwhile, and the retry carries the ticket's own commits only."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name).resolve() / "game"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "t@example.com")
+        git(self.repo, "config", "user.name", "T")
+        self.before = self.commit("base.txt", "a unity project")
+        # the commit messages tests/fake_worker.py writes, as templates/integrate.md tells an integrator to
+        self.sha = self.commit("one/done.txt", "feat: work\n\nTicket: repo/one/001")
+        self.fix = self.commit("fix.txt", "fix(integrate): it builds\n\nTicket: repo/one/001")
+        self.chat = self.commit("chat.txt", "fix(tools): a chat session's own fix")  # sk4te 2026-11-17 18:38
+        self.other = self.commit("two/done.txt", "feat: work\n\nTicket: repo/one/002")
+
+    def commit(self, path, message):
+        (self.repo / path).parent.mkdir(exist_ok=True)
+        (self.repo / path).write_text(message + "\n")
+        git(self.repo, "add", path)
+        git(self.repo, "commit", "-q", "-m", message)
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def test_a_back_out_undoes_only_the_ticket_and_its_integrator(self):
+        own = hub_undo.stage_commits(self.repo, self.sha, "repo/one#1")
+        self.assertEqual(own, [self.fix])
+        landing = {"key": "repo/one#1", "repo": str(self.repo), "before": self.before, "sha": self.sha, "own": own}
+        self.assertFalse(hub_undo.main_backed_out(landing))
+        err, revert = hub_undo.revert_landing(self.repo, self.before, self.sha, "the integrator could not make it "
+                                              "work in Unity", own)
+        self.assertIsNone(err)
+        self.assertEqual(git(self.repo, "diff", "--name-only", revert + "^", revert).split(), ["fix.txt", "one/done.txt"])
+        for kept in ("chat.txt", "two/done.txt"):
+            self.assertTrue((self.repo / kept).exists(), kept)
+        undoes = [l.split()[1] for l in git(self.repo, "log", "-1", "--format=%B", revert).splitlines()
+                  if l.startswith("Undoes: ")]
+        self.assertEqual(sorted(undoes), sorted([self.sha, self.fix]))
+        self.assertEqual(hub_undo.undone(self.repo, revert, own), [self.sha])  # put back by id: not the fix
+        self.assertTrue(hub_undo.main_backed_out(landing))
+        self.assertEqual(hub_undo.revert_landing(self.repo, self.before, self.sha, "again", own), (None, None))
+
+    def test_a_pass_with_nothing_of_its_own_to_undo_makes_no_empty_revert(self):
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(hub_undo.revert_landing(self.repo, head, head, "the Unity pass", []), (None, None))
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head)
+
+
+class QueuePassTest(SupCase):
+    """Hub.queue_integrate: only a failed ticket of a Unity project is queued for a pass, and a refusal changes none."""
+
+    def setUp(self):
+        super().setUp()
+        plain = self.root / "plain"
+        plain.mkdir()
+        self.add("game/m#1", state="failed", commit="b" * 40)
+        self.add("game/m#2", state="queued")  # never ran
+        self.add("plain/m#3", state="failed", repo=str(plain))
+
+    def test_a_failed_unity_ticket_is_queued_for_a_pass_on_main(self):
+        self.hub.queue_integrate(["game/m#1"])
+        got = self.item("game/m#1")
+        self.assertEqual((got["state"], got["integrate_only"]), ("queued", True))
+
+    def test_any_other_is_refused_and_a_refusal_changes_none_of_the_tickets_it_named(self):
+        for keys in (["game/m#2"], ["plain/m#3"], ["game/m#1", "game/m#2"]):
+            with self.assertRaises(ValueError):
+                self.hub.queue_integrate(keys)
+        self.assertEqual(self.item("game/m#1")["state"], "failed")
+        self.assertFalse(any(i.get("integrate_only") for i in self.hub._data["queue"]["items"]))
+
+    def test_a_pass_waits_while_unity_does_not_answer(self):
+        self.hub.queue_integrate(["game/m#1"])
+        with self.hub._lock:
+            next(i for i in self.hub._data["queue"]["items"] if i["key"] == "game/m#1")["night"] = "n1"  # in a live run: it does not wait for Start
+            self.hub._data["queue"]["paused"] = False  # a fresh hub starts paused
+            self.hub._data["queue"]["unity_down"] = {str(self.repo): {"since": self.clock(), "at": self.clock(),
+                                                                      "why": "no answer"}}
+            self.hub._tcache = (self.clock(), [{"map": "game/m", "num": 1, "repo": str(self.repo), "paths": [],
+                                                "blocked_by_open": [], "title": "A"}])
+        self.sup._set_waits()
+        w = self.item("game/m#1")["waits"]
+        self.assertEqual(w["kind"], "unity")
+        self.assertEqual(w["text"], "waits for Unity: not answering since " + sbhub._hm(self.clock()))
+
+
+class PassBriefTest(unittest.TestCase):
+    def test_the_integrator_is_told_whether_the_work_just_landed_or_landed_earlier(self):
+        stage = {"before": "a" * 40, "sha": "b" * 40}
+        self.assertEqual(hub_unity.stage_landed(stage, None),
+                         "Its work has just landed in this folder as `{}..{}`.".format("a" * 12, "b" * 12))
+        short = hub_unity.stage_landed({**stage, "only": True}, "/runs/1-review.md")
+        self.assertIn("Its work landed earlier", short)
+        self.assertIn("/runs/1-review.md", short)  # a pass plays what the review found short
+        never = hub_unity.stage_landed({**stage, "only": True, "unplayed_before": "no integrator played it"}, None)
+        self.assertIn("nobody has played it yet (no integrator played it)", never)
+
+
+class ReviewTest(unittest.TestCase):
+    """What the Opus review of a Unity ticket reads, and when its `Needs: unity-pass` sends it to an integrator."""
+
+    def test_the_review_reads_the_integrators_report_beside_the_workers(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "game"
+            (repo / "ProjectSettings").mkdir(parents=True)
+            (repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
+            integ = Path(d) / "1-integrate.md"
+            self.assertEqual(hub_run.with_integrator_report("the worker's report", integ, " \n"), "the worker's report")
+            text = hub_run.with_integrator_report("the worker's report", integ, "Played it.\n\nVERDICT: works\n")
+            section = sbqueue.review_section("# 001 A", repo, [], "", Path(d) / "1.md", text, Path(d) / "1-review.md")
+            brief = sbqueue.review_brief([section], repo)
+        self.assertIn("### The integrator's report ({})".format(integ), brief)
+        self.assertIn("VERDICT: works", brief)  # the report itself, not only its path
+        worker, report = brief.index("Write your review to:"), brief.index("The integrator's report")
+        self.assertLess(brief.index("the worker's report"), report)
+        self.assertLess(report, worker)  # inside the ticket's own section, after the worker's report
+        self.assertIn("never run Unity's Test Runner", brief)  # a Unity project's review rules
+        self.assertIn("\nNeeds: unity-pass\n", brief)
+
+    def test_needs_unity_pass_sends_a_unity_ticket_to_its_integrator_and_changes_nothing_elsewhere(self):
+        review = "- 1: not played yet\n\nNeeds: unity-pass\nVerdict: partly\n"
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "game"
+            (repo / "ProjectSettings").mkdir(parents=True)
+            self.assertFalse(hub_kinds.of(repo).review_pass(repo, review))  # not a Unity project: its worker again
+            (repo / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
+            self.assertTrue(hub_kinds.of(repo).review_pass(repo, review))
+            self.assertFalse(hub_kinds.of(repo).review_pass(repo, "Verdict: partly\n"))
+
+
+class BundleStageTest(unittest.TestCase):
+    """Ticket 284: a Unity bundle's one integrator plays every ticket's In Play lines in order and judges each."""
+    KEYS = ["repo/one#1", "repo/one#2", "repo/one#3"]
+
+    def test_the_brief_lists_every_tickets_in_play_lines_in_bundle_order(self):
+        members = [{"t": {"num": n, "map": "repo/one", "title": title, "done_when": "1. In Play: " + line},
+                    "sha": str(n) * 40}
+                   for n, title, line in ((1, "First", "First moves cleanly"), (2, "Second", "Second jumps 2m"),
+                                          (3, "Third", "Third lands smoothly"))]
+        brief = hub_unity.bundle_integrate_brief("trio", members, "/work/game", "a" * 40, "b" * 40, "/runs", "/runs/1-integrate.md",
+                                                 "python3 sbmap.py")
+        at = [brief.index(l) for l in ("In Play: First moves cleanly", "In Play: Second jumps 2m",
+                                       "In Play: Third lands smoothly")]
+        self.assertEqual(at, sorted(at))
+        self.assertIn("unity:game", brief)  # the lock it holds
+
+    def test_each_ticket_is_judged_by_its_own_section_and_no_unity_anywhere_is_the_whole_stages(self):
         finding = "Second jump height was 0.4m instead of 2m"
-        os.environ["FAKE_INTEGRATE"] = json.dumps({"2": "broken: " + finding})
-        self.modes = {"repo/one#2": "hang", "repo/one#3": "hang"}
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done")
-                   and self.state_of("repo/one#2") == "running", timeout=180)
-        items = self.items()
-        # Ticket 1 stays played and landed on main
-        self.assertTrue(items["repo/one#1"].get("played"))
-        self.assertTrue(items["repo/one#1"].get("compiled"))
-        self.assertTrue((self.repo / "one" / "done.txt").exists())
-        # Tickets 2 and 3 were backed out of main and went back as single items
-        self.assertFalse((self.repo / "two" / "done.txt").exists())
-        self.assertFalse((self.repo / "three" / "done.txt").exists())
-        self.assertNotIn("bundle", items["repo/one#2"])
-        self.assertNotIn("bundle", items["repo/one#3"])
-        self.assertEqual(items["repo/one#2"].get("from_bundle"), "trio")
-        self.assertEqual(items["repo/one#3"].get("from_bundle"), "trio")
-        self.assertEqual(items["repo/one#3"]["state"], "queued")
-        self.assertEqual(items["repo/one#3"]["tries"], 0)
-        # Ticket 2's retry brief names the integrator's finding
-        retry_workers = [w for w in self.workers() if w["key"] == "repo/one#2"]
-        self.assertEqual(len(retry_workers), 1)
-        self.assertIn(finding, retry_workers[0]["brief"])
-        self.assertIn("1-integrate.md", retry_workers[0]["brief"])
-        # One compile, one integrate, lock freed
-        self.assertEqual(len(self.compiles()), 1)
-        self.assertEqual(len(self.stages()), 1)
-        self.assertEqual(self.hub.state()["locks"], {})
+        with tempfile.TemporaryDirectory() as d:
+            report = Path(d) / "1-integrate.md"
+            report.write_text("## repo/one/001 First\n\nIt moves.\n\nVERDICT: works\n\n"
+                              "## repo/one/002 Second\n\n{}\n\nVERDICT: broken\n\n"
+                              "## repo/one/003 Third\n\nNot reached.\n".format(finding))
+            whole, each = hub_unity.bundle_stage_verdicts(report, self.KEYS)
+            self.assertEqual(each["repo/one#1"], ("works", "It moves."))
+            self.assertEqual(each["repo/one#2"], ("broken", finding))
+            self.assertIsNone(each["repo/one#3"][0])
+            self.assertEqual(whole, "broken")
+            report.write_text("## repo/one/001 First\n\nVERDICT: works\n\n## repo/one/002 Second\n\nVERDICT: no unity\n")
+            self.assertEqual(hub_unity.bundle_stage_verdicts(report, self.KEYS)[0], "no unity")
+            report.write_text("All three play.\n\nVERDICT: works\n")  # one verdict for the whole bundle
+            whole, each = hub_unity.bundle_stage_verdicts(report, self.KEYS)
+            self.assertEqual((whole, {v for v, _ in each.values()}), ("works", {"works"}))
 
-    def test_when_the_bundle_compile_fails_all_tickets_go_back_as_single_items_with_no_try_spent(self):
-        os.environ["FAKE_COMPILE"] = "fail"
-        self.modes = {"repo/one#1": "hang", "repo/one#2": "hang", "repo/one#3": "hang"}
-        self.only(1)
-        self.until(lambda: "repo/one#2" in self.items() and "repo/one#3" in self.items()
-                   and "bundle" not in self.items()["repo/one#1"], timeout=180)
-        items = self.items()
-        for k in self.KEYS:
-            self.assertNotIn("bundle", items[k])
-            self.assertEqual(items[k].get("from_bundle"), "trio")
-            self.assertEqual(items[k]["tries"], 0)
-        self.assertEqual(len(self.compiles()), 1)
-        self.assertEqual(len(self.stages()), 0)
-        self.assertFalse((self.repo / "one" / "done.txt").exists())
-        self.assertFalse((self.repo / "two" / "done.txt").exists())
-        self.assertFalse((self.repo / "three" / "done.txt").exists())
-        self.assertEqual(self.hub.state()["locks"], {})
+
+class BundleStageEndTest(SupCase):
+    """UnityKind.bundle_stage_ended (ticket 284): the tickets before the first one its integrator judged broken stay
+    landed and played; that one is backed out with every one after it, it tries again with the finding, and the
+    rest go back as single items. Git is stood in for: StageGitTest has the back-out itself."""
+    KEYS = ["game/m#1", "game/m#2", "game/m#3"]
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.root / "run"
+        self.folder.mkdir()
+        self.reverted, self.fanned = [], []
+        rows = [{"num": n, "map": "game/m", "title": title, "repo": str(self.repo), "paths": [], "checks": [],
+                 "done_when": "1. In Play: " + line}
+                for n, title, line in ((1, "First", "First moves cleanly"), (2, "Second", "Second jumps 2m"),
+                                       (3, "Third", "Third lands smoothly"))]
+        self.hub._fresh_tickets = lambda: rows
+        for target, name, fake in (
+                (hub_undo, "tidy_stage", lambda *a: []),
+                (hub_undo, "stage_commits", lambda repo, sha, keys: ["f" * 40]),
+                (hub_undo, "revert_landing",
+                 lambda repo, before, sha, why, own: self.reverted.append((before, why, own)) or (None, "r" * 40)),
+                (hub_undo, "put_back", lambda *a: None),
+                (hub_git, "tree_of", lambda home, repo, m, n: (str(self.root / "tree-{}".format(n)), "sb/m-{}".format(n))),
+                (hub_git, "_git", lambda *a, **k: "c" * 40),
+                (self.sup, "_fan_out", lambda item, run, b, tickets, commits: self.fanned.append(b))):
+            p = mock.patch.object(target, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_first_ticket_stays_landed_the_broken_one_tries_again_and_the_rest_go_back_as_single_items(self):
+        finding = "Second jump height was 0.4m instead of 2m"
+        (self.folder / "1-integrate.md").write_text(
+            "## game/m/001 First\n\nIt moves.\n\nVERDICT: works\n\n"
+            "## game/m/002 Second\n\n{}\n\nVERDICT: broken\n\n## game/m/003 Third\n\nNot reached.\n".format(finding))
+        members = [{"key": k, "before": str(n) * 40, "sha": str(n + 1) * 40, "checks": []}
+                   for n, k in enumerate(self.KEYS, 1)]
+        stage = {"key": "game/m#1", "repo": str(self.repo), "before": "1" * 40, "sha": "4" * 40, "members": members,
+                 "folder": str(self.folder)}
+        self.assertTrue(self.hub.lock(self.lock, hub_git._landing_by(stage), landing=stage)["ok"])
+        item = self.add(bundle={"keys": list(self.KEYS), "name": "trio"}, integrate=stage, run=str(self.folder))
+        self.kind.bundle_stage_ended(self.sup, item, {"log": str(self.folder / "1.log"), "folder": str(self.folder)},
+                                     False)
+        [(before, why, own)] = self.reverted
+        self.assertEqual(before, "2" * 40)  # from the broken ticket on: the first one's landing stays
+        self.assertIn(finding, why)
+        self.assertEqual(self.locks(), {})
+        [b] = self.fanned
+        first, second, third = b["done"]
+        self.assertEqual((first["res"]["state"], first["res"]["played"]["by"]), ("landed", "integrator"))
+        self.assertEqual(second["res"]["state"], "retry")
+        self.assertIn(finding, second["res"]["retry"]["reason"])
+        self.assertEqual(hub_unity.integrate_model({"fails": second["res"]["retry"]["fails"]}),
+                         hub_unity.INTEGRATE_RETRY_MODEL)
+        self.assertIn("back in the queue as a single run: game/m#2 came before it", third["note"])
+        self.assertIn("game/m#3", self.released)
+        self.assertNotIn("integrate", self.item())
+
+if __name__ == "__main__":
+    unittest.main()

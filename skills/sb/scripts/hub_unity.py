@@ -635,6 +635,20 @@ def unity_down_note(down: Mapping[str, Any]) -> str:
     return "{}: not answering since {}".format(UNITY_WAIT, hub_usage._hm(down.get("since")))
 
 
+def stage_landed(stage: Mapping[str, Any], review: str | None) -> str:
+    """The integrator brief's sentence on what it plays: a landing just made, or (a Unity pass, `only`) work that
+    landed earlier, either never played or judged short by the review in `review`."""
+    if stage.get("only") and stage.get("unplayed_before"):
+        return ("Its work landed earlier and is in this folder as `{}`, and it compiled, but nobody has played it "
+                "yet ({}). Play each In Play line of its Done when. Fix what is really broken, or measure that "
+                "it works.".format(stage["sha"][:12], stage["unplayed_before"]))
+    if stage.get("only"):
+        return ("Its work landed earlier and is in this folder. The Opus review judged it short: read its findings "
+                "in `{}` and play each one it marks not met or not played. Fix what is really broken, or "
+                "measure that it works.".format(review or "(no review file kept)"))
+    return "Its work has just landed in this folder as `{}..{}`.".format(stage["before"][:12], stage["sha"][:12])
+
+
 def is_unity(repo: str | Path | None) -> bool:
     """A Unity project (it has ProjectSettings/ProjectVersion.txt): its tickets end in a Unity stage."""
     return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
@@ -928,15 +942,7 @@ class UnityKind(hub_kinds.PlainKind):
             if not hub_agents.can_integrate(inst):
                 raise OSError("{} cannot run an integrator".format(
                     "its agent {} ({})".format(name, inst.get("kind")) if inst else "it has no agent that"))
-            landed = ("Its work landed earlier and is in this folder as `{}`, and it compiled, but nobody has played it "
-                      "yet ({}). Play each In Play line of its Done when. Fix what is really broken, or measure that "
-                      "it works.".format(stage["sha"][:12], stage["unplayed_before"])
-                      if stage.get("only") and stage.get("unplayed_before") else
-                      "Its work landed earlier and is in this folder. The Opus review judged it short: read its findings "
-                      "in `{}` and play each one it marks not met or not played. Fix what is really broken, or "
-                      "measure that it works.".format(res.get("review") or "(no review file kept)")
-                      if stage.get("only") else "Its work has just landed in this folder as `{}..{}`.".format(
-                          stage["before"][:12], stage["sha"][:12]))
+            landed = stage_landed(stage, res.get("review"))
             brief = sbqueue._form(INTEGRATE).format(
                 ticket="{}/{}".format(t["map"], nnn), repo_name=Path(repo).name, repo=repo, title=t["title"],
                 landed=landed, lock=unity_lock(repo),

@@ -152,6 +152,12 @@ def _ran_on(name: str, model: str | None, item: Mapping[str, Any]) -> str:
 STUCK_BEHIND = re.compile(r"^blocked: after .*\(([^\s(),]+#\d+), [^()]*\): the map is stuck on it$")
 
 
+def stage_still_runs(item: Mapping[str, Any]) -> bool:
+    """A restarted hub finds `item` in its stage: True when its integrator is the same process still running (it is
+    adopted and judged when it ends), False when it died with the old hub (the stage is backed out, it lands again)."""
+    return bool(item.get("pid") and item.get("pid_start") and hub_agents._proc_start(item["pid"]) == item["pid_start"])
+
+
 class Supervisor:
     """Runs tonight's queue, one pass per `tick()` (every TICK_EVERY s from `serve`; tests call it).
 
@@ -1711,7 +1717,7 @@ class Supervisor:
             with self.hub._lock:
                 it = next((dict(i) for i in self.hub._data["queue"]["items"] if i["key"] == landing["key"]), None)
             if it and it.get("integrate"):
-                if it.get("pid") and it.get("pid_start") and hub_agents._proc_start(it["pid"]) == it["pid_start"]:
+                if stage_still_runs(it):
                     continue  # its integrator still runs: _recover adopts it, and it is judged when it ends
                 kind = self.kinds.of(landing["repo"])
                 kind.undo_stage(self, it, "the hub stopped during its {} stage".format(kind.name), landing.get("tree"))
