@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { State, TicketRow } from "@sb-hub/contract";
 import { NODE_H, NODE_W } from "./map.ts";
-import { atOnceOf, BAR_GAP, chunkGraph, CHUNK_W, clock, countsLine, DONE_ID, focusOf, frozenInfo, spanOf, GAP, HEAD, infoOf, LEFT, liveLine, nightGraph, pathsMeet, pathsOf, projectOf, ROW_H, stageBands, tangle, type ChunkGraph, type ChunkInput, type NightInput, type TicketInfo } from "./nightGraph.ts";
+import { atOnceOf, BAR_GAP, chunkGraph, CHUNK_W, clock, countsLine, DONE_ID, focusOf, frozenInfo, spanOf, GAP, HEAD, infoOf, LEFT, liveLine, nightGraph, pathsMeet, pathsOf, projectOf, ROW_H, tangle, type ChunkGraph, type ChunkInput, type NightInput, type TicketInfo } from "./nightGraph.ts";
 import type { Queue, TrailAction } from "@sb-hub/contract";
 import { addLinks, NightDetail } from "@sb-hub/contract";
 
@@ -704,74 +704,5 @@ describe("liveLine (ticket 303)", () => {
     expect(liveLine(it_("alpha/one#1", "queued", { note: "n" }), [], 1000, null)).toBeNull();
     expect(liveLine(it_("alpha/one#1", "landing", { note: "merging\nmore" }), [], 1000, null)?.words).toBe("merging");
     expect(liveLine(it_("alpha/one#1", "review"), [], 1000, null)).toBeNull();
-  });
-});
-
-describe("stageBands", () => {
-  const stage = (state: QueueItem["state"], at: number, n = 1, model = "sonnet") => ({ state, at, try: n, model, agent: "main", note: "" });
-  // a px a second
-  const yAt = (t: number): number => t - T;
-  const sum = (hs: readonly { h: number }[]): number => hs.reduce((a, b) => a + b.h, 0);
-
-  it("gives five stages five bands, their tops at their times, adding up to the box", () => {
-    const i = it_("alpha/one#1", "done", { started: T, ended: T + 400, stages: [stage("running", T), stage("checking", T + 100), stage("landing", T + 180), stage("review", T + 260), stage("done", T + 340)] });
-    const b = stageBands(i, 0, 400, yAt, T + 400) ?? [];
-    expect(b.map((x) => x.y)).toEqual([0, 100, 180, 260, 340]);
-    expect(sum(b)).toBe(400);
-    expect(b.map((x) => x.label)).toEqual(["Build · sonnet · 2 min", "Checks · sonnet · 1 min", "Landing · sonnet · 1 min", "Review · sonnet · 1 min", "Done · sonnet"]);
-    expect(b.map((x) => x.tone)).toEqual(["running", "running", "running", "running", "done"]);
-  });
-
-  it("draws a 1-minute stage 14 px tall and keeps every band in the box", () => {
-    // 2 h in a box of 368 px: a minute is 3 px
-    const px = (t: number): number => ((t - T) / H) * HR;
-    const i = it_("alpha/one#1", "done", { started: T, ended: T + 2 * H, stages: [stage("running", T), stage("checking", T + H), stage("landing", T + H + 60), stage("review", T + 2 * H - 60), stage("done", T + 2 * H)] });
-    const b = stageBands(i, 0, 2 * HR, px, T + 2 * H) ?? [];
-    expect(b[1]).toMatchObject({ y: HR, h: 14 });
-    expect(b[2]?.y).toBe(HR + 14);
-    expect(b.every((x) => x.h >= 14 && x.y >= 0 && x.y + x.h <= 2 * HR)).toBe(true);
-    expect(sum(b)).toBe(2 * HR);
-    // more stages than fit share the box
-    const tight = stageBands(i, 0, 60, px, T + 2 * H) ?? [];
-    expect(sum(tight)).toBeCloseTo(60);
-    expect(tight.every((x) => x.h > 0 && x.y + x.h <= 60.001)).toBe(true);
-    expect(tight[0]?.h).toBeGreaterThanOrEqual(16); // the title's line stays
-  });
-
-  it("colours a try that failed, from what a real hub recorded", () => {
-    // contract/fixtures/state/stages.json: written by tests/test_hub_stages.py from a hub's run
-    const state = JSON.parse(readFileSync(join(import.meta.dirname, "../../../contract/fixtures/state/stages.json"), "utf8")) as State;
-    const items = [...state.queue.items, ...(state.queue.cleared ?? [])];
-    const i = items.find((x) => x.stages?.some((s) => s.try === 3));
-    if (i === undefined) throw new Error("the fixture lost its item with three tries");
-    const b = stageBands(i, 0, 2000, (t) => (t - (i.stages?.[0]?.at ?? 0)) * 100, i.stages?.at(-1)?.at ?? 0) ?? [];
-    expect(b).toHaveLength(i.stages?.length ?? 0);
-    const tries = (i.stages ?? []).map((s) => s.try);
-    // up to its second try; the owner's new go after the third starts at try 1 again
-    const first = b.slice(0, tries.indexOf(2)).filter((_, k) => i.stages?.[k]?.state !== "queued");
-    expect(first.map((x) => [x.failed, x.tone])).toEqual([[true, "no checks"], [true, "no checks"]]);
-    expect(b.some((x) => x.label.startsWith("Checks · try 2 · sonnet"))).toBe(true);
-  });
-
-  it("draws a ticket with no stages as one block, as before (recorded queue answers)", () => {
-    const read = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dirname, "../../../contract/fixtures", name), "utf8"));
-    // a hub's recorded state from before it kept stages, and the page tests' stop answer with its stages taken off
-    const before = (read("state/unclean.json") as State).queue;
-    const stop = (read("queue-stop.json") as { body: { queue: Queue } }).body.queue;
-    for (const q of [before, { ...stop, items: stop.items.map((i) => { const c = { ...i }; delete c.stages; return c; }) }]) {
-      expect(q.items.every((i) => i.stages === undefined)).toBe(true);
-      const g = nightGraph({ items: q.items, maps: q.maps ?? [], info: infoOf([], []), scope: EVERYTHING });
-      expect(g.boxes.length).toBeGreaterThan(0);
-      expect(g.boxes.every((x) => x.bands === undefined)).toBe(true);
-    }
-  });
-
-  it("puts bands on the graph's boxes that ran, never on a queued one", () => {
-    const stages = [stage("running", T), stage("checking", T + H)];
-    const g = run({ items: [it_("alpha/one#1", "running", { started: T, stages }), it_("alpha/one#3", "queued", { stages })], now: T + 2 * H });
-    const box = g.boxes.find((x) => x.id === "alpha/one#1");
-    expect(box?.bands?.[1]?.y).toBeCloseTo(HR - 2);
-    expect(box?.bands?.reduce((a, x) => a + x.h, 0)).toBeCloseTo((box?.h ?? 0) - 4);
-    expect(g.boxes.find((x) => x.id === "alpha/one#3")?.bands).toBeUndefined();
   });
 });

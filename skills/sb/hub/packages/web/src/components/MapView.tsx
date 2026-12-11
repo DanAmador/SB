@@ -11,7 +11,7 @@ import type { MapTicket, QueueItem } from "@sb-hub/contract";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMapRoute, useTrail } from "@/lib/hub.ts";
 import { sessionOf } from "@/lib/board.ts";
-import { BAND_H, liveLine, type Band } from "@/lib/nightGraph.ts";
+import { liveLine } from "@/lib/nightGraph.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { dimmed, layoutMap, reachKeys, MAP_STATES, MAP_STATE_WORDS, minutesOf, NODE_H, pickedState, stateCounts, type MapNode, type MapState } from "@/lib/map.ts";
 import { cn } from "@/lib/utils";
@@ -79,59 +79,6 @@ export function StateGlyph({ s }: { s: MapState }): React.JSX.Element {
   return <Glyph className="size-3 shrink-0" aria-hidden />;
 }
 
-/** A box cut into bands keeps its state's border but no fill, so the bands' colours show. */
-const FRAME: Readonly<Record<MapState, string>> = {
-  done: "border-ok/60 bg-card",
-  running: "border-brand bg-card ring-4 ring-brand/30",
-  queued: "border-brand bg-card",
-  "can run": "border-muted-foreground/70 bg-card",
-  stuck: "border-border bg-card",
-  decision: "border-warn bg-card",
-  "no checks": "border-destructive/60 bg-card",
-  "out of scope": "border-border bg-card",
-};
-/** A band's left stripe. */
-const STRIPE: Readonly<Record<MapState, string>> = {
-  done: "border-l-ok",
-  running: "border-l-brand",
-  queued: "border-l-brand/50",
-  "can run": "border-l-muted-foreground/40",
-  stuck: "border-l-muted-foreground/40",
-  decision: "border-l-warn",
-  "no checks": "border-l-destructive",
-  "out of scope": "border-l-muted-foreground/40",
-};
-
-/** The box's stages, top to bottom; the title sits in the first. Too thin a band keeps its words for hover. */
-function Bands({ bands, title, type, link, live }: { bands: readonly Band[]; title: string; type: string | null; link: boolean; live: boolean }): React.JSX.Element {
-  return (
-    <span className="absolute inset-0 overflow-hidden rounded-[inherit]">
-      {bands.map((b, k) => {
-        // the least height its words need: under the title, and over the live line
-        const need = (k === 0 ? 27 : 12) + (live && k === bands.length - 1 ? BAND_H : 0);
-        return (
-        <span
-          key={k}
-          data-testid="stage-band"
-          data-tone={b.tone}
-          title={b.label}
-          className={cn("absolute right-0 left-0.5 flex flex-col overflow-hidden border-l-4 pr-1.5 pl-1.5", STRIPE[b.tone], k > 0 && "border-t border-t-border", b.failed && "bg-destructive-soft")}
-          style={{ top: b.y, height: b.h }}
-        >
-          {k === 0 && (
-            <span className="flex h-4 shrink-0 items-center gap-1.5">
-              <TypeGlyph type={type} />
-              <span className="truncate leading-4 font-medium">{title}</span>
-            </span>
-          )}
-          {b.h >= need && <span className={cn("shrink-0 truncate text-[10px] leading-[13px]", link && k === bands.length - 1 && "pr-12")}>{b.label}</span>}
-        </span>
-        );
-      })}
-    </span>
-  );
-}
-
 export interface Data extends Record<string, unknown> {
   n: MapNode;
   map: string;
@@ -151,8 +98,6 @@ export interface Data extends Record<string, unknown> {
   dashed?: boolean;
   /** A run graph's queue item, while the run is not over: its box says what happens to it now. */
   item?: QueueItem;
-  /** The down graph: its stages, drawn as bands down the box. */
-  bands?: Band[] | undefined;
 }
 
 /** The bottom line of a run graph box while its ticket is worked on; nothing for the others. */
@@ -179,7 +124,6 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
   const t = n.ticket;
   const item = data.item;
   const live = item !== undefined && (item.state === "running" || item.state === "checking" || item.state === "landing" || item.state === "review");
-  const bands = data.bands;
   const open = (ev: React.MouseEvent): void => {
     // Shift-click ticks; a plain click opens the panel
     if (ev.shiftKey) {
@@ -198,7 +142,7 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
         onClick={open}
         className={cn(
           "relative flex size-full flex-col justify-between rounded-lg border-2 px-2.5 py-1.5 text-left text-xs shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none",
-          t === null ? "border-dashed border-border bg-background text-muted-foreground" : (bands !== undefined ? FRAME : TONE)[n.state],
+          t === null ? "border-dashed border-border bg-background text-muted-foreground" : TONE[n.state],
           n.state === "running" && "motion-safe:animate-pulse",
           ticked && "ring-4 ring-foreground/40",
           dim && "opacity-25",
@@ -207,31 +151,19 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
         )}
         style={data.hue !== undefined ? { borderLeftColor: data.hue, borderLeftWidth: 6, borderLeftStyle: "solid" } : undefined}
       >
-        {bands !== undefined ? (
-          <>
-            <Bands bands={bands} title={n.title} type={t?.type ?? null} link={data.report != null} live={live} />
-            {/* the live line, or what holds its review, over the last band */}
-            <span className="absolute right-1.5 bottom-0 left-3 z-10 flex flex-col">
-              {live ? <LiveLine item={item} /> : data.foot?.startsWith("Held:") === true && <span className="truncate text-[10px]">{data.foot}</span>}
-            </span>
-          </>
-        ) : (
-          <>
-            <span className="flex items-start gap-1.5">
-              <TypeGlyph type={t?.type ?? null} />
-              {/* the live line takes the title's second line, unless the box is tall enough for both */}
-              <span className={cn("leading-snug font-medium", live && n.h < NODE_H + 16 ? "line-clamp-1" : "line-clamp-2")}>{n.title}</span>
-            </span>
-            <span className="flex w-full flex-col gap-1">
-              <span className="flex items-center gap-1 text-[10px] leading-none">
-                {t !== null && <StateGlyph s={n.state} />}
-                <span className={cn("truncate", n.state === "running" && "font-semibold")}>{data.foot ?? footOf(n, mins)}</span>
-                <Place n={n} />
-              </span>
-              {item !== undefined && <LiveLine item={item} />}
-            </span>
-          </>
-        )}
+        <span className="flex items-start gap-1.5">
+          <TypeGlyph type={t?.type ?? null} />
+          {/* the live line takes the title's second line, unless the box is tall enough for both */}
+          <span className={cn("leading-snug font-medium", live && n.h < NODE_H + 16 ? "line-clamp-1" : "line-clamp-2")}>{n.title}</span>
+        </span>
+        <span className="flex w-full flex-col gap-1">
+          <span className="flex items-center gap-1 text-[10px] leading-none">
+            {t !== null && <StateGlyph s={n.state} />}
+            <span className={cn("truncate", n.state === "running" && "font-semibold")}>{data.foot ?? footOf(n, mins)}</span>
+            <Place n={n} />
+          </span>
+          {item !== undefined && <LiveLine item={item} />}
+        </span>
         {ticked && (
           <span className="absolute -top-2 -right-2 flex size-5 items-center justify-center rounded-full bg-foreground text-background">
             <IconCheck className="size-3.5" aria-hidden />
