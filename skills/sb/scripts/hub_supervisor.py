@@ -149,6 +149,9 @@ def _ran_on(name: str, model: str | None, item: Mapping[str, Any]) -> str:
     return "running on {} ({})".format(name, model)
 
 
+STUCK_BEHIND = re.compile(r"^blocked: after .*\(([^\s(),]+#\d+), [^()]*\): the map is stuck on it$")
+
+
 class Supervisor:
     """Runs tonight's queue, one pass per `tick()` (every TICK_EVERY s from `serve`; tests call it).
 
@@ -192,6 +195,7 @@ class Supervisor:
         self.repo_errors: dict[tuple[str, str], StepError] = {}
         self.pass_repo_fails: set[tuple[str, str]] = set()
         self.unlanded = False  # the landings an earlier hub left half done are undone at the first tick
+        self.freed: set[tuple[str, str]] = set()  # (ticket, the ticket it was stuck on) _free_chains queued once
         # a worker's commit is judged (checks, landing, the wait for Unity) on a thread of its own, never in the tick,
         # so Stop and every other event go on meanwhile; `serve` turns it on, tests of other things judge inline
         self.check_async = False
@@ -403,6 +407,7 @@ class Supervisor:
             step(self.hub.orphans, name="orphans")  # a hand-off whose chat is gone goes on before anything waits on it
             step(self._handoffs)
             step(self._chat_dones)
+            step(self._free_chains)  # a chain stuck on a ticket that has since landed or closed is queued again
             step(self._reviews)  # and one a recheck asked for starts at once
             step(self._probe)
             step(self._codex_usage)
@@ -424,6 +429,34 @@ class Supervisor:
         step(self._tidy)
         self._steps_settled()
         self._repos_settled()
+
+    def _free_chains(self) -> None:
+        """A ticket skipped only because the ticket before it in its map failed (`blocked: after ...: the map is
+        stuck on it`) goes back in the queue once that ticket is no longer open: landed by a later try, landed or
+        closed by hand, or dropped. Each (ticket, blocker) pair is queued once; one the queue leaves out stays
+        skipped with its reason, and one the owner took out has another note and is never touched."""
+        with self.hub._lock:
+            items = [dict(i) for i in self.hub._data["queue"]["items"] if i.get("kind") == "ticket"]
+        stuck: dict[str, str] = {}
+        for i in items:
+            m = STUCK_BEHIND.match(str(i.get("note") or "").split("\n", 1)[0]) if i["state"] == "skipped" else None
+            if m:
+                stuck[i["key"]] = m.group(1)
+        if not stuck:
+            return
+        rows = self.hub._open_tickets()
+        if not rows:  # sbmap failed or read nothing: never judge a blocker gone on that
+            return
+        open_ = {sbqueue.key(t) for t in rows}
+        other = {i["key"] for i in items if i["state"] != "skipped"}  # a newer item of the key: it is not stuck
+        free = sorted(k for k, root in stuck.items()
+                      if k in open_ and root not in open_ and k not in other and (k, root) not in self.freed)
+        if not free:
+            return
+        self.freed.update((k, stuck[k]) for k in free)
+        out = self.hub.queue_add(free)
+        print("sb hub queue: queued again, their blocker no longer open: {}".format(
+            ", ".join(out.get("added") or []) or "none (left out)"), file=sys.stderr, flush=True)
 
     def _worker_rows(self) -> None:
         """A queue worker's row follows its item (Hub.worker_rows): the pid of each key whose worker process lives."""

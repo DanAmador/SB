@@ -1248,6 +1248,36 @@ class WholeMapsTest(unittest.TestCase):
             self.assertEqual(items[k]["note"], "blocked: after r/a 1 (r/a#1, failed): the map is stuck on it")
         self.assertEqual(self.h.state()["queue"]["maps"], ["r/b"])
 
+    def test_a_chain_stuck_on_a_failed_ticket_is_queued_again_once_that_ticket_lands_by_hand(self):
+        self.h.queue_map("r/a", self.v())
+        self.sup._start()
+        self.land("r/a#1", "failed")
+        self.sup._start()
+        self.assertEqual({k: self.items()[k]["state"] for k in ("r/a#2", "r/a#3")}, {"r/a#2": "skipped", "r/a#3": "skipped"})
+        self.sup._free_chains()  # r/a#1 is still open: nothing moves
+        self.assertEqual(self.items()["r/a#2"]["state"], "skipped")
+        # landed by hand and resolved: the item stays failed, the ticket leaves the open list
+        self.rows = [t for t in self.rows if not (t["map"] == "r/a" and t["num"] == 1)]
+        for t in self.rows:
+            if t["map"] == "r/a":
+                t["blocked_by_open"] = [b for b in t["blocked_by_open"] if b != 1]
+        self.h._fresh_tickets()
+        self.sup._free_chains()
+        self.assertEqual({k: self.items()[k]["state"] for k in ("r/a#2", "r/a#3")}, {"r/a#2": "queued", "r/a#3": "queued"})
+        self.sup._start()
+        self.assertIn("r/a#2", self.started)
+
+    def test_a_ticket_the_owner_took_out_is_not_queued_again(self):
+        self.h.queue_map("r/a", self.v())
+        with self.h._lock:
+            for i in self.h._data["queue"]["items"]:
+                if i["key"] == "r/a#2":
+                    i.update(state="skipped", note="taken out of the queue by you")
+        self.rows = [t for t in self.rows if not (t["map"] == "r/a" and t["num"] == 1)]
+        self.h._fresh_tickets()
+        self.sup._free_chains()
+        self.assertEqual(self.items()["r/a#2"]["state"], "skipped")
+
     def test_a_unity_outage_holds_a_maps_queue_instead_of_skipping_it(self):
         self.h.queue_map("r/a", self.v())
         self.sup._start()
