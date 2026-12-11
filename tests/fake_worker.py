@@ -101,6 +101,7 @@ AGY_LIMIT = ("RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please up
 AGY_AUTH = "error getting token source: You are not logged into Antigravity."
 AGY_USAGE = {"input_tokens": 25157, "output_tokens": 20, "thinking_tokens": 15, "cache_read_tokens": 0,
              "total_tokens": 25177}
+PROBE_REPLY = json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok"})  # to "reply ok"
 CODEX_AUTH = ("Your access token could not be refreshed because your refresh token has expired. "
               "Please log out and sign in again.")
 
@@ -394,8 +395,8 @@ def main():
         env["SB_HUB_UNITY"] = os.environ["SB_HUB_UNITY"]
     print("env: " + json.dumps(env), flush=True)
     print("cwd: " + os.getcwd(), flush=True)
-    if brief == "reply ok":  # the hub's usage probe
-        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok"}))
+    if brief == "reply ok":  # the hub's usage probe (the runner tests' harness answers it in-process: PROBE_REPLY)
+        print(PROBE_REPLY)
         return 0
     if brief.startswith("# Bring ") and "You are the sb hub's integrator" in brief:
         return integrator(brief)

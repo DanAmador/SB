@@ -23,13 +23,102 @@ from helpers import SBMAP, SCRIPT, free_port, go  # noqa: E402
 import sbhub  # noqa: E402
 import sbqueue  # noqa: E402
 from sbhub import Hub, Supervisor  # noqa: E402
-from fake_worker import CODEX_LIMIT  # noqa: E402
+from fake_worker import CODEX_LIMIT, PROBE_REPLY  # noqa: E402
+import hub_base  # noqa: E402
+import hub_git  # noqa: E402
+import sbmap as sbmap_mod  # noqa: E402
 
 FAKE = Path(__file__).resolve().parent / "fake_worker.py"
 START = datetime(2026, 11, 13, 1, 0).timestamp()  # 01:00 local: the limit's 4:40am is later the same night
 
 
-TEMPLATES = {}  # MAPS -> the built template, shared by the classes with the same maps
+TEMPLATES = {}  # MAPS -> the built template (a KeptTemplate), shared by the classes with the same maps
+TEMPLATE_HOME = Path(tempfile.gettempdir()) / "sb-runner-templates"
+TEMPLATE_KEPT_FOR = 2 * 86400  # a template no run has used this long (its code changed since) is removed
+
+
+class KeptTemplate:
+    """A built template under TEMPLATE_HOME: `name` as a TemporaryDirectory has, and a cleanup that keeps it for the
+    next class process (the test modules' tearDownModule calls it)."""
+
+    def __init__(self, path):
+        self.name = str(path)
+
+    def cleanup(self):
+        pass
+
+
+def fake_program(f):
+    """bin/claude (agy, codex): the fake worker run as that program. A Python script of its own when the interpreter's
+    path can be a #! line (no shell starts first), else a shell script that execs it."""
+    if " " in sys.executable or len(sys.executable) > 200:
+        f.write_text("#!/bin/sh\nexec {} {} \"$@\"\n".format(shlex.quote(sys.executable), shlex.quote(str(FAKE))))
+    else:
+        f.write_text("#!{}\nimport runpy, sys\nsys.argv[0] = {!r}\nrunpy.run_path({!r}, run_name=\"__main__\")\n".format(
+            sys.executable, str(FAKE), str(FAKE)))
+    f.chmod(0o755)
+
+
+BUILT_IN = ".built-in"  # a template's file naming the folder it was built in: its map.md files name their repos there
+
+
+def build_template(t, maps):
+    """The vault, repos and bin/ the tests of `maps` copy, built in `t`."""
+    (t / "Vault" / "wayfinder").mkdir(parents=True)
+    (t / BUILT_IN).write_text(str(t), encoding="utf-8")
+    (t / "bin").mkdir()
+    for name in ("claude", "agy", "codex"):
+        fake_program(t / "bin" / name)
+    env = {"SB_VAULT": str(t / "Vault"), "PATH": "/usr/bin:/bin", "HOME": str(t)}
+
+    def sb(*a):
+        with mock.patch.dict(os.environ, env):
+            code, out, err = sbmap_in_process(*a)
+        if code:
+            raise AssertionError("sbmap {}\n{}{}".format(" ".join(a), out, err))
+    for folder, repo, *tickets in maps:
+        make_repo(t / repo)
+        sb("init", folder, "--title", folder, "--why", "Why.", "--destination", "Somewhere.", "--repo", str(t / repo))
+        sb("mapset", folder, "checks=true")
+        for title, path in tickets:
+            sb("new", folder, "--title", title, "--why", "Because.", "--done-when", "1. Command: the test works.", "--paths", path,
+               "--no-sync")
+
+
+def built_template(maps):
+    """The template for `maps` under TEMPLATE_HOME, built when none is there for this code (ticket 312: each class
+    process built its own, a dozen process starts). Its name is a hash of what makes it: the maps, the interpreter,
+    the fake worker's path, sbmap and its templates, and the code above; a new one is built in a folder of its own and
+    renamed into place, so runs at once never see half of one."""
+    import hashlib
+    import inspect
+    h = hashlib.sha256(repr((maps, sys.executable, str(FAKE))).encode())
+    for f in [Path(SBMAP), *sorted((Path(SBMAP).resolve().parents[1] / "templates").glob("*"))]:
+        h.update(f.read_bytes() if f.is_file() else b"")
+    for fn in (make_repo, fake_program, build_template):
+        h.update(inspect.getsource(fn).encode())
+    TEMPLATE_HOME.mkdir(exist_ok=True)
+    final = TEMPLATE_HOME / h.hexdigest()[:20]
+    if final.is_dir():
+        os.utime(final)
+        return final.resolve()
+    for old in TEMPLATE_HOME.iterdir():
+        try:
+            if time.time() - old.stat().st_mtime > TEMPLATE_KEPT_FOR:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+    tmp = Path(tempfile.mkdtemp(prefix=".build-", dir=TEMPLATE_HOME)).resolve()
+    try:
+        build_template(tmp / "t", maps)
+        built = tmp / "t"
+        built.rename(final)  # fails when another run put one there first: that one is used
+    except OSError:
+        if not final.is_dir():
+            raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return final.resolve()
 
 
 def tearDownModule():
@@ -50,16 +139,163 @@ def git(repo, *a):
 
 
 def make_repo(repo):
+    """A repo with one commit on main, its user and origin set: three git starts (ticket 312), the config written
+    as `git config` and `git remote add` would write it."""
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
-    git(repo, "config", "user.email", "t@example.com")
-    git(repo, "config", "user.name", "T")
-    git(repo, "remote", "add", "origin", "https://example.invalid/t/{}.git".format(repo.name))
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
+        f.write('[user]\n\temail = t@example.com\n\tname = T\n[remote "origin"]\n\turl = https://example.invalid/t/{}.git\n'
+                '\tfetch = +refs/heads/*:refs/remotes/origin/*\n'.format(repo.name))
     (repo / "README.md").write_text("x\n")
     (repo / ".sb").mkdir()
     (repo / ".sb" / "branch").write_text("main\n")  # the session branch the hub lands on (ticket 160)
     git(repo, "add", "README.md", ".sb/branch")
     git(repo, "commit", "-q", "-m", "init")
+
+
+class _ThreadStream:
+    """sys.stdout or sys.stderr while sbmap runs in-process: that thread's writes go to its buffer, every other
+    thread's (the hub's own log lines) to the stream it replaced."""
+
+    def __init__(self, name, buf, was):
+        self._name, self._buf, self._was, self._thread = name, buf, was, threading.get_ident()
+
+    def __getattr__(self, attr):
+        return getattr(self._buf if threading.get_ident() == self._thread else self._was, attr)
+
+
+REAL_RUN = subprocess.run  # what the in-process doubles compare with, to step aside for a test's own
+SBMAP_LOCK = threading.RLock()
+
+
+def sbmap_in_process(*args):
+    """(exit code, stdout, stderr) of one sbmap command, run as `python3 sbmap.py <args>` would with this process's
+    environment, without starting one (ticket 312: a hub test started about a dozen). One at a time: sbmap keeps its
+    vault in module globals, read here from SB_VAULT on each call."""
+    import contextlib
+    import io
+    import traceback
+    with SBMAP_LOCK:
+        vault = Path(os.environ.get("SB_VAULT", Path.home() / "Documents" / "Second Brain"))
+        # every module global sbmap derives from SB_VAULT at import (VAULT, WAYFINDER, RUNS): a stale one writes the real vault
+        sbmap_mod.VAULT, sbmap_mod.WAYFINDER, sbmap_mod.RUNS = vault, vault / "wayfinder", vault / "wayfinder" / "runs"
+        out, err = io.StringIO(), io.StringIO()
+        was = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = _ThreadStream("out", out, was[0]), _ThreadStream("err", err, was[1])
+        code = 0
+        try:
+            if not args or args[0] not in sbmap_mod.COMMANDS or (
+                    args[0] not in ("maps", "info", "wiki", "tickets", "check", "fixrepos", "settle") and len(args) < 2):
+                sys.exit(sbmap_mod.__doc__)
+            sbmap_mod.COMMANDS[args[0]](list(args[1:]))
+        except SystemExit as e:
+            if isinstance(e.code, int) or e.code is None:
+                code = e.code or 0
+            else:
+                print(e.code, file=err)
+                code = 1
+        except Exception:  # noqa: BLE001  # as the interpreter does: the traceback on stderr, exit 1
+            traceback.print_exc(file=err)
+            code = 1
+        finally:
+            sys.stdout, sys.stderr = was
+        return code, out.getvalue(), err.getvalue()
+
+
+def sbmap_proc(*args):
+    """sbmap_in_process as subprocess.run's answer: a CompletedProcess, its output unstripped."""
+    code, out, err = sbmap_in_process(*args)
+    return subprocess.CompletedProcess([sys.executable, str(SBMAP), *args], code, out, err)
+
+
+def open_tickets_json():
+    """`sbmap tickets --json` as Hub._fetch runs it (check=True: a failure raises)."""
+    r = sbmap_proc("tickets", "--json")
+    r.check_returncode()
+    return r.stdout
+
+
+GIT_READS = {}  # what hub_git._git read once, by its key (ticket 312)
+OWN_TREE = Path(SCRIPT).resolve().parents[3]
+
+
+def _stamp(f):
+    try:
+        st = os.stat(f)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def git_reads_once(real):
+    """hub_git._git, with two reads answered from GIT_READS after their first run (ticket 312): the hub's own
+    checkout's `rev-parse` (Rebuild and the supervisor read its top level and HEAD at every start; no test changes
+    it) and `config --get <key>` in a repo's main checkout (sb.parallel, read every pass), until its .git/config or
+    the global one changes."""
+    def _git(repo, *args):
+        words = tuple(map(str, args))
+        try:
+            where = Path(repo).resolve()
+        except (OSError, ValueError):
+            return real(repo, *args)
+        if where.is_relative_to(OWN_TREE) and words in (("rev-parse", "--show-toplevel"), ("rev-parse", "HEAD")):
+            key = ("own",) + words
+            if key not in GIT_READS:  # both in one git start
+                top, _, head = real(OWN_TREE, "rev-parse", "--show-toplevel", "HEAD").partition("\n")
+                GIT_READS[("own", "rev-parse", "--show-toplevel")], GIT_READS[("own", "rev-parse", "HEAD")] = top, head
+        elif where.is_relative_to(OWN_TREE) and words[:1] == ("rev-parse",):
+            key = ("own", str(where)) + words
+        elif words[:2] == ("config", "--get") and len(words) == 3 and (where / ".git").is_dir():
+            key = ("config", str(where), words[2], _stamp(where / ".git" / "config"),
+                   _stamp(Path(hub_git.GIT_ENV.get("HOME") or "~").expanduser() / ".gitconfig"))
+        else:
+            return real(repo, *args)
+        if key not in GIT_READS:
+            GIT_READS[key] = real(repo, *args)
+        return GIT_READS[key]
+    return _git
+
+
+def commit_stamp_fast(m, commit, root, paths, real=sbmap_mod.commit_stamp):
+    """sbmap.commit_stamp in three git starts, not six and a `gh` (ticket 312): `log` gives the sha, its parents and
+    its first-parent files, `for-each-ref --contains` whether the checked-out branch holds it. A commit git cannot
+    read goes to sbmap's own, for its error; `gh` runs only where it is on PATH (never in these tests).
+    test_harness_cost compares the two on a real repo."""
+    if not root:
+        notes = re.search(r"^- Repo: `([^`]+)`", m.body, re.M)
+        root = notes.group(1) if notes else m.props.get("repo") or "."
+    root = str(Path(root).expanduser())
+
+    def git(*a):
+        return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)
+    got = git("log", "-1", "--format=%H%x00%P", "--name-only", "--diff-merges=first-parent", commit + "^{commit}")
+    if got.returncode or "\x00" not in got.stdout:
+        return real(m, commit, root, paths)
+    head, _, files = got.stdout.partition("\n")
+    sha = head.split("\x00")[0]
+    try:  # as `git remote get-url origin` reads it, for a main checkout with no url rewrite
+        config = (Path(root) / ".git" / "config").read_text(encoding="utf-8")
+        origin = re.search(r'^\[remote "origin"\]\n(?:\t.*\n)*?\turl = (.+)$', config, re.M).group(1).strip()
+        if "insteadof" in config.lower():
+            raise ValueError
+    except (OSError, AttributeError, ValueError):
+        got = git("remote", "get-url", "origin")
+        if got.returncode:
+            return real(m, commit, root, paths)
+        origin = got.stdout.strip()
+    name = re.search(r"[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", origin)
+    holds = git("for-each-ref", "--contains", sha, "--format=%(HEAD)%(refname:short)", "refs/heads").stdout
+    branch = next((l[1:] for l in holds.splitlines() if l.startswith("*")), "")
+    auto = paths is None
+    if auto:
+        paths = files.split("\n")
+    stamp = {"repo": name.group(1) if name else origin, "commit": sha, "ref": branch, "paths": [p for p in paths if p],
+             "pr": ""}
+    if auto and not stamp["paths"]:
+        del stamp["paths"]
+    if shutil.which("gh"):
+        stamp["pr"] = real(m, sha, root, [])["pr"]
+    return stamp
 
 
 def alive(pid):
@@ -108,33 +344,17 @@ def settled_state(hub):
 
 class RunnerCase(unittest.TestCase):
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/")),)
+    # the hub's sbmap commands run in this process (sbmap_in_process), not as a python each; False: as the hub
+    # runs them, through subprocess.run (a test that patches it to see them)
+    SBMAP_IN_PROCESS = True
 
     @classmethod
     def setUpClass(cls):
         """One vault (maps and tickets made through sbmap), repos and fake `claude`/`agy` per set of maps; each
-        test copies them: building them is most of a test's time."""
-        if cls.MAPS in TEMPLATES:
-            cls._template = TEMPLATES[cls.MAPS]
-            return
-        cls._template = TEMPLATES[cls.MAPS] = tempfile.TemporaryDirectory()
-        t = Path(cls._template.name).resolve()
-        (t / "Vault" / "wayfinder").mkdir(parents=True)
-        (t / "bin").mkdir()
-        for name in ("claude", "agy", "codex"):
-            f = t / "bin" / name
-            f.write_text("#!/bin/sh\nexec {} {} \"$@\"\n".format(shlex.quote(sys.executable), shlex.quote(str(FAKE))))
-            f.chmod(0o755)
-        env = {**os.environ, "SB_VAULT": str(t / "Vault"), "PATH": "/usr/bin:/bin", "HOME": str(t)}
-
-        def sb(*a):
-            subprocess.run([sys.executable, str(SBMAP), *a], check=True, capture_output=True, env=env, cwd=t / "Vault")
-        for folder, repo, *tickets in cls.MAPS:
-            make_repo(t / repo)
-            sb("init", folder, "--title", folder, "--why", "Why.", "--destination", "Somewhere.", "--repo", str(t / repo))
-            sb("mapset", folder, "checks=true")
-            for title, path in tickets:
-                sb("new", folder, "--title", title, "--why", "Because.", "--done-when", "1. Command: the test works.", "--paths", path,
-                   "--no-sync")
+        test copies them. Built once per machine for the code that builds it (built_template), not per class."""
+        if cls.MAPS not in TEMPLATES or not Path(TEMPLATES[cls.MAPS].name).is_dir():
+            TEMPLATES[cls.MAPS] = KeptTemplate(built_template(cls.MAPS))
+        cls._template = TEMPLATES[cls.MAPS]
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -142,8 +362,9 @@ class RunnerCase(unittest.TestCase):
         self.root = Path(self._tmp.name).resolve() / "t"
         template = Path(self._template.name).resolve()
         shutil.copytree(template, self.root, symlinks=True)
+        built = (self.root / BUILT_IN).read_text(encoding="utf-8")  # the folder it was built in, then renamed
         for m in self.root.glob("Vault/wayfinder/**/map.md"):  # each map names its repo by absolute path
-            m.write_text(m.read_text(encoding="utf-8").replace(str(template), str(self.root)), encoding="utf-8")
+            m.write_text(m.read_text(encoding="utf-8").replace(built, str(self.root)), encoding="utf-8")
         self.vault = self.root / "Vault"
         (self.root / "home").mkdir()
         env = {"SB_VAULT": str(self.vault), "PATH": "{}:/usr/bin:/bin".format(self.root / "bin"),
@@ -167,17 +388,45 @@ class RunnerCase(unittest.TestCase):
         # (its last is kept for any later one)
         self.verdicts = {}
         self.review_error = None  # an OSError the launch of any second pass raises (it could not start)
+        patches = [mock.patch.object(hub_git, "_git", git_reads_once(hub_git._git))]
+        if self.SBMAP_IN_PROCESS:  # every Hub and Supervisor a test makes, a restarted one too
+            fetch, call, sup_sbmap, stamp = Hub._fetch, hub_base.sbmap_call, Supervisor.sbmap, sbmap_mod.commit_stamp
+
+            def real():  # a test that patches subprocess.run (to time a close out, say) sees sbmap run as it does on main
+                return subprocess.run is not REAL_RUN
+            patches += [
+                mock.patch.object(sbmap_mod, "commit_stamp", lambda *a, **kw: (stamp if real() else commit_stamp_fast)(
+                    *a, **kw)),
+                mock.patch.object(hub_base, "sbmap_call", lambda *a: call(*a) if real() else tuple(
+                    x.strip() if isinstance(x, str) else x for x in sbmap_in_process(*a))),
+                mock.patch.object(Supervisor, "sbmap", lambda sup, *a: sup_sbmap(sup, *a) if real()
+                                  else hub_base.sbmap_call(*a)),
+                mock.patch.object(Hub, "_fetch", lambda hub, run=None: fetch(
+                    hub, run if real() else run or hub._run or open_tickets_json))]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
         self.hub = Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
         with self.hub._lock:
             self.hub._data["installed"] = {n: {"kind": "claude", "dir": str(self.root / (".claude-" + n)), "model": None,
                                                "limited_until": None} for n in ("main", "spare")}
             self.hub._data["queue"]["agent"] = "main"
         self.sup = Supervisor(self.hub, port=4321)
+        self.sup.probe = self.probe
         self.sup.close_off = False  # the morning close-off has its own tests (test_hub_pacing)
         self.addCleanup(self.sup.stop)
 
+    @staticmethod
+    def probe(agent, cwd):
+        """The usage probe: a Claude agent's `claude -p "reply ok"` gets the fake worker's answer to it (whatever its
+        mode) without starting it; Codex and agy run theirs."""
+        if sbhub.hub_agents.driver_for(agent).kind != "claude":
+            return sbhub.hub_usage.probe_usage(agent, cwd)
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+        return PROBE_REPLY + "\n\n"
+
     def sb(self, *a, ok=True):
-        r = subprocess.run([sys.executable, str(SBMAP), *a], capture_output=True, text=True, cwd=self.vault)
+        r = sbmap_proc(*a)
         if ok:
             self.assertEqual(r.returncode, 0, "sbmap {}\n{}{}".format(" ".join(a), r.stdout, r.stderr))
         return r
@@ -214,7 +463,10 @@ class RunnerCase(unittest.TestCase):
     def items(self):
         """Every item by key: the live line, and the items of nights that ended (they leave the line)."""
         out = {i["key"]: i for n in self.hub.nights()["nights"][::-1] for i in self.hub.night(n["id"])["night"]["items"]}
-        out.update({i["key"]: i for i in self.hub.state()["queue"]["items"]})
+        with self.hub._lock:  # as hub.state() reads them, without the unlanded scan it starts (a dozen git commands)
+            self.hub._settle()
+            live = json.loads(json.dumps(self.hub._data["queue"]["items"]))
+        out.update({i["key"]: i for i in live})
         return out
 
     def open_tickets(self, folder="repo/one"):
@@ -1709,7 +1961,6 @@ class ReviewTest(RunnerCase):
 
 class SlowCloseTest(RunnerCase):
     """Ticket 296: a close (`sbmap resolve`) that only times out never marks a ticket failed."""
-
     ticket_text, sha, tick_later = ReviewTest.ticket_text, ReviewTest.sha, ReviewTest.tick_later
 
     def slow_close(self, times):
@@ -3231,8 +3482,12 @@ class StopKeepsWorkTest(RunnerCase):
         script.write_text('echo $$ > "{m}"\nsleep 120 &\necho $! >> "{m}"\nwait\n'.format(m=marker))
         self.sb("set", "repo/one", "001", "checks=sh " + str(script), "--no-sync")
         self.only(1)
-        ticking = threading.Thread(target=lambda: [self.sup.tick() for _ in range(40)
-                                                   if self.state_of("repo/one#1") in ("running", "queued")])
+        def ticks():  # by time, not count: a tick is quick now (ticket 312), and 40 of them ended before the commit
+            end = time.time() + 40
+            while time.time() < end and self.state_of("repo/one#1") in ("running", "queued"):
+                self.sup.tick()
+                time.sleep(0.05)
+        ticking = threading.Thread(target=ticks)
         ticking.start()
         end = time.time() + 30
         while not (marker.exists() and len(marker.read_text().split()) == 2) and time.time() < end:
