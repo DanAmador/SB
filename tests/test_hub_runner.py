@@ -4241,6 +4241,7 @@ def _hub_links(root):
     return seen
 
 
+@unittest.skipUnless(os.environ.get("SB_TEST_INSTALLS") == "1", "a real pnpm install: set SB_TEST_INSTALLS=1")
 @unittest.skipUnless(shutil.which("pnpm") and (REAL_HUB / "pnpm-lock.yaml").is_file(), "needs pnpm and the hub's lock")
 class HubPackagesTest(unittest.TestCase):
     """Ticket 287, with real pnpm and this repo's real lock file: a worker's (or a check line's) install in its worktree
