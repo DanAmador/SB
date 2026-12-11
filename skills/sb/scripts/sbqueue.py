@@ -507,6 +507,7 @@ def _ticket_values(t, run_folder, repo=None, deadline=0.0):
     return {
         "map": t["map"], "num": str(num), "num3": f"{num:03d}", "title": t["title"], "why": t["why"],
         "where": _where(t, repo, deadline),
+        "rulings": "".join("\n- " + r.replace("\n", "\n  ") for r in t.get("rulings") or []),
         "question": t["question"], "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
         "done_when": t["done_when"], "checks": "\n".join(f"- {c}" for c in t["checks"]) or NO_CHECKS_BRIEF,
         "run_folder": str(run_folder),

@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -184,10 +185,22 @@ REDO_LAST = ("\n## This is the ticket's third and last try\n\n{work} Two reviews
              "commits together; there is no fourth try.\n{around}")
 
 
-def redo_brief(redo: Mapping[str, Any]) -> str:
+def last_failure(key: str | None) -> str:
+    """The line that sends a later try to what failed: its ticket (`map#num`) with the newest failure only. "" with
+    no key."""
+    if not key:
+        return ""
+    name, _, num = key.rpartition("#")
+    return ("Read what failed first: `python3 {} show {} {:03d} --last` (the ticket's Question, its Done when and only "
+            "the newest comment that names a failed check or a review: the older comments repeat it, and a pasted log's "
+            "last lines hold the failing test).\n").format(
+                shlex.quote(str(Path(__file__).resolve().parent / "sbmap.py")), name, int(num))
+
+
+def redo_brief(redo: Mapping[str, Any], key: str | None = None) -> str:
     """What a review-driven later try's worker is told beyond its usual brief: the earlier tries' commits, named as
     work to build on, and the review's not-met lines. The third try (`n` 2) is also told the tickets around its own
-    (`redo["around"]`, sbqueue.around)."""
+    (`redo["around"]`, sbqueue.around). `key`: the ticket, to send the worker to its newest failure."""
     findings = "\n".join(redo.get("findings") or []) or "(the review named no line not met: read it)"
     if redo_n(redo) >= 2:
         shas = redo_commits(redo)
@@ -195,12 +208,13 @@ def redo_brief(redo: Mapping[str, Any]) -> str:
             "commits" if len(shas) > 1 else "commit", " and ".join(shas), *(("them",) * 2 if len(shas) > 1 else ("it",) * 2))
             if shas else "The earlier tries made no commit.")
         return REDO_LAST.format(work=work, verdict=redo.get("verdict") or "not met", findings=findings,
-                                review=redo.get("review") or "none kept", around=redo.get("around") or "")
+                                review=redo.get("review") or "none kept",
+                                around=redo.get("around") or "") + last_failure(key)
     sha = redo.get("commit")
     work = ("The first try made commit {}, which is already in this branch: build on it, do not redo or revert it."
             .format(sha) if sha else "The first try made no commit (its report said no change was needed).")
     return REDO.format(work=work, verdict=redo.get("verdict") or "not met", review=redo.get("review") or "none kept",
-                       findings=findings)
+                       findings=findings) + last_failure(key)
 
 
 def redo_n(redo: Mapping[str, Any] | None) -> int:
@@ -226,8 +240,8 @@ def retry_brief(item: Mapping[str, Any], tree: str | Path | None, branch: str | 
                       for n, f in enumerate(fails, 1))
     return ("\n## This is try {n} of {most}\n\nEarlier tries failed:\n{lines}\nThe last one's reason in full:\n{why}\n"
             "{report}Their work is kept {where}: read `git log {base}..HEAD` and `git status` first and go on from it; "
-            "do not start over and do not revert it. Fix what failed.{progress}\n").format(
-                progress=earlier_text(progress, None) if progress else "",
+            "do not start over and do not revert it. Fix what failed.{progress}\n{last}").format(
+                progress=earlier_text(progress, None) if progress else "", last=last_failure(item.get("key")),
                 n=len(fails) + 1, most=TRIES_MAX, lines=lines, why=item["retry"], where=where, base=base[:12],
                 report="The first try's report: {}\n".format(report) if report and progress else
                 "The last try's report: {}\n".format(report) if report else "")

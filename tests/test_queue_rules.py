@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import VaultCase  # noqa: E402
+import hub_usage  # noqa: E402
 from sbqueue import (brief, bundle_brief, chains, classify, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
                      stuck_maps, stuck_on, verdict)
 
@@ -684,6 +685,43 @@ class TemplateContractTest(ContractVault):
         self.resolve()
         row = next(r for r in json.loads(self.sb("tickets", "--json").stdout) if r["num"] == 2)
         self.assertEqual(row["contracts"], [{"title": "Decide the row shape", "text": "- Names: Row.id"}])
+
+
+class BriefAloneTest(VaultCase):
+    """A first try starts from its brief alone; a later try is sent to the newest failure only (ticket 300)."""
+
+    def row(self):
+        self.sb("init", "repo/alone", "--why", "w", "--title", "Alone", "--destination", "d", "--repo", "/x")
+        self.sb("new", "repo/alone", "--title", "Serve it", "--why", "w", "--question", "Serve the page.",
+                "--done-when", "1. Command: python3 tests/test_x.py passes.", "--not-decided", "Which port?",
+                "--no-sync", "--not-a-duplicate")
+        self.sb("rule", "repo/alone", "001", "--entry", "1", "--text", "port 8123")
+        self.sb("comment", "repo/alone", "001", "--text", "A note nobody ruled.")
+        self.sb("comment", "repo/alone", "001", "--text", "R: serve it over plain http\\nand log nothing")
+        return json.loads(self.sb("tickets", "--json").stdout)[0]
+
+    def test_the_first_try_brief_sends_nobody_to_read_the_ticket(self):
+        for out in (brief(T(5), "words", "/runs", "/x", "b"),
+                    bundle_brief([T(5), T(6)], "words", "/runs", "/x", "b")):
+            self.assertNotIn("Read the ticket first", out)
+            self.assertNotIn("Read each ticket first", out)
+            self.assertNotIn("On a second or later try", out)
+            self.assertNotIn("Rulings on this ticket", out)  # nothing ruled: the line is dropped
+
+    def test_the_brief_filled_from_sbmaps_own_row_holds_both_rulings(self):
+        t = self.row()
+        for out in (brief(t, "words", "/runs", "/x", "b"), bundle_brief([t, T(6)], "words", "/runs", "/x", "b")):
+            rulings = out.split("Rulings on this ticket (they win over the Do line):\n")[1].split("\nLeave alone:")[0]
+            self.assertIn("- Not decided: Which port?\n  R: port 8123\n", rulings)
+            self.assertLess(rulings.index("- R: port 8123"), rulings.index("- R: serve it over plain http\n  and log nothing"))
+            self.assertNotIn("A note nobody ruled", rulings)
+
+    def test_a_later_try_is_sent_to_the_newest_failure_only(self):
+        item = {"key": "repo/alone#1", "retry": "check failed", "fails": [{"model": "sonnet", "why": "check failed"}]}
+        for out in (hub_usage.retry_brief(item, None, "b", "a" * 40),
+                    hub_usage.redo_brief({"commit": "abc"}, item["key"]),
+                    hub_usage.redo_brief({"n": 2}, item["key"])):
+            self.assertRegex(out, r"sbmap\.py'? show repo/alone 001 --last`")
 
 
 if __name__ == "__main__":
