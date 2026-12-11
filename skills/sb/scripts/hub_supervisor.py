@@ -1171,7 +1171,7 @@ class Supervisor:
                     continue
                 ended = run["p"].poll() is not None
                 over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self.limit
-                if not (ended or over) and self._silent(run):
+                if not (ended or over) and self._silent(run) and not self.hub.worker_waits(item["key"]):
                     over, run["over_why"] = True, "wrote nothing for {} minutes, so it was hung".format(hub_base.WORKER_SILENT // 60)
                 if not (ended or over):
                     continue

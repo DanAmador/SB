@@ -423,6 +423,7 @@ TRAIL_LIMIT = 600  # an ended agent's trail goes this long after it ended
 STUCK_SAME = 3  # the same command this many times in a row
 STUCK_FAILS = 3  # this many failed tool calls in a row
 STUCK_NO_EDIT = 15 * 60  # no file changed for this long
+STUCK_WAIT = 60  # a tool call that ran this long is a wait (its checks): the no-edit clock starts again at its end
 STUCK_CTX = 70  # context past this percent
 EDIT_TOOLS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
 DONE_WORKER_LIMIT = 600  # a finished worker stays on its session's row this long
@@ -994,11 +995,30 @@ class Hub:
         if len(ended) == STUCK_FAILS and all(a["ok"] is False for a in ended):
             return {"why": "{} failed tool calls in a row".format(STUCK_FAILS), "since": ended[0]["end"]}  # pyright: ignore[reportReturnType]  # ended holds only actions whose end is set
         last = t.get("edit") or t.get("start") or now
-        if now - last >= STUCK_NO_EDIT:
+        waits = [a["end"] for a in acts if a["end"] is not None and a["end"] - a["start"] >= STUCK_WAIT]
+        last = max([last] + waits)  # a long wait on its own command (its checks) restarts the clock (ticket 309)
+        if now - last >= STUCK_NO_EDIT and not self._waiting_on_work(agent, acts):
             return {"why": "changed no file for {} minutes".format(int((now - last) // 60)), "since": last}
         if t.get("ctx_over") is not None:
             return {"why": "context at {}%".format(int(round(t["ctx"]))), "since": t["ctx_over"]}  # pyright: ignore[reportReturnType, reportArgumentType]  # ctx_over is set only with ctx, and checked above
         return None
+
+    def _waiting_on_work(self, agent: str, acts: Sequence[Mapping[str, Any]] | None = None) -> bool:
+        """A worker waits on work it started (ticket 309): its last tool call began and has not ended (a long check
+        in the foreground), or its turn ended while its process lives on a background job (the row's bg_since,
+        ticket 252). Call with the lock held."""
+        if acts is None:
+            t = self._trails.get(agent)
+            acts = [a for a in t["ring"] if not a["sub"] and a["tool"] not in ("prompt", "stop")] if t else []
+        if acts and acts[-1]["end"] is None:
+            return True
+        return (self._data["agents"].get(agent) or {}).get("bg_since") is not None
+
+    def worker_waits(self, key: str) -> bool:
+        """(the supervisor's silent-worker rule) Whether the queue worker of `key` waits on work it started, so a log
+        that has not grown is not a hung worker; the run's own time limit still ends it."""
+        with self._lock:
+            return self._waiting_on_work(self._resolve(key))
 
     def _refused(self, agent: str, tr: Mapping[str, Any]) -> None:
         """A refusal of the guard hook lands on the queue item of that worker: a count and the last few lines."""

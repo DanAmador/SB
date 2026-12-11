@@ -137,6 +137,36 @@ class StuckTest(unittest.TestCase):
         self.call("Write", "/b.py")
         self.assertIsNone(self.stuck())
 
+    def test_a_long_check_in_the_foreground_is_not_changed_no_file(self):
+        # ticket 309: a worker waiting on the checks it started is working, not stuck
+        self.call("Edit", "/a.py")
+        self.act("pre", "Bash", "python3 .sb/check.py")
+        self.t += 25 * 60
+        self.assertIsNone(self.stuck())
+        self.assertTrue(self.h.worker_waits(self.KEY))
+        self.act("post", "Bash", "python3 .sb/check.py", dt=1)
+        self.assertFalse(self.h.worker_waits(self.KEY))
+        self.t += 10 * 60
+        self.assertIsNone(self.stuck())  # the clock starts again when the check ended
+
+    def test_a_turn_ended_with_a_background_job_alive_is_not_changed_no_file(self):
+        self.call("Edit", "/a.py")
+        self.call("Bash", "python3 .sb/check.py &")
+        self.h.report({"agent": self.KEY, "role": "worker", "parent": "queue", "state": "your turn"})
+        self.h._data["queue"]["items"].append({"key": self.KEY, "kind": "ticket", "state": "running"})
+        self.h.worker_rows({self.KEY: 4242})
+        self.t += 25 * 60
+        self.assertIsNone(self.stuck())
+        self.assertTrue(self.h.worker_waits(self.KEY))
+
+    def test_idle_with_nothing_running_is_still_changed_no_file(self):
+        self.call("Edit", "/a.py")
+        edited = self.t
+        self.call("Read", "/b.py")
+        self.t += 20 * 60
+        self.assertFalse(self.h.worker_waits(self.KEY))
+        self.assertEqual(self.stuck(), {"why": "changed no file for 20 minutes", "since": edited})
+
     def test_context_past_seventy_percent(self):
         self.call("Edit", "/a.py", ctx=69)
         self.assertIsNone(self.stuck())
