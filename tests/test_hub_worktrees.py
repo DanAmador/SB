@@ -465,6 +465,35 @@ class AfterLandingTest(RunnerCase):
         self.assertEqual(self.hub.state()["locks"], {})
         self.assertNotIn(1, self.open_tickets())
 
+    def test_main_moving_during_its_checks_with_none_of_its_files_lands_it_on_top_without_checking_again(self):
+        # the before-landing check commits an unrelated file to main the first time it runs, as another landing would
+        moved, ran = self.root / "moved", self.root / "ran"
+        line = ('echo x >> {ran}; if [ ! -e {moved} ]; then touch {moved}; cd {repo} && echo m > elsewhere.txt && '
+                'git add elsewhere.txt && git commit -qm "another landing"; fi').format(ran=ran, moved=moved, repo=self.repo)
+        (self.repo / ".sb" / "checks").write_text(line + "\n" + SK4TE_CHECKS)
+        git(self.repo, "add", ".sb")
+        git(self.repo, "commit", "-q", "-m", "checks")
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") in ("done", "failed"))
+        self.assertEqual(self.state_of("repo/one#1"), "done", self.items()["repo/one#1"]["note"])
+        self.assertEqual(ran.read_text().count("x"), 1)  # its checks ran once; the landing on top was not rechecked
+        self.assertTrue((self.repo / "elsewhere.txt").exists())
+        self.assertEqual(len(self.compiles()), 1)  # the after-landing check judged the two together
+        self.assertEqual(git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD"), "")
+
+    def test_main_moving_on_one_of_its_own_files_checks_it_again(self):
+        moved, ran = self.root / "moved", self.root / "ran"
+        line = ('echo x >> {ran}; if [ ! -e {moved} ]; then touch {moved}; cd {repo} && mkdir -p one && '
+                'echo m > one/main.txt && git add one && git commit -qm "another landing"; fi').format(
+                    ran=ran, moved=moved, repo=self.repo)
+        (self.repo / ".sb" / "checks").write_text(line + "\n" + SK4TE_CHECKS)
+        git(self.repo, "add", ".sb")
+        git(self.repo, "commit", "-q", "-m", "checks")
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") in ("done", "failed"))
+        self.assertEqual(self.state_of("repo/one#1"), "done", self.items()["repo/one#1"]["note"])
+        self.assertEqual(ran.read_text().count("x"), 2)  # main gained a file in its folder: checked again
+
     def test_a_landing_waits_while_a_chat_session_holds_the_unity_lock(self):
         self.hub.report({"agent": "chat", "state": "working", "project": str(self.repo)})
         self.assertTrue(self.hub.lock(self.lock, "chat")["ok"])

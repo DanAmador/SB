@@ -52,6 +52,7 @@ def _git(repo: str | Path, *args: str | Path) -> str:
 QUEUE_TRIES = 4  # `queue add` / `queue rm` write this often while the queue keeps changing under them
 PARALLEL_MAX = 8  # tickets at once in one repo, whatever its git config says
 LAND_TRIES = 3  # rebase, check and fast-forward again this often when the checkout gained commits meanwhile
+LAND_QUICK = 10  # landings on top with no recheck (main gained none of its files) before a full check runs again
 LAND_LOCK_WAIT = 600  # a landing with after-landing checks waits this long for the repo's Unity lock, then rechecks later
 LAND_LOCK_POLL = 2
 MOVED = "moved"

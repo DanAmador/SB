@@ -1293,8 +1293,9 @@ class TicketRun:
         checks: list[CheckRecord] = []
         sha: str | None = None
         kind = self.kinds.of(t["repo"])
-        for _ in range(hub_git.LAND_TRIES):
-            checks = []
+        checked: str | None = None  # the checkout's commit its full checks last passed on
+        full = quick = 0
+        while True:
             nothing = t.get("type") == "research" and hub_git._git(tree, "rev-parse", "HEAD") == run.get("base")
             down = None if nothing else self.down(t["repo"])  # research with no commit lands nothing (ticket 193)
             if down:  # no landing while the repo's tool does not answer (ticket 189)
@@ -1319,8 +1320,26 @@ class TicketRun:
             why = hub_git.rebase_tree(tree, head) if head else "the checkout has no commit"
             if why:
                 return False, "could not land: " + why, None, checks
-            passed, reason, sha = sbqueue.verdict(first, tree, head, run=hub_base._recording(checks), report=report,
-                                                    first_base=run.get("first_base"))
+            # main moved while its checks ran: when no file main gained since is one of its own or beside one, it lands
+            # on top at once, unchecked again; the after-landing checks judge the two together (they back it out)
+            gained = set(hub_git._git(t["repo"], "diff", "--name-only", checked, head).split()) if checked else None
+            near = {os.path.dirname(f) for f in touched}  # a file in one of its folders counts as its own
+            if gained is not None and after and quick < hub_git.LAND_QUICK and not any(
+                    f in touched or os.path.dirname(f) in near for f in gained):
+                quick += 1
+                passed, reason, sha = sbqueue.verdict({**first, "checks": []}, tree, head, report=report,
+                                                        first_base=run.get("first_base"))
+                if passed:
+                    reason = ("commit and checks all good (on {}; main gained {} file(s) since, none of its own, so "
+                              "it landed on top unchecked again)").format(checked[:9], len(gained))  # pyright: ignore[reportOptionalSubscript]  # gained is set only with checked
+            else:
+                if full >= hub_git.LAND_TRIES:
+                    break
+                full += 1
+                checks = []
+                passed, reason, sha = sbqueue.verdict(first, tree, head, run=hub_base._recording(checks), report=report,
+                                                        first_base=run.get("first_base"))
+                checked = head
             elsewhere = broken_elsewhere(reason, hub_git._git(tree, "diff", "--name-only", head, sha).split()) \
                 if passed is False and sha else []
             if elsewhere and self.check_main(t["repo"], {"cmd": _failed_cmd(reason), "after": False}, head) is False:
