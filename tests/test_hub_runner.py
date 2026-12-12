@@ -2894,11 +2894,11 @@ class StopsTest(RunnerCase):
     def test_a_worker_whose_log_stays_silent_is_killed_and_tried_again_long_before_the_time_limit(self):
         self.modes = {"repo/one#1": "hang", "repo/one#2": "nothing"}
         self.resume()
-        with mock.patch.object(sbhub, "WORKER_SILENT", 0.3):
+        with mock.patch.object(sbhub, "WORKER_SILENT", 2.0):
             self.sup.tick()  # started
             self.sup.tick()  # the hub watches it from now
             self.assertEqual(self.items()["repo/one#1"]["state"], "running")
-            time.sleep(0.6)
+            time.sleep(2.5)
             self.sup.tick()  # nothing written since: killed, then tried again at once
         runs = [x for x in self.launched if x["key"] == "repo/one#1"]
         self.assertEqual(len(runs), 2)
