@@ -154,13 +154,15 @@ ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR"
 
 def worker_env(repo: str | os.PathLike[str], env: Mapping[str, str]) -> dict[str, str]:
     """A worker's environment: the named variables of the hub's own, the repo's `.sb/env` names (one per line), then
-    `env` (the hub's ids). Nothing else of the hub's environment reaches a worker."""
+    `env` (the hub's ids). Nothing else of the hub's environment reaches a worker. GIT_OPTIONAL_LOCKS=0: a worker's
+    `git status` or `diff` never takes an index.lock, so its reads cannot fail another git's commit or landing."""
     try:
         extra = [l.strip() for l in (Path(repo) / ".sb" / "env").read_text(encoding="utf-8").splitlines()]
     except OSError:
         extra = []
     keep = set(ENV_KEEP) | {l for l in extra if l and not l.startswith("#")}
-    return {**{k: v for k, v in os.environ.items() if k in keep or k.startswith(("LC_", "SB_HUB_"))}, **env}
+    return {**{k: v for k, v in os.environ.items() if k in keep or k.startswith(("LC_", "SB_HUB_"))},
+            "GIT_OPTIONAL_LOCKS": "0", **env}
 
 
 class AgentDriver:
