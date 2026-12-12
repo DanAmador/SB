@@ -2187,7 +2187,7 @@ class Supervisor:
             if not why and "index.lock" in (r.get("err") or "") and not hub_git.checkout_lock(r["repo"]) \
                     and time.time() - self.undo_tried.get(k, 0) >= hub_git.LOCK_POLL:
                 self.undo_tried[k] = time.time()  # the lock that failed it is gone: back it out again, by itself
-                if not hub_undo.undo_landing({**r, "key": k}, "the hub's back-out met a git lock; it tries again"):
+                if self._retry_undo(k, r):
                     why = "it was backed out again once git's index.lock was gone"
             if why:
                 gone.append((k, why))
@@ -2203,6 +2203,31 @@ class Supervisor:
             q["version"] += 1
             self.hub._save()
         self.hub.queue_kick.set()
+
+    def _retry_undo(self, key: str, rec: Mapping[str, Any]) -> bool:
+        """Back out the failed landing `key` again (its revert, then its commits put back on its branch as
+        `_backed_out` does), under the repo's lock like the first back-out; skipped this tick when another holds it.
+        True when it worked."""
+        repo = str(rec["repo"])
+        lock, by = self.kinds.of(repo).lock(repo), "sb-hub undo retry " + key
+        if not self.hub.lock(lock, by).get("ok"):
+            return False
+        try:
+            with self.hub._lock:
+                item = next((dict(i) for i in self.hub._data["queue"]["items"] if i["key"] == key), None) or {}
+            tree, branch = item.get("tree"), item.get("branch")
+            m = re.fullmatch(r"(.+)#(\d+)", key)
+            if (not tree or not branch) and m:
+                tree, branch = hub_git.tree_of(self.hub.home, repo, m.group(1), m.group(2))
+            landing = {"repo": repo, "key": key, "before": rec["before"], "sha": rec["sha"], "own": rec.get("own") or [],
+                       "tree": tree, "branch": branch}
+            err = hub_undo.undo_landing(landing, "the hub's back-out met a git lock; it tries again")
+            if err:
+                print("sb hub: the back-out of {} met a lock and failed again: {}".format(key, err), file=sys.stderr,
+                      flush=True)
+            return not err
+        finally:
+            self.hub.unlock(lock, by)
 
     def _start_fix(self, repo: str, b: Mapping[str, Any]) -> None:
         """Queue the one fix run of this break, first in the queue, briefed with the check and its errors."""

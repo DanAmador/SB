@@ -236,6 +236,12 @@ class UndoFailsTest(RunnerCase):
             self.assertGreaterEqual(len(calls), 2)
             self.assertTrue(sbhub.main_backed_out({"repo": str(self.repo), "before": calls[0][1], "sha": calls[0][2]}))
             self.assertNotIn("undo_failed", self.hub.state()["queue"])
+            # its commits were put back on its branch on top of the revert (else the next try lands onto a main
+            # that holds them and the work is gone), and the repo's lock was given back
+            branch = hub_git.tree_of(self.hub.home, self.repo, "repo/one", 1)[1]
+            self.assertEqual(git(self.repo, "merge-base", "--is-ancestor", "HEAD", branch) or "", "")
+            self.assertEqual(git(self.repo, "diff", "--name-only", "HEAD", branch), "one/done.txt")
+            self.assertNotIn(sbhub.unity_lock(self.repo), self.hub.state()["locks"])
 
 
 class StaleBrokenTest(unittest.TestCase):
