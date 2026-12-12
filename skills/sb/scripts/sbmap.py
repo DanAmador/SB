@@ -33,6 +33,10 @@ Bases see the whole route. It answers what an agent should never compute or type
     sbmap.py tickets  [--repo <path>] [--map <map>] --json
                                         every open or claimed ticket of every open map as one JSON list:
                                         tier, checks (the ticket's, else the map's), open blockers, map order
+    sbmap.py areas    <map> [NNN,NNN] [--json] [--reach]
+                                        the areas of the code the open tickets touch (their names via
+                                        sem find, and their paths): a folder, or a file over 700 lines.
+                                        Areas of two tickets or more first; --reach adds what depends on the names
     sbmap.py next     <map>             the next free ticket number for this map's repo
     sbmap.py run      <map | project> [<name>] [--date YYYY-MM-DD] | --shared <name>
                                         makes the run's folder and prints its board's path:
@@ -3823,7 +3827,90 @@ def cmd_bundle(args):
     print(f"bundle {name}: {', '.join(f'{n:03d}' for n in nums)} (runs on {tier})")
 
 
-COMMANDS = {"info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier": cmd_frontier, "route": cmd_route, "lanes": cmd_lanes, "bundle": cmd_bundle, "show": cmd_show,
+# ---- the areas of the code a set of tickets touches (ticket 301) ----
+
+BIG_FILE_LINES = 700  # the owner's ruling: a file over this is its own area, else its folder is
+
+
+def area_of(repo, path):
+    """The area of one repo-relative path: a folder as it is, a file over 700 lines as itself, any other file as its folder."""
+    path = path.strip().lstrip("./") or "."
+    if path.endswith("/") or (repo and (repo / path).is_dir()):
+        return path.rstrip("/") or "."
+    try:
+        big = repo is not None and len((repo / path).read_text(encoding="utf-8", errors="replace").splitlines()) > BIG_FILE_LINES
+    except OSError:
+        big = False
+    return path if big else (str(Path(path).parent) if "/" in path else ".")
+
+
+def sem_json(sem, repo, *argv):
+    try:
+        p = subprocess.run([sem, *argv], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def cmd_areas(args):
+    m = load(args[0])
+    rest = [a for a in args[1:] if not a.startswith("--")]
+    want = {int(x) for x in rest[0].split(",") if x.strip()} if rest else None
+    as_json, reach = "--json" in args, "--reach" in args
+    sem = shutil.which("sem")
+    repo = Path(str(m.props.get("repo") or "")).expanduser()
+    repo = repo if repo.is_dir() else None
+    if not sem:
+        print("sbmap: sem is missing, so the areas come from the paths alone", file=sys.stderr if as_json else sys.stdout)
+    areas = {}  # area -> {num: {"ticket": t, "names": [], "paths": [], "reaches": []}}
+
+    def entry(area, t):
+        return areas.setdefault(area, {}).setdefault(t.num, {"ticket": t, "names": [], "paths": [], "reaches": []})
+
+    for t in m.order():
+        if t.status not in ("open", "claimed") or (want is not None and t.num not in want):
+            continue
+        for p in t.paths:
+            e = entry(area_of(repo, p), t)
+            e["paths"].append(p)
+        for name in t.names:
+            found = sem_json(sem, repo, "find", "--json", "--", name) if sem and repo else None
+            files = sorted({h["file"] for h in found or [] if h.get("file")})
+            for fl in files:
+                entry(area_of(repo, fl), t)["names"].append(name)
+            if not files:
+                entry("(not found by sem)" if sem and repo else "(unplaced)", t)["names"].append(name)
+            if reach and files:
+                args2 = ["impact", "--json", "--file", files[0], "--", name] if len(files) == 1 else ["impact", "--json", "--", name]
+                imp = sem_json(sem, repo, *args2) or {}
+                own = {area_of(repo, fl) for fl in files}
+                hit = {area_of(repo, d["file"]) for d in imp.get("dependents") or [] if d.get("file")} - own
+                for a in sorted(hit):
+                    r = entry(a, t)["reaches"]
+                    if name not in r:
+                        r.append(name)
+    touching = lambda a: sum(1 for e in areas[a].values() if e["names"] or e["paths"])  # a reach alone is not a touch
+    ordered = sorted(areas, key=lambda a: (-touching(a), a))
+    if as_json:
+        print(json.dumps([{"area": a, "tickets": [
+            {"map": m.rel_name, "num": n, "names": list(dict.fromkeys(e["names"])),
+             "paths": e["paths"], **({"reaches": e["reaches"]} if reach else {})}
+            for n, e in sorted(areas[a].items())]} for a in ordered], indent=1))
+        return
+    for a in ordered:
+        tix = areas[a]
+        k = touching(a)
+        print(f"{a}  ({k} ticket{'s' if k != 1 else ''})")
+        for n, e in sorted(tix.items()):
+            bits = [", ".join(dict.fromkeys(e["names"])), ", ".join(e["paths"])]
+            if e["reaches"]:
+                bits.append("reaches: " + ", ".join(e["reaches"]))
+            print(f"  {n:03d} {e['ticket'].title}" + (": " + "; ".join(b for b in bits if b) if any(bits) else ""))
+    if not ordered:
+        print("(no open ticket names a function or a path)")
+
+
+COMMANDS = {"areas": cmd_areas, "info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier": cmd_frontier, "route": cmd_route, "lanes": cmd_lanes, "bundle": cmd_bundle, "show": cmd_show,
             "next": cmd_next, "mapset": cmd_mapset, "tickets": cmd_tickets, "ready": cmd_ready, "link": cmd_link, "uri": cmd_uri, "check": cmd_check, "verify": cmd_verify,
             "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "set": cmd_set, "claim": cmd_claim,
             "comment": cmd_comment, "rule": cmd_rule, "settle": cmd_settle, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
