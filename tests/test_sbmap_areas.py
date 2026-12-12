@@ -96,6 +96,14 @@ class NoSemTest(AreasCase):
         self.assertIn("lib  (1 ticket)", out)
 
 
+    def test_a_dot_folder_keeps_its_dot_and_a_dot_slash_prefix_is_dropped(self):
+        (self.repo / ".sb/checks").mkdir(parents=True)
+        (self.repo / ".sb/checks-compile.py").write_text("x = 1\n" * 701, encoding="utf-8")
+        self.new("one", paths=".sb/checks,.sb/checks-compile.py,./lib/a.py,.github/workflows/ci.yml")
+        areas = {r["area"] for r in json.loads(self.areas("--json").stdout)}
+        self.assertEqual(areas, {".sb/checks", ".sb/checks-compile.py", "lib", ".github/workflows"})
+
+
 class RowsTest(AreasCase):
     def check_rows(self, sem):
         self.new("one", names="alpha", paths="docs/")

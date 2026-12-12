@@ -1623,12 +1623,7 @@ def check_names(m, names):
         print(f"sbmap: names stored unchecked: {problem or f'the repo {repo} is not on this machine'}", file=sys.stderr)
         return
     for name in names:
-        try:
-            p = subprocess.run([sem, "find", "--json", "--", name], cwd=repo, stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=60)
-            found = json.loads(p.stdout) if p.returncode == 0 else None
-        except (OSError, ValueError, subprocess.SubprocessError):
-            found = None
+        found = sem_json(sem, repo, "find", "--json", "--", name)
         if found is None:
             print(f"sbmap: sem could not look up '{name}', so it is stored unchecked", file=sys.stderr)
         elif not found:
@@ -3834,7 +3829,7 @@ BIG_FILE_LINES = 700  # the owner's ruling: a file over this is its own area, el
 
 def area_of(repo, path):
     """The area of one repo-relative path: a folder as it is, a file over 700 lines as itself, any other file as its folder."""
-    path = path.strip().lstrip("./") or "."
+    path = path.strip().removeprefix("./") or "."
     if path.endswith("/") or (repo and (repo / path).is_dir()):
         return path.rstrip("/") or "."
     try:
