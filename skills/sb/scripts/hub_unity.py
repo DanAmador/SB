@@ -148,6 +148,26 @@ class scenes_closed:
         return False
 
 
+def no_integrator_reason(error: Exception) -> str:
+    """Why nothing was played when an integrator could not be started: the stage's `unplayed`, kept on the item."""
+    why = str(error) if "cannot run an integrator" in str(error) else "the integrator could not start: {}".format(error)
+    return "no integrator played it: " + why
+
+
+def unplayed_outcome(why: str, only: bool, play: bool, compiled: str, tell: str = "") -> tuple[str, str]:
+    """(what, note) for a stage whose integrator gave no `works` verdict, its checks passed: `why` nothing was played.
+    "owner": a Unity pass (`only`) that played nothing is the owner's, never a second pass in a row; "waits": a ticket
+    with In Play lines (`play`) waits for an integrator that can play them; "compiled": nothing to play, it lands
+    compiled. `compiled` is the commit the after-landing checks ran on."""
+    if only:
+        return "owner", "the Unity pass: {}; nothing was played, so it waits for you{}".format(why, tell)
+    if play:
+        return "waits", ("landed and compiled on {}, not played in Unity: {}; it waits for an integrator to play its "
+                         "In Play lines".format(compiled[:9], why))
+    return "compiled", ("landed and compiled on {}, nothing played in Unity ({}); the Opus review judges it with its "
+                        "map's next batch".format(compiled[:9], why))
+
+
 def unity_failed(res: dict[str, Any]) -> dict[str, Any]:
     """A result from TicketRun.again for a failed Unity stage: its newest fail is marked `unity`, so the ticket's next
     stage runs on INTEGRATE_RETRY_MODEL."""
@@ -910,18 +930,15 @@ class UnityKind(hub_kinds.PlainKind):
                                   "map's next batch".format(head[:9]), run, head, checks),
                     "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
         why = stage.get("unplayed") or "the integrator ended with no verdict"
-        if stage.get("only"):  # a Unity pass that played nothing: the owner's again, never a second pass in a row
-            return {**runner.fail(item, run, "the Unity pass: {}; nothing was played, so it waits for you{}".format(
-                why, tell), head, checks), "compiled": compiled}
-        if sbqueue.play_lines(t.get("done_when")):  # it needs a play: it waits for an integrator that can give it one
-            note = ("landed and compiled on {}, not played in Unity: {}; it waits for an integrator to play its "
-                    "In Play lines".format(compiled["sha"][:9], why))
-            return {**runner.result(item, "landed", note, run, head, checks), "unplayed": why,
-                    "checked": "the after-landing checks (compile only): nothing was played", "compiled": compiled}
-        note = "landed and compiled on {}, nothing played in Unity ({}); the Opus review judges it with its map's " \
-               "next batch".format(compiled["sha"][:9], why)
-        return {**runner.result(item, "landed", note, run, head, checks), "compiled": compiled,
-                "checked": "the after-landing checks (compile only): nothing was played"}
+        what, note = unplayed_outcome(why, bool(stage.get("only")), bool(sbqueue.play_lines(t.get("done_when"))),
+                                      compiled["sha"], tell)
+        nothing = "the after-landing checks (compile only): nothing was played"
+        if what == "owner":  # a Unity pass that played nothing: the owner's again, never a second pass in a row
+            return {**runner.fail(item, run, note, head, checks), "compiled": compiled}
+        if what == "waits":  # it needs a play: it waits for an integrator that can give it one
+            return {**runner.result(item, "landed", note, run, head, checks), "unplayed": why, "checked": nothing,
+                    "compiled": compiled}
+        return {**runner.result(item, "landed", note, run, head, checks), "compiled": compiled, "checked": nothing}
 
     def start_stage(self, sup: Supervisor, item: dict[str, Any], res: Mapping[str, Any]) -> None:
         """A Unity project's ticket landed in the main folder and holds the repo's Unity lock: its integrator starts
@@ -957,8 +974,7 @@ class UnityKind(hub_kinds.PlainKind):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print("sb hub queue: {}: no integrator ({}); judged on its checks".format(key, e), file=sys.stderr,
                   flush=True)
-            why = str(e) if "cannot run an integrator" in str(e) else "the integrator could not start: {}".format(e)
-            stage["unplayed"] = "no integrator played it: " + why
+            stage["unplayed"] = no_integrator_reason(e)
             got = self.stage_result(sup.runner, {**item, "integrate": stage}, run, False)
             sup._apply(item, got)
             return
@@ -1246,8 +1262,7 @@ class UnityKind(hub_kinds.PlainKind):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print("sb hub queue: {}: no integrator for bundle ({}); judged on its compile".format(key, e),
                   file=sys.stderr, flush=True)
-            why = str(e) if "cannot run an integrator" in str(e) else "the integrator could not start: {}".format(e)
-            stage["unplayed"] = "no integrator played it: " + why
+            stage["unplayed"] = no_integrator_reason(e)
             sup._update(key, bundle=b, integrate=stage)
             self.bundle_stage_ended(sup, {**item, "bundle": b, "integrate": stage}, int_run, False)
             return

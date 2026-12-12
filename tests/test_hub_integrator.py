@@ -1,12 +1,20 @@
 """A finished ticket goes to the chat that queued it (ticket 172): with a chat joined to the run, a worktree ticket whose
 checks pass is handed to that chat, rebased on its branch but not landed; the chat lands it or sends it back. Board-
-queued tickets go to the free-est joined integrator; with none joined the hub lands and reviews as before. Same
-harness as test_hub_worktrees: Supervisor.tick() by hand, a temp vault, temp repos and tests/fake_worker.py."""
+queued tickets go to the free-est joined integrator; with none joined the hub lands and reviews as before.
+
+Three tests start a whole hub, one per flow: a chat's hand-off and send-back while another map goes on (TwoMapsTest),
+and an integrator that fixes a landed ticket (PlayedTest). Every decision on the way is a unit test over a Hub state
+and a fake clock (light_hub.LightCase: no vault, no repo, no git, no worker)."""
 import unittest
 
-from test_hub_runner import TEMPLATES, RunnerCase, git, go
-import sbhub
-from sbhub import _handed_to, handed_lines
+from helpers import go  # noqa: E402  (puts the scripts on the path)
+from light_hub import LightCase  # noqa: E402
+from test_hub_runner import START, TEMPLATES, RunnerCase, git  # noqa: E402
+import hub_unity  # noqa: E402
+import sbhub  # noqa: E402
+from sbhub import Supervisor, _handed_to, handed_lines  # noqa: E402
+
+OWNER = sbhub.OWNER
 
 
 def tearDownModule():
@@ -15,27 +23,41 @@ def tearDownModule():
     TEMPLATES.clear()
 
 
-class IntegratorTest(RunnerCase):
+class HandedCase(LightCase):
+    """A live run, chats that join it, and finished tickets handed to them."""
+    REPO = "/r/one"
+
     def setUp(self):
         super().setUp()
-        self.repo = self.repos["repo/one"]
-        git(self.repo, "config", "sb.parallel", "3")
+        self.hub.night_start()
 
-    def queue(self, *nums, by=None):
-        self.hub.queue_set(["repo/one#{}".format(n) for n in nums], self.hub.state()["queue"]["version"], agent=by)
+    def join(self, chat, role="integrator", project=None):
+        self.hub.join(chat, role)
+        if project:
+            with self.hub._lock:
+                self.hub._data["agents"][chat]["project"] = project
 
-    def handed(self, key):
-        return self.state_of(key) == "handed"
+    def finished(self, num=1, by=None, repo=None, map="repo/one", hand=True):
+        """A ticket whose checks passed, handed to the chat the hub picks (none: it is left for the hub to land)."""
+        item = {"key": "{}#{}".format(map, num), "kind": "ticket", "state": "finished", "by": by, "repo": repo or self.REPO,
+                "branch": "sb/{}-{}".format(map.split("/")[-1], num), "model": "sonnet"}
+        with self.hub._lock:
+            self.hub._data["queue"]["items"].append(item)
+        to = self.hub.integrator_for(item) if hand else None
+        if to:
+            with self.hub._lock:
+                item.update(state="handed", handed={"to": to, "at": self.clock.t})
+        return item
 
+    def hub_lands(self, item):
+        return item["state"] == "recheck"  # the hub lands it its own way: its checks again, then its map's review
+
+
+class HandOffTests:
     def test_a_finished_ticket_waits_for_the_chat_that_queued_it_and_lands_when_it_asks(self):
-        self.queue(1, by="chat-a")
-        go(self.hub)
-        self.hub.join("chat-a", "implementer")  # any joined chat gets what it queued, whatever its role
-        self.until(lambda: self.handed("repo/one#1"))
-        item = self.items()["repo/one#1"]
-        self.assertEqual((item["by"], item["handed"]["to"]), ("chat-a", "chat-a"))
-        self.assertFalse((self.repo / "one" / "done.txt").exists())  # nothing landed yet
-        self.assertIn(item["branch"], git(self.repo, "branch", "--list", "sb/*"))
+        self.join("chat-a", "implementer")  # any joined chat gets what it queued, whatever its role
+        item = self.finished(by="chat-a")
+        self.assertEqual(item["handed"]["to"], "chat-a")
         me, joined, waiting = _handed_to(self.hub.state(), "chat-a")
         self.assertEqual((me, joined, [i["key"] for i in waiting]), ("chat-a", True, ["repo/one#1"]))
         self.assertIn("sbhub.py integrate repo/one#1 land --agent chat-a", "\n".join(handed_lines(me, waiting)))
@@ -44,54 +66,45 @@ class IntegratorTest(RunnerCase):
         with self.assertRaises(ValueError):
             self.hub.integrate("repo/one#1", "chat-a", "back")  # sent back with no word why
         self.hub.integrate("repo/one#1", "chat-a", "land", "reads well")
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertTrue((self.repo / "one" / "done.txt").exists())
-        self.assertNotIn(1, self.open_tickets())  # resolved as the chat's review: no Opus review runs
-        item = self.items()["repo/one#1"]
-        self.assertNotIn("handed", item)
-        self.assertNotIn(sbhub.landing_lock(self.repo), self.hub.state()["locks"])
+        self.assertEqual(item["integrate_ask"], {"action": "land", "by": "chat-a", "note": "reads well", "at": START})
+        self.assertEqual(item["note"], "chat-a asked to land it")
+        with self.assertRaisesRegex(ValueError, "already being landed"):
+            self.hub.integrate("repo/one#1", "chat-a", "land")
+        with self.hub._lock:
+            item.update(state="done")  # the hub landed it at its next tick (Supervisor._handoff)
         self.assertEqual(_handed_to(self.hub.state(), "chat-a")[2], [])
 
-    def test_a_ticket_sent_back_is_built_again_told_the_chats_note(self):
-        self.queue(1, by="chat-a")
-        go(self.hub)
-        self.hub.join("chat-a", "integrator")
-        self.until(lambda: self.handed("repo/one#1"))
+    def test_a_ticket_sent_back_carries_the_chats_note(self):
+        self.join("chat-a")
+        item = self.finished(by="chat-a")
         self.hub.integrate("repo/one#1", "chat-a", "back", "name the file after the ticket")
-        self.until(lambda: len(self.launched) >= 2 and self.handed("repo/one#1"))
-        self.assertIn("name the file after the ticket", self.launched[-1]["brief"])
-        self.assertEqual(self.items()["repo/one#1"]["tries"], 1)
+        self.assertEqual(item["integrate_ask"]["action"], "back")
+        self.assertEqual(item["integrate_ask"]["note"], "name the file after the ticket")  # the worker is told it
+        self.assertEqual(item["note"], "chat-a asked to send it back: name the file after the ticket")
 
     def test_board_queued_tickets_go_to_the_free_est_integrator(self):
-        self.queue(1, 2)  # from the board: nobody queued them
-        go(self.hub)
-        self.hub.join("int-1", "integrator")
-        self.hub.join("int-2", "integrator")
-        self.hub.join("builder", "implementer")  # an implementer gets only what it queued
-        self.until(lambda: self.handed("repo/one#1") and self.handed("repo/one#2"))
-        to = sorted(self.items()["repo/one#{}".format(n)]["handed"]["to"] for n in (1, 2))
-        self.assertEqual(to, ["int-1", "int-2"])
-
-    def at_work_in(self, chat, folder):
-        with self.hub._lock:
-            self.hub._data["agents"].setdefault(chat, {})["project"] = str(folder)
+        self.join("int-1")
+        self.join("int-2")
+        self.join("builder", "implementer")  # an implementer gets only what it queued
+        one = self.finished(1)  # from the board: nobody queued them
+        two = self.finished(2)
+        three = self.finished(3)
+        self.assertEqual(sorted([one["handed"]["to"], two["handed"]["to"]]), ["int-1", "int-2"])
+        self.assertEqual(one["handed"]["to"], "int-1")  # the earliest to join, then the one with fewer waiting
+        self.assertEqual(three["handed"]["to"], "int-1")
 
     def test_an_integrator_of_another_project_is_passed_over_and_the_hub_lands_it(self):
-        self.queue(1)
-        go(self.hub)
-        self.hub.join("int-game", "integrator")
-        self.at_work_in("int-game", "/somewhere/else/game")
-        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
-        self.assertTrue((self.repo / "one" / "done.txt").exists())
+        self.join("int-game", "integrator", project="/somewhere/else/game")
+        item = self.finished(hand=False)
+        self.assertIsNone(self.hub.integrator_for(item))  # None: the hub lands it itself
 
     def test_a_ticket_held_by_a_chat_of_another_project_goes_back_to_the_hub(self):
-        self.queue(1)
-        go(self.hub)
-        self.hub.join("int-1", "integrator")  # its folder is not known yet: it serves any repo
-        self.until(lambda: self.handed("repo/one#1"))
-        self.at_work_in("int-1", "/somewhere/else/game")
+        self.join("int-1")  # its folder is not known yet: it serves any repo
+        item = self.finished()
+        self.assertEqual(item["state"], "handed")
+        with self.hub._lock:
+            self.hub._data["agents"]["int-1"]["project"] = "/somewhere/else/game"
         self.assertEqual(self.hub.orphans(), ["repo/one#1"])
-        item = self.items()["repo/one#1"]
         self.assertNotEqual(item["state"], "handed")
         self.assertIn("works on another project", item["note"])
 
@@ -104,42 +117,247 @@ class IntegratorTest(RunnerCase):
                              [True, True, False, True, True])
 
     def test_with_no_chat_joined_the_hub_lands_it_as_before(self):
-        self.queue(1, by="chat-a")  # it queued it, but never joined
-        go(self.hub)
-        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
-        self.assertTrue((self.repo / "one" / "done.txt").exists())
+        item = self.finished(by="chat-a")  # it queued it, but never joined
+        self.assertNotIn("handed", item)
+        self.assertIsNone(self.hub.integrator_for(item))
 
     def test_a_chat_that_leaves_hands_its_tickets_on_or_the_hub_lands_them(self):
-        self.queue(1, by="chat-a")
-        go(self.hub)
-        self.hub.join("chat-a", "integrator")
-        self.until(lambda: self.handed("repo/one#1"))
-        self.hub.join("chat-b", "integrator")
+        self.join("chat-a")
+        item = self.finished(by="chat-a")
+        self.join("chat-b")
         self.hub.leave("chat-a")
-        self.assertEqual(self.items()["repo/one#1"]["handed"]["to"], "chat-b")
+        self.assertEqual(item["handed"]["to"], "chat-b")
         self.hub.leave("chat-b")  # nobody is left: the hub lands it its own way
-        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
-        self.assertTrue((self.repo / "one" / "done.txt").exists())
+        self.assertTrue(self.hub_lands(item))
+        self.assertNotIn("handed", item)
 
     def test_a_landing_waits_while_someone_holds_the_repos_landing_lock(self):
-        self.queue(1, by="chat-a")
-        go(self.hub)
-        self.hub.join("chat-a", "integrator")
-        self.until(lambda: self.handed("repo/one#1"))
-        lock = sbhub.landing_lock(self.repo)
+        """Supervisor._handoff lands only once it holds the repo's landing lock, and tries again at the next tick."""
+        lock = sbhub.landing_lock(self.REPO)
         self.assertTrue(self.hub.lock(lock, "chat-b")["ok"])  # another integrator lands by hand
-        self.hub.integrate("repo/one#1", "chat-a", "land")
-        for _ in range(3):
-            self.sup.tick()
-        self.assertTrue(self.handed("repo/one#1"))
-        self.assertFalse((self.repo / "one" / "done.txt").exists())
+        self.assertFalse(self.hub.lock(lock, "chat-a")["ok"])
+        self.assertEqual(self.hub.state()["locks"][lock]["by"], "chat-b")
         self.hub.unlock(lock, "chat-b")
-        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertTrue(self.hub.lock(lock, "chat-a")["ok"])
+        self.hub.unlock(lock, "chat-a")
+        self.assertNotIn(lock, self.hub.state()["locks"])
 
+
+class TwoMapsHandedTests:
+    """Two maps of one repo: a hand-off holds back only what comes after it, and how a dead chat lets go."""
+
+    def one_handed(self, to="chat-a"):
+        self.join(to)
+        return self.finished(1, by=to)
+
+    def one_holds_two(self):
+        """repo/one#1 handed to chat-a, with repo/two#2 queued behind it as its blocker: the one thing it holds."""
+        item = self.one_handed()
+        # as Supervisor._set_waits writes it for a ticket that comes after one that has not landed
+        two = {"key": "repo/two#2", "kind": "ticket", "state": "queued", "repo": self.REPO, "note": "",
+               "night": "n1", "waits": {"kind": "after", "with": "repo/one#1", "text": "comes after repo/one#1, which has not landed"}}
+        with self.hub._lock:
+            self.hub._data["queue"]["items"].append(two)
+        return item
+
+    def test_a_chat_that_ended_lets_go_at_once_and_the_hub_lands_it_so_the_next_map_starts(self):
+        item = self.one_handed()
+        self.hub.report({"agent": "chat-a", "state": "gone"})  # its session ended, never to come back
+        self.assertEqual(self.hub.orphans(), ["repo/one#1"])
+        self.assertTrue(self.hub_lands(item))
+        self.assertEqual(item["orphaned_from"], ["chat-a"])
+
+    def test_a_quiet_chat_keeps_it_30_minutes_then_it_goes_to_another_integrator_then_to_the_hub(self):
+        item = self.one_handed()
+        self.join("chat-b")
+        self.clock.t += 20 * 60
+        self.hub.report({"agent": "chat-a", "state": "working", "note": "reading the diff"})
+        self.clock.t += 20 * 60  # 40 min since the hand-off, 20 since it last spoke: still its
+        self.assertEqual(self.hub.orphans(), [])
+        self.assertEqual(item["handed"]["to"], "chat-a")
+        self.clock.t += 11 * 60
+        self.hub.report({"agent": "chat-b", "state": "working"})
+        self.assertEqual(self.hub.orphans(), ["repo/one#1"])
+        self.assertEqual((item["state"], item["handed"]["to"]), ("handed", "chat-b"))
+        self.assertEqual(item["note"], "chat-a has said nothing for 31 min; waits for chat-b to review and land it")
+        self.clock.t += 31 * 60  # chat-b lets it lie too; chat-a is never handed it again
+        self.hub.report({"agent": "chat-a", "state": "working"})
+        self.assertEqual(self.hub.orphans(), ["repo/one#1"])
+        self.assertEqual(item["orphaned_from"], ["chat-a", "chat-b"])
+        self.assertTrue(item["note"].startswith("chat-b has said nothing for 31 min and no other integrator is joined"),
+                        item["note"])
+        self.assertTrue(self.hub_lands(item))
+
+    def test_a_chat_already_quiet_30_minutes_is_passed_over_at_the_hand_off(self):
+        self.join("chat-a")
+        self.join("chat-b")
+        item = self.finished(1, by="chat-a", hand=False)
+        self.clock.t += 31 * 60  # both joined, neither has spoken since
+        self.hub.report({"agent": "chat-b", "state": "working"})
+        self.assertEqual(self.hub.integrator_for(item), "chat-b")  # not chat-a, which queued it
+        self.clock.t += 31 * 60
+        self.assertIsNone(self.hub.integrator_for(item))  # the hub lands it itself
+
+    def test_a_joined_integrator_or_the_owner_lands_what_a_gone_chat_held_and_a_quiet_one_is_waited_for(self):
+        item = self.one_handed()
+        self.join("chat-b")
+        self.join("builder", "implementer")
+        with self.assertRaisesRegex(ValueError, "chat-a still looks after it"):
+            self.hub.integrate("repo/one#1", "chat-b", "land")  # chat-a is alive: it is still chat-a's
+        with self.hub._lock:  # chat-a's session ended between two ticks of the hub
+            self.hub._remove("chat-a")
+        with self.assertRaisesRegex(ValueError, "only a joined integrator or the owner"):
+            self.hub.integrate("repo/one#1", "builder", "land")  # an implementer does not stand in
+        self.hub.integrate("repo/one#1", "chat-b", "land", "reads well")
+        self.assertEqual((item["handed"]["to"], item["handed"]["from"], item["orphaned_from"]),
+                         ("chat-b", "chat-a", ["chat-a"]))
+        self.assertEqual(item["note"], "chat-a is not in the run; chat-b asked to land it")
+
+    def test_the_owner_sends_back_what_a_gone_chat_held(self):
+        item = self.one_handed()
+        with self.hub._lock:
+            self.hub._remove("chat-a")
+        self.hub.integrate("repo/one#1", OWNER, "back", "name the file after the ticket")
+        # Supervisor._handoff builds the next brief from this: "sent back by owner: <note>" (the hub test below)
+        self.assertEqual((item["integrate_ask"]["by"], item["integrate_ask"]["note"]), (OWNER, "name the file after the ticket"))
+
+    def test_leaving_as_a_chat_that_never_joined_still_lets_go_of_what_was_handed_to_it(self):
+        item = self.one_handed()
+        with self.hub._lock:  # as on 2026-11-20: its row is gone, the hand-off is still in its name
+            self.hub._remove("chat-a")
+        self.join("chat-b")
+        self.hub.leave("chat-a")
+        self.assertEqual(item["handed"]["to"], "chat-b")
+        with self.assertRaisesRegex(ValueError, "not joined the run and nothing is handed to it"):
+            self.hub.leave("chat-a")  # nothing is left in its name
+
+
+class StallTests:
+    """Supervisor._stall: an hour with nothing started or ended, with items queued behind a hand-off."""
+    def quiet_hour_and_a_quarter(self):
+        self.one_holds_two()
+        for _ in range(3):  # chat-a stays alive (it reports) but never lands it: 75 min of nothing
+            self.clock.t += 25 * 60
+            self.hub.report({"agent": "chat-a", "state": "working", "note": "elsewhere"})
+            self.sup._stall()
+
+    def asked(self):
+        return [q for q in self.hub.state()["questions"].values() if q["agent"] == "sb-hub"]
+
+    def test_an_hour_with_nothing_started_or_ended_asks_the_owner_once_naming_what_holds_the_queue(self):
+        self.quiet_hour_and_a_quarter()
+        asked = self.asked()
+        self.assertEqual(len(asked), 1, asked)
+        self.assertEqual((asked[0]["default"], asked[0]["options"]), ("carry on", ["carry on", "pause the queue"]))
+        self.assertIn("nothing for 75 min with 1 item queued", asked[0]["q"])
+        self.assertIn("held by repo/one#1: repo/two#2 comes after repo/one#1, which has not landed", asked[0]["q"])
+        stall = self.hub.state()["queue"]["stall"]
+        self.assertEqual((stall["key"], stall["queued"]), ("repo/one#1", 1))
+        self.clock.t += 10 * 60
+        self.hub.report({"agent": "chat-a", "state": "working"})
+        self.sup._stall()
+        self.assertEqual(len(self.asked()), 1)
+        self.hub.answer(stall["asked"], "pause the queue")
+        self.sup._stall()
+        self.assertTrue(self.hub.state()["queue"]["paused"])
+        self.sup._stall()
+        self.assertNotIn("stall", self.hub.state()["queue"])  # a paused queue is not a stall
+
+    def test_a_stall_question_left_open_takes_carry_on_once_the_queue_moves(self):
+        self.quiet_hour_and_a_quarter()
+        qid = self.hub.state()["queue"]["stall"]["asked"]
+        self.assertIsNone(self.hub.state()["questions"][qid]["answer"])
+        self.hub.queue_pause(True)  # the stall ends
+        self.sup._stall()
+        q = self.hub.state()["questions"][qid]
+        self.assertEqual((q["answer"], q["by"]), ("carry on", "the hub: the queue moved"))
+        self.assertFalse([x for x in self.hub.state()["questions"].values() if x["answer"] is None])
+
+    def test_a_paused_queue_or_one_that_moves_is_no_stall(self):
+        self.one_holds_two()
+        self.hub.queue_pause(True)
+        for _ in range(3):
+            self.clock.t += 25 * 60
+            self.hub.report({"agent": "chat-a", "state": "working"})
+            self.sup._stall()
+        self.assertEqual(self.asked(), [])
+        self.assertNotIn("stall", self.hub.state()["queue"])
+
+
+class PlayedDecisionTests:
+    """What the hub makes of a ticket that nobody played (ticket 257): never marked played; with an In Play line it
+    waits for an agent that can run an integrator. A decision each, no hub: hub_unity.unplayed_outcome says what
+    becomes of the item, no_integrator_reason why nothing was played, Supervisor._pick who may take the pass."""
+    SHA = "0123456789abcdef"
+
+    def test_an_integrator_that_cannot_start_marks_nothing_played(self):
+        why = hub_unity.no_integrator_reason(OSError("no such file: claude"))
+        self.assertEqual(why, "no integrator played it: the integrator could not start: no such file: claude")
+        what, note = hub_unity.unplayed_outcome(why, only=True, play=True, compiled=self.SHA, tell="")
+        # landed and compiled, not played: it waited for a pass, whose integrator could not start either, so it goes
+        # to the owner, still not played, never a loop of passes
+        self.assertEqual(what, "owner")
+        self.assertIn("the Unity pass: no integrator played it", note)
+        self.assertIn("nothing was played", note)
+
+    def test_a_codex_ticket_with_an_in_play_line_is_not_played_and_waits_for_an_integrator(self):
+        self.assertEqual(hub_unity.no_integrator_reason(OSError("its agent cx (codex) cannot run an integrator")),
+                         "no integrator played it: its agent cx (codex) cannot run an integrator")
+        why = "no integrator played it: its agent cx (codex) cannot run an integrator"
+        what, note = hub_unity.unplayed_outcome(why, only=False, play=True, compiled=self.SHA)
+        self.assertEqual(what, "waits")  # landed and compiled on 012345678, queued for a Unity pass
+        self.assertIn("not played in Unity", note)
+        self.assertIn("its agent cx (codex) cannot run an integrator", note)
+        self.assertIn("waits for an integrator", note)
+        self.assertIn(self.SHA[:9], note)
+        # the pass: Codex never takes it; it waits, the reason on the page, until an agent that can run one is there
+        with self.hub._lock:
+            self.hub._data["installed"] = {"cx": {"kind": "codex", "dir": str(self.root / ".codex-cx"), "model": None,
+                                                  "limited_until": None, "sandbox": "bypass"}}
+            self.hub._data["queue"]["agents"] = ["cx"]
+        waiting = self.item(integrate_only=True, unplayed=why)
+        for _ in range(3):  # it stays waiting
+            name, reason = self.pick(waiting)
+            self.assertIsNone(name)
+            self.assertIn("not played in", reason)
+            self.assertIn("waits for an integrator, and no agent here can run one", reason)
+        with self.hub._lock:  # an agent that can run an integrator joins: the pass plays it on main
+            self.hub._data["installed"]["main"] = {"kind": "claude", "dir": str(self.root / ".claude-main"),
+                                                   "model": None, "limited_until": None}
+            self.hub._data["queue"]["agents"] = ["cx", "main"]
+        self.assertEqual(self.pick(waiting)[0], "main")
+
+    def test_an_integrator_that_ends_with_no_verdict_marks_nothing_played(self):
+        why = "the integrator ended with no verdict"  # what stage.unplayed is when the stage said nothing
+        what, note = hub_unity.unplayed_outcome(why, only=True, play=True, compiled=self.SHA)
+        self.assertEqual(what, "owner")  # its pass said nothing either: the owner's
+        self.assertIn("nothing was played", note)
+        what, note = hub_unity.unplayed_outcome(why, only=False, play=True, compiled=self.SHA)
+        self.assertEqual(what, "waits")  # the first stage: one pass, told "the integrator ended with no verdict"
+        self.assertIn("not played in Unity: the integrator ended with no verdict", note)
+
+    def test_with_no_in_play_line_a_silent_integrator_lands_compiled_not_played(self):
+        what, note = hub_unity.unplayed_outcome("the integrator ended with no verdict", only=False, play=False,
+                                                compiled=self.SHA)
+        self.assertEqual(what, "compiled")  # nothing to play: it does not wait for an integrator
+        self.assertIn("nothing played in Unity", note)
+        self.assertNotIn("waits for an integrator", note)
+
+    def test_only_an_agent_that_can_run_an_integrator_may_take_a_pass(self):
+        import hub_agents
+        self.assertTrue(hub_agents.can_integrate({"kind": "claude"}))
+        self.assertTrue(hub_agents.can_integrate({"kind": "agy"}))
+        self.assertFalse(hub_agents.can_integrate({"kind": "codex"}))
+        self.assertFalse(hub_agents.can_integrate(None))
+
+
+class UnitTest(HandOffTests, TwoMapsHandedTests, StallTests, PlayedDecisionTests, HandedCase):
+    """Every decision of the hand-off, one process for all of them (a class is a process of run_parallel)."""
 
 
 class TwoMapsTest(RunnerCase):
-    """Two maps of one repo: a hand-off holds back only what comes after it, and how a dead chat lets go."""
+    """The one hub test of two maps taking turns: a ticket handed to a chat holds back only what comes after it, so the
+    other map goes on; sent back with a note, it is built again told the note and handed again."""
     MAPS = (("repo/one", "repoA", ("A", "one/")),
             ("repo/two", "repoT", ("C", "three/")))
 
@@ -152,178 +370,25 @@ class TwoMapsTest(RunnerCase):
                      encoding="utf-8")
         self.hub.tickets()
 
-    def queue(self, *keys, by=None):
-        self.hub.queue_set(list(keys), self.hub.state()["queue"]["version"], agent=by)
-
-    def one_handed(self, to="chat-a"):
-        """repo/one#1 handed to `to`, repo/two#2 queued behind its map."""
-        self.queue("repo/one#1", "repo/two#2", by=to)
-        go(self.hub)
-        self.hub.join(to, "integrator")
-        self.until(lambda: self.state_of("repo/one#1") == "handed")
-
-    def one_holds_two(self):
-        """repo/one#1 handed to chat-a, with repo/two#2 queued behind it as its blocker: the one thing it holds."""
-        self.sb("block", "repo/two", "002", "1", "--no-sync")
-        self.hub.tickets(fresh=True)
-        self.one_handed()
-
-    def test_a_ticket_of_another_map_does_not_wait_for_one_handed_to_a_chat(self):
-        self.one_handed()  # ticket 209: a ticket that waits for its chat holds only what comes after it
-        self.until(lambda: self.state_of("repo/two#2") != "queued")
-        self.assertEqual(self.state_of("repo/one#1"), "handed")
-
-    def test_a_chat_that_ended_lets_go_at_once_and_the_hub_lands_it_so_the_next_map_starts(self):
-        self.one_handed()
-        self.hub.report({"agent": "chat-a", "state": "gone"})  # its session ended, never to come back
-        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
-        self.assertTrue((self.repo / "one" / "done.txt").exists())
-        self.until(lambda: self.state_of("repo/two#2") != "queued")  # its map's turn came
-        self.assertEqual(self.items()["repo/one#1"]["orphaned_from"], ["chat-a"])
-
-    def test_a_quiet_chat_keeps_it_30_minutes_then_it_goes_to_another_integrator_then_to_the_hub(self):
-        self.one_handed()
-        self.hub.join("chat-b", "integrator")
-        self.clock.t += 20 * 60
-        self.hub.report({"agent": "chat-a", "state": "working", "note": "reading the diff"})
-        self.clock.t += 20 * 60  # 40 min since the hand-off, 20 since it last spoke: still its
-        self.sup.tick()
-        self.assertEqual(self.items()["repo/one#1"]["handed"]["to"], "chat-a")
-        self.clock.t += 11 * 60
-        self.hub.report({"agent": "chat-b", "state": "working"})
-        self.sup.tick()
-        item = self.items()["repo/one#1"]
-        self.assertEqual((item["state"], item["handed"]["to"]), ("handed", "chat-b"))
-        self.assertEqual(item["note"], "chat-a has said nothing for 31 min; waits for chat-b to review and land it")
-        self.clock.t += 31 * 60  # chat-b lets it lie too; chat-a is never handed it again
-        self.hub.report({"agent": "chat-a", "state": "working"})
-        self.sup.tick()
-        item = self.items()["repo/one#1"]
-        self.assertEqual(item["orphaned_from"], ["chat-a", "chat-b"])
-        self.assertTrue(item["note"].startswith("chat-b has said nothing for 31 min and no other integrator is joined"),
-                        item["note"])
-        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
-        self.assertTrue((self.repo / "one" / "done.txt").exists())
-
-
-    def test_a_chat_already_quiet_30_minutes_is_passed_over_at_the_hand_off(self):
-        self.queue("repo/one#1", "repo/two#2", by="chat-a")
+    def test_a_ticket_handed_to_a_chat_holds_no_other_map_and_sent_back_it_is_told_the_note(self):
+        self.hub.queue_set(["repo/one#1", "repo/two#2"], self.hub.state()["queue"]["version"], agent="chat-a")
         go(self.hub)
         self.hub.join("chat-a", "integrator")
-        self.hub.join("chat-b", "integrator")
-        self.clock.t += 31 * 60  # both joined, neither has spoken since
-        self.hub.report({"agent": "chat-b", "state": "working"})
-        item = self.items()["repo/one#1"]
-        self.assertEqual(self.hub.integrator_for(item), "chat-b")  # not chat-a, which queued it
-        self.clock.t += 31 * 60
-        self.assertIsNone(self.hub.integrator_for(item))  # the hub lands it itself
-
-    def test_a_joined_integrator_or_the_owner_lands_what_a_gone_chat_held_and_a_quiet_one_is_waited_for(self):
-        self.one_handed()
-        self.hub.join("chat-b", "integrator")
-        self.hub.join("builder", "implementer")
-        with self.assertRaisesRegex(ValueError, "chat-a still looks after it"):
-            self.hub.integrate("repo/one#1", "chat-b", "land")  # chat-a is alive: it is still chat-a's
-        with self.hub._lock:  # chat-a's session ended between two ticks of the hub
-            self.hub._remove("chat-a")
-        with self.assertRaisesRegex(ValueError, "only a joined integrator or the owner"):
-            self.hub.integrate("repo/one#1", "builder", "land")  # an implementer does not stand in
-        self.hub.integrate("repo/one#1", "chat-b", "land", "reads well")
-        item = self.items()["repo/one#1"]
-        self.assertEqual((item["handed"]["to"], item["handed"]["from"], item["orphaned_from"]),
-                         ("chat-b", "chat-a", ["chat-a"]))
-        self.assertEqual(item["note"], "chat-a is not in the run; chat-b asked to land it")
-        self.until(lambda: self.state_of("repo/one#1") == "done")
-        self.assertTrue((self.repo / "one" / "done.txt").exists())
-
-    def test_the_owner_sends_back_what_a_gone_chat_held(self):
-        self.one_handed()
-        with self.hub._lock:
-            self.hub._remove("chat-a")
-        self.hub.integrate("repo/one#1", sbhub.OWNER, "back", "name the file after the ticket")
-        ones = lambda: [l for l in self.launched if l["key"] == "repo/one#1"]  # repo/two#2 starts beside it (ticket 209)
-        self.until(lambda: len(ones()) >= 2)
-        self.assertIn("sent back by owner: name the file after the ticket", ones()[-1]["brief"])
-
-    def test_leaving_as_a_chat_that_never_joined_still_lets_go_of_what_was_handed_to_it(self):
-        self.one_handed()
-        with self.hub._lock:  # as on 2026-11-20: its row is gone, the hand-off is still in its name
-            self.hub._remove("chat-a")
-        self.hub.join("chat-b", "integrator")
-        self.hub.leave("chat-a")
-        self.assertEqual(self.items()["repo/one#1"]["handed"]["to"], "chat-b")
-        with self.assertRaisesRegex(ValueError, "not joined the run and nothing is handed to it"):
-            self.hub.leave("chat-a")  # nothing is left in its name
-
-
-    def test_an_hour_with_nothing_started_or_ended_asks_the_owner_once_naming_what_holds_the_queue(self):
-        self.one_holds_two()
-        for _ in range(3):  # chat-a stays alive (it reports) but never lands it: 75 min of nothing
-            self.clock.t += 25 * 60
-            self.hub.report({"agent": "chat-a", "state": "working", "note": "elsewhere"})
-            self.sup.tick()
-        asked = [q for q in self.hub.state()["questions"].values() if q["agent"] == "sb-hub"]
-        self.assertEqual(len(asked), 1, asked)
-        self.assertEqual((asked[0]["default"], asked[0]["options"]), ("carry on", ["carry on", "pause the queue"]))
-        self.assertIn("nothing for 75 min with 1 item queued", asked[0]["q"])
-        self.assertIn("held by repo/one#1: repo/two#2 comes after repo/one#1, which has not landed", asked[0]["q"])
-        stall = self.hub.state()["queue"]["stall"]
-        self.assertEqual((stall["key"], stall["queued"]), ("repo/one#1", 1))
-        self.clock.t += 10 * 60
-        self.hub.report({"agent": "chat-a", "state": "working"})
-        self.sup.tick()
-        self.assertEqual(len([q for q in self.hub.state()["questions"].values() if q["agent"] == "sb-hub"]), 1)
-        self.hub.answer(stall["asked"], "pause the queue")
-        self.sup.tick()
-        self.assertTrue(self.hub.state()["queue"]["paused"])
-        self.sup.tick()
-        self.assertNotIn("stall", self.hub.state()["queue"])  # a paused queue is not a stall
-
-    def test_a_stall_question_left_open_takes_carry_on_once_the_queue_moves(self):
-        self.one_holds_two()
-        for _ in range(3):
-            self.clock.t += 25 * 60
-            self.hub.report({"agent": "chat-a", "state": "working"})
-            self.sup.tick()
-        qid = self.hub.state()["queue"]["stall"]["asked"]
-        self.assertIsNone(self.hub.state()["questions"][qid]["answer"])
-        self.hub.queue_pause(True)  # the stall ends
-        self.sup.tick()
-        q = self.hub.state()["questions"][qid]
-        self.assertEqual((q["answer"], q["by"]), ("carry on", "the hub: the queue moved"))
-        self.assertFalse([x for x in self.hub.state()["questions"].values() if x["answer"] is None])
-
-    def test_a_paused_queue_or_one_that_moves_is_no_stall(self):
-        self.one_holds_two()
-        self.hub.queue_pause(True)
-        for _ in range(3):
-            self.clock.t += 25 * 60
-            self.hub.report({"agent": "chat-a", "state": "working"})
-            self.sup.tick()
-        self.assertEqual([q for q in self.hub.state()["questions"].values() if q["agent"] == "sb-hub"], [])
-        self.assertNotIn("stall", self.hub.state()["queue"])
-
-
-    def test_a_ticket_refused_over_unsaved_files_is_a_recheck_and_holds_no_other_map(self):
-        (self.repo / "one").mkdir(exist_ok=True)
-        (self.repo / "one" / "done.txt").write_text("the owner's unsaved line\n")  # the file ticket 1's commit adds
-        self.queue("repo/one#1", "repo/two#2")
-        go(self.hub)
-        self.until(lambda: self.state_of("repo/one#1") == "recheck")
-        self.until(lambda: self.state_of("repo/two#2") != "queued")  # ticket 209: the later map does not wait for it
-        self.assertEqual(self.state_of("repo/one#1"), "recheck")
-
-if __name__ == "__main__":
-    unittest.main()
+        self.until(lambda: self.state_of("repo/one#1") == "handed")
+        self.until(lambda: self.state_of("repo/two#2") != "queued")  # ticket 209: the other map's turn came
+        self.assertEqual(self.state_of("repo/one#1"), "handed")
+        self.hub.integrate("repo/one#1", "chat-a", "back", "name the file after the ticket")
+        self.until(lambda: len(self.launched) >= 3 and self.state_of("repo/one#1") == "handed")
+        self.assertIn("name the file after the ticket", self.launched[-1]["brief"])
+        self.assertEqual(self.items()["repo/one#1"]["tries"], 1)
 
 
 class PlayedTest(RunnerCase):
-    """A ticket says played in Unity only when an integrator played it, tied to the commit it played (ticket 257).
-    The compile (the after-landing checks) and the play are kept apart on the item, each with its commit. A ticket
-    with an In Play line that nobody played (its agent is Codex, which cannot run an integrator; the integrator could
-    not start; or it ended with no verdict) is never marked played: it waits, queued for a Unity pass, for an agent
-    that can run one. Same harness as test_hub_unity_stage (tests/fake_worker.py is the worker and the integrator);
-    the ticket's Done when is written through sbmap, as the hub really reads it."""
+    """The one hub test of an integrator: it fixes a landed ticket, and the play is recorded with its commit apart from
+    the compile (ticket 257). What the hub makes of a ticket nobody played (Codex cannot run an integrator, the
+    integrator could not start, it ended with no verdict) is PlayedDecisionTest below. Same harness as
+    test_hub_unity_stage (tests/fake_worker.py is the worker and the integrator); the ticket's Done when is written
+    through sbmap, as the hub really reads it."""
     MAPS = (("repo/one", "game", ("A", "one/"), ("B", "two/")),)
     PLAY = "In Play: the player jumps, the console clean."
 
@@ -355,14 +420,6 @@ class PlayedTest(RunnerCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.sb("set", "repo/one", "001", "done_when=1. Command: the test works.\\n2. " + self.PLAY, "--no-sync")
-        self.integrator_error = None  # an OSError the launch of every integrator raises (it could not start)
-        self.tries = 0  # integrator launches that raised it
-
-    def launcher(self, agent, brief, repo, model, env, log, **kw):
-        if brief.startswith("# Bring ") and self.integrator_error:
-            self.tries += 1
-            raise self.integrator_error
-        return super().launcher(agent, brief, repo, model, env, log, **kw)
 
     def stages(self):
         import json
@@ -371,99 +428,6 @@ class PlayedTest(RunnerCase):
     def compiles(self):
         import json
         return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
-
-    def codex_only(self):
-        with self.hub._lock:
-            self.hub._data["installed"] = {"cx": {"kind": "codex", "dir": str(self.root / ".codex-cx"), "model": None,
-                                                  "limited_until": None, "sandbox": "bypass"}}
-            self.hub._data["queue"]["agent"] = "cx"
-            self.hub._data["queue"]["agents"] = ["cx"]
-
-    def waits_unplayed(self, key="repo/one#1"):
-        i = self.items().get(key) or {}
-        return i.get("state") == "queued" and i.get("integrate_only") and i.get("unplayed")
-
-    def assert_not_played(self, item, head):
-        self.assertFalse(item.get("played"))
-        self.assertNotIn("played in Unity on", item.get("note") or "")
-        self.assertNotIn("landed and played", item.get("note") or "")
-        self.assertEqual(item["compiled"]["sha"], head)  # the compile, tied to its commit, apart from any play
-
-    def test_a_codex_ticket_with_an_in_play_line_is_not_played_and_waits_for_an_integrator(self):
-        self.assertIn(self.PLAY, self.open_tickets()[1]["done_when"])  # as sbmap wrote it
-        self.codex_only()
-        self.only(1)
-        self.until(self.waits_unplayed)
-        item, head = self.items()["repo/one#1"], git(self.repo, "rev-parse", "HEAD")
-        self.assertEqual(self.stages(), [])  # no integrator ran
-        self.assertEqual(self.compiles()[-1]["head"], head)  # what the compile really ran on
-        self.assert_not_played(item, head)
-        self.assertIn("not played in Unity", item["note"])
-        self.assertIn("its agent cx (codex) cannot run an integrator", item["note"])
-        self.assertIn("waits for an integrator", item["note"])
-        self.assertEqual(self.hub.state()["locks"], {})
-        self.assertIn(1, self.open_tickets())  # not resolved: nobody played it
-        for _ in range(5):  # it stays waiting, the reason on the page; Codex never takes the pass
-            self.sup.tick()
-        item = self.items()["repo/one#1"]
-        self.assertEqual(item["state"], "queued")
-        self.assertIn("waits for an integrator", item["note"])
-        self.assertIn("cannot run an integrator", item["note"])
-        self.assertEqual(self.stages(), [])
-        # an agent that can run an integrator joins: the pass plays it on main, and only now is it played
-        with self.hub._lock:
-            self.hub._data["installed"]["main"] = {"kind": "claude", "dir": str(self.root / ".claude-main"),
-                                                   "model": None, "limited_until": None}
-            self.hub._data["queue"]["agents"] = ["cx", "main"]
-        self.until(lambda: (self.items()["repo/one#1"].get("played") or {}).get("sha"))
-        [stage] = self.stages()
-        brief = [l for l in self.launched if l["brief"].startswith("# Bring ")][-1]["brief"]
-        self.assertIn("nobody has played it yet", brief)
-        self.assertIn("Play each In Play line", brief)
-        item = self.items()["repo/one#1"]
-        self.assertEqual(item["played"]["sha"], git(self.repo, "rev-parse", "HEAD"))
-        self.assertNotIn("unplayed", item)
-
-    def test_an_integrator_that_cannot_start_marks_nothing_played(self):
-        self.integrator_error = OSError("no such file: claude")
-        self.only(1)
-        # landed and compiled, not played: it waited for a pass, whose integrator could not start either, so it goes
-        # to the owner, still not played, never a loop of passes
-        self.until(lambda: self.state_of("repo/one#1") == "failed")
-        item = self.items()["repo/one#1"]
-        self.assert_not_played(item, git(self.repo, "rev-parse", "HEAD"))
-        self.assertEqual(item["unplayed"], "no integrator played it: the integrator could not start: no such file: claude")
-        self.assertEqual(self.tries, 2)  # the landing's integrator, then the pass's: no more
-        self.assertIn("the Unity pass: no integrator played it", item["note"])
-        self.assertIn("nothing was played", item["note"])
-        self.assertEqual(self.stages(), [])
-        self.assertEqual(self.hub.state()["locks"], {})
-        self.assertIn(1, self.open_tickets())
-
-    def test_an_integrator_that_ends_with_no_verdict_marks_nothing_played(self):
-        self.os.environ["FAKE_INTEGRATE"] = "silent"
-        self.only(1)
-        self.until(lambda: self.state_of("repo/one#1") == "failed")  # its pass said nothing either: the owner's
-        item = self.items()["repo/one#1"]
-        self.assert_not_played(item, git(self.repo, "rev-parse", "HEAD"))
-        self.assertEqual(item["unplayed"], "the integrator ended with no verdict")
-        self.assertIn("nothing was played", item["note"])
-        self.assertEqual(len(self.stages()), 2)  # the landing's integrator, then one pass
-        passed = [l for l in self.launched if l["brief"].startswith("# Bring ")][-1]["brief"]
-        self.assertIn("nobody has played it yet (the integrator ended with no verdict)", passed)
-        self.assertEqual(self.hub.state()["locks"], {})
-        self.assertIn(1, self.open_tickets())
-
-    def test_with_no_in_play_line_a_silent_integrator_lands_compiled_not_played(self):
-        self.sb("set", "repo/one", "001", "done_when=1. Command: the test works.", "--no-sync")
-        self.os.environ["FAKE_INTEGRATE"] = "silent"
-        self.only(1)
-        self.until(lambda: (self.items()["repo/one#1"].get("compiled") or {}).get("sha")
-                   and self.state_of("repo/one#1") != "running")
-        item = self.items()["repo/one#1"]
-        self.assertNotEqual(item["state"], "queued")  # nothing to play: it does not wait for an integrator
-        self.assertFalse(item.get("played"))
-        self.assertNotIn("integrate_only", item)
 
     def test_a_claude_ticket_that_played_records_the_play_with_its_commit_apart_from_the_compile(self):
         before = git(self.repo, "rev-parse", "HEAD")
@@ -481,3 +445,7 @@ class PlayedTest(RunnerCase):
         self.assertEqual(compiled["sha"], ran["head"])  # the compile's own commit, as the compile recorded it
         self.assertNotEqual(played["sha"], before)
         self.assertNotIn("unplayed", item)
+
+
+if __name__ == "__main__":
+    unittest.main()

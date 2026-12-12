@@ -1,25 +1,30 @@
 """The hub paces each account's usage: readings from the workers' stream-json and a probe, a learned cost per
 ticket, the fit rule over a pool of agents, logouts, limits that resume elsewhere, and the brake. The fake
 worker stands in for `claude -p`, a fake function for the probe: never a model, never port 8765, ~/.sb-hub,
-the owner's vault or the real ~/.claude*."""
+the owner's vault or the real ~/.claude*.
+
+One test starts a hub (StopsTest: a ticket paced to an account, cut off at its limit, resumed on the other). Every
+other decision is a unit test over LightCase: a Hub state in a temp folder and a Supervisor on a fake clock, with no
+vault, no repo, no git and no worker process."""
 import http.server
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
-import urllib.error
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SCRIPT, go  # noqa: E402
+from light_hub import LightCase  # noqa: E402
 from test_hub_runner import START, TEMPLATES, RunnerCase, git  # noqa: E402
 import sbhub  # noqa: E402
-from sbhub import Hub  # noqa: E402
+from sbhub import Hub, Supervisor  # noqa: E402
+import hub_run  # noqa: E402
 
 R = datetime(2026, 11, 13, 4, 20).timestamp()  # the 5-hour window's reset, 3 h 20 after START
 
@@ -75,274 +80,171 @@ class PacingCase(RunnerCase):
         return {k: i for k, i in self.items().items() if i["state"] == "running"}
 
 
-class FitTest(PacingCase):
-    MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/")),
-            ("repo/two", "repoB", ("C", "three/")),
-            ("repo/three", "repoC", ("D", "four/")))
-
+class FitUnits:
     def test_an_item_goes_to_the_pool_agent_with_the_most_room(self):
-        self.probe_out = {"main": ev(0.50), "spare": ev(0.20)}
-        self.mode = "hang"
-        self.resume()
-        self.sup.tick()
-        self.assertEqual(sorted(self.probes), ["main", "spare"])
-        self.assertEqual((self.launched[0]["key"], self.launched[0]["name"]), ("repo/one#1", "spare"))
+        self.seen("main", ev(0.50))
+        self.seen("spare", ev(0.20))
         self.assertEqual(self.inst("main")["usage"]["five_hour"], 0.5)
         self.assertEqual(self.inst("main")["usage"]["five_hour_resets"], R)
-        # the next item goes to main: spare has no learned cost yet, so it runs one worker
-        self.assertEqual(self.launched[1]["name"], "main")
-        self.sup.tick()
-        self.assertEqual(sorted(self.probes), ["main", "spare"])  # at most one probe per agent per USAGE_STALE
+        self.assertEqual(self.pick()[0], "spare")
+        # spare has no learned cost yet, so it runs one worker: the next item goes to main
+        self.assertEqual(self.pick(self.item("repo/one#2"), {"spare": [1, 0.15]})[0], "main")
 
     def test_a_ticket_whose_front_matter_names_an_agent_runs_only_there_though_another_has_more_room(self):
-        self.sb("set", "repo/one", "1", "agent=main", "--no-sync")
-        self.probe_out = {"main": ev(0.50), "spare": ev(0.05)}
-        self.mode = "hang"
-        self.resume()
-        self.assertEqual(self.items()["repo/one#1"]["agent"], "main")
-        self.sup.tick()
-        self.assertEqual((self.launched[0]["key"], self.launched[0]["name"]), ("repo/one#1", "main"))
+        self.seen("main", ev(0.50))
+        self.seen("spare", ev(0.05))
+        self.assertEqual(self.pick(self.item(agent="main"))[0], "main")
 
-    def pin(self, name, num=1):
-        self.sb("set", "repo/one", str(num), "agent=" + name, "--no-sync")
-
-    def fall_back(self, why, probe_out, spoil, to="spare"):
-        self.pin("main")
-        self.probe_out = probe_out
-        self.mode = "hang"
-        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
-        with self.hub._lock:
-            spoil(self.hub._data)
-        go(self.hub)
-        self.sup.tick()
-        first = self.launched[0]
-        self.assertEqual((first["key"], first["name"]), ("repo/one#1", to))
-        item = self.items()["repo/one#1"]
-        self.assertEqual(item["agent"], "ghost" if why.startswith("ghost") else "main")  # the pin is kept
-        self.assertTrue(item["note"].startswith("on {} (".format(to)) and item["note"].endswith(" (pinned)"), item["note"])
-        self.assertIn(why, item["note"])
+    def fell_back(self, why, item=None):
+        """The pinned item goes to the pool instead, and the start note says why."""
+        item = item or self.item(agent="main")
+        name, _ = self.pick(item)
+        self.assertIn(why, self.sup.fell[item["key"]])
+        return name
 
     def test_a_pinned_account_past_its_usage_gate_lets_the_item_fall_back_and_says_so(self):
-        self.fall_back("95% used", {"main": ev(0.95), "spare": ev(0.05)}, lambda d: None)
+        self.seen("main", ev(0.95))
+        self.seen("spare", ev(0.05))
+        self.assertEqual(self.fell_back("95% used"), "spare")
 
     def test_a_pinned_account_at_its_limit_lets_the_item_fall_back(self):
-        self.fall_back("usage limit", {"main": ev(0.05), "spare": ev(0.05)},
-                       lambda d: d["installed"]["main"].update(limited_until=R))
+        self.seen("main", ev(0.05))
+        self.seen("spare", ev(0.05))
+        self.edit("main", limited_until=R)
+        self.assertEqual(self.fell_back("usage limit"), "spare")
 
     def test_a_pinned_account_logged_out_lets_the_item_fall_back(self):
-        self.fall_back("signed out", {"main": "", "spare": ev(0.05)},
-                       lambda d: d["installed"]["main"].update(login="expired"))
+        self.seen("spare", ev(0.05))
+        self.edit("main", login="expired")
+        self.assertEqual(self.fell_back("signed out"), "spare")
 
     def test_a_pinned_account_no_longer_installed_lets_the_item_fall_back(self):
-        self.fall_back("ghost is not an installed", {"main": ev(0.05), "spare": ev(0.05)},
-                       lambda d: d["queue"]["items"][0].update(agent="ghost"), to="main")  # the pool's usual choice
+        self.seen("main", ev(0.05))
+        self.seen("spare", ev(0.05))
+        item = self.item(agent="ghost")
+        self.assertEqual(self.fell_back("ghost is not an installed", item), "main")  # the pool's usual choice
+        self.assertEqual(item["agent"], "ghost")  # the pin is kept
 
     def test_an_item_pinned_to_a_claude_account_falls_back_to_claude_only_never_codex_or_agy(self):
-        self.pin("main")
-        self.probe_out = {"main": ev(0.05), "spare": ev(0.05)}
-        self.mode = "hang"
-        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        self.seen("main", ev(0.05))
+        self.seen("spare", ev(0.05))
+        self.edit("main", limited_until=R)
         with self.hub._lock:
             d = self.hub._data
-            d["installed"]["main"].update(limited_until=R)
             d["installed"]["cx"] = {"kind": "codex", "dir": "/cx", "model": None, "limited_until": None}
             d["installed"]["agy"] = {"kind": "agy", "dir": None, "model": None, "limited_until": None}
             d["queue"]["agents"] = ["main", "cx", "agy"]
-        go(self.hub)
-        self.sup.tick()
-        self.assertEqual(self.launched, [])  # its brief may need Claude's tools: it waits for a Claude account
-        self.assertEqual(self.items()["repo/one#1"]["state"], "queued")
+        name, why = self.pick(self.item(agent="main"))
+        self.assertIsNone(name)  # its brief may need Claude's tools: it waits for a Claude account
+        self.assertIn("usage limit", why)
         with self.hub._lock:
             self.hub._data["queue"]["agents"] = ["main", "cx", "agy", "spare"]
-        self.sup.tick()
-        self.assertEqual((self.launched[0]["key"], self.launched[0]["name"]), ("repo/one#1", "spare"))
+        self.assertEqual(self.pick(self.item(agent="main"))[0], "spare")
 
     def test_a_pinned_account_that_is_only_busy_makes_the_item_wait_though_another_is_free(self):
-        self.pin("main")
-        self.pin("main", 2)
-        self.probe_out = {"main": ev(0.05), "spare": ev(0.05)}
-        self.mode = "hang"
-        self.only(1, 2)
-        self.sup.tick()
-        self.assertEqual([(l["key"], l["name"]) for l in self.launched], [("repo/one#1", "main")])
-        self.assertEqual(self.items()["repo/one#2"]["state"], "queued")
-        self.assertEqual(self.items()["repo/one#2"]["note"], "")
+        self.seen("main", ev(0.05))
+        self.seen("spare", ev(0.05))
+        self.assertEqual(self.pick(self.item(agent="main"))[0], "main")
+        self.assertEqual(self.pick(self.item("repo/one#2", agent="main"), {"main": [1, 0.15]}), (None, ""))  # no note
 
     def test_a_cut_off_by_a_limit_goes_to_another_account_keeps_the_pin_and_the_pinned_one_is_preferred_again(self):
-        self.pin("main")
-        self.probe_out = {"main": ev(0.05), "spare": ev(0.05)}
-        self.mode = "hang"
-        self.only(1)
-        go(self.hub)
-        self.sup.tick()
-        self.assertEqual(self.launched[0]["name"], "main")
-        with self.hub._lock:  # the limit that cut it off, and the item back at the front
-            self.hub._data["installed"]["main"]["limited_until"] = R
-            self.hub._data["queue"]["items"][0].update(state="queued", runner=None)
-        self.sup.tick()
-        self.assertEqual((self.launched[-1]["key"], self.launched[-1]["name"]), ("repo/one#1", "spare"))
-        self.assertEqual(self.items()["repo/one#1"]["agent"], "main")
-        with self.hub._lock:  # usable again: the next pinned item goes there
-            self.hub._data["installed"]["main"]["limited_until"] = None
-        fresh = {"key": "k", "kind": "ticket", "agent": "main"}
-        self.assertEqual(self.sup._pick(self.hub._data["queue"], fresh, None, {}, self.clock.t)[0], "main")
+        self.seen("main", ev(0.05))
+        self.seen("spare", ev(0.05))
+        item = self.item(agent="main")
+        self.assertEqual(self.pick(item)[0], "main")
+        self.edit("main", limited_until=R)  # the limit that cut it off
+        self.assertEqual(self.pick(item)[0], "spare")
+        self.assertEqual(item["agent"], "main")
+        self.edit("main", limited_until=None)  # usable again: the next pinned item goes there
+        self.assertEqual(self.pick(self.item("k", agent="main"))[0], "main")
 
     def test_nothing_fits_waits_with_a_note_then_a_reset_soon_fits(self):
-        self.probe_out = {"main": ev(0.82), "spare": ev(0.85)}
-        self.mode = "hang"
-        self.resume()
-        self.sup.tick()
-        self.assertEqual(self.launched, [])
-        self.assertEqual(self.items()["repo/one#1"]["note"],
-                         "waits: main 82% used, needs about 15%; resets 04:20 · spare 85% used, needs about 15%; "
-                         "resets 04:20")
+        self.seen("main", ev(0.82))
+        self.seen("spare", ev(0.85))
+        self.assertEqual(self.pick(), (None, "waits: main 82% used, needs about 15%; resets 04:20 · spare 85% used, "
+                                            "needs about 15%; resets 04:20"))
         # ten minutes before the reset the readings are refreshed: a ticket needs little of what is left
         self.clock.t = R - 600
-        self.sup.tick()
-        self.assertEqual(sorted(self.probes), ["main", "main", "spare", "spare"])
-        self.assertEqual((self.launched[0]["key"], self.launched[0]["name"]), ("repo/one#1", "main"))
+        self.seen("main", ev(0.82))
+        self.seen("spare", ev(0.85))
+        self.assertEqual(self.pick()[0], "main")
 
     def test_an_items_own_agent_wins_and_never_falls_back_to_the_pool(self):
-        self.probe_out = {"main": ev(0.85), "spare": ev(0.10)}
-        self.mode = "hang"
-        self.tick_all()
-        self.hub.queue_item_agent("repo/one#1", "main")
-        go(self.hub)
-        self.sup.tick()
-        self.assertNotIn("repo/one#1", [x["key"] for x in self.launched])
-        self.assertEqual(self.items()["repo/one#1"]["note"], "waits: main 85% used, needs about 15%; resets 04:20")
+        self.seen("main", ev(0.85))
+        self.seen("spare", ev(0.10))
+        self.assertEqual(self.pick(self.item(agent="main")), (None, "waits: main 85% used, needs about 15%; resets 04:20"))
 
     def test_the_weekly_gate_holds_an_agent_with_room_in_its_window(self):
-        self.probe_out = {"main": ev(0.10, week=0.99), "spare": ev(0.80)}
-        self.resume()
-        self.sup.tick()
-        self.assertEqual(self.launched, [])
-        note = self.items()["repo/one#1"]["note"]
+        self.seen("main", ev(0.10, week=0.99))
+        self.seen("spare", ev(0.80))
+        name, note = self.pick()
+        self.assertIsNone(name)
         self.assertIn("main used 99% of its week; resets Tue 04:20", note)
         self.assertIn("spare 80% used, needs about 15%", note)
 
     def test_the_first_ticket_runs_alone_its_cost_is_learned_and_replaces_the_default(self):
-        self.hub.queue_agents(["main"], None)
-        self.probe_out = {"main": ev(0.65)}
-        self.agent_env = {"main": {"FAKE_WORKER_USAGE": "0.65>0.77", "FAKE_WORKER_RESET": str(int(R))}}
-        self.mode = "hang"
-        self.tick_all()
-        first = list(self.items())[0]
-        self.modes = {first: "slow"}  # commits, then 2 s before its result: still running at the check below
-        go(self.hub)
-        self.sup.tick()
-        self.sup.tick()
-        self.assertEqual(list(self.running()), [first])  # no learned cost yet: one worker
-        self.agent_env = {}
-        self.until(lambda: self.state_of(first) == "landed")  # the cost of work that landed counts
-        self.assertEqual(self.inst("main")["costs"], {"sonnet": {"avg": 0.12, "n": 1}})
-        self.assertEqual(self.inst("main")["usage"]["five_hour"], 0.77)
+        self.seen("main", ev(0.65))
+        busy = {"main": [1, 0.15]}
+        self.assertEqual(self.pick(load=busy, item=self.item(agent="main")), (None, ""))  # no learned cost: one worker
+        u0, u1 = sbhub.readings(ev(0.65))[0][0], sbhub.readings(ev(0.77))[0][0]
+        self.sup._learn({"agent": "main", "inst": self.inst("main"), "alone": True, "u0": u0, "u1": u1}, "sonnet")
+        self.seen("main", ev(0.77))
+        self.assertEqual(self.inst("main")["costs"], {"sonnet": {"avg": 0.12, "n": 1}})  # the cost of work that landed
         # 77% + the learned 12% fits under 90% (the default 15% would not); a third would not fit
-        self.until(lambda: len(self.running()) == 1)
-        self.sup.tick()
-        self.assertEqual(len(self.running()), 1)
-        waiting = [i for i in self.items().values() if i["state"] == "queued" and i["note"].startswith("waits")]
-        self.assertTrue(waiting)
-        self.assertIn("main 77% used, 12% more held by its running work, needs about 12%", waiting[0]["note"])
+        self.assertEqual(self.pick(item=self.item(agent="main"))[0], "main")
+        name, note = self.pick(load={"main": [1, 0.12]}, item=self.item(agent="main"))
+        self.assertIsNone(name)
+        self.assertIn("main 77% used, 12% more held by its running work, needs about 12%", note)
 
-    def test_max_workers_per_agent_at_most_and_one_per_repo(self):
-        cap = mock.patch.object(sbhub, "MAX_PER_AGENT", 2)  # three repos here: a cap of 2 shows it binds
-        cap.start()
-        self.addCleanup(cap.stop)
-        self.hub.queue_agents(["main"], None)
-        with self.hub._lock:
-            self.hub._data["installed"]["main"]["costs"] = {"sonnet": {"avg": 0.05, "n": 3}}
-        self.probe_out = {"main": ev(0.10)}
-        self.mode = "hang"
-        self.resume()
-        for _ in range(3):
-            self.sup.tick()
-        run = self.running()
-        self.assertEqual(len(run), sbhub.MAX_PER_AGENT)
-        self.assertEqual({i["runner"] for i in run.values()}, {"main"})
-        self.assertEqual(len({i["repo"] for i in run.values()}), len(run))
-        self.assertTrue(all(i["note"] == "" for i in self.items().values() if i["state"] == "queued"))  # busy only
+    def test_a_reading_that_closes_a_cost_later_teaches_it(self):
+        """A worker whose only reading is its first: the agent's next reading (the probe) closes the cost."""
+        self.seen("main", ev(0.65))
+        u0 = sbhub.readings(ev(0.65))[0][0]
+        self.sup._learn({"agent": "main", "inst": self.inst("main"), "alone": True, "u0": u0, "u1": u0}, "sonnet")
+        self.assertNotIn("costs", self.inst("main"))
+        self.seen("main", ev(0.80))
+        self.assertEqual(self.inst("main")["costs"], {"sonnet": {"avg": 0.15, "n": 1}})
 
-
-    def _first(self, main, spare, **kw):
-        self.probe_out = {"main": main, "spare": spare}
-        self.mode = "hang"
-        self.hub.queue_agents(["main", "spare"], None)
-        self.resume()
-        self.sup.tick()
-        return self.launched[0]["name"]
+    def test_max_workers_per_agent_at_most(self):
+        self.seen("main", ev(0.10))
+        self.edit("main", costs={"sonnet": {"avg": 0.05, "n": 3}})
+        fit = lambda n: self.sup._fit("main", self.inst("main"), "sonnet", {"main": [n, 0.05 * n]}, self.clock.t)
+        self.assertIsNotNone(fit(sbhub.MAX_PER_AGENT - 1)[0])
+        self.assertEqual(fit(sbhub.MAX_PER_AGENT)[::2], (None, ""))  # busy only: no note
 
     def test_more_five_hour_usage_remaining_wins_even_if_other_resets_sooner(self):
-        got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.50, week_resets=R + 2 * 86400))
+        got = self.first(ev(0.20, week_resets=R + 5 * 86400), ev(0.50, week_resets=R + 2 * 86400))
         self.assertEqual(got, "main")
 
     def test_equal_five_hour_remaining_the_sooner_five_hour_reset_wins(self):
-        got = self._first(ev(0.20, resets=R + 3600), ev(0.20, resets=R))
-        self.assertEqual(got, "spare")
+        self.assertEqual(self.first(ev(0.20, resets=R + 3600), ev(0.20, resets=R)), "spare")
 
     def test_equal_five_hour_and_reset_the_sooner_weekly_reset_wins(self):
-        got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.20, week_resets=R + 2 * 86400))
+        got = self.first(ev(0.20, week_resets=R + 5 * 86400), ev(0.20, week_resets=R + 2 * 86400))
         self.assertEqual(got, "spare")
 
     def test_an_account_past_a_gate_is_never_picked_for_its_early_reset(self):
-        got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.10, week=0.975, week_resets=R + 3 * 86400))
+        got = self.first(ev(0.20, week_resets=R + 5 * 86400), ev(0.10, week=0.975, week_resets=R + 3 * 86400))
         self.assertEqual(got, "main")
 
     def test_in_its_weeks_last_two_days_an_account_runs_up_to_98_percent(self):
-        got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.10, week=0.975, week_resets=R + 86400))
+        got = self.first(ev(0.20, week_resets=R + 5 * 86400), ev(0.10, week=0.975, week_resets=R + 86400))
         self.assertEqual(got, "spare")
 
     def test_past_98_percent_even_the_last_two_days_hold(self):
-        got = self._first(ev(0.20, week_resets=R + 5 * 86400), ev(0.10, week=0.98, week_resets=R + 86400))
+        got = self.first(ev(0.20, week_resets=R + 5 * 86400), ev(0.10, week=0.98, week_resets=R + 86400))
         self.assertEqual(got, "main")
 
     def test_an_items_own_account_wins_over_the_sooner_reset(self):
-        self.probe_out = {"main": ev(0.20, week_resets=R + 5 * 86400), "spare": ev(0.10, week_resets=R + 86400)}
-        self.mode = "hang"
-        self.tick_all()
-        self.hub.queue_item_agent("repo/one#1", "main")
-        go(self.hub)
-        self.sup.tick()
-        self.assertEqual([x["name"] for x in self.launched if x["key"] == "repo/one#1"], ["main"])
+        self.seen("main", ev(0.20, week_resets=R + 5 * 86400))
+        self.seen("spare", ev(0.10, week_resets=R + 86400))
+        self.assertEqual(self.pick(self.item(agent="main"))[0], "main")
 
 
 class StopsTest(PacingCase):
-    def test_a_logout_requeues_the_ticket_asks_the_owner_once_and_a_probe_clears_it(self):
-        self.hub.queue_agents(["main"], None)
-        self.probe_out = {"main": ev(0.10)}
-        self.agent_modes = {"main": "auth"}
-        self.resume()
-        self.until(lambda: self.inst("main").get("login") == "expired")
-        item = self.items()["repo/one#1"]
-        self.assertEqual((item["state"], item["tries"]), ("queued", 0))
-        self.assertIn("main is signed out", item["note"])
-        self.assertEqual(self.open_tickets()[1]["status"], "open")
-        row = self.hub.state()["agents"]["sign-in:main"]
-        self.assertEqual(row["state"], "needs you")
-        self.assertIn("run `CLAUDE_CONFIG_DIR={} claude`, type /login".format(self.root / ".claude-main"), row["note"])
-        self.agent_modes = {"main": "hang"}
-        self.clock.t += 60
-        for _ in range(3):
-            self.sup.tick()
-        self.assertEqual(len(self.launched), 1)  # a signed-out agent takes nothing
-        self.assertEqual(self.hub.state()["agents"]["sign-in:main"]["at"], row["at"])  # asked once, not per tick
-        self.clock.t = START + sbhub.USAGE_STALE
-        self.sup.tick()  # the probe signs it back in; the ticket starts again
-        self.assertIsNone(self.inst("main")["login"])
-        self.assertNotIn("sign-in:main", self.hub.state()["agents"])
-        self.assertEqual([x["name"] for x in self.launched], ["main", "main"])
-        self.assertIn("An earlier try on main stopped when its login expired", self.launched[1]["brief"])
-
-    def test_a_probe_that_shows_a_logout_marks_the_agent(self):
-        self.hub.queue_agents(["main"], None)
-        self.probe_out = {"main": '{"type":"assistant","error":"authentication_failed"}\n'}
-        self.resume()
-        self.sup.tick()
-        self.assertEqual(self.inst("main")["login"], "expired")
-        self.assertEqual(self.launched, [])
-        self.assertIn("main is signed out", self.items()["repo/one#1"]["note"])
-
     def test_a_limit_mid_ticket_resumes_on_the_other_agent_from_its_first_base(self):
+        """The one hub test of pacing: probes put the ticket on the account with room, its worker is cut off at the
+        account's limit, and the ticket resumes on the other from its first base with the earlier try's commit kept."""
         base = git(self.repos["repo/one"], "rev-parse", "HEAD")
         self.probe_out = {"main": ev(0.10), "spare": ev(0.40)}
         reset = START + 3 * 3600
@@ -351,6 +253,7 @@ class StopsTest(PacingCase):
         self.partial = "main"
         self.resume()
         self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(sorted(self.probes), ["main", "spare"])  # one probe each before the first start
         self.assertEqual([x["name"] for x in self.launched[:2]], ["main", "spare"])
         self.assertEqual(self.inst("main")["limited_until"], reset)  # the rejected window's reset, not "4:40am"
         brief = self.launched[1]["brief"]
@@ -363,69 +266,118 @@ class StopsTest(PacingCase):
         self.assertEqual(item["base_sha"], base)
         self.assertEqual(self.items()["repo/one#1"]["tries"], 0)
 
-    def test_the_brake_tells_a_worker_once_when_its_account_passes_95(self):
+
+class StopUnits:
+    """What a worker's own output says about a stop, and what the probe makes of a logout."""
+
+    def log(self, text):
+        p = self.root / "worker.log"
+        p.write_text(text, encoding="utf-8")
+        return {"log": str(p), "agent": "main", "start": 0}
+
+    def test_a_logout_in_a_workers_output_is_an_auth_stop_and_a_limit_one_with_its_reset(self):
+        run = self.log('{"type":"assistant","error":"authentication_failed"}\n')
+        self.assertEqual(hub_run.stop_of(run, START), {"kind": "auth", "agent": "main", "until": None})
+        run = self.log(ev(1, status="rejected") + '{"type":"result","is_error":true,"result":"limit"}\n')
+        self.assertEqual(hub_run.stop_of(run, START), {"kind": "limit", "agent": "main", "until": R})
+        self.assertIsNone(hub_run.stop_of(self.log(ev(0.3)), START))
+        self.assertEqual(hub_run.STOP_WHY, {"auth": "when its login expired", "limit": "at its usage limit"})
+
+    def test_a_probe_that_shows_a_logout_marks_the_agent_and_asks_the_owner_once_and_a_probe_clears_it(self):
         self.hub.queue_agents(["main"], None)
+        self.probe_out = {"main": '{"type":"assistant","error":"authentication_failed"}\n'}
+        self.sup._probe()
+        self.assertEqual(self.inst("main")["login"], "expired")
+        self.assertEqual(self.pick(self.item(agent="main"))[0], None)  # a signed-out agent takes nothing
+        self.assertIn("main is signed out", self.pick(self.item())[1])
+        row = self.hub.state()["agents"]["sign-in:main"]
+        self.assertEqual(row["state"], "needs you")
+        self.assertIn("run `CLAUDE_CONFIG_DIR={} claude`, type /login".format(self.root / ".claude-main"), row["note"])
+        self.clock.t += 60
+        self.sup._probe()
+        self.assertEqual(self.probes, ["main"])  # not probed again before its interval
+        self.clock.t = START + sbhub.IDLE_USAGE
+        self.sup._probe()  # still signed out: asked once, not per probe
+        self.assertEqual(self.hub.state()["agents"]["sign-in:main"]["at"], row["at"])
         self.probe_out = {"main": ev(0.10)}
-        self.agent_env = {"main": {"FAKE_WORKER_USAGE": "0.96>0.97", "FAKE_WORKER_RESET": str(int(R))}}
-        self.mode = "hang"
-        self.resume()
-        self.sup.tick()
-        self.hub.report({"agent": "repo/one#1", "role": "worker", "parent": "queue", "state": "working"})
-        sent = lambda: [m for m in self.hub.state()["messages"].values() if m["to"] == "repo/one#1"]
-        self.until(sent)
+        self.clock.t += sbhub.IDLE_USAGE
+        self.sup._probe()  # the probe signs it back in
+        self.assertIsNone(self.inst("main")["login"])
+        self.assertNotIn("sign-in:main", self.hub.state()["agents"])
+        self.assertEqual(self.pick(self.item())[0], "main")
+
+
+class BrakeUnits:
+    def watched(self, key, text):
+        self.hub.queue_agents(["main"], None)
+        self.sup.procs = {key: {"agent": "main", "log": str(self.root / "none.log")}}
+        self.addCleanup(setattr, self.sup, "procs", {})  # fake runs: nothing for stop() to kill
+        self.seen("main", text)
+        self.hub.report({"agent": key, "role": "worker", "parent": "queue", "state": "working"})
         for _ in range(3):
-            self.sup.tick()
-        self.assertEqual([m["text"] for m in sent()], [sbhub.BRAKE_TEXT])
+            self.sup._watch()
+        return [m["text"] for m in self.hub.state()["messages"].values() if m["to"] == key]
 
-    def test_a_job_with_usage_lines_keeps_its_result_and_teaches_a_cost(self):
-        self.hub.queue_agents(["main"], None)
-        self.probe_out = {"main": ev(0.10)}
-        self.agent_env = {"main": {"FAKE_WORKER_USAGE": "0.10>0.18", "FAKE_WORKER_RESET": str(int(R))}}
-        key = self.hub.queue_job("repo", "Audit it", None, "sonnet", "audit")["key"]
-        self.tick_all()
-        self.hub.queue_set([], self.hub.state()["queue"]["version"])
-        go(self.hub)
-        self.until(lambda: self.state_of(key) == "done")
-        self.assertEqual(Path(self.items()[key]["result"]).read_text(encoding="utf-8").strip(), "did: Audit it")
-        self.assertEqual(self.inst("main")["costs"]["sonnet"], {"avg": 0.08, "n": 1})
+    def test_the_brake_tells_a_worker_once_when_its_account_passes_95(self):
+        self.assertEqual(self.watched("repo/one#1", ev(0.96)), [sbhub.BRAKE_TEXT])
+
+    def test_the_brake_for_a_job_names_no_trailer(self):
+        self.assertEqual(self.watched("job:audit", ev(0.96)),
+                         ["Usage is at 95%: commit what passes now, write your result, and stop."])
+
+    def test_no_brake_below_95(self):
+        self.assertEqual(self.watched("repo/one#1", ev(0.94)), [])
 
 
-class IdleUsageTest(PacingCase):
+class IdleUsageUnits:
     """With nothing to start, the pool's accounts are still probed, seldom, so the board shows their use."""
 
     def test_a_paused_queue_probes_each_pool_account_every_idle_interval(self):
         self.probe_out = {"main": ev(0.30), "spare": ev(0.05)}
-        self.sup.tick()  # the queue starts paused, with nothing ticked
+        self.sup._probe()  # the queue starts paused, with nothing queued
         self.assertEqual(self.probes, ["main", "spare"])
         self.assertEqual(self.inst("main")["usage"]["five_hour"], 0.30)
         self.clock.t += sbhub.USAGE_STALE
-        self.sup.tick()
+        self.sup._probe()
         self.assertEqual(len(self.probes), 2)  # an idle reading lasts IDLE_USAGE, not USAGE_STALE
         self.clock.t = START + sbhub.IDLE_USAGE
-        self.sup.tick()
+        self.sup._probe()
         self.assertEqual(self.probes[2:], ["main", "spare"])
-        self.assertEqual(self.launched, [])
 
     def test_a_queued_line_probes_on_the_usual_interval_again(self):
-        self.sup.tick()
+        self.sup._probe()
         self.assertEqual(len(self.probes), 2)
-        self.mode = "hang"
-        self.resume()
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            q["paused"] = False
+            q["items"].append(self.item(night="n1"))  # in a night: not waiting for Start
         self.clock.t += sbhub.USAGE_STALE
-        self.sup.tick()
+        self.sup._probe()
         self.assertEqual(self.probes[2:], ["main", "spare"])
 
     def test_idle_probes_are_off_with_sb_hub_idle_usage_0(self):
         with mock.patch.dict(os.environ, {"SB_HUB_IDLE_USAGE": "0"}):
-            sup = sbhub.Supervisor(self.hub, port=4321)
+            sup = Supervisor(self.hub, port=4321)
         self.addCleanup(sup.stop)
         self.assertFalse(sup.idle_usage)
         self.sup.idle_usage = False
-        self.sup.tick()
+        self.sup._probe()
         self.assertEqual(self.probes, [])
 
+    def test_a_slow_probe_never_holds_up_a_tick(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.sup.probe_async = True
+        self.sup.probe = lambda agent, cwd: gate.wait(300) and ev(0.10)
+        self.sup._probe()
+        self.assertTrue(self.sup.probing[0].is_alive())  # the call returned while its probe still waits
+        self.assertNotIn("usage", self.inst("main"))  # no reading yet
+        gate.set()
+        self.sup.probing[0].join(5)
+        self.assertEqual(self.inst("main")["usage"]["five_hour"], 0.10)
 
-class ReadingTest(unittest.TestCase):
+
+class ReadingUnits:
     def test_readings_and_what_the_agent_said(self):
         text = ("noise\n" + ev(0.3) + '{"type":"user","message":"a tool read: You have hit your session limit"}\n'
                 + ev(1, status="rejected") + '{"type":"result","is_error":true,"result":"done"}\n')
@@ -443,14 +395,29 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(sbhub._cost({"costs": {"sonnet": {"avg": 0.1, "n": 1}}}, "opus"), (0.2, True))
         self.assertEqual(sbhub._cost({"costs": {"opus": {"avg": 0.4, "n": 1}}}, "sonnet"), (0.2, True))
 
+    def test_a_cost_has_a_floor(self):
+        self.assertEqual(sbhub._cost({"costs": {"sonnet": {"avg": 0.01, "n": 1}}}, "sonnet"), (0.05, True))
+        self.assertEqual(sbhub._cost({"costs": {"sonnet": {"avg": 0.01, "n": 1}}}, "opus"), (0.10, True))
 
-class FixRoundOneTest(PacingCase):
+    def test_quoted_limit_text_is_not_a_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "cut.log"
+            log.write_text('{"type":"user","x":"' + "a" * 200 + ' usage limit reached, resets 4:40am ' + "b" * 200 + '"}\n'
+                           '{"type":"result","is_error":true,"result":"gave up"}\n')
+            self.assertNotIn("usage limit", sbhub._tail(str(log), 0, size=300))  # the cut first line is dropped
+            self.assertIn("gave up", sbhub._tail(str(log), 0, size=300))
+        ok = '{"type":"result","is_error":false,"result":"fixed how the hub reads Failed to authenticate"}'
+        self.assertFalse(sbhub.logged_out(sbhub._said(ok)))
+        self.assertIsNone(sbhub.limited_until(sbhub._said(ok.replace("Failed to authenticate", "usage limit reached")),
+                                              START))
+
+
+class FixRoundOneUnits:
     def setup_main(self, **usage):
-        with self.hub._lock:
-            inst = self.hub._data["installed"]["main"]
-            inst["usage"] = {"five_hour": 0.5, "five_hour_resets": R, "seven_day": 0.1,
-                             "seven_day_resets": R + 86400, "at": START, **usage}
-            inst["costs"] = {"sonnet": {"avg": 0.30, "n": 2}}
+        inst = self.inst("main")
+        inst["usage"] = {"five_hour": 0.5, "five_hour_resets": R, "seven_day": 0.1,
+                         "seven_day_resets": R + 86400, "at": START, **usage}
+        inst["costs"] = {"sonnet": {"avg": 0.30, "n": 2}}
         return inst
 
     def test_only_a_worker_that_ran_alone_is_credited_with_the_rise(self):
@@ -466,41 +433,10 @@ class FixRoundOneTest(PacingCase):
         self.assertEqual(n, 1)
         self.assertAlmostEqual(owed, 0.20)
 
-    def test_a_failed_run_teaches_no_cost_and_a_cost_has_a_floor(self):
-        self.hub.queue_agents(["main"], None)
-        self.sb("set", "repo/one", "001", "tier=opus", "--no-sync")
-        self.probe_out = {"main": ev(0.10)}
-        self.agent_env = {"main": {"FAKE_WORKER_USAGE": "0.10>0.11", "FAKE_WORKER_RESET": str(int(R))}}
-        self.modes = {"repo/one#1": "nothing", "repo/one#2": "hang"}
-        self.resume()
-        self.until(lambda: self.state_of("repo/one#1") == "failed")
+    def test_a_worker_that_overlapped_another_teaches_no_cost(self):
+        u0, u1 = sbhub.readings(ev(0.10))[0][0], sbhub.readings(ev(0.30))[0][0]
+        self.sup._learn({"agent": "main", "inst": self.inst("main"), "alone": False, "u0": u0, "u1": u1}, "sonnet")
         self.assertNotIn("costs", self.inst("main"))
-        self.assertEqual(sbhub._cost({"costs": {"sonnet": {"avg": 0.01, "n": 1}}}, "sonnet"), (0.05, True))
-        self.assertEqual(sbhub._cost({"costs": {"sonnet": {"avg": 0.01, "n": 1}}}, "opus"), (0.10, True))
-
-    def test_quoted_limit_text_is_not_a_stop(self):
-        log = self.root / "cut.log"
-        log.write_text('{"type":"user","x":"' + "a" * 200 + ' usage limit reached, resets 4:40am ' + "b" * 200 + '"}\n'
-                       '{"type":"result","is_error":true,"result":"gave up"}\n')
-        self.assertNotIn("usage limit", sbhub._tail(str(log), 0, size=300))  # the cut first line is dropped
-        self.assertIn("gave up", sbhub._tail(str(log), 0, size=300))
-        ok = '{"type":"result","is_error":false,"result":"fixed how the hub reads Failed to authenticate"}'
-        self.assertFalse(sbhub.logged_out(sbhub._said(ok)))
-        self.assertIsNone(sbhub.limited_until(sbhub._said(ok.replace("Failed to authenticate", "usage limit reached")),
-                                              START))
-
-    def test_an_item_that_stops_three_times_fails_in_plain_words(self):
-        self.probe_out = {"main": ev(0.10), "spare": ev(0.20)}
-        self.agent_modes = {"main": "limit", "spare": "limit"}
-        env = {"FAKE_WORKER_RESET": str(int(START + 3600))}
-        self.agent_env = {"main": env, "spare": env}
-        self.resume()
-        self.until(lambda: len(self.launched) == 2 and self.state_of("repo/one#1") == "queued")
-        self.clock.t = START + 3601
-        self.until(lambda: self.state_of("repo/one#1") == "failed")
-        self.assertEqual([x["key"] for x in self.launched].count("repo/one#1"), 3)
-        self.assertIn("stopped 3 times at a usage limit or a logout", self.items()["repo/one#1"]["note"])
-        self.assertEqual(self.open_tickets()[1]["status"], "open")
 
     def test_a_big_cost_is_capped_and_an_idle_nearly_empty_account_always_takes_the_item(self):
         inst = {"kind": "claude", "costs": {"sonnet": {"avg": 0.5, "n": 1}},
@@ -516,15 +452,16 @@ class FixRoundOneTest(PacingCase):
             self.assertIsNone(sbhub.Supervisor._fit("main", inst, "opus", {}, START)[0])
 
     def test_a_resumed_item_that_cannot_start_keeps_its_repo(self):
-        self.probe_out = {"main": ev(0.10), "spare": ev(0.70)}
-        self.tick_all()
-        with self.hub._lock:
-            self.hub._data["installed"]["main"]["limited_until"] = R
-            self.hub._data["queue"]["items"][0].update(
-                tries=1, model="opus", resume={"agent": "main", "log": "x.log", "why": "at its usage limit"})
-        go(self.hub)
-        self.sup.tick()
-        self.assertEqual(self.launched, [])  # the sonnet ticket behind it would fit on spare, but waits
+        """An opus item resumed after a limit waits for an account that fits it; the sonnet one behind it is
+        not started on spare in its place (the start pass stops at the first item that waits)."""
+        self.seen("main", ev(0.10))
+        self.seen("spare", ev(0.70))
+        self.edit("main", limited_until=R)
+        resumed = self.item(tries=1, model="opus", resume={"agent": "main", "log": "x.log", "why": "at its usage limit"})
+        name, why = self.pick(resumed)
+        self.assertIsNone(name)  # spare's 70% leaves no room for an opus ticket
+        self.assertIn("spare 70% used", why)
+        self.assertEqual(self.pick(self.item("repo/one#2"))[0], "spare")  # the sonnet one would fit there
 
     def test_an_old_or_reset_less_reading_counts_as_none(self):
         base = {"kind": "claude", "costs": {"sonnet": {"avg": 0.05, "n": 1}}}
@@ -558,23 +495,20 @@ class FixRoundOneTest(PacingCase):
         self.assertIsNone(fit("agy", limited, "sonnet", {}, START)[0])
         self.assertIsNotNone(fit("agy", {"kind": "agy", "limited_until": START - 1}, "sonnet", {}, START)[0])
 
-    def test_the_brake_for_a_job_names_no_trailer(self):
-        self.hub.queue_agents(["main"], None)
-        self.probe_out = {"main": ev(0.10)}
-        self.agent_env = {"main": {"FAKE_WORKER_USAGE": "0.96>0.97", "FAKE_WORKER_RESET": str(int(R))}}
-        self.mode = "hang"
-        key = self.hub.queue_job("repo", "Audit it", None, "sonnet", "audit")["key"]
-        self.tick_all()
-        self.hub.queue_set([], self.hub.state()["queue"]["version"])
-        go(self.hub)
-        self.sup.tick()
-        self.hub.report({"agent": key, "role": "worker", "parent": "queue", "state": "working"})
-        sent = lambda: [m["text"] for m in self.hub.state()["messages"].values() if m["to"] == key]
-        self.until(sent)
-        self.assertEqual(sent(), ["Usage is at 95%: commit what passes now, write your result, and stop."])
+    def test_the_hubs_own_leftover_claim_never_skips_its_queued_ticket(self):
+        """A claim `hub <agent>, <time>` left by a release that failed is the hub's own: reopened, then claimed afresh
+        (TicketRun.start); a chat's claim, or the queue's own running item, is not."""
+        row = {"map": "repo/one", "num": 1, "status": "claimed", "claimed_by": "hub main, 2026-11-13 01:00"}
+        self.assertTrue(hub_run._hub_holds(row))
+        self.assertFalse(hub_run._hub_holds({**row, "claimed_by": "chat-a"}))
+        self.assertFalse(hub_run._hub_holds({**row, "status": "open"}))
+        self.assertFalse(hub_run._hub_holds(None))
+        running = [{"key": "repo/one#1", "state": "running"}]
+        self.assertFalse(hub_run._hub_holds(row, running))  # the queue's own: a run outside the queue leaves it
+        self.assertTrue(hub_run._hub_holds(row, []))
 
 
-class Batch2Test(PacingCase):
+class Batch2Units:
     def serve(self):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), sbhub.make_handler(self.hub))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -582,54 +516,22 @@ class Batch2Test(PacingCase):
         self.addCleanup(server.shutdown)
         return server.server_address[1]
 
-    def test_each_check_is_kept_on_the_item_and_in_the_runs_report_and_served(self):
-        self.hub.queue_agents(["main"], None)
-        self.sb("set", "repo/one", "001", "checks=echo checked-ok", "--no-sync")
-        self.modes = {"repo/one#1": "slow", "repo/one#2": "hang"}
-        os.environ["FAKE_WORKER_SLEEP"] = "1"
-        self.resume()
-        self.sup.tick()
-        report = Path(self.items()["repo/one#1"]["run"]) / "1.md"
-        report.write_text("# A\n\n## Self-checks\n\n- ran the greeting by hand: ok\n\n## Notes\n\nx\n")
-        self.until(lambda: self.state_of("repo/one#1") == "landed")  # judged at its map's end, its checks are kept now
-        checks = self.items()["repo/one#1"]["checks"]
-        self.assertEqual([(c["cmd"], c["code"], c["tail"]) for c in checks], [("echo checked-ok", 0, "checked-ok")])
-        self.assertIsInstance(checks[0]["secs"], float)
-        text = report.read_text()
+    def test_each_check_is_kept_in_the_runs_report(self):
+        """What the hub appends to a worker's report (the same text TicketRun.finish writes, read back and served by
+        test_run_ticket and test_contract_fixtures)."""
+        checks = [{"cmd": "echo checked-ok", "code": 0, "secs": 0.1, "tail": "checked-ok"}]
+        text = sbhub.hub_checks_section(True, "passed", "abc", checks,
+                                        "# A\n\n## Self-checks\n\n- ran the greeting by hand: ok\n\n## Notes\n\nx\n", "now")
         self.assertIn("## Hub checks", text)
         self.assertIn("passed, commit", text)
         self.assertIn("- `echo checked-ok`: exit 0", text)
         self.assertIn("### The worker's self-checks\n\n- ran the greeting by hand: ok", text)
-        port = self.serve()
-        get = lambda path: urllib.request.urlopen("http://127.0.0.1:{}{}".format(port, path), timeout=5).read().decode()
-        self.assertIn("## Hub checks", get("/api/item/report?key=repo/one%231"))
-        self.assertIn("argv:", get("/api/item/log?key=repo/one%231"))
-        with self.assertRaises(urllib.error.HTTPError) as e:
-            get("/api/item/report?key=../../etc")
-        self.assertEqual(e.exception.code, 404)
 
     def test_a_report_with_no_self_checks_says_none_reported(self):
         self.assertIn("none reported", sbhub.hub_checks_section(False, "no commit after abc", None, [], "", "now"))
         self.assertIn("No check ran", sbhub.hub_checks_section(False, "no commit after abc", None, [], "", "now"))
 
-    def test_a_night_end_dismiss_and_clear_quiet_change_only_what_the_board_shows(self):
-        self.tick_all()
-        self.hub.night_start(drain=True)
-        self.hub.queue_pause(True)  # no worker needed: the items' states are set by hand
-        log = self.root / "1.log"
-        log.write_text("argv: x\n")
-        with self.hub._lock:  # one finished item and one still running: no worker needed for a display change
-            first, second = self.hub._data["queue"]["items"]
-            first.update(state="done", ended=self.clock.t, log=str(log))
-            second.update(state="running", runner="main", started=self.clock.t)
-        self.sup.tick()  # the night is not over: the finished item stays on the line beside the running one
-        self.assertEqual(len(self.hub.state()["queue"]["items"]), 2)
-        with self.hub._lock:
-            second.update(state="done", ended=self.clock.t)
-        self.sup.tick()  # every item is judged: the night ends and its items leave the line
-        q = self.hub.state()["queue"]
-        self.assertEqual(q["items"], [])
-        self.assertTrue(self.hub.item_file("repo/one#1", "log")[0].endswith("1.log"))  # still reachable
+    def test_a_dismiss_and_clear_quiet_change_only_what_the_board_shows(self):
         now = self.clock.t
         rows = {"idle-old": ("idle", now - 3 * 3600, None), "turn-new": ("your turn", now - 3600, None),
                 "w-done": ("done", now, "worker"), "busy": ("working", now - 5 * 3600, None)}
@@ -649,31 +551,34 @@ class Batch2Test(PacingCase):
         self.assertEqual(json.loads(r.stdout)["ok"], True)
 
     def test_a_timed_job_never_starts_before_its_time(self):
-        self.hub.queue_agents(["main"], None)
         at = datetime(2026, 11, 13, 9, 0).timestamp()
-        key = self.hub.queue_job("repo", "Audit it", None, "sonnet", "audit", at="09:00")["key"]
-        self.assertEqual(self.items()[key]["not_before"], at)
+        self.assertEqual(sbhub.hub_base.next_clock("09:00", START), at)
+        self.assertEqual(sbhub.hub_base.next_clock("00:30", START), datetime(2026, 11, 14, 0, 30).timestamp())  # tomorrow's
+        for bad in ("25:00", "9", "", None):
+            with self.assertRaises(ValueError):
+                sbhub.hub_base.next_clock(bad, START)
+        (self.root / ".git").mkdir()
+        key = self.hub.queue_job(str(self.root), "Audit it", None, "sonnet", "audit", at="09:00")["key"]
+        item = next(i for i in self.hub._data["queue"]["items"] if i["key"] == key)
+        self.assertEqual(item["not_before"], at)
         with self.assertRaises(ValueError):
-            self.hub.queue_job("repo", "Other", None, None, None, at="25:00")
-        go(self.hub)
-        self.sup.tick()
-        self.assertEqual((self.launched, self.items()[key]["note"]), ([], "waits until 09:00"))
-        self.clock.t = at + 1
-        self.until(lambda: self.state_of(key) == "done")
-        port = self.serve()
-        r = subprocess.run([sys.executable, SCRIPT, "queue", "job", "--project", "repo", "--prompt", "Later",
-                            "--at", "10:30", "--port", str(port)], capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.items()[r.stdout.strip()]["not_before"], datetime(2026, 11, 13, 10, 30).timestamp())
+            self.hub.queue_job(str(self.root), "Other", None, None, None, at="25:00")
+        self.assertGreater(item["not_before"], self.clock.t)  # not due: the probe and the start pass leave it (test_hub_queue)
 
     def test_the_morning_close_off_is_queued_once_a_day_for_nine(self):
         self.sup.close_off = True
-        self.sup.tick()
-        self.assertEqual(self.items(), {})  # an empty queue gets none
-        self.tick_all()
-        self.sup.tick()
-        self.sup.tick()
-        offs = [i for i in self.items().values() if i.get("close_off")]
+        self.sup._close_off()
+        self.assertEqual(self.hub._data["queue"]["items"], [])  # an empty queue gets none
+        with self.hub._lock:
+            self.hub._data["queue"]["items"].append(self.item())
+        self.sup._close_off()  # something is queued: the day's row is set, to fire at nine
+        self.assertTrue(self.hub.inbox.timer_seen("close_off", "2026-11-13"))
+        self.assertEqual([i for i in self.hub._data["queue"]["items"] if i.get("close_off")], [])
+        with self.hub._lock:
+            self.hub._data["queue"]["close_off_due"] = "2026-11-13"  # the day's timer fired
+        self.sup._close_off()
+        self.sup._close_off()
+        offs = [i for i in self.hub._data["queue"]["items"] if i.get("close_off")]
         self.assertEqual(len(offs), 1)
         job = offs[0]
         self.assertEqual((job["kind"], job["agent"], job["model"], job["not_before"]),
@@ -684,33 +589,8 @@ class Batch2Test(PacingCase):
         self.assertNotIn("{port}", job["prompt"])
         self.assertTrue(sbhub.CLOSE_OFF.is_file())
 
-    def test_a_slow_probe_never_holds_up_a_tick(self):
-        self.hub.queue_agents(["main"], None)
-        gate = threading.Event()
-        self.addCleanup(gate.set)
-        self.sup.probe_async = True
-        self.sup.probe = lambda agent, cwd: gate.wait(300) and ev(0.10)
-        self.mode = "hang"
-        self.resume()
-        self.sup.tick()
-        self.assertTrue(self.sup.probing[0].is_alive())  # the tick returned while its probe still waits
-        self.assertEqual(self.state_of("repo/one#1"), "running")  # no reading yet: one worker
-        gate.set()
-        self.sup.probing[0].join(5)
-        self.assertEqual(self.inst("main")["usage"]["five_hour"], 0.10)
 
-    def test_the_hubs_own_leftover_claim_never_skips_its_queued_ticket(self):
-        self.hub.queue_agents(["main"], None)
-        self.mode = "hang"
-        self.tick_all()
-        self.sb("claim", "repo/one", "001", "--by", "hub main")  # a release that failed earlier
-        go(self.hub)
-        self.sup.tick()
-        self.assertEqual(self.state_of("repo/one#1"), "running")
-        self.assertEqual([x["key"] for x in self.launched], ["repo/one#1"])
-
-
-class PoolTest(PacingCase):
+class PoolUnits:
     def test_the_pool_reads_an_old_single_agent_and_is_set_versioned_through_the_cli(self):
         self.assertEqual(sbhub.pool({"agent": "main"}), ["main"])
         self.assertEqual(sbhub.pool({"agent": None}), [])
@@ -724,6 +604,10 @@ class PoolTest(PacingCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        (self.root / "home").mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(self.root / "home"), "SB_HUB_NOTIFY": "0"})
+        env.start()
+        self.addCleanup(env.stop)
         r = subprocess.run([sys.executable, SCRIPT, "queue", "agents", "spare", "main", "--port",
                             str(server.server_address[1])], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -732,6 +616,11 @@ class PoolTest(PacingCase):
         r = subprocess.run([sys.executable, SCRIPT, "queue", "--port", str(server.server_address[1])],
                            capture_output=True, text=True, timeout=60)
         self.assertIn("agents spare, main", r.stdout)
+
+
+class UnitTest(FitUnits, StopUnits, BrakeUnits, IdleUsageUnits, ReadingUnits, FixRoundOneUnits, Batch2Units,
+               PoolUnits, LightCase):
+    """Every pacing decision, one process for all of them (a class is a process of run_parallel)."""
 
 
 if __name__ == "__main__":

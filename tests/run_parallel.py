@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the suite with each test class in its own process, several at once, largest classes first.
 
-    python3 tests/run_parallel.py [-j N] [--times FILE] [pattern]
+    python3 tests/run_parallel.py [-j N] [--times FILE] [pattern ...]
 
 Most tests wait (on a hub, git, a fake worker's sleep) rather than compute, so this takes the suite from
 about 8 minutes to about 2. A class that fails in the pool runs once more, alone, after it: one that passes then
@@ -23,7 +23,7 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 
 
-def groups(pattern):
+def groups(patterns):
     """`module.Class` for each class with tests, by test count, largest first; a module that fails to import
     is one group named by the module, so its own run reports the error."""
     sys.path.insert(0, str(TESTS))
@@ -38,7 +38,8 @@ def groups(pattern):
             else:
                 count["{}.{}".format(type(t).__module__, type(t).__name__)] += 1
 
-    walk(unittest.defaultTestLoader.discover(str(TESTS), pattern=pattern, top_level_dir=str(TESTS)))
+    for pattern in patterns:
+        walk(unittest.defaultTestLoader.discover(str(TESTS), pattern=pattern, top_level_dir=str(TESTS)))
     return [g for g, _ in count.most_common()]
 
 
@@ -69,12 +70,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("-j", type=int, default=os.cpu_count() or 4, help="classes at once (default: CPU count)")
     ap.add_argument("--times", metavar="FILE", help="write each class's time to this TSV, print the costliest files")
-    ap.add_argument("pattern", nargs="?", default="test*.py")
+    ap.add_argument("pattern", nargs="*", default=["test*.py"], help="file patterns; several are added together")
     a = ap.parse_args()
     start = time.time()
     todo = groups(a.pattern)
     if not todo:
-        print("No tests found for " + a.pattern, file=sys.stderr)
+        print("No tests found for " + " ".join(a.pattern), file=sys.stderr)
         return 5  # what `unittest discover` exits with when it finds none
     with ThreadPoolExecutor(max(1, a.j)) as pool:
         results = list(pool.map(run, todo))
