@@ -200,6 +200,7 @@ class Supervisor:
         # the (repo, step) pairs that failed this pass: one that did not is forgotten at the pass's end
         self.repo_errors: dict[tuple[str, str], StepError] = {}
         self.pass_repo_fails: set[tuple[str, str]] = set()
+        self.undo_tried: dict[str, float] = {}  # failed-undo key -> when its undo was last tried again (on an index.lock)
         self.unlanded = False  # the landings an earlier hub left half done are undone at the first tick
         self.freed: set[tuple[str, str]] = set()  # (ticket, the ticket it was stuck on) _free_chains queued once
         # a worker's commit is judged (checks, landing, the wait for Unity) on a thread of its own, never in the tick,
@@ -2183,6 +2184,11 @@ class Supervisor:
             why = ("the owner said go on" if answers.get(k) == hub_undo.UNDO_GO_ON else
                    "its ticket was queued again" if states.get(k) == "queued" else
                    "the main folder no longer holds it" if hub_undo.main_backed_out({**r, "key": k}) else None)
+            if not why and "index.lock" in (r.get("err") or "") and not hub_git.checkout_lock(r["repo"]) \
+                    and time.time() - self.undo_tried.get(k, 0) >= hub_git.LOCK_POLL:
+                self.undo_tried[k] = time.time()  # the lock that failed it is gone: back it out again, by itself
+                if not hub_undo.undo_landing({**r, "key": k}, "the hub's back-out met a git lock; it tries again"):
+                    why = "it was backed out again once git's index.lock was gone"
             if why:
                 gone.append((k, why))
         if not gone:

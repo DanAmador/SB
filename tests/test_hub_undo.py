@@ -22,6 +22,7 @@ from helpers import go
 from test_hub_runner import TEMPLATES, RunnerCase, git, make_repo
 from test_hub_unity_checks import fake_unity_on_path
 from test_hub_worktrees import FAKE_COMPILE, SK4TE_CHECKS
+import hub_git
 import sbhub
 
 # the file Unity rewrote in sk4te's main folder on 2026-11-22 (level-popit#1418)
@@ -161,11 +162,10 @@ class UndoFailsTest(RunnerCase):
     def test_a_failed_undo_holds_its_map_and_its_files_and_the_repos_other_map_goes_on(self):
         real, calls = sbhub.revert_landing, []
 
-        def once(*a, **k):  # the first undo fails as 1439's did; any later one is the real revert
+        def once(*a, **k):  # the first undo fails as 1418's did; any later one is the real revert
             calls.append(a)
-            if len(calls) == 1:
-                return ("git merge --ff-only of the revert failed: error: Unable to create '{}/.git/index.lock': "
-                        "File exists.".format(self.repo), None)
+            if len(calls) == 1:  # not a lock: a lock is tried again by itself (the test below)
+                return ("git merge --ff-only of the revert failed: error: " + OVERWRITTEN, None)
             return real(*a, **k)
         os.environ["FAKE_INTEGRATE"] = "broken"
         with mock.patch.object(sbhub, "revert_landing", once):
@@ -210,6 +210,32 @@ class UndoFailsTest(RunnerCase):
                        or None, timeout=240)
             self.assertNotIn("undo_failed", self.hub.state()["queue"])
             self.assertEqual(len(self.questions()), 1)
+
+
+    def test_a_back_out_that_met_an_index_lock_is_tried_again_by_itself_once_the_lock_is_gone(self):
+        real, calls = sbhub.revert_landing, []
+        lock = self.repo / ".git" / "index.lock"
+
+        def once(*a, **k):  # the first undo meets a lock, as 1439's did; it is gone a moment later
+            calls.append(a)
+            if len(calls) == 1:
+                lock.write_text("")
+                return ("git merge --ff-only of the revert failed: error: Unable to create '{}': File exists."
+                        .format(lock), None)
+            return real(*a, **k)
+        os.environ["FAKE_INTEGRATE"] = "broken"
+        with mock.patch.object(sbhub, "revert_landing", once), mock.patch.object(hub_git, "LOCK_POLL", 2):
+            self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+            go(self.hub)
+            self.until(lambda: self.hub.state()["queue"].get("undo_failed"), timeout=180)
+            self.assertTrue(lock.exists())
+            lock.unlink()  # the other git ended
+            start = time.time()
+            self.until(lambda: not self.hub.state()["queue"].get("undo_failed") or None, timeout=hub_git.LOCK_POLL + 8)
+            self.assertLess(time.time() - start, hub_git.LOCK_POLL + 8)
+            self.assertGreaterEqual(len(calls), 2)
+            self.assertTrue(sbhub.main_backed_out({"repo": str(self.repo), "before": calls[0][1], "sha": calls[0][2]}))
+            self.assertNotIn("undo_failed", self.hub.state()["queue"])
 
 
 class StaleBrokenTest(unittest.TestCase):

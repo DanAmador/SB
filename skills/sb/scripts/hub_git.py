@@ -113,6 +113,11 @@ def _lock_users(repo: str | Path, lock: str | Path) -> list[str] | None:
             elif line[:1] == "c" and pid:
                 users.append("{} {}".format(pid, line[1:]))
         gits = subprocess.run([shutil.which("pgrep") or "/usr/bin/pgrep", "-x", "git"], capture_output=True, text=True, timeout=10).stdout.split()
+        if gits:  # git's file watcher (fsmonitor--daemon) lives in the checkout for days and never holds the lock
+            ps = subprocess.run([shutil.which("ps") or "/bin/ps", "-o", "pid=,command=", "-p", ",".join(gits)],
+                                capture_output=True, text=True, timeout=10).stdout
+            watchers = {ln.split()[0] for ln in ps.splitlines() if ln.split() and "fsmonitor--daemon" in ln}
+            gits = [g for g in gits if g not in watchers]
         if gits:
             r = subprocess.run([lsof, "-a", "-d", "cwd", "-F", "pn", "-p", ",".join(gits)], capture_output=True,
                                text=True, timeout=10)
