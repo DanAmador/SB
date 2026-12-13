@@ -8,6 +8,10 @@ paths>.
 
 <the ticket file's full body, or its path if the brief would exceed ~4k tokens>
 
+## What the wiki already knows
+
+<the block `sbmap show <map> <NNN> --wiki` ends with, verbatim; leave the section out when it prints none>
+
 ## Files you own
 
 <paths>
@@ -34,6 +38,9 @@ answer, build the cheapest neutral part, and name the entry in the report.
 
 End the report with `## Decided without you`: one line per behaviour you changed that the ticket did
 not name (or "none"). The reviewer reads it first.
+
+Before the last section, `## Learned` when there is something: zero to three lines, each one thing that
+stays true after the ticket (a trap, a measurement, why the obvious way failed), never progress.
 
 Then end it with `## For the tickets after this`: at most 8 lines, what a ticket building on this one needs
 (files and names it added, a trap it hit, a command that proves it). The hub puts them in the brief of each

@@ -258,6 +258,12 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   that names code that is wrong (a file and what is wrong in it); `sbqueue.judge_findings` sorts the lines. A
   ticket queued again after it landed that way (reopened, queued afresh) gets a worker brief that lists those lines
   as "left for the owner, not yours": no worker is sent after a picture, film or Owner item again.
+- **The wiki in and out**: every worker brief carries "What the wiki already knows" for its ticket (`sbmap wiki
+  known <map> <NNN>`, asked as the run starts so it is fresh, with ten seconds at most: a wiki that is missing, slow
+  or broken gives a brief without the block and a line in the hub's log, never a failed start), and the review reads
+  the same block under the ticket (`sbmap show --wiki`). A worker's report may hold `## Learned`, zero to three
+  lines that stay true after the ticket; the hub resolves the ticket with `--learned-from <its report>`, so the lines
+  sit on the ticket and `sbmap wiki backlog` lists it for the next learn. No section, or an empty one, changes nothing.
 - **Bundles** (ticket 117): 2 to 4 related tickets of one map (`sbmap bundle <map> 3,1,2 --name <n>`) run in one
   worker, which reads the brief and the code once. Ticking any ticket of a bundle queues its mates that can run as
   **one item**, keyed by its first ticket, with `bundle: {name, keys}` in bundle order; just before it starts, a mate

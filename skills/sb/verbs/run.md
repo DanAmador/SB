@@ -35,8 +35,9 @@ every command below is this session's id (`$SB_HUB_AGENT` when set). Without a r
 6. The watch prints, per ticket, its commit, branch, worktree and the land and send-back commands.
    Review it in its worktree, never in the repo's main folder:
    - `git -C <tree> log --oneline <base>..HEAD`, then in the tree `sem diff <base>..HEAD` (the
-     functions it changed) before the whole diff; the ticket's `Done when` (`sbmap show`); the
-     report in its run folder.
+     functions it changed) before the whole diff; the ticket's `Done when` (`sbmap show`, with
+     `--wiki` for the articles its worker was given); the report in its run folder, its `## Learned`
+     lines included: the hub keeps them on the ticket for the next learn.
    - Chat, per ticket: one line on what changed and whether it meets its `Done when`, then ➡️ land
      or send back with what to change.
 7. On the owner's word (a standing "land what passes" counts for later tickets too):
@@ -49,7 +50,9 @@ every command below is this session's id (`$SB_HUB_AGENT` when set). Without a r
 ## The owner builds one here
 
 9. When the owner wants this chat to build a queued ticket itself:
-   `sbhub take <key> --agent <id>` (or `sb_take`). It prints the ticket's worktree, branch and brief;
+   `sbhub take <key> --agent <id>` (or `sb_take`). It prints the ticket's worktree, branch and brief
+   (the brief names what the wiki already knows for the ticket: read those articles first; a ticket
+   you brief a subagent for by hand gets the same block from `sbmap show <map> <NNN> --wiki`);
    work and commit there only, with the ticket's `Ticket:` trailer. Then
    `sbhub done <key> --agent <id>` (or `sb_done`): the hub runs its checks and hands it on, or prints
    why it failed (exit 4) so you fix it and say done again.

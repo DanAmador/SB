@@ -78,3 +78,19 @@ Each is a ruling the owner has repeated, with its reason.
 
 A run writes the resolved contract into the map's Notes, dated; later rulings edit that block in
 place. Every implementer brief quotes it.
+
+**Every brief carries what the wiki already knows, and every report hands back what it learned.**
+This holds for a brief the hub writes and for one written by hand:
+
+- **In.** `sbmap show <map> <NNN> --wiki` ends with "What the wiki already knows": at most five
+  articles, those resting on the ticket's `paths` first, then ones its title's words find, each with
+  its `sbmap wiki show` command and a mark when not to trust it over the code (a claim marked
+  outdated or disputed, or its files changed since it was checked). Paste that block into the brief.
+  The worker reads the articles before the code; where they disagree the code wins, and the report
+  says so. A ticket the wiki knows nothing about gets no block.
+- **Out.** A report may hold `## Learned`: zero to three lines, each one thing that stays true
+  after the ticket (a trap, a measurement, why the obvious way failed), never progress. Resolving
+  keeps them on the ticket (`sbmap resolve … --learned-from <report>`, which the hub passes; by
+  hand, that or `--learned "<lines>"`), `sbmap show` prints them, and `sbmap wiki backlog` lists the
+  ticket for the next learn, whatever its type. An empty or missing section is normal: a review
+  never fails a ticket for it. Writing the article stays with [learn](../verbs/learn.md).

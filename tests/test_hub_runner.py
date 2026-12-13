@@ -1279,6 +1279,23 @@ class NotesForTheNextTest(RunnerCase):
         self.assertNotIn("For the tickets after this (", brief)
 
 
+class LearnedTest(RunnerCase):
+    """A worker's `## Learned` lines go on its resolved ticket, where `sbmap show` prints them and the wiki's backlog
+    finds them; a report without the section resolves the same."""
+
+    def test_a_reports_learned_lines_reach_the_resolved_ticket(self):
+        os.environ["FAKE_REPORT"] = ("## In plain words\n\nDone.\n\n## Learned\n\n- trap: run from the root\n\n"
+                                     "## For the tickets after this\n\n- added parse()\n")
+        self.addCleanup(os.environ.pop, "FAKE_REPORT", None)
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        os.environ.pop("FAKE_REPORT")
+        self.assertIn("## Learned\n- trap: run from the root\n", self.sb("show", "repo/one", "001").stdout + "\n")
+        self.only(2)
+        self.until(lambda: self.state_of("repo/one#2") == "done")
+        self.assertNotIn("## Learned", self.sb("show", "repo/one", "002").stdout)
+
+
 class MapDigestTest(RunnerCase):
     """Ticket 288: the map's review leaves `digest.md`, and the briefs of the map's next tickets carry it."""
 

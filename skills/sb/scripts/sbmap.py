@@ -25,8 +25,11 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         state (open, claimed, waits for the owner); resolved and
                                         out-of-scope blockers are counted, not listed; --why: the
                                         shortest chain from that ticket to the goal
-    sbmap.py show     <map> <NNN> [--last]   succinct digest: status, type, blockers, question, done when; --last
-                                        keeps one comment, the newest naming a failed check or a review
+    sbmap.py show     <map> <NNN> [--last] [--wiki]
+                                        succinct digest: status, type, blockers, question, done when; --last
+                                        keeps one comment, the newest naming a failed check or a review;
+                                        --wiki adds "What the wiki already knows": up to 5 articles resting
+                                        on the ticket's paths (else found by its title), as a brief carries
     sbmap.py lanes    <map> [--max 2] [--json]
                                         open tickets split into parallel lanes by their paths and
                                         blockers, the rest serial (ticket 009's rule)
@@ -118,8 +121,12 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         link in the vault rewritten, a Moved from comment; refuses a claimed one
     sbmap.py resolve  <map> <NNN> --gist "<one line>" [--answer "..."] [--commit <sha>]
                             [--repo-root <clone>] [--paths a,b] [--no-sync]
+                            [--learned "<lines>" | --learned-from <report file>]
                                         records ## Answer, marks resolved, moves it to issues/done/,
                                         adds Decisions line, syncs Route;
+                                        --learned keeps up to 3 lines that stay true after the ticket as its
+                                        ## Learned (--learned-from: the report's own section); `wiki backlog`
+                                        then lists the ticket, whatever its type
                                         --commit also stamps repo, commit, ref, paths and pr (the PR
                                         holding the commit, when gh finds one) on the ticket
     sbmap.py diagram  <map> [--write] [--hide-resolved]
@@ -146,6 +153,7 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         after `wiki import` and `wiki check --fix` each article's vault-only
                                         `tickets` is set to the resolved tickets its raw sources match (same
                                         PR, else the ticket's commit in the source's PR, else the same commit)
+    sbmap.py wiki known <map> <NNN>     the block `show --wiki` adds, alone (the hub's briefs carry it)
     sbmap.py wiki media <article | source | <map>#NNN>… [--limit N]
                                         the pictures and clips of an article's sources, as vault paths to
                                         embed: a ticket's <number>…media folders in its map's runs, the files
@@ -1101,9 +1109,25 @@ def cmd_show(args):
     if "--last" in args:
         failed = [e for e, words in comment_entries(sections.get("Comments", "")) if words.startswith(FAILURE_COMMENTS)]
         sections["Comments"] = failed[-1] if failed else ""
-    for sec in ["Not this ticket", "Question", "Contract", "Done when", "Answer", "Comments"]:
+    for sec in ["Not this ticket", "Question", "Contract", "Done when", "Answer", "Learned", "Comments"]:
         if sec in sections and sections[sec]:
             print(f"\n## {sec}\n{sections[sec]}")
+    if "--wiki" in args:
+        block = wiki_known(m, t)
+        if block:
+            print("\n" + block, end="")
+
+
+def wiki_known(m, t):
+    """The wiki's articles for a ticket, as a brief carries them (wiki_bridge.known_block); "" when there are
+    none, the wikibrain skill is missing or the lookup failed: showing a ticket never fails for the wiki."""
+    try:
+        sbwiki = wiki_module()
+        import wiki_bridge
+        return wiki_bridge.known_block(m, t, sys.modules[__name__], sbwiki)
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        print(f"sbmap: no wiki block ({e})", file=sys.stderr)
+        return ""
 
 
 def repo_problem(m):
@@ -2129,6 +2153,9 @@ def cmd_resolve(args):
 
     if not re.search(r"^## Answer\b", t.text, re.M):
         sys.exit(f"sbmap: {t.id} has no '## Answer' yet; provide --answer or write it first")
+    learned = learned_from(args)
+    if learned:
+        t.save(t.props, with_learned(t.body, learned))
 
     cmd_set([args[0], args[1], "status=resolved", "--no-sync"])
     m = load(args[0])
@@ -3029,6 +3056,8 @@ def fill_tickets(sbwiki):
 
 def cmd_wiki(args):
     """Every wikibrain command, with sb's part of it (wiki_bridge.py) around it."""
+    if args[:1] == ["known"] and not (VAULT / "wiki").is_dir():
+        return  # a vault with no wiki knows nothing: a brief asks this for every ticket, wikibrain installed or not
     sbwiki, code = wiki_module(), None
     import wiki_bridge
     fix = args[:1] == ["check"] and "--fix" in args
@@ -3393,6 +3422,48 @@ def after_section(report_text, limit=AFTER_MAX):
     nxt = re.search(r"^#{1,6}\s", rest, re.M)
     lines = [ln.rstrip() for ln in (rest[:nxt.start()] if nxt else rest).splitlines() if ln.strip()]
     return "\n".join(lines[:limit])
+
+
+LEARNED_HEAD = re.compile(r"^#{1,6}\s*Learned\s*:?\s*$", re.I | re.M)
+LEARNED_MAX = 3  # lines of a report's `Learned` a ticket keeps: what stays true after the ticket, not progress
+
+
+def learned_section(report_text, limit=LEARNED_MAX):
+    """The lines under a report's last `## Learned` (to the next heading), blank lines, <!-- comments --> and a
+    lone "none" left out, cut at `limit`; "" when the report has no such section or it is empty."""
+    m = ([None] + list(LEARNED_HEAD.finditer(report_text or "")))[-1]
+    if not m:
+        return ""
+    rest = re.sub(r"<!--.*?-->", "", report_text[m.end():], flags=re.S)
+    nxt = re.search(r"^#{1,6}\s", rest, re.M)
+    lines = [ln.rstrip() for ln in (rest[:nxt.start()] if nxt else rest).splitlines() if ln.strip()]
+    lines = [ln for ln in lines if re.sub(r"[\W_]", "", ln).lower() not in ("none", "nothing", "na")]
+    return "\n".join(lines[:limit])
+
+
+def learned_from(args):
+    """What a resolve was told the ticket taught: `--learned <lines>`, else the `## Learned` section of the
+    worker's report `--learned-from <file>` (a file that is missing or unreadable teaches nothing)."""
+    said = opt(args, "--learned")
+    if said:
+        return "\n".join(ln.rstrip() for ln in said.replace("\\n", "\n").splitlines() if ln.strip())
+    path = opt(args, "--learned-from")
+    try:
+        return learned_section(Path(path).expanduser().read_text(encoding="utf-8", errors="replace")) if path else ""
+    except OSError:
+        return ""
+
+
+def with_learned(body, learned):
+    """A ticket body with `## Learned` holding `learned`: after the Answer, before the Comments; a section already
+    there (a resolve run again) is replaced, never doubled."""
+    i = body.find("\n## Learned")
+    if i >= 0:
+        nxt = body.find("\n## ", i + 4)
+        body = body[:i].rstrip() + ("\n\n" + body[nxt:].lstrip() if nxt >= 0 else "\n")
+    block = f"## Learned\n\n{learned}\n"
+    i = body.find("\n## Comments")
+    return body[:i].rstrip() + f"\n\n{block}\n" + body[i:].lstrip("\n") if i >= 0 else body.rstrip() + f"\n\n{block}"
 
 
 def blocker_report(t_b, map_name):

@@ -9,7 +9,11 @@ around every `sbmap wiki <command>` (sbmap passes itself as `sb`, the wikibrain 
 - `migrate` relinks wayfinder/ too, and `dump` keeps the `tickets` property in the vault;
 - `media` (sb's own command) lists the pictures and clips of an article's sources: a ticket's
   `<number>…media` folders in its map's runs, the files beside a research note, and the media paths a
-  source names in its text.
+  source names in its text;
+- `known` (sb's own command) lists the articles a ticket's worker should read first: those resting on
+  the ticket's `paths`, topped up by its title's words (`known` below; `sbmap show --wiki` and the
+  hub's briefs print it);
+- `backlog` also lists a resolved ticket of any type that carries a `## Learned` section.
 """
 import re
 import sys
@@ -30,6 +34,12 @@ def run(args, sb, wb):
     """wikibrain's command with sb's part before and after it; exits as the command does."""
     if args[:1] == ["media"]:
         return media(args[1:], sb, wb)
+    if args[:1] == ["known"]:
+        if len(args) < 3:
+            sys.exit("sbmap: wiki known <map> <NNN>")
+        m = sb.load(args[1])
+        print(known_block(m, m.ticket(args[2]), sb, wb), end="")
+        return
     name, args = (args[0] if args else None), [ticket_refs(a, sb) for a in args]
     if name == "backlog":
         return backlog(args, sb, wb)
@@ -127,7 +137,7 @@ def tracker_backlog(sb, wb, project=None):
         cls = "backups" not in p.parts and tracker_class(p, sb)
         if cls == "ticket":
             t = sb.Ticket(p)
-            if t.status != "resolved" or t.type != "research":
+            if t.status != "resolved" or t.type != "research" and not sb.sections(t.body).get("Learned"):
                 continue
         elif cls != "research":
             continue
@@ -313,3 +323,107 @@ def media(args, sb, wb):
         for path, name in nowhere:
             print(f"  {name}  (named in {sb.rel(path)[:-3]})")
     print(f"{count} in the vault, {len(outside)} outside it, {len(nowhere)} found nowhere")
+
+
+# ---- known: the articles a ticket's worker reads before the code ------------
+
+KNOWN_MAX = 5      # articles a brief carries
+KNOWN_ENOUGH = 3   # fewer than this from the ticket's paths: top up from its title's words
+KNOWN_SECONDS = 8  # the whole lookup; past it the block is empty and the run starts anyway
+KNOWN_SCORE = 6    # a title-word hit counts from here: two names, or a name, a summary and a body mention
+KNOWN_HEAD = "## What the wiki already knows"
+KNOWN_RULE = ("Read these before the code. The code wins where they disagree: say so in your report, "
+              "under `## Learned`.")
+SMALL = set("""that this with from into when then than they them their there here what which while where have has
+had does done make made makes more most much many each every only also over under after before again once back
+still just like same other another some both does will would should could must your yours ours its itself been being
+were are was not and the for but you one two all any can off out own too very new old now how why who""".split())
+
+
+def known(m, t, sb, wb):
+    """[{note, title, summary, mark}] for ticket `t` of map `m`, at most KNOWN_MAX: the articles of the map's
+    project (and `general`) that rest on the ticket's `paths` (a shared file, or a shared folder and a word of
+    the title), the closest first, then, when those are fewer than KNOWN_ENOUGH, the ones the title's words find. `mark` says when not to trust the article over the code:
+    it has an Outdated or Disputed claim, or the files it rests on changed in the map's repo since it was checked."""
+    import contextlib
+    import io
+    import subprocess
+    project, root = m.rel_folder.parts[0], Path(str(m.props.get("repo") or "")).expanduser()
+    root = root if str(m.props.get("repo") or "") and (root / ".git").exists() else None
+
+    def git(*a):
+        r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, timeout=KNOWN_SECONDS)
+        return r.returncode, r.stdout.strip()
+
+    origin = git("remote", "get-url", "origin")[1] if root else ""
+    repo = wb.repo_name(origin) if origin else None
+    given = {wb.repo_path(p) for p in t.paths}
+    words = [w for w in dict.fromkeys(re.findall(r"[A-Za-z][\w-]{3,}", t.title.lower())) if w not in SMALL][:8]
+    rests, scored = {}, []
+    for n in wb.articles():
+        if n.kind != "article" or not wb.in_scope(n.path, project):
+            continue
+        raws = [x for x in wb.raw_sources(n) if not repo or wb.same_repo(x, repo)]
+        mine = {wb.repo_path(p) for p in wb.text_list(n, "paths") or [p for x in raws for p in wb.text_list(x, "paths")]}
+        rests[n.path] = (n, raws, mine)
+        near = sum(2 if p == a else 1 for p in given for a in mine
+                   if p and a and (p == a or a.startswith(p + "/") or p.startswith(a + "/")))
+        said = (n.title + " " + str(n.props.get("summary") or "")).lower()
+        hits = sum(w in re.findall(r"[\w-]+", said) for w in words)
+        # a folder reaches many articles: one that shares no file with the ticket and none of its title's words is left out
+        if near and (hits or any(p == a for p in given for a in mine)):
+            scored.append((near, hits, str(n.props.get("updated") or ""), n.path))
+    picked = [x[-1] for x in sorted(scored, key=lambda x: x[:3], reverse=True)][:KNOWN_MAX]
+    if len(picked) < KNOWN_ENOUGH and words:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):  # --words: plain word match, never Semantra's index inside a dispatch
+            wb.cmd_find([*words, "--words", "--project", project, "--limit", str(KNOWN_MAX * 3)])
+        for line in out.getvalue().splitlines():
+            cells = line.split(" · ", 4)
+            p = wb.target_of(cells[0]) if len(cells) == 5 else None
+            if p in rests and p not in picked and cells[3].isdigit() and int(cells[3]) >= KNOWN_SCORE:
+                picked.append(p)
+    rows = []
+    for p in picked[:KNOWN_MAX]:
+        n, raws, mine = rests[p]
+        marks = []
+        if str(n.props.get("status") or "") in ("outdated", "disputed") or re.search(r"^> \[!\w+\][^\n]*(Outdated|Disputed)", n.body, re.M | re.I):
+            marks.append("it has a claim marked outdated or disputed")
+        shas = [str(x.props.get("commit") or "") for x in raws if wb.SHA.fullmatch(str(x.props.get("commit") or ""))]
+        anchor = str(n.props.get("verified") or "") if wb.SHA.fullmatch(str(n.props.get("verified") or "")) else (shas[-1] if shas else "")
+        if root and anchor and mine and git("diff", "--quiet", anchor, "HEAD", "--", *sorted(mine))[0] == 1:
+            marks.append("its files changed since it was checked")
+        rows.append({"note": sb.rel(p)[:-3], "title": n.title, "summary": " ".join(str(n.props.get("summary") or "").split()),
+                     "mark": "; ".join(marks)})
+    return rows
+
+
+def known_block(m, t, sb, wb, seconds=KNOWN_SECONDS):
+    """The block a brief and `sbmap show --wiki` carry: KNOWN_HEAD, the rule, one line per article of `known`.
+    "" when the wiki has nothing for the ticket, and when the lookup failed or ran past `seconds` (said on
+    stderr): a ticket's run never waits on the wiki or fails for it."""
+    import signal
+
+    def late(*_):
+        raise TimeoutError(f"took over {seconds} s")
+    alarm = hasattr(signal, "SIGALRM")
+    try:
+        old = signal.signal(signal.SIGALRM, late) if alarm else None
+    except ValueError:  # not the main thread: no alarm, the caller's own timeout stands
+        alarm = False
+    try:
+        if alarm:
+            signal.alarm(seconds)
+        rows = known(m, t, sb, wb) if wb.wiki_dir().is_dir() else []
+    except (Exception, SystemExit) as e:  # noqa: BLE001  any failure: an empty block, never a failed dispatch
+        print(f"sbmap: wiki known {m.rel_name}#{t.num}: no block ({type(e).__name__}: {e})", file=sys.stderr)
+        return ""
+    finally:
+        if alarm:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+    if not rows:
+        return ""
+    lines = [f"- {r['title']}: {r['summary'][:220]} Read: `python3 {Path(sb.__file__).resolve()} wiki show {r['note']}`"
+             + (f" (trust the code over it: {r['mark']})" if r["mark"] else "") for r in rows]
+    return "\n".join([KNOWN_HEAD, KNOWN_RULE, *lines]) + "\n"

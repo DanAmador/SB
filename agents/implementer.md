@@ -47,6 +47,11 @@ Report once at the start and once at the end: `python3 ~/.claude/skills/sb/scrip
 --agent <agent id> --role worker --parent <run name> --ticket "<ticket name>" --state
 working|blocked|done --note "<commit or blocker>"`; `<run name>` is the folder of your report path.
 
+When the brief has "What the wiki already knows", read those articles before the code (each line
+gives its command). The code wins where they disagree: say so under `## Learned`.
+
 Write the report path from the brief: the commit sha, each check run with its result and counts,
-what you could **not** verify and why, every ruling you made, files touched. Say nothing between
+what you could **not** verify and why, every ruling you made, files touched. Add `## Learned` when
+there is something: zero to three lines, each one thing that stays true after the ticket (a trap, a
+measurement, why the obvious way failed), never progress. Say nothing between
 tool calls. Then reply in two lines: what works now, and the report's path.

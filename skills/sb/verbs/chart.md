@@ -30,7 +30,8 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
      README, its test file). Find them, never guess: `sem find <name> --callers` for each function
      it changes, and `sem impact <name>` for what reaches it. `sbmap lanes` runs tickets side by
      side only when their paths share nothing, so a file left off is a conflict at landing; a
-     ticket without paths runs alone.
+     ticket without paths runs alone. The paths also pick the wiki articles its worker starts
+     with (`sbmap show <map> <NNN> --wiki`): without them only the title's words do.
    - `--names`: every function or class the ticket changes, found with `sem find`.
    - Structural decisions are `architecture` tickets.
      One resolves only with a written `## Contract` (`--contract`, or `sbmap set ... contract=...`): the

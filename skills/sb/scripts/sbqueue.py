@@ -521,6 +521,42 @@ def _ticket_values(t, run_folder, repo=None, deadline=0.0):
     }
 
 
+WIKI_SECONDS = 10  # one ticket's `sbmap wiki known`; past it the brief goes out without the block
+
+
+def _wiki(t, deadline):
+    """What the wiki already knows for the ticket (`sbmap wiki known`: the articles resting on its paths, else
+    found by its title), as the brief's block; "" for a row with no ticket file (a test's), an empty wiki, a
+    command that fails or a `deadline` passed, said on stderr, so the run starts anyway."""
+    if not Path(str(t.get("file") or "")).is_file():
+        return ""
+    if deadline <= time.monotonic():
+        print(f"sb hub queue: no wiki block for {t.get('map')}#{t.get('num')}: out of time", file=sys.stderr, flush=True)
+        return ""
+    try:
+        r = subprocess.run([sys.executable, str(SBMAP), "wiki", "known", t["map"], f"{int(t['num']):03d}"],
+                           capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
+                           timeout=deadline - time.monotonic())
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
+        print(f"sb hub queue: no wiki block for {t.get('map')}#{t.get('num')}: {e}", file=sys.stderr, flush=True)
+        return ""
+    if r.returncode:
+        print(f"sb hub queue: no wiki block for {t['map']}#{t['num']}: {(r.stderr.strip().splitlines() or ['it failed'])[-1][:200]}", file=sys.stderr, flush=True)
+        return ""
+    return r.stdout.strip()
+
+
+def _with_wiki(text, t, deadline):
+    """A ticket's filled brief with what the wiki already knows for it, before its `Files you own` line (at the
+    end when it has none). The block is put in here, not through a {name} of the template: a hub still running
+    older code reads the same template file and cannot fill a name it does not know."""
+    block = _wiki(t, deadline)
+    if not block:
+        return text
+    i = text.find("\nFiles you own:")
+    return text[:i + 1] + block + "\n" + text[i + 1:] if i >= 0 else text.rstrip("\n") + "\n" + block + "\n"
+
+
 def _codegraph(t, repo):
     """The checkout whose CodeGraph index a worker can ask (`codegraph explore -p <it>`), or "" when the ticket's
     repo has none or the command is not on PATH. The index lives in the main checkout only (it is not in git), so a
@@ -593,7 +629,7 @@ def brief(t, map_plain_words, run_folder, repo, branch):
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
               "search_rule": _search_rule(t, repo),
               **_ticket_values(t, run_folder, repo, time.monotonic() + WHERE_SECONDS)}
-    return _fill(BRIEF_TEMPLATE, values)
+    return _with_wiki(_fill(BRIEF_TEMPLATE, values), t, time.monotonic() + WIKI_SECONDS)
 
 
 def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
@@ -601,10 +637,11 @@ def bundle_brief(tickets, map_plain_words, run_folder, repo, branch):
     why, work, files, done-when, checks, commit line and report, in bundle order, and the rule: one commit per
     ticket naming its number, its checks after each, stop at the first that fails. `tickets`: the rows in order."""
     tickets = list(tickets)
-    parts, deadline = [], time.monotonic() + WHERE_SECONDS
+    parts, deadline, wiki_by = [], time.monotonic() + WHERE_SECONDS, time.monotonic() + WIKI_SECONDS
     for n, t in enumerate(tickets, 1):
-        parts.append(_fill(BRIEF_TEMPLATE, {**_ticket_values(t, run_folder, repo, deadline), "position": str(n)},
-                           form="bundle ticket").rstrip("\n"))
+        part = _fill(BRIEF_TEMPLATE, {**_ticket_values(t, run_folder, repo, deadline), "position": str(n)},
+                     form="bundle ticket")
+        parts.append(_with_wiki(part, t, wiki_by).rstrip("\n"))
     values = {"background": map_plain_words, "repo": repo, "branch": branch, "sbmap": f"python3 {SBMAP}",
               "map": tickets[0]["map"], "count": str(len(tickets)), "run_folder": str(run_folder),
               "digest": _ticket_values(tickets[0], run_folder)["digest"],

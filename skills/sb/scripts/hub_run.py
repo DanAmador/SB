@@ -1708,6 +1708,8 @@ class TicketRun:
         nnn = "{:03d}".format(int(t["num"]))
         # the second pass's verdict as properties a board shows; none given: sbmap marks a task `skipped`
         judged_by = ["--review", "met", "--review-file", review] if review else []
+        # the report's `## Learned` lines go on the ticket, where the wiki's backlog finds them
+        judged_by += ["--learned-from", str(Path(run["log"]).parent / "{}.md".format(int(t["num"])))]
         if not sha:  # research that needed no commit: its findings are the report
             rc, out, err = self.close(t["map"], nnn, "--gist", t["title"], "--answer",
                                       "Checked by the sb hub in code: {}. {}".format(reason, tail), *judged_by)
@@ -1786,7 +1788,7 @@ class TicketRun:
         files: dict[str, str] = {}
         for item, run, sha in entries:
             t = run["t"]
-            rc, shown, err = self.sbmap("show", t["map"], "{:03d}".format(int(t["num"])))
+            rc, shown, err = self.sbmap("show", t["map"], "{:03d}".format(int(t["num"])), "--wiki")
             # a review-driven later try is judged with the earlier tries' commits: all, oldest first
             redo = item.get("redo") or {}
             shas = [c for c in dict.fromkeys((*hub_usage.redo_commits(redo), sha)) if c]

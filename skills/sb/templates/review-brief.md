@@ -57,6 +57,8 @@ altered, read its callers (`sem find <name> --callers`): a caller outside the ti
 Read each worker's report section `## Decided without you` first: a behaviour it lists that the ticket did
 not name, or a "Not decided" entry the change settled, is `not met` with the file and what it decided.
 A report with no such section is read as "none" only after you checked the diff for it.
+A report's `## Learned` section is optional: one that is missing or empty is never a finding. Where the ticket
+shows "What the wiki already knows", an article the change contradicts is worth one line in your review, not a verdict.
 
 Open each review file with two or three plain sentences for the owner, not a list: what works, what does not,
 and what they should look at. No file, function or class names there; they go in the item lines.

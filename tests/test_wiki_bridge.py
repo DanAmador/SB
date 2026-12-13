@@ -184,6 +184,120 @@ class Bridge(VaultCase):
                                capture_output=True, text=True).stdout
         self.assertIn("wiki/raw/semantra/obsidian/links-media/yard.png", shown)
 
+    # ---- known: the wiki's articles in a ticket's brief; Learned: what a ticket hands back ----
+
+    def article(self, slug, paths="", extra=""):
+        """An article `slug` whose raw source rests on `paths` (a comma list)."""
+        listed = "".join(f"  - {p}\n" for p in paths.split(",") if p)
+        self.write(f"wiki/raw/semantra/obsidian/{slug}-raw.md", "---\nwiki: raw\ntype: source\ntitle: R\nsource: s\n"
+                   + (f"paths:\n{listed}" if listed else "") + extra + "---\nB\n")
+        self.new(slug, f"wiki/raw/semantra/obsidian/{slug}-raw")
+
+    def open_ticket(self, num, title, paths=""):
+        p = self.ticket("semantra/plugin", num, title, status="Project.Planned", type_="task")
+        listed = "".join(f"  - {x}\n" for x in paths.split(",") if x)
+        p.write_text(p.read_text(encoding="utf-8").replace("tags:\n", (f"paths:\n{listed}" if listed else "") + "tags:\n", 1), encoding="utf-8")
+        return p
+
+    def test_show_wiki_lists_the_articles_resting_on_the_tickets_paths(self):
+        self.article("links", "src/links.py,src/other.py")
+        self.article("folders", "src/deep/a.py")
+        self.article("elsewhere", "docs/readme.md")
+        self.open_ticket(8, "Follow links in a note", "src/links.py,src/deep/")
+        out = self.sb("show", "semantra/plugin", "8", "--wiki").stdout
+        self.assertIn("## What the wiki already knows\nRead these before the code. The code wins where they disagree", out)
+        self.assertRegex(out, r"- Links: S\. Read: `python3 \S+sbmap\.py wiki show wiki/semantra/obsidian/links`\n")
+        self.assertNotIn("Folders", out)   # shares only a folder, and none of the title's words
+        self.assertNotIn("Elsewhere", out)
+        self.assertEqual(self.sb("wiki", "known", "semantra/plugin", "8").stdout, out[out.index("## What the wiki"):])
+        self.assertNotIn("What the wiki", self.sb("show", "semantra/plugin", "8").stdout)  # only when asked
+
+    def test_a_ticket_with_no_matching_path_falls_back_to_its_titles_words(self):
+        self.article("zebra-crossing")
+        self.article("lions")
+        self.open_ticket(8, "The zebra crossing counts stripes", "src/nothing.py")
+        out = self.sb("wiki", "known", "semantra/plugin", "8").stdout
+        self.assertIn("- Zebra-crossing: S.", out)
+        self.assertNotIn("Lions", out)
+        self.open_ticket(9, "Unrelated work entirely")
+        self.assertEqual(self.sb("show", "semantra/plugin", "9", "--wiki").stdout, self.sb("show", "semantra/plugin", "9").stdout)
+
+    def test_an_article_with_an_outdated_claim_or_changed_files_says_trust_the_code(self):
+        repo = Path(self._tmp.name) / "plugin"
+        (repo / "src").mkdir(parents=True)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, "remote", "add", "origin", "https://example.com/acme/plugin.git"], check=True)
+        for n, text in enumerate(("one", "two")):
+            (repo / "src/links.py").write_text(text)
+            (repo / "src/same.py").write_text("same")
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", text], check=True)
+            if not n:
+                sha = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.write("wayfinder/semantra/plugin/map.md",
+                   self.read("wayfinder/semantra/plugin/map.md").replace("status:", f"repo: {repo}\nstatus:", 1))
+        anchored = f"repo: acme/plugin\ncommit: {sha}\n"
+        self.article("links", "src/links.py", anchored)
+        self.article("same", "src/same.py", anchored)
+        self.article("old", "src/same.py", anchored)
+        path = "wiki/semantra/obsidian/old.md"
+        self.write(path, self.read(path) + "\n> [!warning] Outdated (2026-01-02)\n> It was so.\n")
+        self.open_ticket(8, "Follow links", "src/links.py,src/same.py")
+        out = self.sb("wiki", "known", "semantra/plugin", "8").stdout
+        self.assertRegex(out, r"obsidian/links` \(trust the code over it: its files changed since it was checked\)\n")
+        self.assertRegex(out, r"obsidian/same`\n")
+        self.assertRegex(out, r"obsidian/old` \(trust the code over it: it has a claim marked outdated or disputed\)\n")
+
+    def test_a_wiki_that_fails_gives_no_block_and_never_fails_the_show_or_the_brief(self):
+        self.article("links", "src/links.py")
+        p = self.open_ticket(8, "Follow links", "src/links.py")
+        sys.path.insert(0, str(SBMAP.parent))
+        self.addCleanup(sys.path.remove, str(SBMAP.parent))
+        import json
+        import sbqueue
+        row = next(r for r in json.loads(self.sb("tickets", "--json").stdout) if r["num"] == 8)  # the row the hub briefs from
+        with mock.patch.dict(os.environ, {"SB_VAULT": str(self.vault)}):
+            brief = sbqueue.brief(row, "bg", "/runs", "/repo", "main")
+            self.assertIn("## What the wiki already knows\nRead these before the code.", brief)
+            self.assertIn("- Links: S. Read: `python3 ", brief)
+            self.assertIn("`## Learned`: zero to three lines", brief)
+            self.assertEqual(sbqueue._wiki({**row, "file": "/no/such/ticket.md"}, 1e12), "")  # a row with no ticket file: no lookup
+            broken = Path(self._tmp.name) / "broken"
+            broken.mkdir()
+            (broken / "wikibrain.py").write_text("raise RuntimeError('the wiki is broken')\n")
+            with mock.patch.dict(os.environ, {"WIKIBRAIN_DIR": str(broken)}):
+                r = self.sb("show", "semantra/plugin", "8", "--wiki")
+                self.assertIn("#8: Follow links", r.stdout)
+                self.assertNotIn("What the wiki", r.stdout)
+                self.assertIn("no wiki block", r.stderr)
+                self.assertNotIn("What the wiki", sbqueue.brief(row, "bg", "/runs", "/repo", "main"))
+            self.assertEqual(sbqueue._wiki(row, 0.0), "")  # the deadline passed: the brief goes out without it
+        self.assertTrue(p.exists())
+
+    def test_a_resolves_learned_lines_stay_on_the_ticket_and_reach_the_backlog(self):
+        self.open_ticket(8, "Follow links")
+        self.open_ticket(9, "Nothing to teach")
+        report = Path(self._tmp.name) / "8.md"
+        report.write_text("## In plain words\n\nDone.\n\n## Learned\n\n- trap: run from the root\n- measured 40 ms\n- three\n- four\n\n"
+                          "## For the tickets after this\n\n- added parse()\n", encoding="utf-8")
+        empty = Path(self._tmp.name) / "9.md"
+        empty.write_text("## In plain words\n\nDone.\n\n## Learned\n\nnone\n", encoding="utf-8")
+        for num, file in ((8, report), (9, empty)):
+            self.sb("resolve", "semantra/plugin", str(num), "--gist", "g", "--answer", "A.", "--learned-from", str(file), "--no-sync")
+        shown = self.sb("show", "semantra/plugin", "8").stdout
+        self.assertIn("## Learned\n- trap: run from the root\n- measured 40 ms\n- three\n", shown)
+        self.assertNotIn("four", shown)
+        self.assertNotIn("added parse()", shown)
+        self.assertNotIn("Learned", self.sb("show", "semantra/plugin", "9").stdout)
+        self.sb("resolve", "semantra/plugin", "8", "--gist", "g", "--learned", "- only this", "--no-sync")  # run again: replaced
+        text = self.read("wayfinder/semantra/plugin/issues/done/008-follow-links.md")
+        self.assertEqual(text.count("## Learned"), 1)
+        self.assertIn("## Learned\n\n- only this\n", text)
+        out = self.sb("wiki", "backlog").stdout
+        self.assertIn("wayfinder/semantra/plugin/issues/done/008-follow-links", out)   # a task, listed for what it learned
+        self.assertNotIn("009-nothing-to-teach", out)
+
 
 @unittest.skipUnless(WIKIBRAIN.is_dir(), "needs the wikibrain checkout")
 class VaultOnly(unittest.TestCase):
