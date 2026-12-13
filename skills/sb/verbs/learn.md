@@ -59,6 +59,24 @@ cascade are shared, so compiling never runs in parallel.
      ("Assemblio part hierarchy"), so the article reads right outside its folder too.
    - Disputed: the Disputed callout under the contested claim, `status=disputed`; on both articles,
      with `disputes`, when the clash spans two.
+   - **Pictures**, on every article written or changed: `sbmap wiki media <article>` lists the
+     pictures and clips of its sources (a ticket's `<number>…media` folders in its map's runs, the
+     files beside a research note, the media paths a source names), marks the ones the article
+     already embeds, and lists apart what is outside the vault and what a note names that is
+     nowhere. Look at the candidates, then end the article with `## Pictures from the work`: at
+     most four, chosen for what shows the article's subject (a result over a work-in-progress
+     frame, a full frame over a crop, a clip only where the subject is motion), each as one caption
+     line saying what it shows, a blank line, then the embed with the full vault path,
+     `![[wayfinder/<repo>/runs/<run>/<number>-media/<file>]]`. A caption states no number, date or
+     quote the body lacks.
+     - Media outside the vault (a clip kept in the code repo) does not open in Obsidian: name its
+       path as text in a caption line, never embed it, and never copy it into the vault without
+       the owner's word.
+     - A **shared project**'s article embeds nothing outside `wiki/` (the dump's leak gate refuses
+       it): copy each chosen file to `wiki/raw/<project>/<topic>/<article slug>-media/` and embed
+       that copy, which the dump carries to the clone.
+     - No media in the vault and none outside it: no section. Never a placeholder, and never a
+       picture from another subject to fill it.
 6. **Cascade.** For each entity and claim the source touches, run `wiki find` and open every article
    it returns (the index alone misses body mentions); for a source with `paths`, also `sbmap wiki
    covers <paths> --repo-root <clone>`, which names the articles resting on the same files. Update each one the source materially changes,
@@ -67,7 +85,8 @@ cascade are shared, so compiling never runs in parallel.
 7. **Log.** `sbmap wiki log learn --subject <primary article> --disposition … --raw … --updated …`;
    for no material, `--subject "no material: <vault path>"`.
 
-Done when `sbmap wiki check --fix` exits zero, you have judged every grounding suspect against its
+Done when `sbmap wiki check --fix` exits zero (it reports an embed whose file is gone as a broken
+link), each article you touched has its pictures or `wiki media` found none for it, you have judged every grounding suspect against its
 source (a real mismatch is fixed in the article, never in the raw), every article you touched
 opens with its point and holds one subject, and `sbmap wiki verify` passes as wikibrain's
 *Anchoring a source* says.
@@ -120,6 +139,10 @@ can do is a command, so tokens go only to judging changed code.
    - A note the import listed as changed on both sides: the vault copy stands. Fold in what the
      shared version adds; a claim it contradicts is kept as a raw note (`--source "<clone>
      <base>:<path>"`) and becomes `supersede --dispute`. Then `sbmap wiki import <clone> --keep-mine`.
+   - After a `CHANGED` or `GONE` write: `sbmap wiki media <note>`, then bring `## Pictures from the
+     work` in line by *Learn a source* step 5: a picture that shows only the superseded claim goes,
+     the re-read's own media (if it has any) may take its place, and an article with media and no
+     section gets one. `STILL TRUE` leaves the section alone.
    - Each grounding suspect `check --fix` printed: the cheap tier judges it against its raw note; a
      real mismatch is fixed in the article, never in the raw.
 5. **Cascade, bounded.** For each article step 4 changed, `sbmap wiki find` its changed claim among

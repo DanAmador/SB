@@ -146,6 +146,11 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         after `wiki import` and `wiki check --fix` each article's vault-only
                                         `tickets` is set to the resolved tickets its raw sources match (same
                                         PR, else the ticket's commit in the source's PR, else the same commit)
+    sbmap.py wiki media <article | source | <map>#NNN>… [--limit N]
+                                        the pictures and clips of an article's sources, as vault paths to
+                                        embed: a ticket's <number>…media folders in its map's runs, the files
+                                        beside a research note, the media paths a source names; apart, what
+                                        is outside the vault and what a note names that is nowhere
 
 Moving a file (`set status=...`, `resolve`, `close`) rewrites every link in the vault that names it,
 full-path, short (`issues/<stem>`) or relative, and the moved file's own relative links, so no link
