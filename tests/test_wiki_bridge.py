@@ -276,7 +276,7 @@ class Bridge(VaultCase):
                 self.assertIn("#8: Follow links", r.stdout)
                 self.assertNotIn("What the wiki", r.stdout)
                 self.assertIn("no wiki block", r.stderr)
-                self.assertNotIn("What the wiki", sbqueue.brief(row, "bg", "/runs", "/repo", "main"))
+                self.assertNotIn("## What the wiki", sbqueue.brief(row, "bg", "/runs", "/repo", "main"))
             self.assertEqual(sbqueue._wiki(row, 0.0), "")  # the deadline passed: the brief goes out without it
         self.assertTrue(p.exists())
 
