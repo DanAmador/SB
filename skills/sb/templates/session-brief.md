@@ -24,6 +24,7 @@ Done when: {done_when}
 These commands must all exit 0 when you finish:
 {checks}
 
+- If this brief has no "What the wiki already knows" section, run `{sbmap} show {map} {num3} --wiki` before you read code and read the articles it lists (each line gives its command; no list means the wiki has nothing for it). The code wins where they disagree: say so under `## Learned` in your report.
 - To find or read code: {search_rule}
 - Verify your own change before you commit, by this repo's own rules (the verification section of its AGENTS.md or CLAUDE.md): run the tests that cover what you changed, or add one that proves the Done when where the repo allows tests; where it forbids them, use the checks it names instead. Put each command you ran and its result (counts, exit code) in your report under `## Self-checks`.
 - A test whose data you wrote yourself (a fixture, a fake) only proves your code agrees with that data. When your code reads what another part produces (the hub's state, sbmap's rows, a file another tool writes), at least one test feeds it what that part really produces: call that part, record its output, or build the fixture from it. Name that test under `## Self-checks`.
@@ -50,6 +51,7 @@ The bundle's rule: one commit per ticket, in the order above, each naming its ow
 Test in this checkout and with the editor or dev server already running for it: never open a second copy.
 To compare with a clean tree (before and after, say), never `git stash`, `checkout`, `restore`, `reset --hard`, `switch` or `rebase`: add a throwaway worktree (`git worktree add --detach /tmp/clean-tree HEAD`), run there, and `git worktree remove --force` it after.
 
+- If this brief has no "What the wiki already knows" section, run `{sbmap} show {map} <its number> --wiki` before you read code and read the articles it lists, once per ticket (each line gives its command; no list means the wiki has nothing for it). The code wins where they disagree: say so under `## Learned` in your report.
 - To find or read code: {search_rule}{reread}
 - Verify each ticket's change before you commit it, by this repo's own rules (the verification section of its AGENTS.md or CLAUDE.md): run the tests that cover what you changed, or add one that proves the Done when where the repo allows tests; where it forbids them, use the checks it names instead. Put each command you ran and its result (counts, exit code) in that ticket's report under `## Self-checks`.
 - A test whose data you wrote yourself (a fixture, a fake) only proves your code agrees with that data. When your code reads what another part produces (the hub's state, sbmap's rows, a file another tool writes), at least one test feeds it what that part really produces: call that part, record its output, or build the fixture from it. Name that test under `## Self-checks`.

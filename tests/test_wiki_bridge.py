@@ -262,6 +262,11 @@ class Bridge(VaultCase):
             self.assertIn("## What the wiki already knows\nRead these before the code.", brief)
             self.assertIn("- Links: S. Read: `python3 ", brief)
             self.assertIn("`## Learned`: zero to three lines", brief)
+            # the template's own line, for a hub still on code from before the block: it names only what that code fills
+            self.assertRegex(brief, r'- If this brief has no "What the wiki already knows" section, run `python3 \S+sbmap\.py show semantra/plugin 008 --wiki`')
+            both = sbqueue.bundle_brief([row, row], "bg", "/runs", "/repo", "main")
+            self.assertRegex(both, r"run `python3 \S+sbmap\.py show semantra/plugin <its number> --wiki`")
+            self.assertEqual(both.count("## What the wiki already knows\n"), 2)  # each ticket of a bundle has its own
             self.assertEqual(sbqueue._wiki({**row, "file": "/no/such/ticket.md"}, 1e12), "")  # a row with no ticket file: no lookup
             broken = Path(self._tmp.name) / "broken"
             broken.mkdir()
