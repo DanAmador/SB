@@ -3067,12 +3067,14 @@ class Supervisor:
     @staticmethod
     def _retry_first(items: Sequence[Item], by: Mapping[str, Row]) -> dict[str | None, str]:
         """{repo: key} of the first queued ticket on a later try that a queued ticket of its map waits on: nothing
-        else of its repo starts before it goes again."""
+        else of its repo starts before it goes again. One that itself waits on an open ticket is not first: it cannot
+        start, so holding its repo for it would hold the ticket it waits on too."""
         waited = {sbqueue._blocker_key(by[i["key"]], b, list(by.values())) for i in items if i["state"] == "queued" and i["key"] in by
                   for b in by[i["key"]]["blocked_by_open"]}
         out: dict[str | None, str] = {}
         for i in items:
-            if i["kind"] == "ticket" and i["state"] == "queued" and i.get("tries") and i["key"] in waited:
+            if (i["kind"] == "ticket" and i["state"] == "queued" and i.get("tries") and i["key"] in waited
+                    and not (by.get(i["key"]) or {}).get("blocked_by_open")):
                 out.setdefault((by.get(i["key"]) or {}).get("repo") or i.get("repo"), i["key"])  # pyright: ignore[reportArgumentType]  # pyright infers the `{}` fallback from setdefault; both are plain lookups
         return out
 
