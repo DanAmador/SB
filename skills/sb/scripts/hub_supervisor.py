@@ -3057,9 +3057,10 @@ class Supervisor:
                     Path(repo or "").name or "the repo", r["key"])
             if other != layer:
                 return "after", r["key"], "the layer {} runs now ({})".format(other, r["key"])
-            if r.get("paths") and t.get("paths") and hub_git.paths_overlap(r["paths"], t["paths"]):
+            mine, theirs = hub_git.claim_paths(repo, t.get("paths")), hub_git.claim_paths(repo, r.get("paths"))
+            if theirs and mine and hub_git.paths_overlap(theirs, mine):
                 return "files", r["key"], "shares {} with {}, which is running".format(
-                    hub_git.shared_path(r["paths"], t["paths"]), r["key"])
+                    hub_git.shared_path(theirs, mine), r["key"])
         if len(here) >= hub_git.layer_parallel(repo):  # pyright: ignore[reportArgumentType]  # every ticket row names its repo
             return "limit", None, "{} tickets of the layer {} already run at once".format(len(here), layer)
         return None
@@ -3193,7 +3194,7 @@ class Supervisor:
             # one being checked or landed still holds its repo: its checks may run in the checkout itself
             for i in [i for i in q["items"] if i["state"] in hub_base.BUSY]:  # a layer ticket holds its repo against every ticket outside the stack (None)
                 busy.setdefault(i.get("repo"), []).append(
-                    list(i.get("paths") or []) if i.get("tree") and not i.get("layer") else None)
+                    hub_git.claim_paths(i.get("repo"), list(i.get("paths") or [])) if i.get("tree") and not i.get("layer") else None)
 
             def parallel(repo: str | None) -> int:
                 if repo not in par:
@@ -3204,7 +3205,7 @@ class Supervisor:
             def room(repo: str | None, paths: Iterable[str] | None) -> bool:  # a repo is free, or runs worktree tickets none of whose paths meet these
                 b = busy.get(repo) or []
                 return not b or (parallel(repo) > len(b) and None not in b
-                                 and not any(hub_git.paths_overlap(paths, x) for x in b))
+                                 and not any(hub_git.paths_overlap(hub_git.claim_paths(repo, paths), x) for x in b))
 
             def take(name: str, need: float) -> None:  # what this pass started counts against its agent at once
                 l = load.setdefault(name, [0, 0.0])

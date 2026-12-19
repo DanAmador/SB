@@ -224,7 +224,7 @@ def parked_hold(items: Iterable[Mapping[str, Any]], key_: str, paths: Iterable[s
     for i in items:
         if (i.get("kind") == "ticket" and i.get("state") in PARKED and i.get("tree") and not i.get("landed_at")
                 and i["key"] != key_ and i.get("paths") and paths):
-            shared = shared_path(i["paths"], paths)
+            shared = shared_path(claim_paths(i.get("repo"), i["paths"]), claim_paths(i.get("repo"), paths))
             if shared:
                 return i["key"], shared
     return None
@@ -266,9 +266,10 @@ def review_tree(home: str | Path, repo: str | Path, tag: str) -> tuple[str | Non
         shutil.rmtree(folder, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
     Path(folder).parent.mkdir(parents=True, exist_ok=True)
-    rc, out, err = _git_run(repo, "worktree", "add", "--quiet", "--detach", folder, "HEAD")
+    rc, out, err = _git_run(repo, *NO_SUBMODULE_FETCH, "worktree", "add", "--quiet", "--detach", folder, "HEAD")
     if rc != 0:
         return None, err or out or "git worktree add failed"
+    init_submodules(repo, folder)  # a review reads the submodule's code too
     ready_tree(repo, folder)
     return folder, None
 
@@ -321,11 +322,174 @@ def make_tree(repo: str | Path, tree: str | Path, branch: str, base: str,
         shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
     Path(tree).parent.mkdir(parents=True, exist_ok=True)
-    rc, out, err = _git_run(repo, "worktree", "add", "--quiet", "-B", branch, tree, base)
+    rc, out, err = _git_run(repo, *NO_SUBMODULE_FETCH, "worktree", "add", "--quiet", "-B", branch, tree, base)
     if rc != 0:
         return err or out or "git worktree add failed"
+    why = init_submodules(repo, tree)
+    if why:
+        print("sb hub: {} in {}".format(why, tree), file=sys.stderr, flush=True)
     ready_tree(repo, tree, paths)
     return None
+
+
+# ---- submodules (semantic-graph's open/, 2026-12-19): a worktree's submodule keeps its git objects in that worktree's
+# own git folder (.git/worktrees/<name>/modules/<path>), which goes when the worktree is removed. So a worktree gets
+# its submodules from the main checkout's (commits never pushed included), a landing first brings the commits made in
+# them home into the main checkout's submodules and then moves those checkouts along, a worktree is never removed
+# while it holds a submodule commit the main checkout lacks, and every path inside a submodule claims the submodule's
+# own path too, since any commit there moves the one pointer the parent repo keeps for it.
+
+# A hub worktree is made with neither git's own submodule recursion (`submodule.recurse`) nor the repo's post-checkout
+# hook (semantic-graph's setup-git.sh writes one running `git submodule update --init`): both fetch the submodule from
+# its remote, which lacks a commit made in the checkout and not pushed yet, and then the worktree add fails.
+# init_submodules fills the submodules from the main checkout's copies instead.
+NO_SUBMODULE_FETCH = ("-c", "submodule.recurse=false", "-c", "core.hooksPath=" + os.devnull)
+_SUBMODULES: dict[str, tuple[float, list[str]]] = {}  # .gitmodules' real path -> (its mtime, its paths): read per pass
+
+
+def submodule_paths(repo: str | Path) -> list[str]:
+    """The paths of `repo`'s submodules, as its .gitmodules names them; [] for a repo with none."""
+    f = Path(repo) / ".gitmodules"
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        return []
+    key = os.path.realpath(f)
+    if key in _SUBMODULES and _SUBMODULES[key][0] == mtime:
+        return list(_SUBMODULES[key][1])
+    out = _git(repo, "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$")
+    paths = [line.split(" ", 1)[1].strip().strip("/") for line in out.splitlines() if " " in line]
+    _SUBMODULES[key] = (mtime, paths)
+    return list(paths)
+
+
+def claim_paths(repo: str | Path | None, paths: Iterable[str] | None) -> list[str] | None:
+    """A ticket's `paths` plus the path of each submodule one of them lies inside: two tickets both working inside
+    `open/` move its one pointer, so they overlap (paths_overlap) and never run side by side."""
+    if paths is None:
+        return None
+    paths = [str(p) for p in paths]
+    subs = submodule_paths(repo) if repo else []
+    extra = [s for s in subs if s not in paths
+             and any(str(p).strip().strip("/") == s or str(p).strip().strip("/").startswith(s + "/") for p in paths)]
+    return paths + extra
+
+
+def _gitlink(repo: str | Path, rev: str, path: str) -> str | None:
+    """The commit `rev` of `repo` pins for the submodule at `path`, or None."""
+    out = _git(repo, "ls-tree", rev, "--", path)
+    parts = out.split()
+    return parts[2] if len(parts) >= 3 and parts[1] == "commit" else None
+
+
+def _has_commit(repo: str | Path, sha: str) -> bool:
+    return _git_run(repo, "cat-file", "-e", sha + "^{commit}")[0] == 0
+
+
+def _is_repo(folder: Path) -> bool:
+    return (folder / ".git").exists() and _git(folder, "rev-parse", "--show-toplevel") == str(folder.resolve())
+
+
+def init_submodules(repo: str | Path, tree: str | Path) -> str | None:
+    """Fill each submodule of a new worktree from the main checkout's own copy of it, so a commit the submodule's
+    remote does not have yet (made in the checkout, never pushed) is there too; nothing is fetched from the network
+    and no config is written. None, or what could not be filled (the worktree is made either way)."""
+    missing = []
+    for path in submodule_paths(repo):
+        home = (Path(repo) / path).resolve()
+        if not _is_repo(home):
+            continue  # the checkout never set this submodule up: the worktree goes without it, as the checkout does
+        names = _git(repo, "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$").splitlines()
+        name = next((n.split(" ", 1)[0][len("submodule."):-len(".path")] for n in names
+                     if n.split(" ", 1)[-1].strip().strip("/") == path), path)
+        url = _git(repo, "config", "--get", "submodule.{}.url".format(name)) or \
+            _git(repo, "config", "-f", ".gitmodules", "--get", "submodule.{}.url".format(name))
+        args = ["-c", "protocol.file.allow=always"] + (["-c", "url.{}.insteadOf={}".format(home, url)] if url else [])
+        rc, out, err = _git_run(tree, *args, "submodule", "update", "--init", "--", path, timeout=600)
+        if rc != 0:
+            missing.append("{} ({})".format(path, hub_base.firstline(err or out)))
+    return "could not fill the submodule(s) " + ", ".join(missing) if missing else None
+
+
+def _keep(sub: str | Path, sha: str) -> None:
+    """Keep a commit a parent repo pins: a ref of its own unless a local branch already holds it."""
+    if not _git(sub, "for-each-ref", "--contains", sha, "--count=1", "refs/heads/"):
+        _git_run(sub, "update-ref", "refs/sb/kept/" + sha, sha)
+
+
+def submodules_home(repo: str | Path, tree: str | Path, rev: str = "HEAD") -> str | None:
+    """Bring every submodule commit that `rev` of the worktree `tree` pins into the main checkout's copy of that
+    submodule, from the worktree's own copy: None when each is home (or the repo has no submodules), else why not.
+    The commits are kept (_keep), so a gc of the checkout's submodule never drops what its branch pins."""
+    problems = []
+    for path in submodule_paths(repo):
+        pin = _gitlink(tree, rev, path)
+        if not pin:
+            continue
+        home = Path(repo) / path
+        if not _is_repo(home):
+            problems.append("{}: the checkout has no copy of this submodule to bring {} into".format(path, pin[:9]))
+            continue
+        if not _has_commit(home, pin):
+            theirs = Path(tree) / path
+            if _is_repo(theirs):
+                _git_run(home, "fetch", "--quiet", "--no-tags", str(theirs.resolve()),
+                         "+HEAD:refs/sb/incoming", "+refs/heads/*:refs/sb/incoming-heads/*", timeout=600)
+            if not _has_commit(home, pin):
+                problems.append("{}: its commit {} is neither in the checkout's {} nor in the worktree's".format(
+                    path, pin[:9], path))
+                continue
+        _keep(home, pin)
+    for path in submodule_paths(repo):  # the fetch's scratch refs go; what a pin needs is kept above
+        home = Path(repo) / path
+        if _is_repo(home):
+            for ref in _git(home, "for-each-ref", "--format=%(refname)", "refs/sb/incoming",
+                            "refs/sb/incoming-heads/").splitlines():
+                _git_run(home, "update-ref", "-d", ref)
+    return "its submodule commits are not home: " + "; ".join(problems) if problems else None
+
+
+def follow_submodules(repo: str | Path, tree: str | Path, before: str, after: str) -> list[str]:
+    """A worktree of `repo` whose branch moved from `before` to `after` (a rebase onto the checkout's branch): each
+    submodule pin that changed is fetched from the main checkout's copy when the worktree's copy lacks it, then the
+    worktree's submodule checkout moves to it (advance_submodules). Lines for what stayed behind."""
+    if str(Path(repo).resolve()) == str(Path(tree).resolve()):
+        return advance_submodules(tree, before, after)
+    for path in submodule_paths(repo):
+        new = _gitlink(tree, after, path)
+        theirs, home = Path(tree) / path, Path(repo) / path
+        if new and _is_repo(theirs) and not _has_commit(theirs, new) and _is_repo(home):
+            _git_run(theirs, "fetch", "--quiet", "--no-tags", str(home.resolve()),
+                     "+refs/heads/*:refs/sb/home/*", "+refs/sb/kept/*:refs/sb/kept/*", timeout=600)
+    return advance_submodules(tree, before, after)
+
+
+def advance_submodules(repo: str | Path, before: str, after: str) -> list[str]:
+    """After the checkout's branch moved from `before` to `after`: each submodule whose pin changed and whose own
+    checkout sat clean at the old pin moves to the new one (its branch fast-forwarded when it is on one, else the
+    detached HEAD moved). One line per submodule left where it was, and why; [] when all moved or none changed."""
+    left = []
+    for path in submodule_paths(repo):
+        old, new = _gitlink(repo, before, path), _gitlink(repo, after, path)
+        home = Path(repo) / path
+        if not new or old == new or not _is_repo(home):
+            continue
+        head = _git(home, "rev-parse", "HEAD")
+        if head == new:
+            continue
+        if head != old:
+            left.append("{} stays at {}: it was not at the old pin {}".format(path, head[:9], (old or "")[:9]))
+            continue
+        if _git_run(home, "status", "--porcelain", "--untracked-files=no")[1]:
+            left.append("{} stays at {}: it has unsaved changes".format(path, head[:9]))
+            continue
+        if _git(home, "symbolic-ref", "-q", "HEAD"):
+            rc, out, err = _git_run(home, "merge", "--ff-only", "--quiet", new)
+        else:
+            rc, out, err = _git_run(home, "checkout", "--quiet", "--detach", new)
+        if rc != 0:
+            left.append("{} stays at {}: {}".format(path, head[:9], hub_base.firstline(err or out)))
+    return left
 
 
 def tree_unsaved(tree: str | Path) -> list[str]:
@@ -503,6 +667,8 @@ def drop_tree(repo: str | Path, tree: str | Path, branch: str, onto: str = "HEAD
     if not head and branch and commits_ahead(repo, branch, onto) is None and \
             _git_run(repo, "rev-parse", "--verify", "-q", branch)[0] == 0:
         return False
+    if head and submodules_home(repo, tree, head):
+        return False  # a submodule commit lives only in this worktree's git folder: it stays until it is home
     _git_run(repo, "worktree", "remove", "--force", tree)
     shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
@@ -596,7 +762,10 @@ def _save_unsaved(tree: Path, repo: str, branch: str, head: str, dest: Path) -> 
 
 
 def _remove_folder(repo: str, tree: Path) -> bool:
-    """Remove one worktree folder (its branch stays: never `branch -D` here); True when it is gone."""
+    """Remove one worktree folder (its branch stays: never `branch -D` here); True when it is gone. A folder whose
+    submodule commits cannot be brought home first (submodules_home) stays."""
+    if (tree / ".git").exists() and submodules_home(repo, tree, "HEAD"):
+        return False
     _git_run(repo, "worktree", "remove", "--force", tree)
     shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
@@ -817,8 +986,12 @@ def rebase_tree(tree: str | Path, onto: str, where: str = "the checkout's branch
     if _git_run(tree, "merge-base", "--is-ancestor", onto, "HEAD")[0] == 0:
         return None  # already on top of it
     patch = set_aside(tree)
-    rc, out, err = _git_run(tree, "rebase", onto, timeout=300)
+    before = _git(tree, "rev-parse", "HEAD")
+    # its submodules follow after (follow_submodules), from the main checkout's copies: git's own recursion would
+    # want the new pins from the submodule's remote, which may lack them
+    rc, out, err = _git_run(tree, "-c", "submodule.recurse=false", "rebase", onto, timeout=300)
     if rc == 0:
+        follow_submodules(project_root(tree), tree, before, _git(tree, "rev-parse", "HEAD"))
         return None
     clash = _git(tree, "diff", "--name-only", "--diff-filter=U").split()
     _git_run(tree, "rebase", "--abort")
@@ -864,21 +1037,32 @@ def session_branch_wait(repo: str | Path) -> str | None:
     return None
 
 
-def land(repo: str | Path, sha: str) -> str | None:
+def land(repo: str | Path, sha: str, tree: str | Path | None = None) -> str | None:
     """Fast-forward the checkout's branch to `sha`: None when done, MOVED when the checkout gained commits since
     the rebase (rebase again), UNSAVED and the files when git refused over unsaved changes in the main folder (only
-    landings change it, so it lands again at its recheck), else why not. The checkout is left as it was."""
+    landings change it, so it lands again at its recheck), else why not. The checkout is left as it was.
+    `tree`: the ticket's worktree; in a repo with submodules their commits are brought home from it first
+    (submodules_home), and a landing whose submodule commits cannot be found is refused before anything moves."""
     if not _git(repo, "symbolic-ref", "-q", "HEAD"):
         return "the checkout is not on a branch"
     head = _git(repo, "rev-parse", "HEAD")
     if not head or _git_run(repo, "merge-base", "--is-ancestor", head, sha)[0] != 0:
         return MOVED
+    if submodule_paths(repo):
+        why = submodules_home(repo, tree, sha) if tree else submodules_home(repo, repo, sha)
+        if why:
+            return why
     locked = checkout_lock(repo)
     if locked:
         return locked
     with hub_unity.scenes_closed(repo):
-        rc, out, err = _git_run(repo, "merge", "--ff-only", "--quiet", sha, timeout=300)
+        # the submodules move after, by advance_submodules: never by git's own recursion (submodule.recurse), which
+        # would leave a submodule that sat on a branch detached at the new pin
+        rc, out, err = _git_run(repo, "-c", "submodule.recurse=false", "merge", "--ff-only", "--quiet", sha,
+                                timeout=300)
     if rc == 0:
+        for line in advance_submodules(repo, head, sha):
+            print("sb hub: landed {} in {}, but {}".format(sha[:9], repo, line), file=sys.stderr, flush=True)
         return None
     if "index.lock" in err:  # taken since: the ticket waits for it, as for a lock that was there before
         return checkout_lock(repo) or CHECKOUT_LOCKED

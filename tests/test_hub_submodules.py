@@ -1,0 +1,162 @@
+"""A repo with a git submodule (semantic-graph's open/, 2026-12-19): a ticket's worktree gets the submodule at the
+commit its base pins, even one the submodule's remote does not have; a landing brings the commits made inside the
+worktree's submodule into the main checkout's submodule before its branch moves, and moves that submodule's checkout
+along; removing the worktree never loses them; and two tickets inside one submodule share its pointer, so they never
+run side by side. Night of 2026-12-19: ticket 108's open/ commits lived only in its worktree's git folder and went
+with it, leaving the checkout's branch pinned to commits that existed nowhere."""
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+from test_hub_runner import git, make_repo  # noqa: E402
+import hub_git  # noqa: E402
+
+FILE_OK = ("-c", "protocol.file.allow=always")
+
+
+def has(repo: Path, sha: str) -> bool:
+    return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", sha + "^{commit}"],
+                          capture_output=True).returncode == 0
+
+
+def commit_file(repo: Path, name: str, text: str, msg: str) -> str:
+    (repo / name).parent.mkdir(parents=True, exist_ok=True)
+    (repo / name).write_text(text)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", msg)
+    return git(repo, "rev-parse", "HEAD")
+
+
+class SubmoduleTreesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        # the public repo, as GitHub has it: one commit
+        self.pub = self.tmp / "pub"
+        make_repo(self.pub)
+        # the private repo, with the public one as its submodule open/
+        self.repo = self.tmp / "repo"
+        make_repo(self.repo)
+        git(self.repo, *FILE_OK, "submodule", "add", "-q", str(self.pub), "open")
+        git(self.repo, "commit", "-q", "-m", "open/ is the public repo")
+        self.sub = self.repo / "open"
+        git(self.sub, "config", "user.email", "t@example.com")
+        git(self.sub, "config", "user.name", "T")
+        # an open/ commit made in the checkout and never pushed: the remote does not have it
+        self.unpushed = commit_file(self.sub, "packages/web/a.txt", "a\n", "an unpushed open commit")
+        git(self.repo, "add", "open")
+        git(self.repo, "commit", "-q", "-m", "open/ moves to the unpushed commit")
+        self.assertFalse(has(self.pub, self.unpushed))
+
+    def make_ticket_tree(self, name: str = "t1") -> Path:
+        tree = self.tmp / "trees" / name
+        why = hub_git.make_tree(self.repo, tree, "sb/" + name, "HEAD")
+        self.assertIsNone(why)
+        return tree
+
+    def test_a_new_worktree_has_the_submodule_at_its_pinned_commit_even_one_the_remote_lacks(self):
+        tree = self.make_ticket_tree()
+        self.assertEqual(git(tree / "open", "rev-parse", "HEAD"), self.unpushed)
+        self.assertEqual((tree / "open" / "packages" / "web" / "a.txt").read_text(), "a\n")
+
+    def test_a_new_worktree_is_made_when_the_repo_recurses_into_submodules_and_has_a_fetching_hook(self):
+        # what semantic-graph's scripts/setup-git.sh sets: both would fetch open/ from its remote, which lacks the pin
+        git(self.repo, "config", "submodule.recurse", "true")
+        hook = self.repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text("#!/bin/sh\nif [ -f .gitmodules ] && [ ! -f open/README.md ]; then\n"
+                        "  git -c protocol.file.allow=always submodule update --init --recursive\nfi\n")
+        hook.chmod(0o755)
+        tree = self.make_ticket_tree()
+        self.assertEqual(git(tree / "open", "rev-parse", "HEAD"), self.unpushed)
+
+    def ticket_commit(self, tree: Path) -> tuple[str, str]:
+        """The worker's two commits: one inside open/, then the pointer in the private repo."""
+        sub = tree / "open"
+        git(sub, "config", "user.email", "t@example.com")
+        git(sub, "config", "user.name", "T")
+        inner = commit_file(sub, "packages/web/public/privacy.html", "<p>privacy</p>\n", "legal pages")
+        git(tree, "add", "open")
+        git(tree, "commit", "-q", "-m", "open/ moves to the legal pages commit")
+        return inner, git(tree, "rev-parse", "HEAD")
+
+    def test_landing_brings_the_submodule_commits_home_and_moves_the_submodule_checkout(self):
+        tree = self.make_ticket_tree()
+        inner, sha = self.ticket_commit(tree)
+        self.assertFalse(has(self.sub, inner))
+        self.assertIsNone(hub_git.land(self.repo, sha, tree))
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), sha)
+        self.assertTrue(has(self.sub, inner))
+        # the checkout's open/ was on its branch at the old pin: that branch moves to the new one
+        self.assertEqual(git(self.sub, "rev-parse", "HEAD"), inner)
+        self.assertEqual(git(self.sub, "symbolic-ref", "--short", "HEAD"), "main")
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--", "open"), "")
+
+    def test_a_landing_whose_submodule_commit_cannot_be_found_is_refused_and_the_branch_stays(self):
+        tree = self.make_ticket_tree()
+        inner, sha = self.ticket_commit(tree)
+        before = git(self.repo, "rev-parse", "HEAD")
+        git(tree / "open", "reset", "-q", "--hard", self.unpushed)  # the worker moved its open/ off the commit
+        git(tree / "open", "reflog", "expire", "--expire=now", "--all")
+        git(tree / "open", "gc", "-q", "--prune=now")
+        why = hub_git.land(self.repo, sha, tree)
+        self.assertIsNotNone(why)
+        self.assertIn("open", why)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+
+    def test_removing_a_landed_worktree_keeps_its_submodule_commits(self):
+        tree = self.make_ticket_tree()
+        inner, sha = self.ticket_commit(tree)
+        self.assertIsNone(hub_git.land(self.repo, sha, tree))
+        self.assertTrue(hub_git.drop_tree(self.repo, tree, "sb/t1"))
+        self.assertFalse(tree.exists())
+        git(self.sub, "gc", "-q", "--prune=now")
+        self.assertTrue(has(self.sub, inner))
+
+    def test_a_worktree_is_not_removed_while_its_submodule_commits_are_only_in_it(self):
+        tree = self.make_ticket_tree()
+        inner, sha = self.ticket_commit(tree)
+        # landed by someone else's hand: the branch moved, the open/ commit never came home
+        git(self.repo, "fetch", "-q", str(tree), "sb/t1")
+        git(self.repo, "merge", "-q", "--ff-only", "FETCH_HEAD")
+        self.assertTrue(hub_git.drop_tree(self.repo, tree, "sb/t1"))
+        self.assertTrue(has(self.sub, inner))  # brought home before the folder went
+
+    def test_a_rebase_onto_a_newer_checkout_moves_the_worktrees_submodule_to_the_new_pin(self):
+        tree = self.make_ticket_tree("t2")
+        commit_file(tree, "notes.txt", "n\n", "a ticket outside open/")
+        # meanwhile another ticket landed an open/ commit in the checkout
+        other = commit_file(self.sub, "packages/web/b.txt", "b\n", "another open commit")
+        git(self.repo, "add", "open")
+        git(self.repo, "commit", "-q", "-m", "open/ moves on")
+        self.assertIsNone(hub_git.rebase_tree(tree, git(self.repo, "rev-parse", "HEAD")))
+        self.assertEqual(git(tree / "open", "rev-parse", "HEAD"), other)
+        self.assertEqual(git(tree, "status", "--porcelain", "--", "open"), "")
+
+    def test_two_tickets_inside_one_submodule_share_its_pointer(self):
+        a = hub_git.claim_paths(self.repo, ["open/packages/web/public/"])
+        b = hub_git.claim_paths(self.repo, ["open/packages/obsidian-plugin/src/"])
+        self.assertTrue(hub_git.paths_overlap(a, b))
+        self.assertFalse(hub_git.paths_overlap(hub_git.claim_paths(self.repo, ["README.md"]),
+                                               hub_git.claim_paths(self.repo, [".sb/branch"])))
+        self.assertEqual(hub_git.claim_paths(self.repo, ["README.md"]), ["README.md"])
+
+
+class NoSubmoduleTest(unittest.TestCase):
+    def test_a_repo_without_submodules_lands_as_before(self):
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t).resolve() / "repo"
+            make_repo(repo)
+            tree = Path(t).resolve() / "trees" / "t"
+            self.assertIsNone(hub_git.make_tree(repo, tree, "sb/t", "HEAD"))
+            sha = commit_file(tree, "b.txt", "b\n", "b")
+            self.assertIsNone(hub_git.land(repo, sha, tree))
+            self.assertEqual(hub_git.submodule_paths(repo), [])
+            self.assertEqual(hub_git.claim_paths(repo, ["b.txt"]), ["b.txt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

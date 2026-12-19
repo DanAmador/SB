@@ -1211,7 +1211,7 @@ class TicketRun:
                     return passed, reason, sha, checks
                 if sha:
                     self.on_landing(sbqueue.key(t), sha)
-                why = hub_git.move_layer(repo, layer, tip, sha) if sha else None  # pyright: ignore[reportArgumentType]  # layer is set; tip guarded by `if why` above
+                why = (hub_git.submodules_home(repo, tree, sha) or hub_git.move_layer(repo, layer, tip, sha)) if sha else None  # pyright: ignore[reportArgumentType]  # layer is set; tip guarded by `if why` above
                 if why == hub_git.MOVED:
                     continue  # the layer gained a commit meanwhile: on top of it, and checked again
                 if why and why.startswith(hub_git.UNSAVED):  # in the layer's own worktree: not its try
@@ -1374,7 +1374,7 @@ class TicketRun:
                 held = self.take_lock(locked)  # pyright: ignore[reportArgumentType]  # locked is the landing dict here; pyright widens `landing` with list
                 if held:
                     return None, "could not land yet: {}".format(held), sha, checks
-            why = hub_git.land(t["repo"], sha) if sha else None
+            why = hub_git.land(t["repo"], sha, tree) if sha else None
             if why is None and sha:
                 run["landed_on"] = head
             if locked and why is None and stage:  # its stage: the lock stays held until the stage's run ends
