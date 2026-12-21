@@ -67,6 +67,8 @@ class DialogWatchTest(RunnerCase):
         self.kind.windows = windows
         self.reported = []  # the dialog editor_status reports (blocked_by_dialog)
         self.kind.editor_dialogs = lambda repo: list(self.reported)
+        self.answer = "no answer in 20 s"  # what editor_answers gives: '' is an Editor that answers with no dialog up
+        self.kind.editor_answers = lambda repo: self.answer
         with self.hub._lock:
             self.hub._data["queue"]["items"].append({"key": "repo/one#9", "kind": "ticket", "state": "running",
                                                      "repo": str(self.repo), "note": "", "runner": sbhub.CHAT_RUNNER})
@@ -117,6 +119,19 @@ class DialogWatchTest(RunnerCase):
             self.sup.stopped = True
             gate.set()
 
+    def test_a_floating_panel_beside_an_editor_that_answers_is_no_dialog(self):
+        self.answer = ""  # what this Mac showed on 2026-12-21: an undocked Inspector and an untitled window
+        self.shown = [MAIN, {"owner": "Unity", "name": "Inspector", "layer": 0, "w": 349, "h": 805},
+                      {"owner": "Unity", "name": "", "layer": 0, "w": 519, "h": 518}]
+        self.look()
+        self.assertEqual(self.rows(), {})
+        self.assertEqual(self.told, [])
+        self.answer = "the Editor is held by a dialog: Inspector"
+        self.clock.t += sbhub.DIALOG_POLL
+        self.look()
+        [row] = self.rows().values()
+        self.assertEqual(row["note"], "Unity shows Inspector, a window: click it")
+
     def test_a_dialog_the_editor_reports_is_named_with_the_screen_locked(self):
         self.shown = []  # a locked or sleeping screen lists no window at all
         self.reported = ["Scene(s) Have Been Modified"]
@@ -151,6 +166,7 @@ class PopupWatchdogTest(DialogWatchTest):
     test_nothing_running_in_the_repo_means_no_listing = None
     test_a_repo_that_is_not_a_unity_project_is_never_listed = None
     test_a_dialog_the_editor_reports_is_named_with_the_screen_locked = None
+    test_a_floating_panel_beside_an_editor_that_answers_is_no_dialog = None
 
     def setUp(self):
         super().setUp()
@@ -159,6 +175,7 @@ class PopupWatchdogTest(DialogWatchTest):
         self.answers = False  # True: the Editor answers editor_status, whatever windows it shows
         self.real = False  # True: a blocked Editor answers as the pipeline does, success with blocked_by_dialog
         self.kind.unity_cmd = self.cmd
+        self.kind.editor_answers = lambda repo: sbhub.editor_answers(repo, run=self.cmd)
         with self.hub._lock:
             self.night = self.hub._night_start()["id"]
             self.hub._save()
@@ -263,6 +280,7 @@ class PopupWatchdogTest(DialogWatchTest):
         self.answers = True  # a floating window of its own: no modal holds the main thread
         self.popup_for(15)
         self.assertEqual(self.unity_calls(), [])
+        self.assertEqual(self.rows(), {})  # and no "needs you" row either
 
     def test_a_graceful_quit_that_fails_is_forced(self):
         self.graceful = False

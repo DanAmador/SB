@@ -773,7 +773,18 @@ class UnityKind(hub_kinds.PlainKind):
         self.unity_cmd: RunFn = subprocess.run  # what the popup watchdog runs `unity` and `ioreg` through; a test swaps it
         # the dialog the Editor reports itself (editor_status), for when the window list sees nothing: a locked screen
         self.editor_dialogs: Callable[[str], list[str]] = lambda repo: editor_dialogs(repo, self.unity_cmd)
+        # '' when the Editor answers editor_status with no dialog up (editor_answers): then a small window beside it is
+        # one of its own floating panels (an undocked Inspector, a picker), never a dialog waiting for a click
+        self.editor_answers: Callable[[str], str] = lambda repo: editor_answers(repo, run=self.unity_cmd)
         self.unity_asking: set[str] = set()  # repos whose Unity is asked editor_status again right now (watch)
+
+    def dialogs_now(self, repo: str) -> list[str]:
+        """The dialogs Unity shows now: the small windows the window list gives, unless the Editor answers (a modal
+        holds its main thread, so an Editor that answers has none up), else the one editor_status reports."""
+        titles = unity_dialogs(self.windows())
+        if titles and not self.editor_answers(repo):
+            titles = []
+        return titles or self.editor_dialogs(repo)
 
     @staticmethod
     def owns(repo: str | Path) -> bool:
@@ -1499,7 +1510,7 @@ class UnityKind(hub_kinds.PlainKind):
 
             def look(repo: str = repo) -> None:
                 try:
-                    titles = unity_dialogs(self.windows()) or self.editor_dialogs(repo)
+                    titles = self.dialogs_now(repo)
                     self.dialog_row(sup, repo, titles)
                     self.popup_watch(sup, repo, titles)
                 except Exception as e:  # a failed look never takes the hub down
@@ -1608,7 +1619,7 @@ class UnityKind(hub_kinds.PlainKind):
         shown = ", ".join(titles)
         err = restart_unity(repo, version, run=self.unity_cmd)
         self.dialog_since.pop(repo, None)
-        again = unity_dialogs(self.windows()) or self.editor_dialogs(repo)
+        again = self.dialogs_now(repo)
         if err or again:
             what = "it shows {} again".format(", ".join(again)) if again else err
             self.popup_say(sup, repo, "Unity showed {} for {} minutes during the night, so the hub restarted the Editor "
