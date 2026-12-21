@@ -1117,7 +1117,15 @@ class UnityKind(hub_kinds.PlainKind):
                 tree_i, branch_i = hub_git.tree_of(sup.hub.home, repo, t["map"], t["num"])
                 it_i = sup._member_item(item, run, t, tree_i, branch_i)
                 sub_i = {**run, "t": t, "tree": tree_i, "branch": branch_i, "first_base": run.get("base")}
-                at = commits.get(k) or tip
+                commit_k = commits.get(k)
+                at = commit_k or tip
+                src_tree = run.get("tree")
+                if commit_k and src_tree and hub_git.submodule_paths(repo):
+                    why = hub_git.submodules_home(repo, src_tree, commit_k)
+                    if why:
+                        pre_done[k] = {"key": k, "res": sup.runner.fail(it_i, sub_i, "could not land: " + why, commit_k)}
+                        broken = k
+                        continue
                 why = hub_git.make_tree(repo, tree_i, branch_i, at, t.get("paths")) if at else "the checkout has no commit"
                 if why:
                     pre_done[k] = {"key": k, "res": sup.runner.fail(it_i, sub_i, "could not make its worktree: " + hub_base.firstline(why), commits.get(k))}
@@ -1169,7 +1177,7 @@ class UnityKind(hub_kinds.PlainKind):
                 drop_cands(candidates)
                 defer("could not land yet: " + held)
                 return
-            why = hub_git.land(repo, tip)
+            why = hub_git.land(repo, tip, candidates[-1]["tree"])
             if why == hub_git.MOVED:
                 sup.hub.unlock(unity_lock(repo), hub_git._landing_by(bundle_landing))
                 drop_cands(candidates)

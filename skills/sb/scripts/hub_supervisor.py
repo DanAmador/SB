@@ -1969,6 +1969,11 @@ class Supervisor:
         it = self._member_item(item, run, t, tree, branch)
         sub = {**run, "t": t, "tree": tree, "branch": branch, "first_base": run.get("base")}
         at = sha or hub_git._git(repo, "rev-parse", "HEAD")
+        src_tree = run.get("tree")
+        if sha and src_tree and hub_git.submodule_paths(repo):
+            why = hub_git.submodules_home(repo, src_tree, sha)
+            if why:
+                return self.runner.fail(it, sub, "could not land: " + why, sha)
         why = hub_git.make_tree(repo, tree, branch, at, t.get("paths")) if at else "the checkout has no commit"
         if why:
             return self.runner.fail(it, sub, "could not make its worktree: " + hub_base.firstline(why), sha)
