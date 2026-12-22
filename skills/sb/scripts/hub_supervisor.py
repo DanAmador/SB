@@ -2219,9 +2219,9 @@ class Supervisor:
             m = re.fullmatch(r"(.+)#(\d+)", key)
             if (not tree or not branch) and m:
                 tree, branch = hub_git.tree_of(self.hub.home, repo, m.group(1), m.group(2))
-            landing = {"repo": repo, "key": key, "before": rec["before"], "sha": rec["sha"], "own": rec.get("own") or [],
-                       "tree": tree, "branch": branch}
-            err = hub_undo.undo_landing(landing, "the hub's back-out met a git lock; it tries again")
+            undo = {"repo": repo, "key": key, "before": rec["before"], "sha": rec["sha"], "own": rec.get("own") or [],
+                    "tree": tree, "branch": branch}
+            err = hub_undo.undo_landing(undo, "the hub's back-out met a git lock; it tries again")
             if err:
                 print("sb hub: the back-out of {} met a lock and failed again: {}".format(key, err), file=sys.stderr,
                       flush=True)
