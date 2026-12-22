@@ -199,13 +199,16 @@ test.describe("The run's graph", () => {
     const second = await night(page).getByTestId("night-clock").nth(1).boundingBox();
     expect(second?.x ?? 0).toBeGreaterThan(first?.x ?? 0);
     // the now line stands up
-    const now = await night(page).getByTestId("night-now").boundingBox();
+    const line = night(page).getByTestId("night-now");
+    const running = night(page).getByTestId("night-bar").filter({ hasText: "Run the board against the real hub" });
+    // a running ticket's bar ends at it: both are measured again together, since the graph can scroll between two reads
+    await expect(async () => {
+      const [at, bar] = [await line.boundingBox(), await running.boundingBox()];
+      expect(Math.abs((bar?.x ?? 0) + (bar?.width ?? 0) - (at?.x ?? 0))).toBeLessThanOrEqual(3);
+    }).toPass({ timeout: 20_000 });
+    const now = await line.boundingBox();
     expect(now?.height ?? 0).toBeGreaterThan(50);
     expect(now?.width ?? 99).toBeLessThan(6);
-    // a running ticket's bar ends at it
-    const running = night(page).getByTestId("night-bar").filter({ hasText: "Run the board against the real hub" });
-    const bar = await running.boundingBox();
-    expect(Math.abs((bar?.x ?? 0) + (bar?.width ?? 0) - (now?.x ?? 0))).toBeLessThanOrEqual(3);
     // the view opens with the now line a third of the way across
     const frame = await night(page).boundingBox();
     expect(Math.abs((now?.x ?? 0) - (frame?.x ?? 0) - (frame?.width ?? 0) / 3)).toBeLessThanOrEqual(frame === null ? 0 : frame.width * 0.1);
@@ -1185,8 +1188,11 @@ test.describe("Map view", () => {
     const [a, c, d] = [await rect("Batch A"), await rect("Batch C"), await rect("Batch D")];
     const area = await graph.boundingBox();
     if (area === null) throw new Error("the graph is not on screen");
-    // from the empty corner above the first row to the middle of the last box of that row: A, B and C only
-    await page.mouse.move(area.x + 4, a.y - 6);
+    // from the empty space above A to the middle of the last box of that row: A, B and C only. The drag starts well
+    // inside the graph: within 40 px of its edge the drawing slides under the pointer for as long as it stays there, so
+    // on a loaded machine a drag from the edge ticked all five
+    expect(a.x + 20 - area.x).toBeGreaterThan(40);
+    await page.mouse.move(a.x + 20, a.y - 6);
     await page.mouse.down();
     await page.mouse.move(c.x + c.width / 2, a.y + a.height / 2, { steps: 8 });
     await page.mouse.up();
@@ -1207,7 +1213,7 @@ test.describe("Map view", () => {
       await page.emulateMedia({ colorScheme: "dark" });
       await page.reload();
       await expect(graph.getByText("Ticked")).toHaveCount(0);
-      await page.mouse.move(area.x + 4, a.y - 6);
+      await page.mouse.move(a.x + 20, a.y - 6);
       await page.mouse.down();
       await page.mouse.move(c.x + c.width / 2, a.y + a.height / 2, { steps: 8 });
       await page.mouse.up();
@@ -1240,9 +1246,8 @@ test.describe("Map view", () => {
     // queue three by a box again. The page may have scrolled meanwhile so far that the graph's top edge sits
     // under the sticky header, where a drag would start on the header: bring the graph to the middle, then measure again
     await graph.evaluate((el) => { el.scrollIntoView({ block: "center" }); });
-    const [a2, c2, area2] = [await rect("Batch A"), await rect("Batch C"), await graph.boundingBox()];
-    if (area2 === null) throw new Error("the graph is not on screen");
-    await page.mouse.move(area2.x + 4, a2.y - 6);
+    const [a2, c2] = [await rect("Batch A"), await rect("Batch C")];
+    await page.mouse.move(a2.x + 20, a2.y - 6);
     await page.mouse.down();
     await page.mouse.move(c2.x + c2.width / 2, a2.y + a2.height / 2, { steps: 8 });
     await page.mouse.up();
