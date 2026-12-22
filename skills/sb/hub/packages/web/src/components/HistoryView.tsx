@@ -9,9 +9,10 @@ import type { Night, QueueItem } from "@sb-hub/contract";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
+import { HubError } from "@/lib/api.ts";
 import { itemInScope, itemTitle, mapInScope, plural, projOf, withBlockers } from "@/lib/board.ts";
 import { filterItems, OUTCOME_WORDS, OUTCOMES, outcomeOf, runWords, sortNights } from "@/lib/history.ts";
-import { useNight, useNights, useRuns } from "@/lib/hub.ts";
+import { useNight, useNights, useRun, useRuns } from "@/lib/hub.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { chatItems, stateWords, withChats } from "@/lib/night.ts";
 import { HEALTH_TONE, HEALTH_WORDS, itemStatus, type StatusKind } from "@/lib/status.ts";
@@ -31,11 +32,14 @@ export function HistoryView(): React.JSX.Element {
   const nights = useNights();
   const list = sortNights(nights.data?.nights ?? []);
   const open = list.find((n) => n.id === link.night);
+  const standalone = open === undefined && link.run !== "" && (link.night === "" || !nights.isPending);
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
       <h2 className="sr-only">History</h2>
       {open !== undefined ? (
         <NightDetail key={open.id} night={open} />
+      ) : standalone ? (
+        <StandaloneRun key={link.run} runKey={link.run} />
       ) : (
         <>
           <p className="text-xs text-muted-foreground" aria-live="polite">
@@ -50,6 +54,36 @@ export function HistoryView(): React.JSX.Element {
             </ul>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+/** A run opened directly by link (?view=history&run=<key>), without naming a night: live, ended or cleared. */
+function StandaloneRun({ runKey }: { runKey: string }): React.JSX.Element {
+  const q = useRun(runKey);
+  const back = (
+    <Button variant="ghost" size="sm" className="-ml-2 w-fit" onClick={() => { setLink({ night: "", run: "", pic: "" }); }}>
+      <IconArrowLeft aria-hidden />
+      All runs
+    </Button>
+  );
+  if (q.data !== undefined) {
+    return (
+      <div className="flex min-w-0 flex-col gap-3">
+        {back}
+        <RunViewer key={q.data.run.key} run={q.data.run} />
+      </div>
+    );
+  }
+  const missing = q.error instanceof HubError && q.error.status === 404;
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      {back}
+      {q.isPending ? (
+        <p className="text-xs text-muted-foreground" aria-live="polite">Reading the run…</p>
+      ) : (
+        <Empty>{missing ? `Run ${runKey} was not found.` : "The run could not be read."}</Empty>
       )}
     </div>
   );
