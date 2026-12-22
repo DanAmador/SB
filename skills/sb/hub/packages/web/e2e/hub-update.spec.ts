@@ -7,7 +7,7 @@ test.afterEach(async ({ request }) => {
 
 test("the Run tab says how many hub changes wait and what for, and names a switch that went back; screenshots", async ({ page, request }) => {
   await request.post("/api/__hub", { data: { hub_update: { changes: 2, waits: "the worker on demo/board#5", since: 1 } } });
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   const line = page.getByTestId("hub-update");
   await expect(line).toHaveText("hub update waiting: 2 changes, switches on when the worker on demo/board#5 ends");
   await page.screenshot({ path: test.info().outputPath("hub-update-waiting.png") });

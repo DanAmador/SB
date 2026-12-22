@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 /** The Usage panel shows an Antigravity agent's tokens: agy prints no quota share, so it is shown, never paced. */
 test("the Usage panel shows the agy agent's tokens of today and per ticket", async ({ page }) => {
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   await page.getByTestId("status-button").click();
   await expect(page.getByTestId("status")).toBeVisible();
   // the account list shows agy's tokens in place of the 5-hour and week bars it has no reading for
@@ -32,7 +32,7 @@ test("shows the agy quota limit and reset time in the account row and Usage pane
     }
     await route.fulfill({ response: res, json: body });
   });
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   await page.getByTestId("status-button").click();
   await expect(page.getByTestId("status")).toBeVisible();
   const row = page.getByTestId("status").locator('[data-account="agy"]');
@@ -61,7 +61,7 @@ test("shows agy's 5-hour and weekly quota bars when agy usage readings are prese
     }
     await route.fulfill({ response: res, json: body });
   });
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   await page.getByTestId("status-button").click();
   await expect(page.getByTestId("status")).toBeVisible();
   const row = page.getByTestId("status").locator('[data-account="agy"]');

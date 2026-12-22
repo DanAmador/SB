@@ -9,7 +9,7 @@ test("the sidebar lists every map in one list, running first, a stuck map with i
     if (base) rows.push({ ...base, map: "demo/stuck", map_title: "A stuck map", num: 1, state: "waits for you", reason: "a grilling ticket needs you", queued: false, file: "/vault/demo/stuck/issues/1.md" });
     await route.fulfill({ response: res, json: rows });
   });
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   await page.getByRole("button", { name: "Projects and maps" }).click();
   const nav = page.getByRole("navigation", { name: "Projects and maps" });
   await expect(nav.getByText("waits for you")).toBeVisible();

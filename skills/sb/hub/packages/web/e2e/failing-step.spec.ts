@@ -7,7 +7,7 @@ test.afterEach(async ({ request }) => {
 
 test("the Run tab names a queue step that keeps failing, and the line goes once it runs clean; screenshots", async ({ page, request }) => {
   await request.post("/api/__hub", { data: { failing_steps: { start: { error: "KeyError: 'repo'", since: 1, asked: "q1" } } } });
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   const line = page.getByTestId("hub-update");
   await expect(line).toHaveText("queue step start keeps failing: KeyError: 'repo'. The other steps go on");
   await page.screenshot({ path: test.info().outputPath("failing-step.png") });

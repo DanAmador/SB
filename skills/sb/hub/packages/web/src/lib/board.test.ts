@@ -441,7 +441,14 @@ describe("the page link", () => {
     expect(table).toMatchObject({ mv: "table", ts: "queued", tt: "task", tp: "A", sort: "-title", page: "2" });
     expect(readLink(writeLink(table))).toEqual(table);
     expect(readLink("?mv=other").mv).toBe("");
-    expect(readLink("").view).toBe("run");
+    expect(readLink("").view).toBe("home");
+    // a link with no view that names something only Run shows still opens Run, as before Home (ticket 334)
+    expect(readLink("?rt=maps").view).toBe("run");
+    expect(readLink("?view=sessions").view).toBe("run");
+    expect(readLink("?project=sb").view).toBe("run");
+    expect(readLink("?t=sb%2Fone%231").view).toBe("home");
+    const home = { ...readLink(""), project: "sb" };
+    expect(readLink(writeLink(home)).view).toBe("home");
     expect(readLink("?view=runs").view).toBe("run");
     expect(writeLink(readLink("?view=bogus"))).toBe("");
   });

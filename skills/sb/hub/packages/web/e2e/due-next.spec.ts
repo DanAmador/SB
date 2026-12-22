@@ -9,7 +9,7 @@ test("the Run tab lists the timers due next, soonest first; screenshot", async (
   await request.post("/api/__hub", {
     data: { timers: [{ kind: "recheck", target: "demo/board#3", in: 600 }, { kind: "close_off", target: "queue", in: 3 * 3600 }, { kind: "stop", target: "queue", in: 5 * 3600 }] },
   });
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   const line = page.getByTestId("due-next");
   await expect(line).toContainText("Due next");
   await expect(line).toContainText("checks run again (demo/board#3)");

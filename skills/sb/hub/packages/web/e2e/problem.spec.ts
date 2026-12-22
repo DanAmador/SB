@@ -12,7 +12,7 @@ for (const [name, width, height] of [["375", 375, 812], ["1440", 1440, 900]] as 
       const real = await route.fetch();
       await route.fulfill({ response: real, headers: { ...real.headers(), "x-hub-problem": "locks.unity.tree" } });
     });
-    await page.goto("/next/");
+    await page.goto("/next/?view=run");
     await expect(page.getByText("the hub sent something this page does not know: locks.unity.tree")).toBeVisible();
     await expect(page.getByText(/The hub is not answering/)).toHaveCount(0);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `banner-${name}.png`) });

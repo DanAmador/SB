@@ -45,7 +45,7 @@ const app = (more: Record<string, unknown> = {}): string[] => {
     if (input.startsWith("/api/trail")) return Promise.resolve(json(body("trail.json")));
     return Promise.resolve(input.startsWith("/api/state") ? json(stateWith(more)) : json({ ok: false }, 404));
   }));
-  setLink({ rt: "flow" });
+  setLink({ view: "run", rt: "flow" });
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
   return asked;
 };

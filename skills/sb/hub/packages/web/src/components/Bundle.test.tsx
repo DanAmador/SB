@@ -6,6 +6,7 @@ import { addLinks } from "@sb-hub/contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bundleOf } from "@/lib/bundle.ts";
 import { Board } from "./Board.tsx";
+import { setLink } from "@/lib/link.ts";
 
 /**
  * The hub's own answers (ticket 118): a bundle of three as tests/test_hub_runner.py BundleTest recorded it queued,
@@ -32,6 +33,8 @@ afterEach(() => {
 const app = (name: string): void => {
   vi.stubGlobal("fetch", vi.fn((input: string) =>
     Promise.resolve(input.startsWith("/api/state") ? json(state(name)) : input.startsWith("/api/tickets") ? json(tickets()) : json({ ok: false }, 404))));
+  // the bundle shows in Run; a bare link opens Home (ticket 334)
+  setLink({ view: "run" });
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
 };
 

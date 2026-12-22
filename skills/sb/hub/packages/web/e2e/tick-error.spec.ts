@@ -66,7 +66,7 @@ async function onRealHub(page: Page): Promise<void> {
 test("a failing queue loop shows one red line and the Status fold-out names the error; screenshots", async ({ page }) => {
   await onRealHub(page);
   await expect.poll(async () => ((await (await fetch(`http://127.0.0.1:${String(port)}/api/state`)).json()) as { queue: { tick_error?: unknown } }).queue.tick_error, { timeout: 30_000 }).toBeDefined();
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   const line = page.getByTestId("hub-update");
   await expect(line).toHaveCount(1);
   await expect(line).toContainText(/^queue loop failing since \d\d:\d\d.*KeyError: 'session-brief.md names tickets/);

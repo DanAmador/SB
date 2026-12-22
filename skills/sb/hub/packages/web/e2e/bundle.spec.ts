@@ -15,7 +15,7 @@ test.afterEach(async ({ request }) => {
 });
 
 test("a running bundle is one row; opened, it lists each ticket with its state", async ({ page }) => {
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   const now = page.getByTestId("now-panel");
   const running = now.getByRole("region", { name: "Running" });
   const row = running.getByTestId("bundle");

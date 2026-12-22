@@ -3,10 +3,16 @@ import { useSyncExternalStore } from "react";
 import { SHOWS, type Show } from "./board.ts";
 import { Store } from "./store.ts";
 
-/** Run is the landing view: the night map by map. The old ?view=runs and ?view=queue land on it. */
-export const VIEWS = ["run", "waits", "history"] as const;
+/**
+ * Home is the landing view: how the run goes, what needs you, what landed (ticket 334). Run is the night map by map;
+ * the old ?view=runs and ?view=queue land on it, and so does a link with no view that names something only Run shows
+ * (a Run tab, a session, a project or map, the ticket table's filters), as every such link did before Home.
+ */
+export const VIEWS = ["home", "run", "waits", "history"] as const;
 export type View = (typeof VIEWS)[number];
-export const DEFAULT_VIEW: View = "run";
+export const DEFAULT_VIEW: View = "home";
+/** The link keys only the Run view reads: a link with one of them and no view opens Run, not Home. */
+const RUN_KEYS = ["rt", "sess", "project", "map", "mv", "ms", "ts", "tt", "tp", "sort", "page", "s"] as const;
 
 /** The Run view's own tabs: the graph, who runs now, the night map by map, and what can be queued. */
 export const RUN_TABS = ["flow", "maps", "queue"] as const;
@@ -60,7 +66,7 @@ export function readLink(search: string): Link {
   const show = s.get("s");
   const rt = s.get("rt");
   return {
-    view: v === "runs" || v === "queue" ? "run" : (VIEWS.find((x) => x === v) ?? DEFAULT_VIEW),
+    view: v === "runs" || v === "queue" || v === "sessions" ? "run" : (VIEWS.find((x) => x === v) ?? (RUN_KEYS.some((k) => s.has(k)) ? "run" : DEFAULT_VIEW)),
     rt: RUN_TABS.find((x) => x === rt) ?? (v === "queue" ? "queue" : DEFAULT_RUN_TAB),
     q: s.get("q") ?? "",
     project: s.get("project") ?? "",
@@ -93,6 +99,8 @@ export function writeLink(link: Link): string {
     const v = link[k];
     if (v && !(k === "view" && v === DEFAULT_VIEW) && !(k === "rt" && v === DEFAULT_RUN_TAB) && !(k === "s" && v === "ready")) s.set(k, v);
   }
+  // Home with a Run key kept (a project picked before) names itself, or the link would reopen on Run
+  if (link.view === DEFAULT_VIEW && RUN_KEYS.some((k) => s.has(k))) s.set("view", DEFAULT_VIEW);
   const qs = s.toString();
   return qs ? `?${qs}` : "";
 }
@@ -115,7 +123,10 @@ export function setLink(change: Partial<Link>): void {
   const now = link.get();
   // a new project drops the map, which belonged to the old one
   const pChanged = change.project !== undefined && change.project !== now.project && change.map === undefined;
-  const next: Link = { ...now, ...change, ...(pChanged ? { map: "" } : {}) };
+  // a project or map picked on Home (the sidebar, the menu) is shown by Run: go there
+  const picks = (change.project !== undefined && change.project !== "") || (change.map !== undefined && change.map !== "");
+  const toRun = picks && change.view === undefined && now.view === "home" ? { view: "run" as const } : {};
+  const next: Link = { ...now, ...change, ...(pChanged ? { map: "" } : {}), ...toRun };
   // Going somewhere (another view, opening a run, a ticket or a picture) is a step Back returns from; a filter is not.
   const opens = (k: "run" | "t" | "pic"): boolean => now[k] === "" && next[k] !== "";
   const step = next.view !== now.view || next.rt !== now.rt || opens("run") || opens("t") || opens("pic");

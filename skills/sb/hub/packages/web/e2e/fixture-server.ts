@@ -102,6 +102,8 @@ const bareRoute = (): unknown => {
 /** The id of the live run: every item queued while it is live belongs to it, as the hub's own do; with none live
  * an item belongs to no run and waits for Start. */
 let liveId: string | null = "n-live";
+/** POST /api/__idle (home.spec): no run live, nothing queued, nothing asks; POST /api/__restore ends it. */
+let idle = false;
 const item = (key: string, state: QueueItem["state"]): Raw<QueueItem> => ({
   key, kind: "ticket", agent: null, state, note: "", commit: null, tries: 0, started: state === "running" ? now() - 300 : null, ended: null, ...(liveId === null ? {} : { night: liveId }),
 });
@@ -286,7 +288,7 @@ function state(): State {
       "demo/board#8": { agent: "demo/board#8", role: "worker", parent: "queue", project: "/demo", state: "working", note: "reading the usage file", at: start - 400 },
     },
     locks: {}, aliases: {}, charge: { "demo/board": "s-1" }, messages, providers: {},
-    questions: { q1: { agent: "s-1", q: "Ship the new board tonight?", options: ["Yes", "Not yet"], default: "Yes", asked: now() - 10, deadline: now() + 600, answer: null, by: null } },
+    questions: idle ? {} : { q1: { agent: "s-1", q: "Ship the new board tonight?", options: ["Yes", "Not yet"], default: "Yes", asked: now() - 10, deadline: now() + 600, answer: null, by: null } },
     installed: {
       main: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.42, five_hour_resets: now() + 7200, seven_day: 0.3, seven_day_resets: now() + 3 * 86400, at: now() } },
       spare: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.9, five_hour_resets: now() + 3600, seven_day: 0.7, seven_day_resets: now() + 2 * 86400, at: now() } },
@@ -294,6 +296,11 @@ function state(): State {
       agy: { kind: "agy", dir: null, model: null, limited_until: null, tokens: { day: localDay(), tokens_in: 1_284_300, tokens_out: 41_200, cache_read: 0, runs: 3, last: { tokens_in: 25157, tokens_out: 20, cache_read: 0 }, at: now() - 300, per_ticket: { avg: 441_800, n: 3 } } },
     },
     seen: [...seen],
+    // hub branches whose commits are not on the session branch (hub_git.unlanded_rows): one finished, one still running
+    unlanded: idle ? [] : [
+      { repo: "/demo", branch: "sb/demo-board-006", tree: null, ticket: "demo/board#6", commits: 2, reason: "failed" },
+      { repo: "/demo", branch: "sb/demo-board-005", tree: "/hub/worktrees/demo-board-005", ticket: "demo/board#5", commits: 1, reason: "running" },
+    ],
     now: now(),
     // the timers table's pending rows (ticket 137): POST /api/__hub sets them
     timers: hubTimers.map(({ in: wait, ...t }, id) => ({ id: id + 1, repeat: null, status: "pending", ...t, due: now() + wait })),
@@ -598,7 +605,17 @@ createServer((req, res) => {
     if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__advance") { advance(); send(res, 200, { ok: true }); return; }
-    if (req.method === "POST" && path === "/api/__restore") { stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__idle") {
+      idle = true;
+      liveId = null;
+      nights = nights.map((n) => (n.state === "ended" ? n : { ...n, state: "ended" as const, ended: now(), how: "finished" as const }));
+      queue.night = null;
+      queue.items = [];
+      queue.version += 1;
+      send(res, 200, { ok: true });
+      return;
+    }
+    if (req.method === "POST" && path === "/api/__restore") { idle = false; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "GET" && path === "/api/__actions") { send(res, 200, actions); return; }
     if (req.method === "POST" && path?.startsWith("/api/ticket/") === true) {
       const b = TicketActionBody.parse(await body(req));

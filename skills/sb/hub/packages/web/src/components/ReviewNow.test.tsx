@@ -34,7 +34,7 @@ const app = (landed: number, posts: string[] = [], rt: "maps" | "flow" = "maps")
     return Promise.resolve(input.startsWith("/api/state") ? json(stateWith(landed)) : json({ ok: false }, 404));
   }));
   // the button sits above Run's tabs, so every tab shows it
-  setLink({ rt });
+  setLink({ view: "run", rt });
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
 };
 

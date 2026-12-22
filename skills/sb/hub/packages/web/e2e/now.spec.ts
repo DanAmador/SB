@@ -35,7 +35,7 @@ async function between(page: Page): Promise<void> {
 
 test("with no run live, the Now panel still shows the queued job and today's runs, and folds away", async ({ page }) => {
   await between(page);
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   await expect(page.getByTestId("run-head")).toContainText("No run is live");
   // the waiting close-off is nearly always there: the run head does not name it
   await expect(page.getByTestId("outside-run")).toHaveCount(0);
@@ -71,7 +71,7 @@ test("with no run live, the Now panel still shows the queued job and today's run
 test("on a phone the Now panel is a fold above the view", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await between(page);
-  await page.goto("/next/");
+  await page.goto("/next/?view=run");
   await expect(page.getByRole("complementary", { name: "Now and next" })).toHaveCount(0);
   const fold = page.getByTestId("now-panel");
   await expect(fold.locator(":scope > summary")).toContainText("Now1 queued");

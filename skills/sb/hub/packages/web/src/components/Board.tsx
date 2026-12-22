@@ -19,6 +19,7 @@ import { tally } from "./bits.tsx";
 import { BoardContext, type BoardData } from "./context.tsx";
 import { Breadcrumb, MenuButton, SidebarColumn, SidebarSheet } from "./Sidebar.tsx";
 import { HistoryView } from "./HistoryView.tsx";
+import { HomeView } from "./HomeView.tsx";
 import { NowPanel } from "./NowPanel.tsx";
 import { SessionSheet } from "./SessionPanel.tsx";
 import { RunHead } from "./RunHead.tsx";
@@ -50,7 +51,7 @@ function openRow(el: HTMLElement | null): void {
   go?.click();
 }
 
-const VIEW_WORDS: Readonly<Record<View, string>> = { run: "Run", waits: "Waits for you", history: "History" };
+const VIEW_WORDS: Readonly<Record<View, string>> = { home: "Home", run: "Run", waits: "Waits for you", history: "History" };
 
 export function Board(): React.JSX.Element {
   const stateQ = useHubState();
@@ -85,6 +86,7 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
   // the projects with something waiting, counted before the page is narrowed, for Waits' project chips
   const waitProjects = tally([...allWaits.failed, ...allWaits.done].map((i) => itemProject(i, ix.byKey.get(i.key))).concat(allWaits.tickets.map((t) => projOf(t.map))));
   const counts: Readonly<Record<View, number>> = {
+    home: 0,
     run: liveItems(state.queue, state).filter((i) => i.state === "running" && itemInScope(scope, i)).length,
     waits: alerts,
     history: 0,
@@ -162,7 +164,7 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
         };
         if (!document.querySelector("input[data-find]")) setLink({ view: "run", rt: "queue" });
         focus();
-      } else if (ev.key >= "1" && ev.key <= "3") {
+      } else if (ev.key >= "1" && ev.key <= String(VIEWS.length)) {
         const view = VIEWS[Number(ev.key) - 1];
         if (view) setLink({ view });
       } else if (ev.key === "j" || ev.key === "k") {
@@ -234,13 +236,17 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
         <main className={cn("flex min-w-0 flex-1 flex-col gap-6 px-4 py-5 sm:px-6", down && "opacity-60")}>
           <Breadcrumb scope={scope} items={state.queue.items} />
           {down && <Offline lastOk={lastOk} why={why} />}
-          <NowPanel at="top" />
+          {/* Home says how the run goes in its own first line: the phone's Now panel there would push what needs you off the first screen */}
+          {link.view !== "home" && <NowPanel at="top" />}
           {state.queue_lock?.mine === false && (
             <div role="alert" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
               <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
               This hub is read-only: {state.queue_lock.holder} holds the queue lock and runs the queue, not the server answering here.
             </div>
           )}
+          <TabsContent value="home" className="outline-none">
+            <HomeView w={allWaits} />
+          </TabsContent>
           <TabsContent value="run" className="flex flex-col gap-6 outline-none">
             <RunHead />
             <RunView />
