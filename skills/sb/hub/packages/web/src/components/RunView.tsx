@@ -8,6 +8,7 @@ import type * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ago, sessionOf, brokenBuilds, hubLines, type HubFields, dur, endsAt, firstLine, hm, itemTitle, mapTitle, plainReason, plural, projOf, tryOf, showOf, ticketInScope } from "@/lib/board.ts";
+import { HEALTH_TONE, HEALTH_WORDS, STATUS_TONE, type StatusTone } from "@/lib/status.ts";
 import { healthOf, liveState, MARK_WORDS, nightBlocks, nightLine, pairNight, type MapPair, type Mark, type NightBlock, type NightRow, type Pairing } from "@/lib/night.ts";
 import { helperCards, sessionCards, type SessionCard } from "@/lib/sessions.ts";
 import { RUN_TABS, setLink, useLink } from "@/lib/link.ts";
@@ -204,18 +205,19 @@ function MapBlocks({ night, pairing }: { night: ReturnType<typeof nightBlocks>; 
 
 // ---- one map ----
 
-const MARKS: Readonly<Record<Mark, [typeof IconCircleCheck, "ok" | "bad" | "warn" | "brand" | "muted"]>> = {
-  done: [IconCircleCheck, "ok"],
-  landed: [IconGitCommit, "warn"],
-  running: [IconLoader2, "brand"],
-  asks: [IconMessages, "warn"],
-  checking: [IconHourglass, "brand"],
-  next: [IconCircleDashed, "muted"],
-  short: [IconX, "bad"],
-  stopped: [IconBan, "warn"],
-  recheck: [IconBan, "warn"],
-  unclean: [IconHourglass, "warn"],
-  handed: [IconGitCommit, "brand"],
+/** A row's icon; its colour is the one status function's. */
+const MARKS: Readonly<Record<Mark, [typeof IconCircleCheck, StatusTone]>> = {
+  done: [IconCircleCheck, STATUS_TONE.done],
+  landed: [IconGitCommit, STATUS_TONE.landed],
+  running: [IconLoader2, STATUS_TONE.running],
+  asks: [IconMessages, STATUS_TONE.asks],
+  checking: [IconHourglass, STATUS_TONE.checking],
+  next: [IconCircleDashed, STATUS_TONE.next],
+  short: [IconX, STATUS_TONE.short],
+  stopped: [IconBan, STATUS_TONE.stopped],
+  recheck: [IconBan, STATUS_TONE.waiting],
+  unclean: [IconHourglass, STATUS_TONE.waiting],
+  handed: [IconGitCommit, STATUS_TONE.waiting],
 };
 
 function Block({ b, queued, pair }: { b: NightBlock; queued: readonly string[]; pair: MapPair | undefined }): React.JSX.Element {
@@ -337,13 +339,15 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
   const i = r.item;
   const t = ix.byKey.get(i.key);
   const title = itemTitle(i, t);
-  const [Ic, tone] = MARKS[r.mark];
+  // its worker finished and the hub has not moved it on yet: no running ring
+  const over = r.mark === "running" && worker !== undefined && healthOf(worker) === "ended";
+  const [Ic, tone] = over ? [IconHourglass, HEALTH_TONE.finished] as const : MARKS[r.mark];
   const can = !down && !busy;
   const account = i.runner ?? i.agent ?? state.queue.agent ?? "";
   return (
     <li data-key={i.key} data-mark={r.mark} {...(worker ? { "data-worker": healthOf(worker) } : {})} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
       {r.mark === "next" && <TickBox itemKey={i.key} title={title} />}
-      <ToneIcon icon={Ic} tone={tone} label={MARK_WORDS[r.mark]} spin={r.mark === "running"} />
+      <ToneIcon icon={Ic} tone={tone} label={over ? HEALTH_WORDS.finished : MARK_WORDS[r.mark]} spin={r.mark === "running" && !over} />
       <div className={cn("min-w-0 flex-1", bundleOf(i) === null ? "basis-48" : "basis-[calc(100%-4rem)] sm:basis-64")}>
         <RowTitle item={i} title={title} className="line-clamp-2" />
         {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p className={cn("truncate text-xs", r.mark === "short" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
@@ -385,7 +389,7 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
             </Button>
           </>
         )}
-        {(r.mark === "done" || r.mark === "short" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && (
+        {(r.mark === "done" || r.mark === "landed" || r.mark === "short" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && (
           <>
             <span>{MARK_WORDS[r.mark]}</span>
             <FileLinks item={i} />

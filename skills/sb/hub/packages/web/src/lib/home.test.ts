@@ -41,7 +41,7 @@ describe("Home from the hub's recorded state", () => {
     const live = nights.find((n) => n.id === s.queue.night);
     expect(live?.name).toBeTruthy();
     expect(h.run).toBe("paused");
-    expect(h.sentence).toBe(`${live?.name ?? ""} is paused, so nothing new starts: 6 queued.`);
+    expect(h.sentence).toBe(`${live?.name ?? ""} is paused, so nothing new starts: 6 next.`);
     // the open question needs you; the one answered a while ago does not
     expect(h.needs).toEqual([{ kind: "question", id: "00000001", q: "Which port?", options: ["5173", "5174"], fallback: "5173" }]);
     // the cleared close-off job is housekeeping, the skipped one did not land
@@ -68,6 +68,15 @@ describe("Home from the hub's recorded state", () => {
     expect(h.landed[0]?.media).toEqual(["after.png"]);
     const after = build({ ...done, seen: [`repo/one#3@${String(s.now - 10)}`] });
     expect(after.landed.map((i) => i.key)).toEqual(["repo/one#2"]);
+  });
+
+  it("counts the recorded night as the Run head does, and its landed ticket as landed, not as a run that fell short", () => {
+    const night = (name: string): unknown => JSON.parse(readFileSync(join(FIX, "night", name), "utf8"));
+    const s = State.parse(addLinks("GET /api/state", night("state.json"), ctx));
+    const its = NightsAnswer.parse(night("nights.json")).nights;
+    const h = homeOf(s, waitsFor(s, [], ticketIndex([], s), new Set()), its);
+    expect(h.sentence).toBe(`${its[0]?.name ?? ""} is going: 1 done · 1 landed, need your look.`);
+    expect(h.needs.flatMap((n) => (n.kind === "landed" || n.kind === "failed" ? [[n.kind, n.item.key]] : []))).toEqual([["landed", "repo/one#1"]]);
   });
 
   it("counts finished work stuck on a branch from hub_git's own rows, not what still runs or waits", () => {

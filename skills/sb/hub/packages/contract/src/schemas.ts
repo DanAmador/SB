@@ -681,6 +681,8 @@ export const NightCounts = z.strictObject({
   running: z.number().int(),
   done: z.number().int(),
   failed: z.number().int(),
+  /** Of the failed, those whose work landed (the second pass said partly or not met). Absent from an older hub. */
+  landed: z.number().int().optional(),
   skipped: z.number().int(),
   not_reached: z.number().int(),
   /** Landed (its commit is in the code) but its review could not start: counted apart so a night cannot end quietly. */
@@ -797,6 +799,8 @@ export const Run = z.strictObject({
   model: z.string().nullable(),
   started: Seconds.nullable(),
   ended: Seconds.nullable(),
+  /** When its work landed: a failed run with one needs the owner's look, nothing broke. */
+  landed_at: Seconds.nullable().optional(),
   commit: z.string().nullable(),
   tries: z.number().int(),
   /** How many actions the worker's hook refused, and the last few ("refused: Bash: ..."). */
@@ -983,7 +987,13 @@ export const MapTicket = z.strictObject({
   /** 1-based place among the queued tickets, or null when it is not queued. */
   place: z.number().int().nullable(),
   /** The outcome of its last queue run, or null when it never ran. */
-  last_run: z.strictObject({ state: z.string(), note: z.string(), ended: Seconds.nullable() }).nullable(),
+  last_run: z.strictObject({
+    state: z.string(),
+    note: z.string(),
+    ended: Seconds.nullable(),
+    /** When its work landed; a failed run with it landed and waits for the owner's look. Absent from an older hub. */
+    landed_at: Seconds.nullable().optional(),
+  }).nullable(),
   blocked_by: z.array(Blocker),
   file: z.string(),
   links: Links,

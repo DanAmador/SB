@@ -17,6 +17,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SBMAP, SCRIPT, free_port, go  # noqa: E402
@@ -304,10 +305,15 @@ def alive(pid):
     return bool(stat) and not stat.startswith("Z")
 
 
-def state_fixture(state, root, name):
-    """Write a real /api/state answer, its temp paths, shas, times and pids made stable, as a contract fixture the
-    hub's Vitest tests parse (packages/contract/fixtures/state/<name>)."""
+def state_fixture(state, root, name, folder="state", subs=None):
+    """Write a real /api/state answer (or another route's, in `folder`), its temp paths, shas, times and pids made
+    stable, as a contract fixture the hub's Vitest tests parse (packages/contract/fixtures/<folder>/<name>). `subs`:
+    more text to replace, such as a run's random id."""
     text = json.dumps(state, indent=1, sort_keys=True).replace(str(root), "/tmp/sb")
+    for path in (os.path.realpath(root), str(root)):  # an obsidian:// link carries the path percent-encoded
+        text = text.replace(quote(path, safe=""), "%2Ftmp%2Fsb")
+    for old, new in (subs or {}).items():
+        text = text.replace(old, new)
     text = re.sub(r"\b[0-9a-f]{40}\b", "0" * 40, text)
     text = re.sub(r"\b[0-9a-f]{9}\b", "0" * 9, text)
     text = re.sub(r"\d{4}-\d{2}-\d{2}-", "2026-11-13-", text)
@@ -326,7 +332,7 @@ def state_fixture(state, root, name):
     text = re.sub(r'"[0-9a-f]{8}": \{', '"00000000": {', text)
     for qid in set(re.findall(r'"qid": "([0-9a-f]{8})"', text)):
         text = text.replace('"{}"'.format(qid), '"00000000"')
-    fixture =Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / "state" / name
+    fixture = Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / folder / name
     fixture.parent.mkdir(exist_ok=True)
     fixture.write_text(text + "\n", encoding="utf-8")
 
@@ -1682,6 +1688,31 @@ class ReviewTest(RunnerCase):
             self.assertEqual(item["review"], str(Path(item["run"]) / "{}-review.md".format(num)))
         self.assertIn("A: failed, judged partly by the Opus review", self.board())
         self.assertEqual(self.items()["repo/one#2"]["note"].count("not met"), 2)  # the verdict, and the item
+
+    def test_a_night_with_a_landed_partly_ticket_is_recorded_for_the_page(self):
+        """One live run where A's work landed but the review said partly (twice) and B ended done: the hub's own
+        /api/state, /api/nights, /api/map and /api/tickets answers, kept as fixtures/night/ so the page's tests count a
+        real night."""
+        self.verdicts = {"repo/one#1": "partly"}
+        self.tick_all()
+        self.hub.night_start()  # the page's Start: the run stays live until it is stopped, its items on the line
+        self.until(lambda: self.state_of("repo/one#1") == "failed" and self.state_of("repo/one#2") == "done")
+        self.clock.t += sbhub.TICKETS_CACHED_FOR + 1  # the ticket lists are read afresh: A open again, B resolved
+        state = self.hub.state()
+        items = {i["key"]: i for i in state["queue"]["items"]}
+        self.assertEqual((items["repo/one#1"]["verdict"], bool(items["repo/one#1"].get("landed_at"))), ("partly", True))
+        nights = self.hub.nights()
+        night = nights["nights"][0]
+        self.assertEqual((night["state"], night["counts"]["failed"], night["counts"]["landed"], night["counts"]["done"]),
+                         ("live", 1, 1, 1))
+        last = {t["num"]: t["last_run"] for t in self.hub.map_tickets("repo/one")["tickets"]}
+        self.assertTrue(last[1]["landed_at"])
+        subs = {night["id"]: "night-landed"}
+        state["queue"]["version"] = 40  # how many writes the run took depends on timing
+        state_fixture(state, self.root, "state.json", "night", subs)
+        state_fixture(nights, self.root, "nights.json", "night", subs)
+        state_fixture(self.hub.map_tickets("repo/one"), self.root, "map.json", "night", subs)
+        state_fixture(self.hub.tickets(), self.root, "tickets.json", "night", subs)
 
     def test_a_night_that_ends_closes_the_maps_it_finished(self):
         self.sup.close_off = True  # the morning housekeeping, which closing finished maps is part of

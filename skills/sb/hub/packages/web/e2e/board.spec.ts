@@ -382,7 +382,7 @@ test.describe("Run tab", () => {
 
   test("one line for the night, a block per map in the queue's order with its counts; Running now holds only what runs", async ({ page }) => {
     await page.goto("/next/?rt=maps");
-    await expect(page.getByTestId("night-line")).toContainText("3 running · 1 next · 1 done · 2 fell short");
+    await expect(page.getByTestId("night-line")).toContainText("1 done · 3 running · 1 next · 2 fell short");
     expect(await order(page)).toEqual(["demo/board", "other/site"]);
     const board = page.getByRole("region", { name: "The demo board" });
     await expect(board.getByTestId("counts")).toHaveText("1 done · 2 running · 1 next · 1 fell short");
@@ -498,9 +498,9 @@ test("the table's filters live in the page link; the panel opens as a sheet; one
 test("Waits for you: the question first, then the failed run in plain words, then the done run with its checks", async ({ page }) => {
   await page.goto("/next/?view=waits");
   const parts = page.locator("main section h2");
-  await expect(parts).toHaveText(["Questions", "Failed", "Done", "Tickets that need a decision"]);
+  await expect(parts).toHaveText(["Questions", "Fell short", "Done", "Tickets that need a decision"]);
   await expect(page.getByRole("article", { name: /Question from Charting the board/ })).toBeVisible();
-  const failed = page.getByRole("region", { name: "Failed" });
+  const failed = page.getByRole("region", { name: "Fell short" });
   await expect(failed.getByText("ended without a commit")).toBeVisible();
   await expect(failed.getByRole("button", { name: "Run again" })).toBeVisible();
   const done = page.getByRole("region", { name: "Done" });
@@ -516,11 +516,11 @@ test("Waits for you: the question first, then the failed run in plain words, the
   await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("3");
 
   // Open the run: it is marked seen, so it leaves Waits for you and sits in History
-  await page.getByRole("region", { name: "Failed" }).getByRole("button", { name: "Open the run" }).first().click();
+  await page.getByRole("region", { name: "Fell short" }).getByRole("button", { name: "Open the run" }).first().click();
   await expect(page).toHaveURL(/view=history/);
   await page.goBack(); // Back returns to Waits for you
   await expect(page).toHaveURL(/view=waits/);
-  await expect(page.getByRole("region", { name: "Failed" }).getByRole("listitem")).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(1);
   await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("2");
 });
 
@@ -573,8 +573,8 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
 
   // Waits for you: the shop's failed run only, no question, no done run
   await page.keyboard.press("3");
-  await expect(page.getByRole("region", { name: "Failed" }).getByRole("listitem")).toHaveCount(1);
-  await expect(page.getByRole("region", { name: "Failed" })).toContainText("pnpm test failed");
+  await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "Fell short" })).toContainText("pnpm test failed");
   await expect(page.getByRole("region", { name: "Done" })).toHaveCount(0);
   await expect(page.getByRole("article", { name: /Question from/ })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("1");
@@ -792,10 +792,10 @@ test.describe("The live run and its history", () => {
     await expect(tickets.locator("li[data-key='demo/board#2']").getByRole("link", { name: "Report" })).toHaveAttribute("href", /^obsidian:/);
     await expect(tickets.locator("li[data-key='demo/board#2']").getByRole("link", { name: "Log" })).toHaveAttribute("href", /^obsidian:/);
     // the filters work inside the run
-    await page.getByRole("group", { name: "Outcome" }).getByRole("button", { name: "failed" }).click();
+    await page.getByRole("group", { name: "Outcome" }).getByRole("button", { name: "fell short" }).click();
     await expect(tickets.getByRole("listitem")).toHaveCount(1);
     await expect(tickets).toContainText("Sweep the old attic");
-    await page.getByRole("group", { name: "Outcome" }).getByRole("button", { name: "failed" }).click();
+    await page.getByRole("group", { name: "Outcome" }).getByRole("button", { name: "fell short" }).click();
     await page.getByRole("searchbox", { name: "Search tickets" }).fill("drag");
     await expect(tickets.getByRole("listitem")).toHaveCount(1);
     await page.getByRole("searchbox", { name: "Search tickets" }).fill("");
@@ -877,7 +877,7 @@ test("screenshots of Waits for you", async ({ page }) => {
   await page.waitForTimeout(300);
   await page.screenshot({ path: to("waits-before.png") });
   await page.getByRole("button", { name: "Mark all seen" }).click();
-  await expect(page.getByRole("region", { name: "Failed" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Fell short" })).toHaveCount(0);
   await page.waitForTimeout(300);
   await page.screenshot({ path: to("waits-after.png") });
 });

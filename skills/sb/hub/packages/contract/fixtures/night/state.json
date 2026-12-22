@@ -1,0 +1,390 @@
+{
+ "agents": {},
+ "aliases": {},
+ "charge": {},
+ "installed": {
+  "main": {
+   "dir": "/tmp/sb/.claude-main",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null,
+   "probed": 1794528000.0
+  },
+  "spare": {
+   "dir": "/tmp/sb/.claude-spare",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null
+  }
+ },
+ "locks": {},
+ "messages": {},
+ "now": 0,
+ "providers": {},
+ "questions": {},
+ "queue": {
+  "agent": "main",
+  "bases": {},
+  "items": [
+   {
+    "after": [],
+    "agent": null,
+    "base_sha": "0000000000000000000000000000000000000000",
+    "branch": null,
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "000000000000",
+     "over": false,
+     "recheck": false
+    },
+    "checked": null,
+    "checks": [
+     {
+      "cmd": "true",
+      "code": 0,
+      "secs": 0,
+      "tail": ""
+     }
+    ],
+    "commit": "0000000000000000000000000000000000000000",
+    "digested": true,
+    "done_when_lock": {
+     "hash": "a332a8eb2feec9df5d2163bc12ac2a3b67bd8f9844fd91b1257eae6a2f0b9937",
+     "text": "1. Command: the test works."
+    },
+    "ended": 1794528000.0,
+    "first_base": "0000000000000000000000000000000000000000",
+    "key": "repo/one#2",
+    "kind": "ticket",
+    "landed_at": 1794528000.0,
+    "layer": null,
+    "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2.log",
+    "log_start": 0,
+    "map": "repo/one",
+    "map_title": "repo/one",
+    "media": [],
+    "model": "sonnet",
+    "night": "night-landed",
+    "note": "resolved, commit 000000000",
+    "paths": null,
+    "pid": null,
+    "pid_start": null,
+    "rechecks": null,
+    "repo": "/tmp/sb/repoA",
+    "review": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2-review.md",
+    "review_run": {
+     "agent": "main",
+     "at": 1794528000.0,
+     "fit": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/review-fit.md",
+     "limit": 1200,
+     "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/review.log",
+     "pid": 0,
+     "pid_start": "Mon Nov 16 10:05:45 2026",
+     "repo": "/tmp/sb/repoA",
+     "start": 0,
+     "tree": "/tmp/sb/hub/review-trees/repoA-repo-one-1-1794528000"
+    },
+    "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+    "runner": "main",
+    "session": "00000000-0000-0000-0000-000000000000",
+    "session_dir": "/tmp/sb/.claude-main",
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "landed, not judged yet: the Opus review judges it with its map's next batch",
+      "state": "landed",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "the review runs on main (Claude, opus): Claude built the work, Claude reviews it; not a counter-review: no other program than Claude is installed; it waited 0 minutes",
+      "state": "review",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "resolved, commit 000000000",
+      "state": "done",
+      "try": 1
+     }
+    ],
+    "started": 1794528000.0,
+    "state": "done",
+    "title": "B",
+    "tree": null,
+    "tries": 0,
+    "verdict": "finished"
+   },
+   {
+    "after": [],
+    "agent": null,
+    "base_sha": "0000000000000000000000000000000000000000",
+    "branch": null,
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "000000000000",
+     "over": false,
+     "recheck": false
+    },
+    "checked": null,
+    "checks": [
+     {
+      "cmd": "true",
+      "code": 0,
+      "secs": 0,
+      "tail": ""
+     }
+    ],
+    "commit": "0000000000000000000000000000000000000000",
+    "digested": true,
+    "done_when_lock": {
+     "hash": "a332a8eb2feec9df5d2163bc12ac2a3b67bd8f9844fd91b1257eae6a2f0b9937",
+     "text": "1. Command: the test works."
+    },
+    "ended": 1794528000.0,
+    "fails": [
+     {
+      "commit": "0000000000000000000000000000000000000000",
+      "model": "sonnet",
+      "why": "judged partly by the Opus review; one more try with its findings: It works.: not met: the fake reviewer found no test for it"
+     },
+     {
+      "commit": "0000000000000000000000000000000000000000",
+      "model": "sonnet",
+      "why": "judged partly by the Opus review; a third and last try, after everything else queued, told the tickets around it: It works.: not met: the fake reviewer found no test for it"
+     }
+    ],
+    "first_base": "0000000000000000000000000000000000000000",
+    "key": "repo/one#1",
+    "kind": "ticket",
+    "landed_at": 1794528000.0,
+    "layer": null,
+    "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
+    "log_start": 2864,
+    "map": "repo/one",
+    "map_title": "repo/one",
+    "media": [],
+    "model": "opus",
+    "night": "night-landed",
+    "note": "judged partly by the Opus review after its third try: It works.: not met: the fake reviewer found no test for it",
+    "paths": null,
+    "pid": null,
+    "pid_start": null,
+    "rechecks": null,
+    "redo": {
+     "base": "0000000000000000000000000000000000000000",
+     "commit": "0000000000000000000000000000000000000000",
+     "commits": [
+      "0000000000000000000000000000000000000000",
+      "0000000000000000000000000000000000000000"
+     ],
+     "findings": [
+      "- It works.: not met: the fake reviewer found no test for it"
+     ],
+     "n": 2,
+     "review": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review-2.md",
+     "verdict": "partly"
+    },
+    "repo": "/tmp/sb/repoA",
+    "review": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review.md",
+    "review_run": {
+     "agent": "main",
+     "at": 1794528000.0,
+     "fit": null,
+     "limit": 900,
+     "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-review.log",
+     "pid": 0,
+     "pid_start": "Mon Nov 16 10:05:45 2026",
+     "repo": "/tmp/sb/repoA",
+     "start": 1597,
+     "tree": "/tmp/sb/hub/review-trees/repoA-repo-one-1-1794528000"
+    },
+    "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+    "runner": "main",
+    "session": "00000000-0000-0000-0000-000000000000",
+    "session_dir": "/tmp/sb/.claude-main",
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "landed, not judged yet: the Opus review judges it with its map's next batch",
+      "state": "landed",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "the review runs on main (Claude, opus): Claude built the work, Claude reviews it; not a counter-review: no other program than Claude is installed; it waited 0 minutes",
+      "state": "review",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "judged partly by the Opus review; one more try with its findings: It works.: not met: the fake reviewer found no test for it",
+      "state": "queued",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "landed, not judged yet: the Opus review judges it with its map's next batch",
+      "state": "landed",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "the review runs on main (Claude, opus): Claude built the work, Claude reviews it; not a counter-review: no other program than Claude is installed; it waited 0 minutes",
+      "state": "review",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "judged partly by the Opus review; a third and last try, after everything else queued, told the tickets around it: It works.: not met: the fake reviewer found no test for it",
+      "state": "queued",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "starting",
+      "state": "running",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "landed, not judged yet: the Opus review judges it with its map's next batch",
+      "state": "landed",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "the review runs on main (Claude, opus): Claude built the work, Claude reviews it; not a counter-review: no other program than Claude is installed; it waited 0 minutes",
+      "state": "review",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "judged partly by the Opus review after its third try: It works.: not met: the fake reviewer found no test for it",
+      "state": "failed",
+      "try": 3
+     }
+    ],
+    "started": 1794528000.0,
+    "state": "failed",
+    "title": "A",
+    "tree": null,
+    "tries": 2,
+    "verdict": "partly"
+   }
+  ],
+  "maps": [
+   "repo/one"
+  ],
+  "night": "night-landed",
+  "paused": false,
+  "repos": {},
+  "runs": {},
+  "seeded": true,
+  "stop_at": null,
+  "version": 40
+ },
+ "seen": [],
+ "timers": [],
+ "unlanded": []
+}

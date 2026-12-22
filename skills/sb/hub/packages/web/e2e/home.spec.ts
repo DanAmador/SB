@@ -22,7 +22,7 @@ test("the bare link opens Home: the run's sentence, what needs you, what landed 
   await expect(views(page).getByRole("tab", { name: /^Home/ })).toHaveAttribute("aria-selected", "true");
   await expect(views(page).getByRole("tab").first()).toHaveText(/^Home/);
   const home = page.getByTestId("home");
-  await expect(home.getByTestId("home-sentence")).toHaveText(/ is going: \d+ running/);
+  await expect(home.getByTestId("home-sentence")).toHaveText(/ is going: .*\d+ running/);
   // what needs you: the open question with its answers, the failed runs each with one button
   const needs = home.getByTestId("home-needs");
   await expect(needs.getByText("Ship the new board tonight?")).toBeVisible();

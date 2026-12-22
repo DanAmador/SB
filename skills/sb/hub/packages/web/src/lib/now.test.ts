@@ -38,15 +38,19 @@ describe("dayBlocks", () => {
       [item("a#9", "running", { started: FROM + 8000, runner: "codex" })],
       title, FROM, TO,
     );
-    expect(blocks.map((b) => [b.key, b.lane, b.start - FROM, b.end - FROM, b.outcome])).toEqual([
+    expect(blocks.map((b) => [b.key, b.lane, b.start - FROM, b.end - FROM, b.words])).toEqual([
       ["a#1", 0, 0, 3600, "done"],
       ["a#2", 1, 1800, 7200, "done"],
-      ["a#3", 0, 7200, 9000, "failed"],
+      ["a#3", 0, 7200, 9000, "fell short"],
       ["a#9", 1, 8000, TO - FROM, "running"],
     ]);
     expect(lanes).toBe(2);
     expect(blocks[3]?.title).toBe("Item a#9");
     expect(blocks[3]?.account).toBe("codex");
+  });
+  it("tells a failed run whose work landed from one that fell short", () => {
+    const { blocks } = dayBlocks([run("a#1", FROM, FROM + 60, { outcome: "failed", landed_at: FROM + 30 }), run("a#2", FROM, FROM + 60, { outcome: "failed" }), run("a#3", FROM, FROM + 60, { outcome: "unknown" })], [], title, FROM, TO);
+    expect(blocks.map((b) => [b.kind, b.tone])).toEqual([["landed", "warn"], ["short", "bad"], ["unknown", "muted"]]);
   });
   it("leaves out a run with no end, which the queue draws as running, and has one lane on an empty day", () => {
     expect(dayBlocks([run("a#1", FROM, null)], [], title, FROM, TO)).toEqual({ blocks: [], lanes: 1 });

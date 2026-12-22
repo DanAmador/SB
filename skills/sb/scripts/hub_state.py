@@ -159,6 +159,7 @@ class NightCounts(TypedDict):
     running: int
     not_reached: int
     unreviewed: int  # failed tickets whose commit landed but whose review could not start
+    landed: int  # of the failed, those whose work landed: they need the owner's look, nothing broke
 
 
 class NightView(TypedDict):
@@ -1840,7 +1841,8 @@ class Hub:
             past = [i for i in reversed(self._past_live()) if i["kind"] == "ticket"]  # not in history.db yet
             for i in old + past + items:  # the newest wins
                 if i["state"] != "queued":
-                    ran[i["key"]] = {"state": i["state"], "note": i.get("note") or "", "ended": i.get("ended")}
+                    ran[i["key"]] = {"state": i["state"], "note": i.get("note") or "", "ended": i.get("ended"),
+                                     "landed_at": i.get("landed_at")}
         out = []
         for t in got["tickets"]:
             key = "{}#{}".format(got["map"], t["num"])
@@ -2109,7 +2111,8 @@ class Hub:
         return {"items": len(items), "queued": states.count("queued"), "done": states.count("done"),
                 "failed": states.count("failed"), "skipped": states.count("skipped"),
                 "running": sum(1 for s in states if s not in ("queued", "done", "failed", "skipped")),
-                "not_reached": len(not_reached), "unreviewed": sum(1 for i in items if i.get("unreviewed"))}
+                "not_reached": len(not_reached), "unreviewed": sum(1 for i in items if i.get("unreviewed")),
+                "landed": sum(1 for i in items if i.get("state") == "failed" and i.get("landed_at"))}
 
     def _night_view(self, night: Night, with_items: bool = False) -> NightView:
         items = night.get("items")
@@ -2130,7 +2133,7 @@ class Hub:
         with self._lock:
             live = [self._night_view(n) for n in self._data["nights"]]
         ids = {v["id"] for v in live}
-        views = [self._night_view(cast(Night, {**n, "items": [{"state": st} for st in n.pop("states")]}))
+        views = [self._night_view(cast(Night, {**n, "items": n.pop("counted")}))
                  for n in kept if n["id"] not in ids] + live  # oldest first: history.db's, then the live state's
         views.reverse()
         views.sort(key=lambda v: -v["started"])  # stable: nights that started at once keep newest first

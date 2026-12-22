@@ -177,6 +177,16 @@ describe("fixtures written by the hub", () => {
     expect(state.locks).toEqual({});
     expect(state.queue.checking?.["repo/one#1"]?.key).toBe("repo/one#1");
   });
+
+  it("takes one live run with a landed ticket the review said partly (tests/test_hub_runner.py ReviewTest)", () => {
+    const read = (name: string): unknown => JSON.parse(readFileSync(join(dir, "night", name), "utf8"));
+    const state = State.parse(addLinks("GET /api/state", read("state.json"), bare()));
+    const landed = state.queue.items.find((i) => i.key === "repo/one#1");
+    expect([landed?.state, landed?.verdict, (landed?.landed_at ?? 0) > 0]).toEqual(["failed", "partly", true]);
+    const nights = answerSchema("GET /api/nights", 200)?.parse(read("nights.json")) as { nights: { counts: { failed: number; landed?: number } }[] };
+    expect(nights.nights[0]?.counts).toMatchObject({ failed: 1, landed: 1 });
+    expect(answerSchema("GET /api/map", 200)?.safeParse(addLinks("GET /api/map", read("map.json"), bare())).success).toBe(true);
+  });
 });
 
 describe("the schemas refuse what the hub never sends", () => {

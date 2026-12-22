@@ -1,8 +1,8 @@
 /** A run beside the History list: what it was, then Pictures, Checks, Report and Log, and the three things to do next. */
-import { IconArrowLeft, IconBan, IconCircleCheck, IconHelpCircle, IconNotebook, IconPlayerPlay, IconTicket, IconX } from "@tabler/icons-react";
+import { IconArrowLeft, IconBan, IconCircleCheck, IconGitCommit, IconHelpCircle, IconNotebook, IconPlayerPlay, IconTicket, IconX } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import type * as React from "react";
-import type { Run, RunDetail, RunOutcome } from "@sb-hub/contract";
+import type { Run, RunDetail } from "@sb-hub/contract";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,19 +11,16 @@ import { mediaUrl } from "@/lib/api.ts";
 import { hm, plural, seenKey } from "@/lib/board.ts";
 import { minutesOf, searchLog } from "@/lib/history.ts";
 import { useRun } from "@/lib/hub.ts";
+import { canQueueAgain, runStatus, type StatusKind } from "@/lib/status.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { cn } from "@/lib/utils";
 import { Empty, ToneIcon } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { isClip, PictureViewer } from "./PictureViewer.tsx";
+import { GoodEnough } from "./WaitsView.tsx";
 
-export const OUTCOME = {
-  done: [IconCircleCheck, "done", "ok", "ok"],
-  failed: [IconX, "failed", "bad", "bad"],
-  skipped: [IconBan, "skipped", "warn", "warn"],
-  unknown: [IconHelpCircle, "unknown", "muted", "neutral"],
-} as const satisfies Record<RunOutcome, readonly [unknown, string, string, string]>;
+const ENDED_ICON: Readonly<Partial<Record<StatusKind | "unknown", typeof IconCircleCheck>>> = { done: IconCircleCheck, landed: IconGitCommit, short: IconX, stopped: IconBan };
 
 export function RunViewer({ run }: { run: Run }): React.JSX.Element {
   const { ix, enqueue, down, writes, state } = useBoard();
@@ -36,9 +33,11 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
   const q = useRun(run.key);
   const detail: RunDetail | undefined = q.data;
   const shown = detail?.run ?? run;
-  const [Ic, word, tone, badge] = OUTCOME[shown.outcome];
+  const st = runStatus(shown);
+  const landed = st.kind === "landed";
   const mins = minutesOf(shown);
-  const again = ix.byKey.has(run.key) && !ix.live.has(run.key) && !ix.doneKeys.has(run.key);
+  const open = ix.byKey.has(run.key);
+  const again = open && !ix.live.has(run.key) && !ix.doneKeys.has(run.key);
   const pictures = shown.pictures;
   return (
     <section aria-label="Run" className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 lg:sticky lg:top-16 lg:max-h-[calc(100dvh-5rem)] lg:overflow-auto">
@@ -52,11 +51,11 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
-        <Badge tone={badge} className="gap-1 text-sm">
-          <ToneIcon icon={Ic} tone={tone} label={word} />
-          {word}
+        <Badge tone={st.tone === "muted" ? "neutral" : st.tone} className="gap-1 text-sm">
+          <ToneIcon icon={ENDED_ICON[st.kind] ?? IconHelpCircle} tone={st.tone} label={st.words} />
+          {st.words}
         </Badge>
-        {shown.reason !== "" && <span className={shown.outcome === "failed" ? "text-destructive" : "text-warn"}>{shown.reason}</span>}
+        {shown.reason !== "" && <span className={st.tone === "bad" ? "text-destructive" : "text-warn"}>{shown.reason}</span>}
       </div>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
         {(
@@ -76,10 +75,14 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
         ))}
       </dl>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant={shown.outcome === "done" ? "outline" : "brand"} disabled={down || !again} title={again ? "Queue this ticket again" : "Its ticket is not open any more"} onClick={() => { void enqueue(run.key); }}>
-          <IconPlayerPlay aria-hidden />
-          Run again
-        </Button>
+        {/* its work landed: the main button closes the ticket; running it again would pay for finished work */}
+        {landed && open && <GoodEnough i={shown} size="sm" />}
+        {(shown.outcome === "unknown" || canQueueAgain({ state: shown.outcome, landed_at: shown.landed_at })) && (
+          <Button size="sm" variant="brand" disabled={down || !again} title={again ? "Queue this ticket again" : "Its ticket is not open any more"} onClick={() => { void enqueue(run.key); }}>
+            <IconPlayerPlay aria-hidden />
+            Run again
+          </Button>
+        )}
         {shown.links.report !== null && (
           <Button size="sm" variant="outline" asChild>
             <a href={shown.links.report}><IconNotebook aria-hidden />Report in Obsidian</a>

@@ -49,14 +49,14 @@ test("with no run live, the Now panel still shows the queued job and today's run
   await expect(queued.getByTestId("close-off-next")).toHaveText(/^Morning note at /);
   const clock = panel.getByTestId("today-clock");
   await expect(clock.locator("[data-outcome=done]")).toHaveCount(1);
-  await expect(clock.locator("[data-outcome=failed]")).toHaveCount(1);
+  await expect(clock.locator("[data-outcome=short]")).toHaveCount(1);
   // the two runs overlap, so they sit side by side
-  const [a, b] = await Promise.all([clock.locator("[data-outcome=done]").boundingBox(), clock.locator("[data-outcome=failed]").boundingBox()]);
+  const [a, b] = await Promise.all([clock.locator("[data-outcome=done]").boundingBox(), clock.locator("[data-outcome=short]").boundingBox()]);
   expect(a && b && Math.abs(a.x - b.x) > 10).toBe(true);
   await page.screenshot({ path: test.info().outputPath("now-1440.png") });
 
   // a block opens its run in History
-  await clock.locator("[data-outcome=failed]").click();
+  await clock.locator("[data-outcome=short]").click();
   await expect(page).toHaveURL(/view=history/);
   await expect(page).toHaveURL(/run=other%2Fsite%234/);
 

@@ -8,6 +8,7 @@
         "commit": "abc1234",
         "ended": 1794441600.0,
         "key": "repo/one#7",
+        "landed_at": null,
         "links": {
           "board": null,
           "log": "obsidian://open?path=%2Ffixture%2FVault%2Fwayfinder%2Frepo%2Fruns%2F2026-11-12-one%2F7.log",

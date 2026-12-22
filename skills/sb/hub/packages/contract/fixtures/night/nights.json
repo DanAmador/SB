@@ -1,0 +1,26 @@
+{
+ "nights": [
+  {
+   "by": null,
+   "counts": {
+    "done": 1,
+    "failed": 1,
+    "items": 2,
+    "landed": 1,
+    "not_reached": 0,
+    "queued": 0,
+    "running": 0,
+    "skipped": 0,
+    "unreviewed": 0
+   },
+   "drain": false,
+   "ended": null,
+   "how": null,
+   "id": "night-landed",
+   "name": "Night of 2026-11-13, 01:00",
+   "not_reached": [],
+   "started": 1794528000.0,
+   "state": "live"
+  }
+ ]
+}

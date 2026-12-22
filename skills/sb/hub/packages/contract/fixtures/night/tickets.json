@@ -1,0 +1,49 @@
+[
+ {
+  "after": [],
+  "agent": null,
+  "blocked_by": [],
+  "blocked_by_open": [],
+  "bundle": null,
+  "check": "tests",
+  "checks": [
+   "true"
+  ],
+  "checks_from": "map",
+  "claimed_by": null,
+  "contracts": [],
+  "created": "2026-12-22",
+  "digest": "",
+  "digest_path": "/tmp/sb/Vault/wayfinder/repo/one/digest.md",
+  "done_when": "1. Command: the test works.",
+  "file": "/tmp/sb/Vault/wayfinder/repo/one/issues/001 A.md",
+  "has_done_when": true,
+  "layer": null,
+  "map": "repo/one",
+  "map_order": 0,
+  "map_title": "repo/one",
+  "names": [],
+  "not_ready": [],
+  "num": 1,
+  "options": [],
+  "out": "",
+  "paths": [
+   "one/"
+  ],
+  "position": null,
+  "priority": "C",
+  "question": "",
+  "queued": false,
+  "reason": "ready",
+  "repo": "/tmp/sb/repoA",
+  "ruling": null,
+  "rulings": [],
+  "stack": [],
+  "state": "ready",
+  "status": "open",
+  "tier": "sonnet",
+  "title": "A",
+  "type": "task",
+  "why": "Because."
+ }
+]

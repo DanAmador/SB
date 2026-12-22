@@ -7,12 +7,13 @@ import { IconHourglass, IconMail, IconMessages, IconRobot } from "@tabler/icons-
 import type * as React from "react";
 import type { QueueItem, State } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
-import { ago, dur, EVERYTHING, itemInScope, itemTitle, runRows, sessionOf, tryOf, type RunRow, type RunTone, type Scope, type TicketIndex } from "@/lib/board.ts";
+import { ago, dur, EVERYTHING, itemInScope, itemTitle, runRows, sessionOf, tryOf, type RunRow, type Scope, type TicketIndex } from "@/lib/board.ts";
 import { useTrail } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { liveState, nightBlocks, pairNight, type Pairing } from "@/lib/night.ts";
 import { long } from "@/lib/now.ts";
 import { actionWords, helperCards, sessionCards } from "@/lib/sessions.ts";
+import { HEALTH_TONE, HEALTH_WORDS, pulses, type StatusTone } from "@/lib/status.ts";
 import { cn } from "@/lib/utils";
 import { FileLinks, TicketTitle } from "./bits.tsx";
 import { RowTitle } from "./BundleTitle.tsx";
@@ -20,12 +21,8 @@ import { useBoard } from "./context.tsx";
 import { HelperList, SessionButton } from "./RunView.tsx";
 import { StuckFlag } from "./StuckFlag.tsx";
 
-const DOT: Readonly<Record<RunTone, [string, string]>> = {
-  ok: ["bg-ok", "running"],
-  quiet: ["bg-warn", "no report for 5 minutes or more"],
-  stuck: ["bg-warn", "looks stuck"],
-  blocked: ["bg-destructive", "blocked"],
-};
+/** The dot's colour; which one a worker gets, its words and whether it pulses are the one worker-health function's. */
+const DOT: Readonly<Record<StatusTone, string>> = { ok: "bg-ok", warn: "bg-warn", bad: "bg-destructive", brand: "bg-brand", muted: "bg-muted-foreground" };
 
 const CHECKING: readonly QueueItem["state"][] = ["checking", "landing", "landed", "review", "recheck"];
 
@@ -82,7 +79,7 @@ function waitedFor(i: QueueItem, now: number): string {
 
 function RunLine({ r }: { r: RunRow }): React.JSX.Element {
   const { state, openMessage, down } = useBoard();
-  const [dot, word] = DOT[r.tone];
+  const word = HEALTH_WORDS[r.tone];
   const id = sessionOf(r.item);
   const trail = useTrail(id).data;
   const doing = trail === null || trail === undefined ? null : actionWords(trail.actions);
@@ -90,8 +87,8 @@ function RunLine({ r }: { r: RunRow }): React.JSX.Element {
   const bare = r.last === "starting" || /^[A-Za-z]+$/.test(r.last);
   const last = r.tone === "blocked" || doing === null || !bare ? r.last : doing;
   return (
-    <li data-key={r.item.key} className={cn("flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm", r.tone === "blocked" && "bg-destructive/5", (r.tone === "quiet" || r.tone === "stuck") && "bg-warn-soft/50")}>
-      <span role="img" aria-label={word} title={word} className={cn("mt-1.5 size-2 shrink-0 rounded-full", dot, r.tone === "ok" && "motion-safe:animate-pulse")} />
+    <li data-key={r.item.key} className={cn("flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm", r.tone === "blocked" && "bg-destructive/5", (r.tone === "silent" || r.tone === "stuck") && "bg-warn-soft/50")}>
+      <span role="img" data-testid="worker-dot" data-health={r.tone} aria-label={word} title={word} className={cn("mt-1.5 size-2 shrink-0 rounded-full", DOT[HEALTH_TONE[r.tone]], pulses(r.tone) && "motion-safe:animate-pulse")} />
       <span className="min-w-0 flex-1">
         <span className="flex items-start gap-1">
           <RowTitle item={r.item} title={r.title} className="line-clamp-2 flex-1" />
@@ -104,7 +101,7 @@ function RunLine({ r }: { r: RunRow }): React.JSX.Element {
           }}
           className={cn(
             "mt-0.5 flex w-full min-w-0 items-center gap-1 rounded-md text-left text-xs hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-            r.tone === "ok" || r.tone === "stuck" ? "text-muted-foreground" : r.tone === "quiet" ? "text-warn" : "text-destructive",
+            r.tone === "blocked" ? "text-destructive" : r.tone === "silent" ? "text-warn" : "text-muted-foreground",
           )}
         >
           <IconRobot className="size-3.5 shrink-0" aria-hidden />

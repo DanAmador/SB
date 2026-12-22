@@ -1,21 +1,22 @@
 /** The Run tab's grouping: the night map by map. Pure: no React, no DOM. */
 import type { AgentRow, Night as NightRecord, Queue, QueueItem, State, Waits } from "@sb-hub/contract";
-import { countsLine as itemCounts, tally } from "./nightGraph.ts";
 import { IDLE, type SessionCard } from "./sessions.ts";
-import { agentOf, CHAT_RUNNER, dur, landedShort, endedToday, itemInScope, itemMap, mapTitle, projOf, type Scope, type TicketIndex, itemProject, EVERYTHING } from "./board.ts";
+import { STATUS_WORDS, statusKind, statusLine, tallyStatus, workerHealth, type StatusCounts, type StatusKind } from "./status.ts";
+import { agentOf, CHAT_RUNNER, dur, endedToday, itemInScope, itemMap, mapTitle, projOf, type Scope, type TicketIndex, itemProject, EVERYTHING } from "./board.ts";
 
 /** What a row's mark says. */
 export type Mark = "done" | "landed" | "running" | "asks" | "checking" | "next" | "short" | "stopped" | "recheck" | "unclean" | "handed";
 
+/** A row's words: the shared status words, finer for what waits after its worker finished. */
 export const MARK_WORDS: Readonly<Record<Mark, string>> = {
-  done: "done",
-  landed: "landed, needs your look",
-  running: "running",
-  asks: "waits for your answer",
-  checking: "in checks or second pass",
-  next: "next",
-  short: "fell short",
-  stopped: "stopped",
+  done: STATUS_WORDS.done,
+  landed: STATUS_WORDS.landed,
+  running: STATUS_WORDS.running,
+  asks: STATUS_WORDS.asks,
+  checking: STATUS_WORDS.checking,
+  next: STATUS_WORDS.next,
+  short: STATUS_WORDS.short,
+  stopped: STATUS_WORDS.stopped,
   recheck: "check could not run",
   unclean: "waits for a clean checkout",
   handed: "waits for its chat to land it",
@@ -35,6 +36,8 @@ export interface NightBlock {
   readonly project: string;
   readonly rows: readonly NightRow[];
   readonly counts: Readonly<Record<Mark, number>>;
+  /** Its items counted by the one status function. */
+  readonly status: Readonly<StatusCounts>;
   /** 'Run order' counts line: '3 done · 1 running · 4 next · 1 fell short'. */
   readonly line: string;
   readonly open: boolean;
@@ -43,35 +46,34 @@ export interface NightBlock {
 }
 
 export interface Night {
-  readonly line: { readonly running: number; readonly next: number; readonly done: number; readonly landed: number; readonly short: number; readonly stopAt: number | null };
+  /** Every block's items counted by the one status function, and the queue's stop time. */
+  readonly line: Readonly<StatusCounts> & { readonly stopAt: number | null };
   readonly blocks: readonly NightBlock[];
   /** The queued maps in run order (what move_map counts places in). */
   readonly queuedMaps: readonly string[];
 }
 
 const ORDER: readonly Mark[] = ["done", "landed", "running", "asks", "checking", "handed", "recheck", "unclean", "next", "short", "stopped"];
-const WORDS: Readonly<Record<Mark, string>> = { done: "done", landed: "landed, need your look", running: "running", asks: "waits for your answer", checking: "checking", handed: "to integrate", recheck: "check could not run", unclean: "waits for a clean checkout", next: "next", short: "fell short", stopped: "stopped" };
+/** The status a row's mark counts as: what waits after its worker finished counts as one. */
+const KIND_OF: Readonly<Record<Mark, StatusKind>> = { done: "done", landed: "landed", running: "running", asks: "asks", checking: "checking", handed: "waiting", recheck: "waiting", unclean: "waiting", next: "next", short: "short", stopped: "stopped" };
 
 export function markOf(i: QueueItem): Mark {
   switch (i.state) {
-    case "queued": return "next";
-    case "running": return "running";
-    case "asks": return "asks";
-    case "checking":
-    case "landing":
-    case "landed":
-    case "review": return "checking";
     case "recheck": return "recheck";
     case "unclean": return "unclean";
     case "handed": return "handed";
-    case "done": return "done";
-    case "skipped": return "stopped";
-    default: return landedShort(i) ? "landed" : "short";
+    default: {
+      const k = statusKind(i);
+      return k === "waiting" ? "recheck" : k;
+    }
   }
 }
 
+/** A block's counts line, through the one status line: '3 done · 1 running · 4 next · 1 fell short'. */
 export function countsLine(c: Readonly<Record<Mark, number>>): string {
-  return ORDER.filter((m) => c[m] > 0).map((m) => `${String(c[m])} ${WORDS[m]}`).join(" · ");
+  const s: StatusCounts = { done: 0, landed: 0, running: 0, asks: 0, checking: 0, waiting: 0, next: 0, short: 0, stopped: 0 };
+  for (const m of ORDER) s[KIND_OF[m]] += c[m];
+  return statusLine(s);
 }
 
 const GROUP_ORDER: Readonly<Record<Mark, number>> = { done: 0, landed: 0, short: 0, stopped: 0, running: 1, asks: 1, checking: 1, handed: 1, recheck: 2, unclean: 2, next: 3 };
@@ -116,30 +118,34 @@ export function nightBlocks(state: State, ix: TicketIndex, scope: Scope = EVERYT
       project: map === "" ? "" : first ? itemProject(first, ix.byKey.get(first.key)) || projOf(map) : projOf(map),
       rows,
       counts,
-      line: countsLine(counts),
+      status: tallyStatus(items),
+      line: statusLine(tallyStatus(items)),
       open: counts.running + counts.checking + counts.landed + counts.short + counts.recheck > 0,
       at: queuedMaps.indexOf(map),
     };
   });
-  const sum = (m: Mark): number => blocks.reduce((n, b) => n + b.counts[m], 0);
+  const sum = (k: StatusKind): number => blocks.reduce((n, b) => n + b.status[k], 0);
   return {
-    line: { running: sum("running") + sum("checking"), next: sum("next"), done: sum("done"), landed: sum("landed"), short: sum("short"), stopAt: q.stop_at ?? null },
+    line: { done: sum("done"), landed: sum("landed"), running: sum("running"), asks: sum("asks"), checking: sum("checking"), waiting: sum("waiting"), next: sum("next"), short: sum("short"), stopped: sum("stopped"), stopAt: q.stop_at ?? null },
     blocks,
     queuedMaps,
   };
 }
 
-/** The one line for the night: '1 running · 4 next · 3 done · 1 fell short'. */
+/** The one line for the night, the same words and numbers as the Run head: '3 done · 1 running · 4 next · 1 fell short'. */
 export function nightLine(n: Night): string {
-  const l = n.line;
-  return [`${String(l.running)} running`, `${String(l.next)} next`, `${String(l.done)} done`, ...(l.landed > 0 ? [`${String(l.landed)} landed, need your look`] : []), `${String(l.short)} fell short`].join(" · ");
+  return statusLine(n.line) || "nothing queued yet";
 }
 
 // ---- who is on each ticket ----
 
-/** A worker or a session is live, silent for 5 minutes or more, or ended. */
+/** A worker or a session is live, silent for 5 minutes or more, or ended: the one worker-health function, read for a card. */
 export type Health = "live" | "silent" | "ended";
-export const healthOf = (c: SessionCard): Health => (c.agent.state === "done" ? "ended" : c.silent ? "silent" : "live");
+export function healthOf(c: SessionCard): Health {
+  // the card measured its own silence (IDLE for a helper): only whether it finished comes from the shared reading
+  if (workerHealth(c.agent, c.agent.at, c.agent.at) === "finished") return "ended";
+  return c.silent ? "silent" : "live";
+}
 
 export interface MapPair {
   /** The session in charge of the map, or null: the queue runs it. */
@@ -264,7 +270,7 @@ export const liveState = (state: State): State => ({ ...state, queue: { ...state
 export const runItems = (state: State, scope: Scope): QueueItem[] => liveItems(state.queue, state).filter((i) => itemInScope(scope, i));
 
 /** The head's one line: '6 done · 2 running · 9 next · 1 fell short'. */
-export const headLine = (items: readonly QueueItem[]): string => itemCounts(tally(items)) || "nothing queued yet";
+export const headLine = (items: readonly QueueItem[]): string => statusLine(tallyStatus(items)) || "nothing queued yet";
 
 /** What Stop run asks, once. A ticket not yet started will not be reached; what runs or waits for its judging finishes. */
 export function stopAsk(items: readonly QueueItem[]): { running: number; notReached: number; text: string } {

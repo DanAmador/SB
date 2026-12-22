@@ -11,7 +11,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { addable, agentOf, ago, dur, firstLine, folder, itemProject, itemTitle, mapTitle, projOf } from "@/lib/board.ts";
+import type { QueueItem, TicketRow } from "@sb-hub/contract";
+import { addable, agentOf, ago, dur, firstLine, folder, itemProject, itemTitle, liveOf, mapTitle, openState, plainReason, projOf, type RowState, type TicketIndex } from "@/lib/board.ts";
+import { canQueueAgain, itemStatus, type StatusTone } from "@/lib/status.ts";
 import { useTicketDetail } from "@/lib/hub.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
@@ -22,6 +24,43 @@ import { LiveFeed } from "./LiveFeed.tsx";
 import { SteerBlock } from "./SteerBlock.tsx";
 import { AccountPicker } from "./AccountPicker.tsx";
 import { useBoard } from "./context.tsx";
+import { GoodEnough, LandAgain } from "./WaitsView.tsx";
+
+/** The ticket's last queue item: on the line, else the cleared one that ended last. Exported for its test. */
+export const lastItem = (items: readonly QueueItem[], cleared: readonly QueueItem[] | undefined, key: string): QueueItem | null =>
+  items.find((x) => x.key === key) ?? (cleared ?? []).filter((x) => x.key === key).reduce<QueueItem | null>((a, b) => (a === null || (b.ended ?? 0) > (a.ended ?? 0) ? b : a), null);
+
+const BADGE: Readonly<Record<StatusTone, "ok" | "warn" | "bad" | "brand" | "neutral">> = { ok: "ok", warn: "warn", bad: "bad", brand: "brand", muted: "neutral" };
+const ROW_TONE: Readonly<Record<RowState, StatusTone>> = {
+  "can run now": "ok",
+  "can run after another": "ok",
+  queued: "muted",
+  running: "brand",
+  "needs a decision": "brand",
+  "no checks": "warn",
+  claimed: "muted",
+  "stuck behind another": "warn",
+  done: "ok",
+  "out of scope": "muted",
+};
+
+/**
+ * The sheet's badge in plain words: how its last run ended (or stands) when it ran, else where the open ticket is.
+ * Exported for its test.
+ */
+export function sheetBadge(t: TicketRow | null, i: QueueItem | null, ix: TicketIndex, live: ReturnType<typeof liveOf>, closed: boolean): { words: string; tone: StatusTone } | null {
+  if (i !== null && i.state !== "queued") {
+    const st = itemStatus(i);
+    // the owner closed it since: nothing left to look at
+    if (closed && st.kind === "landed") return { words: "closed, its work landed", tone: "ok" };
+    return { words: st.words, tone: st.tone };
+  }
+  if (t !== null) {
+    const state = openState(t, ix, live).state;
+    return { words: state, tone: ROW_TONE[state] };
+  }
+  return closed ? { words: "closed", tone: "muted" } : null;
+}
 
 export function DetailSheet(): React.JSX.Element {
   const { t } = useLink();
@@ -67,11 +106,12 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
   const { state, ix, qv } = useBoard();
   const detail = useTicketDetail(itemKey);
   const t = ix.byKey.get(itemKey) ?? null;
-  const i = state.queue.items.find((x) => x.key === itemKey) ?? (state.queue.cleared ?? []).filter((x) => x.key === itemKey).pop() ?? null;
+  const i = lastItem(state.queue.items, state.queue.cleared, itemKey);
   const d = detail.data;
   const title = t?.title ?? (i ? itemTitle(i, null) : (d?.title ?? "Ticket"));
   const where = t ? `${projOf(t.map)} · ${mapTitle(t)}` : i ? itemProject(i, null) : "";
-  const word = t ? t.state : d?.open === false ? "closed" : "";
+  const badge = sheetBadge(t, i, ix, liveOf(state), d?.open === false);
+  const st = i ? itemStatus(i) : null;
   const isJob = i?.kind === "job";
   let status = "";
   if (i) {
@@ -81,7 +121,10 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
     } else if (i.state === "queued") {
       const n = qv.queuedKeys.indexOf(i.key) + 1;
       status = `Queued, number ${n > 0 ? String(n) : "–"} in line${i.agent !== null ? `, on ${i.agent}` : ""}`;
-    } else status = `${i.state[0]?.toUpperCase() ?? ""}${i.state.slice(1)} ${ago(state.now, i.ended)}${i.commit !== null ? `, commit ${i.commit.slice(0, 9)}` : ""}`;
+    } else {
+      const words = itemStatus(i).words;
+      status = `${words[0]?.toUpperCase() ?? ""}${words.slice(1)}${i.ended != null ? ` ${ago(state.now, i.ended)}` : ""}${i.commit !== null ? `, commit ${i.commit.slice(0, 9)}` : ""}`;
+    }
   }
   const ticketUri = t?.links.ticket ?? i?.links.ticket ?? obsidian(d?.uri);
   const mapUri = t?.links.map ?? i?.links.map ?? obsidian(d?.map_uri);
@@ -95,7 +138,7 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
         <SheetTitle>{title}</SheetTitle>
         <SheetDescription className="flex flex-wrap items-center gap-2">
           <span>{where}</span>
-          {word && <Badge tone={word === "ready" ? "ok" : word === "blocked" ? "warn" : word === "waits for you" ? "brand" : "neutral"}>{word}</Badge>}
+          {badge !== null && <Badge tone={BADGE[badge.tone]} data-testid="sheet-badge">{badge.words}</Badge>}
         </SheetDescription>
         {why && <p className="line-clamp-1 text-sm text-muted-foreground">{why}</p>}
         {shown.length > 0 && (
@@ -110,8 +153,8 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
         {i && (
           <Block title="In the queue">
             <p className="text-sm">{status}</p>
-            {(i.state === "recheck" || i.state === "unclean") && <p className="text-sm text-warn">{firstLine(i.note)}</p>}
-            {(i.state === "failed" || i.state === "skipped") && <p className="text-sm text-destructive">{firstLine(i.note) || "no reason recorded"}</p>}
+            {st?.kind === "waiting" && <p className="text-sm text-warn">{firstLine(i.note)}</p>}
+            {(st?.kind === "landed" || st?.kind === "short" || st?.kind === "stopped") && <p className={cn("text-sm", st.tone === "bad" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
             <Checks checks={i.checks ?? []} />
             <Pictures item={i} full />
           </Block>
@@ -180,14 +223,26 @@ export function AsksBlock({ itemKey, asks, open }: { itemKey: string; asks: Tick
 function QueueActions({ itemKey }: { itemKey: string }): React.JSX.Element | null {
   const { state, ix, qv, enqueue, unqueue, move, down, busy } = useBoard();
   const t = ix.byKey.get(itemKey);
-  const i = state.queue.items.find((x) => x.key === itemKey);
+  const i = lastItem(state.queue.items, state.queue.cleared, itemKey);
   const off = down || busy;
   if (i?.state === "running") return <RunningActions itemKey={itemKey} waiting={false} />;
   if (i?.state === "recheck") return <RunningActions itemKey={itemKey} waiting={true} />; // its only way out of the queue
-  if (i?.kind === "job" || i?.state === "unclean" || t === undefined) return null; // waiting checks: queuing would rerun the worker
+  if (i?.kind === "job" || t === undefined) return null;
+  // its work landed: the main button closes it as it is; Queue it would pay for finished work
+  if (i !== null && itemStatus(i).action === "good enough") {
+    return (
+      <Block title="Its work landed">
+        <div className="flex flex-wrap items-center gap-2">
+          <GoodEnough i={i} size="sm" />
+        </div>
+      </Block>
+    );
+  }
   const queued = i?.state === "queued";
+  const again = i !== null && itemStatus(i).action === "land again"; // its commit waits: landing it costs no worker
   const at = qv.queuedKeys.indexOf(itemKey);
-  if (!queued && (qv.live.has(itemKey) || !addable(t, ix))) return null;
+  // Queue it only for a ticket that never ran or ended without landed work: never one in checks or waiting for them
+  if (!queued && (qv.live.has(itemKey) || !addable(t, ix) || !canQueueAgain(i))) return null;
   return (
     <Block title="Queue">
       <div className="flex flex-wrap items-center gap-2">
@@ -208,10 +263,13 @@ function QueueActions({ itemKey }: { itemKey: string }): React.JSX.Element | nul
             <AccountPicker itemKey={itemKey} chosen={i.agent} title={t.title} />
           </>
         ) : (
-          <Button size="sm" variant="brand" disabled={off} onClick={() => void enqueue(itemKey)}>
-            <IconListNumbers aria-hidden />
-            Queue it
-          </Button>
+          <>
+            {again && <LandAgain itemKey={itemKey} size="sm" />}
+            <Button size="sm" variant={again ? "outline" : "brand"} disabled={off} onClick={() => void enqueue(itemKey)}>
+              <IconListNumbers aria-hidden />
+              Queue it
+            </Button>
+          </>
         )}
       </div>
     </Block>
@@ -343,9 +401,9 @@ const ACTS: Readonly<Record<TicketAction, readonly [string, string, string]>> = 
   done: ["Done", "Mark it done with this line", "Yes, mark it done"],
   drop: ["Drop", "Drop it, out of scope, with this reason", "Yes, drop it"],
   release: ["Release", "Release the claim: it goes back to open", "Yes, release it"],
-  tier: ["Tier", "Run it on this tier", "Yes, set it"],
+  tier: ["Model", "Run it on this model", "Yes, set it"],
   recheck: ["Recheck", "Run its checks again now (its commit is kept, the worker does not run again)", "Yes, recheck"],
-  checks: ["Map checks", "Set its map's checks (every ticket of the map)", "Yes, set them"],
+  checks: ["Checks for the map", "Set the checks of its map (every ticket of the map)", "Yes, set them"],
   done_when: ["Done when", "Replace its Done when", "Yes, replace it"],
   paths: ["Files", "Replace its files", "Yes, replace them"],
   after: ["Comes after", "Replace what it comes after", "Yes, replace it"],

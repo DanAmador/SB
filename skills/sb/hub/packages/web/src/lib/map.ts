@@ -1,6 +1,7 @@
 /** The Map view's data: a map's tickets as graph nodes and arrows, laid out in layers. Pure: no React, no DOM. */
 import dagre from "@dagrejs/dagre";
 import type { MapRoute, MapTicket } from "@sb-hub/contract";
+import { ENDED_KINDS, statusKind, statusLine, tallyStatus, type StatusCounts } from "./status.ts";
 
 /** What a node's colour says. */
 export const MAP_STATES = ["done", "running", "queued", "can run", "stuck", "decision", "no checks", "out of scope"] as const;
@@ -146,12 +147,25 @@ export function countsLine(c: Readonly<Record<MapState, number>>): string {
 /** What 'Queue this map' would take: tickets that can run now, and the ones that wait on an earlier ticket of the map. */
 export const queueable = (c: Readonly<Record<MapState, number>>): number => c["can run"] + c.stuck;
 
-/** The map's runs that ended on the local day of `now` (seconds): how many ended done and how many fell short. Null when none ran. */
-export function ranToday(tickets: readonly Pick<MapTicket, "last_run">[], now: number): { done: number; short: number } | null {
+/**
+ * The open tickets 'Queue this map' would run again though their last run's work landed: the hub queues every ticket
+ * that can run, so the head says it before the owner pays. One already in the line or claimed is not counted.
+ */
+export const landedAgain = (tickets: readonly Pick<MapTicket, "last_run" | "status" | "place">[]): number =>
+  tickets.filter((t) => t.status === "open" && t.place === null && t.last_run != null && statusKind(t.last_run) === "landed").length;
+
+/**
+ * The map's runs that ended on the local day of `now` (seconds), counted by the one status function: done, landed
+ * and needing a look, fell short, stopped. Null when none ran.
+ */
+export function ranToday(tickets: readonly Pick<MapTicket, "last_run">[], now: number): Pick<StatusCounts, "done" | "landed" | "short" | "stopped"> | null {
   const d = new Date(now * 1000);
   const from = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
-  const runs = tickets.flatMap((t) => (t.last_run?.ended != null && t.last_run.ended >= from ? [t.last_run] : []));
+  const runs = tickets.flatMap((t) => (t.last_run?.ended != null && t.last_run.ended >= from && ENDED_KINDS.includes(statusKind(t.last_run)) ? [t.last_run] : []));
   if (runs.length === 0) return null;
-  const done = runs.filter((r) => r.state === "done").length;
-  return { done, short: runs.length - done };
+  const c = tallyStatus(runs);
+  return { done: c.done, landed: c.landed, short: c.short, stopped: c.stopped };
 }
+
+/** The map head's line for the runs that ended today: 'Ran today: 1 done · 1 landed, need your look.' */
+export const ranTodayWords = (c: Pick<StatusCounts, "done" | "landed" | "short" | "stopped">): string => `Ran today: ${statusLine(c, ENDED_KINDS)}.`;

@@ -9,7 +9,7 @@ import type * as React from "react";
 import type { MapRoute } from "@sb-hub/contract";
 import { plural } from "@/lib/board.ts";
 import { say } from "@/lib/notice.ts";
-import { countsLine, queueable, ranToday, runChecks, type MapState } from "@/lib/map.ts";
+import { countsLine, landedAgain, queueable, ranToday, ranTodayWords, runChecks, type MapState } from "@/lib/map.ts";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { useBoard } from "./context.tsx";
@@ -72,6 +72,7 @@ export function MapHead({ map, route, counts }: { map: string; route: MapRoute; 
   const fromRepo = route.checks.length === 0 && checks.length > 0;
   const noChecks = checks.length === 0;
   const can = queueable(counts);
+  const again = landedAgain(route.tickets);
   const today = ranToday(route.tickets, state.now);
   const board = obsidian(route.tickets.find((t) => obsidian(t.links.board) !== null)?.links.board);
   const mapUri = obsidian(route.uri);
@@ -109,7 +110,7 @@ export function MapHead({ map, route, counts }: { map: string; route: MapRoute; 
       <p data-testid="map-counts" className="text-sm font-medium tabular-nums">{countsLine(counts)}</p>
       {today !== null && (
         <p data-testid="map-today" className="text-xs text-muted-foreground">
-          {`Ran today: ${String(today.done)} ended done${today.short > 0 ? `, ${String(today.short)} fell short` : ""}.`}
+          {ranTodayWords(today)}
         </p>
       )}
       {noChecks && !editing ? (
@@ -145,6 +146,11 @@ export function MapHead({ map, route, counts }: { map: string; route: MapRoute; 
             Queue this map
           </Button>
           {can === 0 && <span className="text-xs text-muted-foreground">Nothing is left to queue.</span>}
+          {can > 0 && again > 0 && (
+            <span data-testid="map-landed-again" className="text-xs text-warn">
+              {`This also runs ${plural(again, "ticket")} again whose work landed. If the work is good enough, close it first.`}
+            </span>
+          )}
         </div>
       )}
       <MapReview map={map} />

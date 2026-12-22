@@ -3,7 +3,7 @@
  * its main button), what landed since you last looked with its pictures, and finished work stuck on a branch as a
  * count that opens the list. With nothing running and nothing waiting it says so and offers Start a run.
  */
-import { IconAlertTriangle, IconArrowRight, IconChecklist, IconChecks, IconCircleCheck, IconExternalLink, IconGitBranch, IconGitCommit, IconHelpCircle, IconLock, IconPlayerPlay, IconRefresh, IconX } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowRight, IconBan, IconChecklist, IconChecks, IconCircleCheck, IconExternalLink, IconGitBranch, IconGitCommit, IconHelpCircle, IconLock, IconPlayerPlay, IconRefresh, IconX } from "@tabler/icons-react";
 import type * as React from "react";
 import type { QueueItem } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
@@ -12,9 +12,11 @@ import { homeOf, type Need, type Unlanded } from "@/lib/home.ts";
 import { useNights } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
+import { canQueueAgain, itemStatus } from "@/lib/status.ts";
 import { cn } from "@/lib/utils";
 import { Empty, Fold, Pictures, SectionTitle, TicketTitle, ToneIcon } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
+import { GoodEnough, LandAgain } from "./WaitsView.tsx";
 
 /** Landed runs shown on Home; the rest are one click away in Waits for you. */
 const LANDED_MAX = 8;
@@ -145,20 +147,28 @@ function NeedLine({ n }: { n: Need }): React.JSX.Element {
     case "failed": {
       const i = n.item;
       const t = ix.byKey.get(i.key);
-      const again = n.kind === "failed" && canTickAgain(i, ix);
+      const st = itemStatus(i);
+      const open = canTickAgain(i, ix); // its ticket is still open and nothing works on it
       return row(
-        n.kind === "landed" ? <ToneIcon icon={IconGitCommit} tone="warn" label="landed, needs your look" /> : <ToneIcon icon={IconX} tone="bad" label="failed" />,
+        <ToneIcon icon={st.kind === "landed" ? IconGitCommit : st.kind === "stopped" ? IconBan : IconX} tone={st.tone} label={st.words} />,
         <>
           <div className="flex min-w-0 items-center gap-1">
             <TicketTitle itemKey={i.key} links={i.links} className="truncate">
               {itemTitle(i, t)}
             </TicketTitle>
           </div>
-          <span className={cn("truncate text-xs", n.kind === "landed" ? "text-warn" : "text-destructive")} title={plainReason(i)}>
+          <span className={cn("truncate text-xs", st.tone === "bad" ? "text-destructive" : "text-warn")} title={plainReason(i)}>
             {`${plainReason(i)} · ${ago(state.now, i.ended)}`}
           </span>
         </>,
-        again ? (
+        open && st.action === "good enough" ? (
+          <>
+            <GoodEnough i={i} size="xs" />
+            {openRun(i)}
+          </>
+        ) : open && st.action === "land again" ? (
+          <LandAgain itemKey={i.key} size="xs" />
+        ) : open && canQueueAgain(i) ? (
           <Button size="xs" variant="brand" disabled={off} onClick={() => { void enqueue(i.key); }}>
             <IconRefresh aria-hidden />
             Run again

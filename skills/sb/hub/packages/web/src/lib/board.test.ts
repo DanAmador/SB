@@ -231,14 +231,14 @@ describe("runs", () => {
 
   it("are one row per running worker, never a chat session: blocked first, then silent, then longest running", () => {
     expect(rows.map((r) => r.item.key)).toEqual(["m/a#3", "m/a#2", "m/a#1", "m/a#4"]);
-    expect(rows.map((r) => r.tone)).toEqual(["blocked", "quiet", "ok", "ok"]);
+    expect(rows.map((r) => r.tone)).toEqual(["blocked", "silent", "running", "running"]);
   });
 
   it("flag a worker the hub reads as stuck, with its reason, beside the silent ones", () => {
     const why = { why: "3 failed tool calls in a row", since: NOW - 120 };
     const stuck = { ...s, agents: { ...s.agents, "m/a#4": agent("m/a#4", { role: "worker", parent: "queue", note: "Bash", at: NOW - 5, stuck: why }) } };
     const out = runRows(stuck, ticketIndex([], stuck));
-    expect(out.map((r) => [r.item.key, r.tone])).toEqual([["m/a#3", "blocked"], ["m/a#2", "quiet"], ["m/a#4", "stuck"], ["m/a#1", "ok"]]);
+    expect(out.map((r) => [r.item.key, r.tone])).toEqual([["m/a#3", "blocked"], ["m/a#2", "silent"], ["m/a#4", "stuck"], ["m/a#1", "running"]]);
     expect(out.find((r) => r.item.key === "m/a#4")?.stuck).toEqual(why);
     expect(rows.every((r) => r.stuck === null)).toBe(true);
   });
@@ -247,7 +247,7 @@ describe("runs", () => {
     const one = rows.find((r) => r.item.key === "m/a#1");
     expect(one).toMatchObject({ title: "Ship it", mapName: "a", project: "m", account: "work", runFor: 600, last: "running the tests", lastAt: NOW - 20 });
     // no report yet: the pool's account, and its start as its last word
-    expect(rows.find((r) => r.item.key === "m/a#4")).toMatchObject({ account: "pool", last: "starting", lastAt: NOW - 30, tone: "ok" });
+    expect(rows.find((r) => r.item.key === "m/a#4")).toMatchObject({ account: "pool", last: "starting", lastAt: NOW - 30, tone: "running" });
   });
 
   it("fold today's ended runs, cleared ones too, newest first, nothing from yesterday", () => {

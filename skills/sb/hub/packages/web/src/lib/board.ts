@@ -2,6 +2,7 @@
  * The board's grouping rules, pure: what goes in Questions, which sessions are yours, what is ready, queued,
  * running, done and failed. The views only draw what these return; board.test.ts pins every rule.
  */
+import { SILENT, statusKind, tallyStatus, workerHealth, type StatusCounts, type WorkerHealth } from "./status.ts";
 import { TRIES_MAX, type AgentRow, type Build, type Installed, type Links, type MapTicket, type Message, type Question, type QueueItem, type State, type TicketRow } from "@sb-hub/contract";
 import { bundleOf, bundleTitle } from "./bundle.ts";
 
@@ -553,7 +554,7 @@ export function usageOf(e: Installed, now: number): { pct: number; resets: numbe
 // ---- runs ----
 
 /** A worker silent this long turns amber. */
-export const SILENT = 300;
+export { SILENT };
 /** The `runner` of a running item that is one of the owner's chats working on a ticket, not a queue worker. */
 export const CHAT_RUNNER = "chat";
 /** The session that works on a running item: a queue worker goes by the item's key, a chat by its own id. */
@@ -561,7 +562,8 @@ export const sessionOf = (i: QueueItem): string => (i.runner === CHAT_RUNNER && 
 /** Who works on an item: its account, else the run's, or "in a chat". */
 export const accountOf = (i: QueueItem, queueAgent: string | null | undefined): string => (i.runner === CHAT_RUNNER ? "in a chat" : (i.runner ?? i.agent ?? queueAgent ?? ""));
 
-export type RunTone = "ok" | "quiet" | "stuck" | "blocked";
+/** A running row's worker, as the one worker-health function reads it. */
+export type RunTone = WorkerHealth;
 export interface RunRow {
   readonly item: QueueItem;
   readonly ticket: TicketRow | undefined;
@@ -582,7 +584,7 @@ export interface RunRow {
 }
 
 // stuck and silent are both amber: both ask for a look, the longer-running first
-const TONE_ORDER: Readonly<Record<RunTone, number>> = { blocked: 0, stuck: 1, quiet: 1, ok: 2 };
+const TONE_ORDER: Readonly<Record<RunTone, number>> = { blocked: 0, stuck: 1, silent: 1, running: 2, finished: 3 };
 
 /** One row per worker run: blocked first, then the stuck and the silent ones, then the rest; each by how long it has run. */
 export function runRows(state: State, ix: TicketIndex): RunRow[] {
@@ -594,7 +596,7 @@ export function runRows(state: State, ix: TicketIndex): RunRow[] {
       const started = i.started ?? state.now;
       const lastAt = Math.max(a?.at ?? started, started);
       const stuck = a?.stuck ?? null;
-      const tone: RunTone = a !== null && rank(a) === 0 ? "blocked" : stuck !== null ? "stuck" : state.now - lastAt >= SILENT ? "quiet" : "ok";
+      const tone = workerHealth(a, started, state.now);
       const map = t?.map ?? itemMap(i);
       return {
         item: i,
@@ -646,7 +648,7 @@ export function endedToday(state: Pick<State, "queue" | "now">): QueueItem[] {
  * A run whose work landed but whose second pass said partly or not met after its last try. The hub keeps it as
  * failed, but nothing broke: its commit is in the code and it waits for the owner's look, not for a fix.
  */
-export const landedShort = (i: Pick<QueueItem, "state" | "landed_at">): boolean => i.state === "failed" && (i.landed_at ?? 0) > 0;
+export const landedShort = (i: Pick<QueueItem, "state" | "landed_at">): boolean => statusKind(i) === "landed";
 
 /** One ended run, once: what "Looks good" and "Set aside" remember. */
 export const seenKey = (i: Pick<QueueItem, "key" | "ended">): string => `${i.key}@${String(i.ended ?? 0)}`;
@@ -705,6 +707,9 @@ export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix:
     count: open + failed.length + signedOut.length + badWidgets.length,
   };
 }
+
+/** The ended runs Waits lists, counted by the one status function: the numbers its sections show. */
+export const waitsCounts = (w: Pick<Waits, "failed" | "done">): StatusCounts => tallyStatus([...w.failed, ...w.done]);
 
 /** Why a run failed or was skipped, in plain words; the raw note stays one click away. */
 /** "try 3 of 5" on a ticket queued again or running after a failed try; "" on its first try or once it ended. */

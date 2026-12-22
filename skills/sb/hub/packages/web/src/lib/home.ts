@@ -7,6 +7,7 @@ import type { Night, QueueItem, State, TicketRow } from "@sb-hub/contract";
 import { ago, landedShort, plural, queueView, seenKey, type Waits } from "./board.ts";
 import { nightWords } from "./history.ts";
 import { liveItems } from "./night.ts";
+import { statusLine, tallyStatus } from "./status.ts";
 
 /** One line of "what needs you": the view draws its main button from the kind. */
 export type Need =
@@ -39,14 +40,8 @@ const atWork = (i: QueueItem): boolean => i.state !== "queued" && !ENDED.has(i.s
 const NOT_FINISHED: ReadonlySet<string> = new Set(["running", "waiting"]);
 const housekeeping = (i: QueueItem): boolean => i.kind === "job" && (i.close_off === true || i.hub === true);
 
-function counts(items: readonly QueueItem[]): string {
-  const running = items.filter(atWork).length;
-  const next = items.filter((i) => i.state === "queued").length;
-  const done = items.filter((i) => i.state === "done").length;
-  const short = items.filter((i) => i.state === "failed").length;
-  const parts = [running > 0 ? `${String(running)} running` : "", next > 0 ? `${String(next)} queued` : "", done > 0 ? `${String(done)} done` : "", short > 0 ? `${String(short)} fell short` : ""].filter(Boolean);
-  return parts.length > 0 ? parts.join(", ") : "nothing in it yet";
-}
+/** The run's counts, the same line as the Run head. */
+const counts = (items: readonly QueueItem[]): string => statusLine(tallyStatus(items)) || "nothing in it yet";
 
 /** The sentence and its tone, from the queue and the run records (null while nights load). */
 export function runSentence(state: State, nights: readonly Night[] | null): { sentence: string; run: Home["run"] } {

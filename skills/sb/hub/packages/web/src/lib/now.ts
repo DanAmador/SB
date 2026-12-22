@@ -3,6 +3,7 @@
  * close-off job belongs to none), and today's runs as blocks on one day's clock.
  */
 import type { QueueItem, Run } from "@sb-hub/contract";
+import { runStatus, STATUS_WORDS, type StatusKind, type StatusTone } from "./status.ts";
 
 /** A worker has it or the hub is checking what it landed. */
 const BUSY: readonly string[] = ["running", "checking", "landing", "landed", "review", "recheck"];
@@ -30,7 +31,10 @@ export const nowNext = (items: readonly QueueItem[]): NowNext => ({
 export interface DayBlock {
   readonly key: string;
   readonly title: string;
-  readonly outcome: Run["outcome"] | "running";
+  /** How it stands, from the one status function. */
+  readonly kind: StatusKind | "unknown";
+  readonly words: string;
+  readonly tone: StatusTone;
   readonly account: string | null;
   /** Clipped to the day: a run that began yesterday starts at midnight. */
   readonly start: number;
@@ -45,8 +49,8 @@ export interface DayBlock {
  */
 export function dayBlocks(runs: readonly Run[], running: readonly QueueItem[], title: (i: QueueItem) => string, from: number, to: number): { blocks: DayBlock[]; lanes: number } {
   const raw = [
-    ...runs.filter((r) => r.ended !== null && r.ended > from).map((r) => ({ key: r.key, title: r.title, outcome: r.outcome, account: r.account, start: r.started ?? r.ended ?? to, end: r.ended ?? to })),
-    ...running.map((i) => ({ key: i.key, title: title(i), outcome: "running" as const, account: i.runner ?? i.agent, start: i.started ?? to, end: to })),
+    ...runs.filter((r) => r.ended !== null && r.ended > from).map((r) => ({ key: r.key, title: r.title, ...runStatus(r), account: r.account, start: r.started ?? r.ended ?? to, end: r.ended ?? to })),
+    ...running.map((i) => ({ key: i.key, title: title(i), kind: "running" as const, words: STATUS_WORDS.running, tone: "brand" as const, account: i.runner ?? i.agent, start: i.started ?? to, end: to })),
   ]
     .map((b) => ({ ...b, start: Math.max(from, Math.min(b.start, to)), end: Math.max(from, Math.min(b.end, to)) }))
     .sort((a, b) => a.start - b.start || a.end - b.end);

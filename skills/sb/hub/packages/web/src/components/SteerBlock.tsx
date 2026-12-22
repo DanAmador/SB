@@ -12,6 +12,7 @@ import type * as React from "react";
 import type { TicketAction, TicketRow } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { Label, Textarea } from "@/components/ui/input";
+import { useMapRoute } from "@/lib/hub.ts";
 import { say } from "@/lib/notice.ts";
 import { useBoard } from "./context.tsx";
 
@@ -37,7 +38,9 @@ export function SteerBlock({ t, running }: { t: TicketRow; running: boolean }): 
   const sameMap = [...ix.byKey.values()].filter((o) => o.map === t.map && o.num !== t.num).sort((a, b) => a.num - b.num);
   const listed = new Set(sameMap.map((o) => String(o.num)));
   const kept = t.blocked_by.map(num).filter((b) => !listed.has(b)); // a finished ticket or another map's: kept as it is
-  const titleOf = (n: string): string => ix.byKey.get(`${t.map}#${n}`)?.title ?? `ticket ${n}`;
+  // a finished ticket is not among the open ones: its map's list still knows its title, so 'Comes after' names no number
+  const route = useMapRoute(t.map).data;
+  const titleOf = (n: string): string => ix.byKey.get(`${t.map}#${n}`)?.title ?? route?.tickets.find((x) => String(x.num) === n)?.title ?? `ticket ${n}`;
   const current: Readonly<Record<Field, string>> = {
     done_when: t.done_when.trim(),
     paths: t.paths.join("\n"),

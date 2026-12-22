@@ -3,22 +3,23 @@
  * opens (?night=<id>) to its graph, the tickets it did with outcome, report, review and log links, and the
  * tickets its stop never reached, which can be queued again. The ticket filters work inside the open run.
  */
-import { IconArrowLeft, IconBan, IconCircleCheck, IconCircleDashed, IconGitCommit, IconLoader2, IconPhoto, IconRobot, IconX } from "@tabler/icons-react";
+import { IconArrowLeft, IconBan, IconCircleCheck, IconCircleDashed, IconGitCommit, IconHourglass, IconLoader2, IconMessages, IconPhoto, IconRobot, IconX } from "@tabler/icons-react";
 import type * as React from "react";
-import type { Night, QueueItem, RunOutcome } from "@sb-hub/contract";
+import type { Night, QueueItem } from "@sb-hub/contract";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { itemInScope, itemTitle, mapInScope, plural, projOf, withBlockers } from "@/lib/board.ts";
-import { filterItems, itemOutcome, nightWords, OUTCOMES, outcomeOf, sortNights, type ItemOutcome } from "@/lib/history.ts";
+import { filterItems, OUTCOME_WORDS, OUTCOMES, outcomeOf, runWords, sortNights } from "@/lib/history.ts";
 import { useNight, useNights, useRuns } from "@/lib/hub.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { chatItems, stateWords, withChats } from "@/lib/night.ts";
+import { HEALTH_TONE, HEALTH_WORDS, itemStatus, type StatusKind } from "@/lib/status.ts";
 import { cn } from "@/lib/utils";
 import { Empty, ToneIcon } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { NightGraph } from "./NightGraph.tsx";
-import { OUTCOME, RunViewer } from "./RunViewer.tsx";
+import { RunViewer } from "./RunViewer.tsx";
 
 const stamp = (sec: number): string => {
   const d = new Date(sec * 1000);
@@ -55,6 +56,7 @@ export function HistoryView(): React.JSX.Element {
 }
 
 function NightRow({ n }: { n: Night }): React.JSX.Element {
+  const { state } = useBoard();
   const live = n.state !== "ended";
   return (
     <li data-night={n.id} className="relative flex flex-col gap-0.5 px-4 py-3 first:rounded-t-xl last:rounded-b-xl hover:bg-accent/40">
@@ -68,18 +70,22 @@ function NightRow({ n }: { n: Night }): React.JSX.Element {
         </button>
         <Badge tone={live ? "brand" : "neutral"}>{stateWords(n)}</Badge>
       </div>
-      <p className="text-xs text-muted-foreground">{`${stamp(n.started)} · ${nightWords(n.counts)}`}</p>
+      <p className="text-xs text-muted-foreground">{`${stamp(n.started)} · ${runWords(n, state)}`}</p>
     </li>
   );
 }
 
-const MARK: Readonly<Record<ItemOutcome, [typeof IconCircleCheck, "ok" | "bad" | "warn" | "brand" | "muted"]>> = {
-  done: [IconCircleCheck, "ok"],
-  landed: [IconGitCommit, "warn"],
-  "fell short": [IconX, "bad"],
-  stopped: [IconBan, "warn"],
-  running: [IconLoader2, "brand"],
-  next: [IconCircleDashed, "muted"],
+/** A ticket's icon; its words and colour are the one status function's. */
+const MARK: Readonly<Record<StatusKind, typeof IconCircleCheck>> = {
+  done: IconCircleCheck,
+  landed: IconGitCommit,
+  running: IconLoader2,
+  asks: IconMessages,
+  checking: IconHourglass,
+  waiting: IconHourglass,
+  next: IconCircleDashed,
+  short: IconX,
+  stopped: IconBan,
 };
 
 function NightDetail({ night }: { night: Night }): React.JSX.Element {
@@ -118,7 +124,7 @@ function NightDetail({ night }: { night: Night }): React.JSX.Element {
           <h3 className="min-w-0 flex-1 text-base font-semibold">{night.name}</h3>
           <Badge tone={night.state !== "ended" ? "brand" : "neutral"}>{stateWords(night)}</Badge>
         </div>
-        <p className="text-xs text-muted-foreground">{`${stamp(night.started)}${night.ended !== null ? ` to ${stamp(night.ended)}` : ""} · ${nightWords(night.counts)}`}</p>
+        <p className="text-xs text-muted-foreground">{`${stamp(night.started)}${night.ended !== null ? ` to ${stamp(night.ended)}` : ""} · ${runWords(night, state)}`}</p>
         {night.state !== "ended" && (
           <Button variant="ghost" size="sm" className="w-fit px-0 text-brand" onClick={() => { setLink({ view: "run", night: "" }); }}>
             This run is live: open it on the Run tab
@@ -167,18 +173,19 @@ function NightDetail({ night }: { night: Night }): React.JSX.Element {
 }
 
 function ItemRow({ i, title, hasRun }: { i: QueueItem; title: string; hasRun: boolean }): React.JSX.Element {
-  const o = itemOutcome(i);
-  const [Ic, tone] = MARK[o];
+  const { state } = useBoard();
+  const st = itemStatus(i);
+  const over = st.kind === "running" && state.agents[state.aliases[i.key] ?? i.key]?.state === "done"; // its worker finished: nothing spins
   const links: [string, string | null][] = [["Report", i.links.report], ["Review", i.links.review ?? null], ["Log", i.links.log]];
   return (
-    <li data-key={i.key} data-mark={o} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
-      <ToneIcon icon={Ic} tone={tone} label={o} spin={o === "running"} />
+    <li data-key={i.key} data-mark={st.kind} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
+      <ToneIcon icon={over ? IconHourglass : MARK[st.kind]} tone={over ? HEALTH_TONE.finished : st.tone} label={over ? HEALTH_WORDS.finished : st.words} spin={st.kind === "running" && !over} />
       <div className="min-w-0 flex-1 basis-48">
         <button type="button" className="line-clamp-2 text-left font-medium hover:underline" onClick={() => { setLink({ t: i.key }); }}>
           {title}
         </button>
         <p className="truncate text-xs text-muted-foreground">
-          {`${projOf(i.key.replace(/#\d+$/, ""))} · ${o}`}
+          {`${projOf(i.key.replace(/#\d+$/, ""))} · ${st.words}`}
           {i.commit !== null && <code className="ml-1 font-mono">{i.commit.slice(0, 7)}</code>}
         </p>
       </div>
@@ -229,9 +236,9 @@ function Filters({ accounts, models }: { accounts: string[]; models: string[] })
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <div role="group" aria-label="Outcome" className="flex flex-wrap gap-1">
-          {OUTCOMES.map((o: RunOutcome) => (
+          {OUTCOMES.map((o) => (
             <Chip key={o} on={outcome === o} onClick={() => { setLink({ out: outcome === o ? "" : o }); }}>
-              {OUTCOME[o][1]}
+              {OUTCOME_WORDS[o]}
             </Chip>
           ))}
         </div>

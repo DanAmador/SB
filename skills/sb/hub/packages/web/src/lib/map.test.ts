@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MapRoute, MapTicket } from "@sb-hub/contract";
-import { countsLine, queueable, ranToday, MAP_STATES, type MapState, dimmed, layoutMap, reachKeys, mapState, minutesOf, pickedState, runChecks, stateCounts } from "./map.ts";
+import { countsLine, landedAgain, queueable, ranToday, MAP_STATES, type MapState, dimmed, layoutMap, reachKeys, mapState, minutesOf, pickedState, runChecks, stateCounts } from "./map.ts";
 
 const t = (num: number, after: number[] = [], more: Partial<MapTicket> = {}): MapTicket => ({
   num, title: `Ticket ${String(num)}`, type: "task", status: "open", state: "ready", why: "", priority: null, tier: "sonnet", place: null,
@@ -160,7 +160,11 @@ describe("the map head's counts", () => {
   it("ranToday counts the runs that ended today, done and fell short apart", () => {
     const now = Math.floor(new Date(2026, 10, 15, 12).getTime() / 1000);
     const run = (state: string, ended: number): Pick<MapTicket, "last_run"> => ({ last_run: { state, note: "", ended } });
-    expect(ranToday([run("done", now - 60), run("failed", now - 120), run("done", now - 86400 * 2), { last_run: null }], now)).toEqual({ done: 1, short: 1 });
+    expect(ranToday([run("done", now - 60), run("failed", now - 120), run("done", now - 86400 * 2), { last_run: null }], now)).toEqual({ done: 1, landed: 0, short: 1, stopped: 0 });
     expect(ranToday([run("done", now - 86400 * 2)], now)).toBeNull();
+  });
+  it("landedAgain counts the open tickets Queue this map would pay for though their work landed", () => {
+    const landed = { state: "failed", note: "", ended: 9, landed_at: 8 };
+    expect(landedAgain([t(1, [], { last_run: landed }), t(2, [], { last_run: { ...landed, landed_at: null } }), t(3), t(4, [], { last_run: landed, place: 1 }), t(5, [], { last_run: landed, status: "resolved" })])).toBe(1);
   });
 });

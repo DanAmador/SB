@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { dayStart } from "./board.ts";
-import { choices, clampZoom, filterItems, filterRuns, groupByDay, itemOutcome, minutesOf, nightWords, rangeOf, searchLog, sinceOf, sortNights, stepIndex, type Filters } from "./history.ts";
+import { choices, clampZoom, filterItems, filterRuns, groupByDay, minutesOf, nightWords, rangeOf, searchLog, sinceOf, sortNights, stepIndex, type Filters } from "./history.ts";
+import { statusKind } from "./status.ts";
 import { readLink, writeLink } from "./link.ts";
 
 const NOW = new Date(2026, 10, 13, 15, 0).getTime() / 1000;
@@ -117,7 +118,7 @@ describe("History by run", () => {
     const items = [it("a/m#1", "done", { runner: "main", model: "opus", media: ["x.png"] }), it("a/m#2", "failed", { runner: "spare" }), it("a/m#3", "skipped")];
     const f = { q: "", outcome: "" as const, pictures: false, account: "", model: "" };
     const title = (i: QueueItem): string => `Title ${i.key}`;
-    expect(items.map(itemOutcome)).toEqual(["done", "fell short", "stopped"]);
+    expect(items.map((i) => statusKind(i))).toEqual(["done", "short", "stopped"]);
     expect(filterItems(items, { ...f, outcome: "failed" }, title).map((i) => i.key)).toEqual(["a/m#2"]);
     expect(filterItems(items, { ...f, pictures: true }, title).map((i) => i.key)).toEqual(["a/m#1"]);
     expect(filterItems(items, { ...f, account: "spare" }, title).map((i) => i.key)).toEqual(["a/m#2"]);

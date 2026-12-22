@@ -6,6 +6,7 @@
         "done": 0,
         "failed": 0,
         "items": 5,
+        "landed": 0,
         "not_reached": 0,
         "queued": 4,
         "running": 0,

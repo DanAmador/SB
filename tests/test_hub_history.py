@@ -121,6 +121,21 @@ class ClearedMovesTest(unittest.TestCase):
         # a new night never takes an id history.db holds
         self.assertNotEqual(self.h.night_start()["night"]["id"], nid)
 
+    def test_an_ended_night_still_says_which_failed_tickets_landed(self):
+        """History's rows read only the counts: a landed ticket must not turn into 'fell short' once its night ends."""
+        fill(self.h, self.clock, nights=1, cleared=0, questions=0)
+        nid = self.h.night_start()["night"]["id"]
+        rows = [{**job("repo/one#{}".format(n), self.clock.t), "kind": "ticket", "state": st, "night": nid, **more}
+                for n, (st, more) in enumerate([("done", {"landed_at": T0}), ("failed", {"landed_at": T0, "unreviewed": True}),
+                                                ("failed", {"landed_at": T0}), ("failed", {"landed_at": None})], 1)]
+        night = {**next(n for n in self.h._data["nights"] if n["id"] == nid), "state": "ended", "ended": self.clock.t, "items": rows}
+        live = self.h._night_view(night)["counts"]
+        self.h.history.add(nights=[night])
+        self.h._data["nights"] = [n for n in self.h._data["nights"] if n["id"] != nid]
+        kept = next(n for n in self.h.nights()["nights"] if n["id"] == nid)["counts"]
+        self.assertEqual((kept["done"], kept["failed"], kept["landed"], kept["unreviewed"]), (1, 3, 2, 1))
+        self.assertEqual(kept, live)  # the same counts as while the hub held it
+
     def test_an_answered_question_moves_once_it_is_a_day_old(self):
         qid = self.h.ask("chat-1", "Ship it?", ["yes", "no"], "yes", 600)["id"]
         self.h.answer(qid, "no")

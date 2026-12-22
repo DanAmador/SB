@@ -72,13 +72,13 @@ describe("nightGraph", () => {
   it("marks a stopped ticket and one in checks", () => {
     const s = run({ items: [it_("alpha/one#1", "skipped"), it_("alpha/one#2", "landed"), it_("alpha/one#3", "recheck")] });
     expect(s.frames[0]?.boxes.map((b) => [b.outcome, b.foot])).toEqual([["stopped", "Stopped"], [null, "Waits for its second pass"], [null, "Checks waiting to run"]]);
-    expect(s.counts).toMatchObject({ stopped: 1, checking: 2 });
+    expect(s.counts).toMatchObject({ stopped: 1, checking: 1, waiting: 1 });
   });
 
   it("names the chat a finished ticket waits for", () => {
     const s = run({ items: [it_("alpha/one#1", "handed", { handed: { to: "main-chat", at: 0 } })] });
     expect(box("alpha/one#1", s)?.foot).toBe("To integrate · main-chat");
-    expect(s.counts).toMatchObject({ checking: 1 });
+    expect(s.counts).toMatchObject({ waiting: 1 });
   });
 
   it("names the chat that builds a ticket it took, and says when its checks run or failed", () => {
@@ -254,7 +254,7 @@ describe("nightGraph", () => {
   it("counts for the run, leaving out zeros, and narrows to a project", () => {
     expect(g.frames[0]?.line).toBe("1 done · 1 running · 1 next");
     expect(g.line).toBe("1 done · 1 running · 3 next · 1 fell short");
-    expect(countsLine({ done: 5, landed: 0, running: 2, checking: 0, next: 9, "fell short": 1, stopped: 0 })).toBe("5 done · 2 running · 9 next · 1 fell short");
+    expect(countsLine({ done: 5, landed: 0, running: 2, asks: 0, checking: 0, waiting: 0, next: 9, short: 1, stopped: 0 })).toBe("5 done · 2 running · 9 next · 1 fell short");
     const one = run({ scope: { project: "alpha", map: "" } });
     expect(one.frames.map((f) => f.title)).toEqual(["Map one", "Jobs"]);
     expect(one.edges.filter((e) => e.to !== DONE_ID)).toHaveLength(2);

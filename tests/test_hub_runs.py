@@ -64,6 +64,11 @@ class RunsTest(unittest.TestCase):
         runs = {r["key"]: r["account"] for r in sbruns.list_runs(self.vault, items)["runs"]}
         self.assertEqual((runs["proj/one#8"], runs["proj/one#9"], runs["proj/one#10"]), ("personal", "main", None))
 
+    def test_a_failed_run_whose_work_landed_says_when(self):
+        items = [item("proj/one#8", "failed", landed_at=850.0), item("proj/one#9", "failed", ended=800.0)]
+        runs = {r["key"]: (r["outcome"], r["landed_at"]) for r in sbruns.list_runs(self.vault, items)["runs"]}
+        self.assertEqual((runs["proj/one#8"], runs["proj/one#9"], runs["proj/one#7"]), (("failed", 850.0), ("failed", None), ("failed", None)))
+
     def test_since_and_paging(self):
         items = [item("proj/one#%d" % n, ended=1000.0 + n) for n in range(10, 15)]
         page = sbruns.list_runs(self.vault, items, since=900, offset=1, limit=2)

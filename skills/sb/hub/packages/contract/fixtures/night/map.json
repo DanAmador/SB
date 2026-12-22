@@ -1,0 +1,55 @@
+{
+ "checks": [
+  "true"
+ ],
+ "map": "repo/one",
+ "repo_checks": [],
+ "status": "open",
+ "tickets": [
+  {
+   "blocked_by": [],
+   "bundle": null,
+   "file": "/tmp/sb/Vault/wayfinder/repo/one/issues/001 A.md",
+   "last_run": {
+    "ended": 1794528000.0,
+    "landed_at": 1794528000.0,
+    "note": "judged partly by the Opus review after its third try: It works.: not met: the fake reviewer found no test for it",
+    "state": "failed"
+   },
+   "num": 1,
+   "place": null,
+   "position": null,
+   "priority": "C",
+   "state": "ready",
+   "status": "open",
+   "tier": "sonnet",
+   "title": "A",
+   "type": "task",
+   "why": "Because."
+  },
+  {
+   "blocked_by": [],
+   "bundle": null,
+   "file": "/tmp/sb/Vault/wayfinder/repo/one/issues/done/002 B.md",
+   "last_run": {
+    "ended": 1794528000.0,
+    "landed_at": 1794528000.0,
+    "note": "resolved, commit 000000000",
+    "state": "done"
+   },
+   "num": 2,
+   "place": null,
+   "position": null,
+   "priority": "C",
+   "state": "done",
+   "status": "resolved",
+   "tier": "sonnet",
+   "title": "B",
+   "type": "task",
+   "why": "Because."
+  }
+ ],
+ "title": "repo/one",
+ "uri": "obsidian://open?path=%2Ftmp%2Fsb%2FVault%2Fwayfinder%2Frepo%2Fone%2Fmap.md",
+ "words": "Why."
+}

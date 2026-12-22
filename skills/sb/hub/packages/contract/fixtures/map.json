@@ -13,6 +13,7 @@
         "file": "/fixture/Vault/wayfinder/repo/one/issues/done/001 A.md",
         "last_run": {
           "ended": 1794528000.0,
+          "landed_at": 1794528000.0,
           "note": "resolved, commit 29bcff914",
           "state": "done"
         },

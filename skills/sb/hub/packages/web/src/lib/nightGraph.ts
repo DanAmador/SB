@@ -13,6 +13,7 @@ import type { MapRoute, Queue, QueueItem, TicketRow, TrailAction } from "@sb-hub
 import { accountOf, ago, CHAT_RUNNER, ESTIMATE, folder, itemInScope, landedShort, itemMapKey, itemTitle, mapTitle, projOf, SILENT, type Scope } from "./board.ts";
 import { mapState, NODE_H, NODE_W, type MapState } from "./map.ts";
 import { actionWords, newestCall } from "./sessions.ts";
+import { statusLine, tallyStatus, type StatusCounts } from "./status.ts";
 
 /** Between rows, and between boxes side by side in a column. */
 export const GAP = 24;
@@ -39,53 +40,12 @@ export const JOB_HUE = "#64748b";
 
 /** How an ended ticket is told. */
 export type Outcome = "done" | "landed" | "fell short" | "stopped";
-export interface Counts {
-  done: number;
-  landed: number;
-  running: number;
-  checking: number;
-  next: number;
-  "fell short": number;
-  stopped: number;
-}
-const ORDER = ["done", "landed", "running", "checking", "next", "fell short", "stopped"] as const;
-const COUNT_WORDS: Readonly<Record<(typeof ORDER)[number], string>> = {
-  done: "done",
-  landed: "landed, need your look",
-  running: "running",
-  checking: "in checks",
-  next: "next",
-  "fell short": "fell short",
-  stopped: "stopped",
-};
+/** A night's counts: the one status function's (lib/status.ts), so the graph's line reads as the Run head's. */
+export type Counts = StatusCounts;
 
 /** '5 done · 2 running · 9 next · 1 fell short': the words for the counts, none for a zero. */
-export const countsLine = (c: Counts): string =>
-  ORDER.filter((k) => c[k] > 0).map((k) => `${String(c[k])} ${COUNT_WORDS[k]}`).join(" · ");
-
-const emptyCounts = (): Counts => ({ done: 0, landed: 0, running: 0, checking: 0, next: 0, "fell short": 0, stopped: 0 });
-function countOf(i: QueueItem): keyof Counts {
-  switch (i.state) {
-    case "done": return "done";
-    case "running": return "running";
-    case "queued":
-    case "asks": return "next";
-    case "checking":
-    case "landing": return "checking";
-    case "failed": return landedShort(i) ? "landed" : "fell short";
-    case "skipped": return "stopped";
-    case "landed":
-    case "review":
-    case "recheck":
-    case "unclean":
-    case "handed": return "checking";
-  }
-}
-export const tally = (items: readonly QueueItem[]): Counts => {
-  const c = emptyCounts();
-  for (const i of items) c[countOf(i)] += 1;
-  return c;
-};
+export const countsLine = (c: Readonly<Counts>): string => statusLine(c);
+export const tally = (items: readonly QueueItem[]): Counts => tallyStatus(items);
 
 /** What the box says on its second line for each queue state. */
 const STATE_WORDS: Readonly<Record<QueueItem["state"], string>> = {
