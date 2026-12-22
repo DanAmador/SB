@@ -252,8 +252,8 @@ function RunLine({ i, project }: { i: QueueItem; project: boolean }): React.JSX.
             size="xs"
             variant="outline"
             onClick={() => {
-              if (done) void writes.seen([seenKey(i)]);
-              setLink({ view: "history", night: "", run: i.key, pic: "" });
+              void writes.seen([seenKey(i)]);
+              setLink({ view: "history", run: i.key, pic: "" });
             }}
           >
             <IconExternalLink aria-hidden />
