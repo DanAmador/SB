@@ -43,6 +43,26 @@ class DriverRegistryTest(unittest.TestCase):
         self.assertEqual(cmd2[cmd2.index("--resume") + 1], "conv-99")
 
 
+class SemCacheTest(unittest.TestCase):
+    def test_a_worktree_keeps_sems_index_in_its_git_folder_and_a_checkout_keeps_the_default(self):
+        import os
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            main, tree = os.path.join(td, "main"), os.path.join(td, "tree")
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]
+            subprocess.run(git + ["init", "-q", main], check=True)
+            subprocess.run(git + ["-C", main, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            subprocess.run(git + ["-C", main, "worktree", "add", "-q", "-b", "t", tree], check=True)
+            own = os.path.realpath(os.path.join(main, ".git", "worktrees", "tree"))
+            env = hub_agents.worker_env(tree, {})
+            self.assertEqual(env["SEM_CACHE_DIR"], os.path.join(own, "sem-cache"))
+            self.assertNotIn("SEM_CACHE_DIR", hub_agents.worker_env(main, {}))
+            self.assertEqual(hub_agents.sem_cache_env(td), {})  # not a repo at all
+            os.makedirs(env["SEM_CACHE_DIR"])
+            subprocess.run(["git", "-C", main, "worktree", "remove", "--force", tree], check=True)
+            self.assertFalse(os.path.exists(own))  # the index went with the tree
+
+
 class CodexSandboxTest(unittest.TestCase):
     def test_workspace_write_adds_the_vaults_wayfinder_folder_when_it_exists(self):
         vault = tempfile.TemporaryDirectory()

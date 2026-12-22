@@ -162,7 +162,21 @@ def worker_env(repo: str | os.PathLike[str], env: Mapping[str, str]) -> dict[str
         extra = []
     keep = set(ENV_KEEP) | {l for l in extra if l and not l.startswith("#")}
     return {**{k: v for k, v in os.environ.items() if k in keep or k.startswith(("LC_", "SB_HUB_"))},
-            "GIT_OPTIONAL_LOCKS": "0", **env}
+            "GIT_OPTIONAL_LOCKS": "0", **sem_cache_env(repo), **env}
+
+
+def sem_cache_env(repo: str | os.PathLike[str]) -> dict[str, str]:
+    """SEM_CACHE_DIR for a linked worktree: `<its git folder>/sem-cache`, so `git worktree remove` or `prune` takes
+    sem's index (about 400 MB for a Unity repo, 7 s to rebuild) with the tree. sem's default keeps one per path in
+    ~/Library/Caches/sem and never removes it: 376 gone trees once held 70 GB there. A checkout keeps the default.
+    Read from the tree's `.git` file (`gitdir: <common>/worktrees/<name>`, which holds `commondir`), not from git."""
+    try:
+        m = re.match(r"gitdir: *(.+)", (Path(repo) / ".git").read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeDecodeError):
+        return {}  # a checkout (.git is a folder) or no repo
+    own = os.path.realpath(Path(repo) / m.group(1).strip()) if m else ""
+    return {"SEM_CACHE_DIR": os.path.join(own, "sem-cache")} if own and os.path.isfile(
+        os.path.join(own, "commondir")) else {}  # a submodule's git folder has no commondir: it keeps the default
 
 
 class AgentDriver:
