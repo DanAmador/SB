@@ -11,7 +11,8 @@ import type { MapTicket, QueueItem } from "@sb-hub/contract";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMapRoute, useTrail } from "@/lib/hub.ts";
 import { sessionOf } from "@/lib/board.ts";
-import { BAND_H, liveLine, type Band } from "@/lib/nightGraph.ts";
+import { liveLine, type Band, type Tip } from "@/lib/nightGraph.ts";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { setLink, useLink } from "@/lib/link.ts";
 import { dimmed, layoutMap, reachKeys, MAP_STATES, MAP_STATE_WORDS, minutesOf, NODE_H, pickedState, stateCounts, type MapNode, type MapState } from "@/lib/map.ts";
 import { cn } from "@/lib/utils";
@@ -79,67 +80,61 @@ export function StateGlyph({ s }: { s: MapState }): React.JSX.Element {
   return <Glyph className="size-3 shrink-0" aria-hidden />;
 }
 
-/** A box cut into bands keeps its state's border but no fill, so the bands' colours show. */
-const FRAME: Readonly<Record<MapState, string>> = {
-  done: "border-ok/60 bg-card",
-  running: "border-brand bg-card ring-4 ring-brand/30",
-  queued: "border-brand bg-card",
-  "can run": "border-muted-foreground/70 bg-card",
-  stuck: "border-border bg-card",
-  decision: "border-warn bg-card",
-  "no checks": "border-destructive/60 bg-card",
-  "out of scope": "border-border bg-card",
-};
-/** A band's left stripe. */
-const STRIPE: Readonly<Record<MapState, string>> = {
-  done: "border-l-ok",
-  running: "border-l-brand",
-  queued: "border-l-brand/50",
-  "can run": "border-l-muted-foreground/40",
-  stuck: "border-l-muted-foreground/40",
-  decision: "border-l-warn",
-  "no checks": "border-l-destructive",
-  "out of scope": "border-l-muted-foreground/40",
+/** A stage's colour in a box's stage strip and hover card. */
+const STAGE_FILL: Readonly<Record<MapState, string>> = {
+  done: "bg-ok",
+  running: "bg-brand",
+  queued: "bg-brand/40",
+  "can run": "bg-muted-foreground/40",
+  stuck: "bg-muted-foreground/40",
+  decision: "bg-warn",
+  "no checks": "bg-destructive",
+  "out of scope": "bg-muted-foreground/40",
 };
 
-/** The title's line over the top of a box cut into bands. */
-const TITLE_H = 18;
-/**
- * The box's stages, top to bottom, each as tall as its time; the title sits over the top. A band gets its words when
- * it has room for them below the title (and above the live line); a row of thin ones gets one line for the row.
- */
-function Bands({ bands, title, type, link, live }: { bands: readonly Band[]; title: string; type: string | null; link: boolean; live: boolean }): React.JSX.Element {
-  const words = (k: number, y: number, h: number): { pad: number; room: boolean } => {
-    const pad = Math.max(0, TITLE_H - y);
-    return { pad, room: h - pad - (live && k === bands.length - 1 ? BAND_H : 0) >= 12 };
-  };
+/** A thin strip down the box's right edge, a slice per stage at the time it ran. */
+function StageStrip({ bands }: { bands: readonly Band[] }): React.JSX.Element {
   return (
-    <span className="absolute inset-0 overflow-hidden rounded-[inherit]">
-      {bands.map((b, k) => {
-        const own = words(k, b.y, b.h);
-        const run = b.run !== undefined ? words(k, b.y, b.run.h) : null;
-        return (
-        <span
-          key={k}
-          data-testid="stage-band"
-          data-tone={b.tone}
-          title={b.label}
-          className={cn("absolute right-0 left-0.5 flex flex-col overflow-visible border-l-4 pr-1.5 pl-1.5", STRIPE[b.tone], k > 0 && b.h >= BAND_H && "border-t border-t-border", b.failed && "bg-destructive-soft")}
-          style={{ top: b.y, height: b.h, paddingTop: own.room ? own.pad : run?.pad }}
-        >
-          {own.room ? (
-            <span className={cn("shrink-0 truncate text-[10px] leading-[13px]", link && k === bands.length - 1 && "pr-12")}>{b.label}</span>
-          ) : run?.room === true && b.run !== undefined ? (
-            <span data-testid="stage-run" title={b.run.label} className="relative z-[1] shrink-0 truncate text-[10px] leading-[13px] text-muted-foreground">{b.run.label}</span>
-          ) : null}
-        </span>
-        );
-      })}
-      <span className="absolute top-0 right-0 left-0.5 z-[2] flex h-[18px] items-center gap-1.5 border-l-4 border-l-transparent bg-card pr-1.5 pl-1.5">
-        <TypeGlyph type={type} />
-        <span className="truncate leading-4 font-medium">{title}</span>
-      </span>
+    <span aria-hidden className="pointer-events-none absolute top-0 right-0 bottom-0 w-1.5 overflow-hidden rounded-r-[5px]">
+      {bands.map((b, k) => (
+        <span key={k} data-testid="stage-band" data-tone={b.tone} className={cn("absolute right-0 left-0", STAGE_FILL[b.tone])} style={{ top: b.y, height: b.h }} />
+      ))}
     </span>
+  );
+}
+
+/** What shows when the pointer rests on a box: who built and reviewed it, and its stages with their times. */
+function TipCard({ title, tip }: { title: string; tip: Tip }): React.JSX.Element {
+  return (
+    <div data-testid="stage-tip" className="flex flex-col gap-1.5 text-xs">
+      <div className="font-medium leading-snug">{title}</div>
+      <div className="grid grid-cols-[auto_1fr] gap-x-2 text-[11px] text-muted-foreground">
+        <span>Built by</span>
+        <span className="text-foreground">{tip.built ?? "-"}</span>
+        <span>Reviewed by</span>
+        <span className="text-foreground">{tip.reviewed ?? "-"}</span>
+        {tip.tries > 1 && (
+          <>
+            <span>Tries</span>
+            <span className="text-foreground">{tip.tries}</span>
+          </>
+        )}
+      </div>
+      <ol className="flex flex-col gap-0.5 border-t pt-1.5 text-[11px]">
+        {tip.more > 0 && <li className="text-muted-foreground">{tip.more} earlier</li>}
+        {tip.rows.map((r, k) => (
+          <li key={k} className="flex items-center gap-1.5">
+            <span className={cn("size-2 shrink-0 rounded-full", STAGE_FILL[r.tone])} aria-hidden />
+            <span className={cn("truncate", r.failed && "text-destructive")}>
+              {r.word}
+              {r.count > 1 && ` ×${String(r.count)}`}
+            </span>
+            {r.who !== "" && <span className="truncate text-muted-foreground">{r.who}</span>}
+            <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{r.took}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
 
@@ -162,8 +157,10 @@ export interface Data extends Record<string, unknown> {
   dashed?: boolean;
   /** A run graph's queue item, while the run is not over: its box says what happens to it now. */
   item?: QueueItem;
-  /** The down graph: its stages, drawn as bands down the box. */
+  /** The down graph: its stages, drawn as a thin strip down the box's right edge. */
   bands?: Band[] | undefined;
+  /** The down graph: the card that shows while the pointer rests on the box. */
+  tip?: Tip | null | undefined;
 }
 
 /** The bottom line of a run graph box while its ticket is worked on; nothing for the others. */
@@ -191,6 +188,8 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
   const item = data.item;
   const live = item !== undefined && (item.state === "running" || item.state === "checking" || item.state === "landing" || item.state === "review");
   const bands = data.bands;
+  const [hover, setHover] = useState(false);
+  const tip = data.tip ?? null;
   const open = (ev: React.MouseEvent): void => {
     // Shift-click ticks; a plain click opens the panel
     if (ev.shiftKey) {
@@ -204,12 +203,18 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
   return (
     <>
       <Handle type="target" position={across ? Position.Left : Position.Top} isConnectable={false} className="!pointer-events-none !opacity-0" />
+      <Popover open={hover && tip !== null}>
+      <PopoverAnchor asChild>
       <button
         type="button"
         onClick={open}
+        onMouseEnter={() => { setHover(true); }}
+        onMouseLeave={() => { setHover(false); }}
+        onFocus={() => { setHover(true); }}
+        onBlur={() => { setHover(false); }}
         className={cn(
           "relative flex size-full flex-col justify-between rounded-lg border-2 px-2.5 py-1.5 text-left text-xs shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none",
-          t === null ? "border-dashed border-border bg-background text-muted-foreground" : (bands !== undefined ? FRAME : TONE)[n.state],
+          t === null ? "border-dashed border-border bg-background text-muted-foreground" : TONE[n.state],
           n.state === "running" && "motion-safe:animate-pulse",
           ticked && "ring-4 ring-foreground/40",
           dim && "opacity-25",
@@ -218,16 +223,7 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
         )}
         style={data.hue !== undefined ? { borderLeftColor: data.hue, borderLeftWidth: 6, borderLeftStyle: "solid" } : undefined}
       >
-        {bands !== undefined ? (
-          <>
-            <Bands bands={bands} title={n.title} type={t?.type ?? null} link={data.report != null} live={live} />
-            {/* the live line, or what holds its review, over the last band */}
-            <span className="absolute right-1.5 bottom-0 left-3 z-10 flex flex-col">
-              {live ? <LiveLine item={item} /> : data.foot?.startsWith("Held:") === true && <span className="truncate text-[10px]">{data.foot}</span>}
-            </span>
-          </>
-        ) : (
-          <>
+        {bands !== undefined && <StageStrip bands={bands} />}
             <span className="flex items-start gap-1.5">
               <TypeGlyph type={t?.type ?? null} />
               {/* the live line takes the title's second line, unless the box is tall enough for both */}
@@ -241,8 +237,6 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
               </span>
               {item !== undefined && <LiveLine item={item} />}
             </span>
-          </>
-        )}
         {ticked && (
           <span className="absolute -top-2 -right-2 flex size-5 items-center justify-center rounded-full bg-foreground text-background">
             <IconCheck className="size-3.5" aria-hidden />
@@ -250,6 +244,13 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
           </span>
         )}
       </button>
+      </PopoverAnchor>
+      {tip !== null && (
+        <PopoverContent side="right" align="start" className="pointer-events-none w-80 p-2.5" onOpenAutoFocus={(e) => { e.preventDefault(); }}>
+          <TipCard title={n.title} tip={tip} />
+        </PopoverContent>
+      )}
+      </Popover>
       {data.report != null && (
         <a href={data.report} title="Open the report in Obsidian" className="absolute right-2 bottom-1 inline-flex items-center gap-0.5 rounded px-1 text-[10px] text-brand underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
           <IconNotebook className="size-3" aria-hidden />

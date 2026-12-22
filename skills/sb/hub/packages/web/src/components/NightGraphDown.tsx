@@ -15,7 +15,7 @@ import { useMapRoutes } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { liveItems } from "@/lib/night.ts";
 import { NODE_H, NODE_W, type MapNode } from "@/lib/map.ts";
-import { atOnceOf, CLOCK_W, DONE_ID, focusOf, frozenInfo, HEAD, infoOf, nightGraph, spanOf, type NightBox, type NightDone, type NightFold, type NightFoldable, type NightFrame, type NightMemo } from "@/lib/nightGraph.ts";
+import { atOnceOf, CLOCK_W, DONE_ID, focusOf, frozenInfo, HEAD, infoOf, nightGraph, spanOf, stageTip, type NightBox, type NightDone, type NightFold, type NightFoldable, type NightFrame, type NightMemo } from "@/lib/nightGraph.ts";
 import * as A from "@/lib/nightGraphAcross.ts";
 import { useGraphLayout } from "@/lib/layout.ts";
 import { cn } from "@/lib/utils";
@@ -353,7 +353,7 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
   const fixed = { draggable: false, connectable: false, selectable: false, focusable: false } as const;
   const boxNode = (b: NightBox | A.NightBox, w: number, h: number): Node<Data> => ({
     id: b.id, type: "box", position: { x: b.x, y: b.y }, width: w, height: h, draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
-    data: { n: nodeOf(b, w, h), map: b.map, ...(b.place === null && { foot: b.foot }), key: b.id, report: b.report, flash: changed.has(b.id), hue: b.hue, dashed: b.phase === "next", ...("bands" in b && { bands: b.bands }), ...(frozen === undefined && { item: b.item }) },
+    data: { n: nodeOf(b, w, h), map: b.map, ...(b.place === null && { foot: b.foot }), key: b.id, report: b.report, flash: changed.has(b.id), hue: b.hue, dashed: b.phase === "next", ...("bands" in b && { bands: b.bands }), tip: stageTip(b.item, minute), ...(frozen === undefined && { item: b.item }) },
   });
   const doneNode = (d: NightDone): Node => ({ id: DONE_ID, type: "done", position: { x: d.x, y: d.y }, width: NODE_W, height: NODE_H, data: { d, across: g.across }, ...fixed });
   const nodes: Node[] = g.across ? [

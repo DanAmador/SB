@@ -134,6 +134,77 @@ export interface Band {
   /** On the first of a row of bands each thinner than BAND_H: the row's height and one line for all of it. */
   run?: { h: number; label: string };
 }
+/** Per stage: part of a try that failed, when a higher try follows it or it ends failed (an owner's new go starts at 1 again). */
+function lostStages(i: QueueItem): boolean[] {
+  const stages = i.stages ?? [];
+  const n = stages.length;
+  const failed: boolean[] = [];
+  for (let from = 0, to = 0; from < n; from = to) {
+    while (to < n && stages[to]?.try === stages[from]?.try) to += 1;
+    const part = stages.slice(from, to);
+    const lost = (stages[to]?.try ?? 0) > (stages[from]?.try ?? 0) || (part.some((s) => s.state === "failed") && !(to === n && landedShort(i)));
+    for (const s of part) failed.push(lost && s.state !== "queued");
+  }
+  return failed;
+}
+
+/** One line of a box's hover card: a stage, or a row of the same stage back to back. */
+export interface TipRow {
+  word: string;
+  tone: MapState;
+  failed: boolean;
+  /** The agent and model that ran it, as "personal · opus"; "" when none did. */
+  who: string;
+  /** How many stages the line stands for. */
+  count: number;
+  took: string;
+}
+/** A box's hover card: who built and reviewed it, and its stages, oldest first, at most TIP_ROWS lines. */
+export interface Tip {
+  built: string | null;
+  reviewed: string | null;
+  tries: number;
+  rows: TipRow[];
+  /** Lines left out, the oldest. */
+  more: number;
+}
+const TIP_ROWS = 12;
+const whoOf = (s: { agent?: string | null | undefined; model?: string | null | undefined }): string => [s.agent ?? "", s.model ?? ""].filter(Boolean).join(" · ");
+/** The hover card of an item that kept its stages; null without. */
+export function stageTip(i: QueueItem, now: number): Tip | null {
+  const stages = i.stages ?? [];
+  if (stages.length === 0) return null;
+  const failed = lostStages(i);
+  const rows: TipRow[] = [];
+  let last: { state: string; secs: number } | null = null;
+  stages.forEach((s, k) => {
+    const secs = (stages[k + 1]?.at ?? i.ended ?? now) - s.at;
+    const word = k === stages.length - 1 && i.state === "failed" && landedShort(i) ? "Landed, needs your look" : BAND_WORDS[s.state];
+    const who = whoOf(s);
+    const prev = rows[rows.length - 1];
+    if (prev !== undefined && last !== null && last.state === s.state && prev.who === who && prev.failed === (failed[k] === true)) {
+      prev.count += 1;
+      last.secs += secs;
+      if (prev.took !== "") prev.took = took(last.secs);
+      return;
+    }
+    last = { state: s.state, secs };
+    const over = s.state === "done" || s.state === "failed" || s.state === "skipped";
+    rows.push({ word: s.try > 1 ? `${word} · try ${String(s.try)}` : word, tone: failed[k] === true ? "no checks" : boxState({ ...i, state: s.state }, null), failed: failed[k] === true, who, count: 1, took: over ? "" : took(secs) });
+  });
+  const lastOf = (state: QueueItem["state"]): string | null => {
+    const s = [...stages].reverse().find((x) => x.state === state && (x.agent != null || x.model != null));
+    return s === undefined ? null : whoOf(s);
+  };
+  return {
+    built: lastOf("running"),
+    reviewed: lastOf("review"),
+    tries: Math.max(...stages.map((s) => s.try)),
+    rows: rows.slice(-TIP_ROWS),
+    more: Math.max(0, rows.length - TIP_ROWS),
+  };
+}
+
 /**
  * A box's stages as bands down its inside, which starts at `top` on the graph's time axis `yAt` and is `height` tall:
  * each starts at its time and ends where the next starts, the last at the bottom (the item's end, or now), so a
@@ -147,14 +218,7 @@ export function stageBands(i: QueueItem, top: number, height: number, yAt: (t: n
   const ys = stages.map((s, k) => (k === 0 ? 0 : Math.min(height, Math.max(0, yAt(s.at) - top))));
   ys.push(height);
   for (let k = 1; k <= n; k += 1) ys[k] = Math.max(ys[k] ?? 0, ys[k - 1] ?? 0);
-  // a try failed when a higher one follows it, or it ends failed (an owner's new go starts at 1 again)
-  const failed: boolean[] = [];
-  for (let from = 0, to = 0; from < n; from = to) {
-    while (to < n && stages[to]?.try === stages[from]?.try) to += 1;
-    const part = stages.slice(from, to);
-    const lost = (stages[to]?.try ?? 0) > (stages[from]?.try ?? 0) || (part.some((s) => s.state === "failed") && !(to === n && landedShort(i)));
-    for (const s of part) failed.push(lost && s.state !== "queued");
-  }
+  const failed = lostStages(i);
   const bands: Band[] = stages.map((s, k) => {
     const end = stages[k + 1]?.at ?? i.ended ?? now;
     const over = s.state === "done" || s.state === "failed" || s.state === "skipped";

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { State, TicketRow } from "@sb-hub/contract";
 import { NODE_H, NODE_W } from "./map.ts";
-import { atOnceOf, BAR_GAP, chunkGraph, CHUNK_W, clock, countsLine, DONE_ID, focusOf, frozenInfo, spanOf, GAP, HEAD, infoOf, LEFT, liveLine, nightGraph, pathsMeet, pathsOf, projectOf, ROW_H, stageBands, tangle, type ChunkGraph, type ChunkInput, type NightInput, type TicketInfo } from "./nightGraph.ts";
+import { atOnceOf, BAR_GAP, chunkGraph, CHUNK_W, clock, countsLine, DONE_ID, focusOf, frozenInfo, spanOf, GAP, HEAD, infoOf, LEFT, liveLine, nightGraph, pathsMeet, pathsOf, projectOf, ROW_H, stageBands, stageTip, tangle, type ChunkGraph, type ChunkInput, type NightInput, type TicketInfo } from "./nightGraph.ts";
 import type { Queue, TrailAction } from "@sb-hub/contract";
 import { addLinks, NightDetail } from "@sb-hub/contract";
 
@@ -779,5 +779,27 @@ describe("stageBands", () => {
     expect(box?.bands?.[1]?.y).toBeCloseTo(HR - 2);
     expect(box?.bands?.reduce((a, x) => a + x.h, 0)).toBeCloseTo((box?.h ?? 0) - 4);
     expect(g.boxes.find((x) => x.id === "alpha/one#3")?.bands).toBeUndefined();
+  });
+});
+
+describe("stageTip", () => {
+  const stage = (state: QueueItem["state"], at: number, n = 1, model: string | null = "opus", agent: string | null = "personal") => ({ state, at, try: n, model, agent, note: "" });
+
+  it("names who built and reviewed it, and folds a row of the same stage into one line", () => {
+    const stages = [stage("queued", T, 1, null, null), stage("running", T + 60, 1, "sonnet"), stage("recheck", T + 600), stage("recheck", T + 900), stage("review", T + 1500), stage("done", T + 2100)];
+    const tip = stageTip(it_("alpha/one#1", "done", { started: T, ended: T + 2100, stages }), T + 2100);
+    expect(tip?.built).toBe("personal · sonnet");
+    expect(tip?.reviewed).toBe("personal · opus");
+    expect(tip?.rows.map((r) => [r.word, r.count, r.who, r.took])).toEqual([
+      ["Queued", 1, "", "1 min"],
+      ["Build", 1, "personal · sonnet", "9 min"],
+      ["Recheck", 2, "personal · opus", "15 min"],
+      ["Review", 1, "personal · opus", "10 min"],
+      ["Done", 1, "personal · opus", ""],
+    ]);
+  });
+
+  it("is null without stages", () => {
+    expect(stageTip(it_("alpha/one#1", "done"), T)).toBeNull();
   });
 });
