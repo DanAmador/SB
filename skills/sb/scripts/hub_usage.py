@@ -107,15 +107,78 @@ REDOS_MAX = 2  # tries the Opus review may ask for after the first: the second, 
 OPUS_FROM = 3  # ...the first tries on the ticket's own tier, this one and later on its agent's Opus-tier model
 NO_SESSION = ("codex",)  # agents that keep no resumable session: never resumed, never the integrator
 TIERS = ("haiku", "sonnet", "opus")  # what a ticket and a queue item ask for; each agent runs its own model for each
-# the model each kind of agent runs for a tier; an installed entry keeps its own copy in `models` (`agents --model`)
+# the model each kind of agent runs for a tier; an installed entry keeps its own copy in `models` (`agents --model`).
+# Codex's are only the fallback for an account whose model list cannot be read: it follows that list (codex_picks).
 MODELS = {"claude": {"haiku": "haiku", "sonnet": "sonnet", "opus": "opus"},
           "agy": {"haiku": "gemini-4-hydrogen-medium", "sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"},
-          "codex": {"haiku": "gpt-6.2-terra", "sonnet": "gpt-6.2-terra", "opus": "gpt-6.2-sol"}}
+          "codex": {"haiku": "gpt-6-luna", "sonnet": "gpt-6.2-sol", "opus": "gpt-6.3-astra"}}
+# OpenAI's model lines, one per tier: the newest of each line the account is offered is the one it runs
+CODEX_LINES = {"opus": "astra", "sonnet": "sol", "haiku": "luna"}
+CODEX_LIST = "models_cache.json"  # in CODEX_HOME: the models Codex fetched for its own sign-in, best first
+_CODEX_LISTS: dict[str, tuple[float, list[str]]] = {}
+
+
+def codex_offered(home: str | os.PathLike[str] | None) -> list[str]:
+    """The models a Codex account may run, best first, from the list Codex fetches for that sign-in and keeps at
+    <CODEX_HOME>/models_cache.json: shown in its picker (`visibility: list`) and not retiring (no `upgrade`). OpenAI
+    decides that list per account: a ChatGPT sign-in is refused any model not on it (2026-12-19: `gpt-6.2-terra`,
+    hard-coded here, failed every Codex ticket). [] when the list cannot be read."""
+    if not home:  # every scanned account names its folder; none is a hand-made entry or a test
+        return []
+    f = Path(home) / CODEX_LIST
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        return []
+    hit = _CODEX_LISTS.get(str(f))
+    if hit and hit[0] == mtime:
+        return list(hit[1])
+    try:
+        models = json.loads(f.read_text(encoding="utf-8")).get("models") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    shown = sorted((m for m in models if isinstance(m, dict) and isinstance(m.get("slug"), str)
+                    and m.get("visibility") == "list" and not m.get("upgrade")),
+                   key=lambda m: m.get("priority") if isinstance(m.get("priority"), (int, float)) else math.inf)
+    out = [m["slug"] for m in shown]
+    _CODEX_LISTS[str(f)] = (mtime, out)
+    return list(out)
+
+
+def codex_picks(home: str | os.PathLike[str] | None) -> dict[str, str]:
+    """{tier: model} for a Codex account: per tier, the first (newest) model of its line (CODEX_LINES) on the
+    account's list; a line the list lacks takes the list's best for opus and MODELS' model otherwise. A new model
+    on the list is picked up the next time it is read, with no change here. {} when the list cannot be read."""
+    offered = codex_offered(home)
+    if not offered:
+        return {}
+    picks = {}
+    for tier, line in CODEX_LINES.items():
+        own = next((m for m in offered if m.endswith("-" + line)), None)
+        picks[tier] = own or (offered[0] if tier == "opus" else MODELS["codex"][tier])
+    return picks
 
 
 def models_of(agent: Mapping[str, Any]) -> dict[str, str]:
-    """The {tier: model} an installed agent runs: its own `models` over its kind's MODELS."""
-    return {**MODELS.get(agent.get("kind") or "claude", MODELS["claude"]), **(agent.get("models") or {})}
+    """The {tier: model} an installed agent runs: its own `models` over its kind's MODELS. A Codex account follows
+    its model list (codex_picks): its own `models` are pins set with `agents --model`, and a pin the list no longer
+    offers gives way to the pick, so a model OpenAI drops or retires never fails a ticket."""
+    kind = agent.get("kind") or "claude"
+    own = dict(agent.get("models") or {})
+    if kind != "codex":
+        return {**MODELS.get(kind, MODELS["claude"]), **own}
+    picks = codex_picks(agent.get("dir"))
+    if not picks:
+        return {**MODELS["codex"], **own}
+    offered = set(codex_offered(agent.get("dir")))
+    return {**picks, **{t: m for t, m in own.items() if m in offered}}
+
+
+def shown_installed(inst: Mapping[str, Any]) -> dict[str, Any]:
+    """`installed` as the page reads it: a Codex account with no pins of its own (models follow its list) shows the
+    models it runs, since the page's contract wants them."""
+    return {n: ({**e, "models": models_of(e)} if isinstance(e, Mapping) and e.get("kind") == "codex" else e)
+            for n, e in inst.items()}
 
 
 def model_for(agent: Mapping[str, Any], tier: str | None) -> str:

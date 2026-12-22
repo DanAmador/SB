@@ -96,8 +96,11 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   ticket again. A pass that cannot fix it backs out only its own fixes, and the ticket goes back to the owner.
 - **Tier**: `sbmap set <map> <NNN> tier=opus` on a complex ticket; Sonnet when absent. Each agent runs
   its own model for a tier (`agents`): Claude `sonnet`/`opus`, Antigravity `gemini-4-neon-medium`/
-  `claude-opus-5-5-high`, Codex `gpt-6.2-terra`/`gpt-6.2-sol`. A failed ticket's third try and later run on
-  its agent's Opus-tier model, whatever the agent.
+  `claude-opus-5-5-high`. A Codex account follows the model list Codex fetches for its own sign-in
+  (`<CODEX_HOME>/models_cache.json`): per tier the newest model of one line, `-sol` for Sonnet, `-astra` for Opus,
+  `-luna` for Haiku, skipping hidden and retiring ones, so a new model is used with no code change. A pin set with
+  `agents --model` holds while the list offers it, and gives way to the pick once it does not. A failed ticket's
+  third try and later run on its agent's Opus-tier model, whatever the agent.
 - **Order**, fixed: after its blockers; then priority S→F; then the ticket that unblocks the most
   queued or available tickets; then map order.
 - **Verdict**, in code: a commit with the `Ticket:` trailer and every check green. The ticket's paths
@@ -360,7 +363,7 @@ Commands (`scripts/sbhub.py`):
 | `queue job --project P --agent A [--model M] [--name N] (--prompt T \| --prompt-file F)` | a one-off job |
 | `review-now [--map M]` | start the review of every map with landed, unreviewed tickets (or of M alone), now |
 | `agents [--scan]` | installed agents and each one's model per tier; `--scan` finds `~/.claude*` configs, `agy` and `~/.codex*` |
-| `agents --model NAME:TIER=MODEL` | the model an agent runs for a tier, e.g. `agy:opus=claude-opus-5-5-medium`; `agy:opus=` puts back its default |
+| `agents --model NAME:TIER=MODEL` | the model an agent runs for a tier, e.g. `agy:opus=claude-opus-5-5-medium`; `agy:opus=` puts back its default; for Codex, empty puts that tier back on its model list |
 
 In chat: `sb_queue(add=["<map>#<num>"], remove=[…])` returns the queue as a few lines;
 `sb_board`'s text carries `queue: N queued, M running, ends about HH:MM`.

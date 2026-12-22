@@ -88,9 +88,9 @@
         "limited_until": null,
         "model": null,
         "models": {
-          "haiku": "gpt-6.2-terra",
-          "opus": "gpt-6.2-sol",
-          "sonnet": "gpt-6.2-terra"
+          "haiku": "gpt-6-luna",
+          "opus": "gpt-6.3-astra",
+          "sonnet": "gpt-6.2-sol"
         },
         "no_sandbox": null,
         "probed": 1794528000.0,

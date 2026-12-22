@@ -1622,6 +1622,7 @@ class Hub:
                 # finished history is not live work: nights and cleared items have routes of their own (ticket 243)
                 out = json.loads(json.dumps({k: v if k != "queue" else {f: x for f, x in v.items() if f != "cleared"}
                                              for k, v in self._data.items() if k not in ("nights", "inbox_applied")}))
+                out["installed"] = hub_usage.shown_installed(out.get("installed") or {})  # Codex: the models it runs
                 charge = out.setdefault("charge", {})
                 for k, v in out["agents"].items():
                     v["agent"] = k
@@ -2644,9 +2645,18 @@ class Hub:
             e = self._data["installed"].get(name)
             if e is None:
                 raise ValueError("unknown agent: {}".format(name))
-            e["models"] = {**hub_usage.models_of(e), tier: model or hub_usage.MODELS.get(e.get("kind"), hub_usage.MODELS["claude"])[tier]}
+            if e.get("kind") == "codex":  # a pin, or (None) back to following the account's model list
+                pins = {t: m for t, m in (e.get("models") or {}).items() if t != tier}
+                if model:
+                    pins[tier] = model
+                if pins:
+                    e["models"] = pins
+                else:
+                    e.pop("models", None)
+            else:
+                e["models"] = {**hub_usage.models_of(e), tier: model or hub_usage.MODELS.get(e.get("kind"), hub_usage.MODELS["claude"])[tier]}
             self._save()
-            return {"ok": True, "installed": json.loads(json.dumps(self._data["installed"]))}
+            return {"ok": True, "installed": json.loads(json.dumps(hub_usage.shown_installed(self._data["installed"])))}
 
     def agents_dismiss(self, agent: str) -> Ok:
         """Take one session row (and its workers) off the board; the session itself is never stopped or told,
@@ -3243,14 +3253,16 @@ class Hub:
         with self._lock:
             inst = self._data["installed"]
             for name, entry in found.items():
-                inst.setdefault(name, entry).setdefault("models", dict(hub_usage.MODELS.get(entry["kind"], hub_usage.MODELS["claude"])))
+                e = inst.setdefault(name, entry)
+                if entry["kind"] != "codex":  # a Codex account follows its own model list (hub_usage.codex_picks)
+                    e.setdefault("models", dict(hub_usage.MODELS.get(entry["kind"], hub_usage.MODELS["claude"])))
             q = self._data["queue"]
             claudes = sorted(n for n, e in inst.items() if e.get("kind") == "claude")
             if q["agent"] is None and claudes:
                 q["agent"] = "main" if "main" in claudes else claudes[0]
                 q["version"] += 1
             self._save()
-            return json.loads(json.dumps(inst))
+            return json.loads(json.dumps(hub_usage.shown_installed(inst)))
 
     def _active_landings_locked(self) -> list[str]:
         out: list[str] = []

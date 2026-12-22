@@ -13,7 +13,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence, TypedDict
+from typing import Any, Callable, Iterable, Mapping, NotRequired, Sequence, TypedDict
 
 import hub_bwrap
 import hub_usage
@@ -25,7 +25,7 @@ class ScannedAgent(TypedDict):
     dir: str | None
     model: str | None
     limited_until: float | None
-    models: dict[str, str]
+    models: NotRequired[dict[str, str]]  # none for Codex: it follows its account's model list
 
 
 class LogSpend(TypedDict):
@@ -546,8 +546,7 @@ class CodexDriver(AgentDriver):
         found: dict[str, ScannedAgent] = {}
         for d in sorted(home.glob(".codex*")):
             if (d.name == ".codex" or d.name.startswith(".codex-")) and (d / "auth.json").is_file():
-                found[d.name[1:]] = {"kind": "codex", "dir": str(d), "model": None, "limited_until": None,
-                                     "models": dict(self.models)}
+                found[d.name[1:]] = {"kind": "codex", "dir": str(d), "model": None, "limited_until": None}
         return found
 
     def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,

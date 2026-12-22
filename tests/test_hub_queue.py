@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "
 from helpers import SBMAP, HubCase, VaultCase, free_port  # noqa: E402
 import hub_base  # noqa: E402
 import hub_history  # noqa: E402
+import hub_usage  # noqa: E402
 import sbhub  # noqa: E402
 import sbinbox  # noqa: E402
 import sbqueue  # noqa: E402
@@ -721,7 +722,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(set(out), {"codex", "codex-work"})
         self.assertEqual(out["codex-work"], {"kind": "codex", "dir": str(self.home / ".codex-work"), "model": None,
                                              "limited_until": None,
-                                             "models": {"haiku": "gpt-6.2-terra", "sonnet": "gpt-6.2-terra", "opus": "gpt-6.2-sol"}})
+                                             "models": dict(hub_usage.MODELS["codex"])})  # no list there: the fallback
         self.assertIsNone(self.h.state()["queue"]["agent"])  # never the default
         self.h.queue_agents(["codex-work"], self.h.state()["queue"]["version"])
         self.assertEqual(self.h.state()["queue"]["agents"], ["codex-work"])
