@@ -127,7 +127,7 @@ function NeedLine({ n }: { n: Need }): React.JSX.Element {
     </li>
   );
   const openRun = (i: QueueItem): React.JSX.Element => (
-    <Button size="xs" variant="outline" onClick={() => { setLink({ view: "history", run: i.key, pic: "" }); }}>
+    <Button size="xs" variant="outline" onClick={() => { setLink({ view: "history", night: "", run: i.key, pic: "" }); }}>
       <IconExternalLink aria-hidden />
       Open the run
     </Button>
@@ -231,7 +231,7 @@ function LandedLine({ i }: { i: QueueItem }): React.JSX.Element {
         </p>
         <Pictures item={i} />
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="xs" variant="outline" onClick={() => { void writes.seen([seenKey(i)]); setLink({ view: "history", run: i.key, pic: "" }); }}>
+          <Button size="xs" variant="outline" onClick={() => { void writes.seen([seenKey(i)]); setLink({ view: "history", night: "", run: i.key, pic: "" }); }}>
             <IconExternalLink aria-hidden />
             Open the run
           </Button>

@@ -9,10 +9,16 @@ import { Links, addLinks, itemLinks, mapNote, obsidianUri, rowLinks, vaultUri, t
 const SBMAP = join(import.meta.dirname, "..", "..", "..", "..", "scripts", "sbmap.py");
 const vault = realpathSync(mkdtempSync(join(tmpdir(), "vault-")));
 
-/** What `sbmap uri <file>` prints between the parentheses. */
+/** What `sbmap uri <file>` prints between the parentheses, cached per (file, flags) so the suite does not re-spawn Python for identical lookups. */
+const sbmapCache = new Map<string, string>();
 function sbmapUri(file: string, ...flags: string[]): string {
+  const key = `${file}\0${flags.join("\0")}`;
+  const hit = sbmapCache.get(key);
+  if (hit !== undefined) return hit;
   const out = execFileSync("python3", [SBMAP, "uri", file, ...flags], { env: { ...process.env, SB_VAULT: vault }, encoding: "utf8" }).trim();
-  return out.slice(out.lastIndexOf("](") + 2, -1);
+  const uri = out.slice(out.lastIndexOf("](") + 2, -1);
+  sbmapCache.set(key, uri);
+  return uri;
 }
 
 const note = (rel: string): string => {
@@ -30,7 +36,7 @@ const NAMES = [
   "wayfinder/repo/runs/2026-11-13-one/1.md",
 ];
 
-describe("obsidianUri", () => {
+describe("obsidianUri", { timeout: 30_000 }, () => {
   it.each(NAMES)("matches sbmap uri for %s", (rel) => {
     const f = note(rel);
     expect(obsidianUri(f)).toBe(sbmapUri(f));
@@ -45,7 +51,7 @@ describe("obsidianUri", () => {
   });
 });
 
-describe("links", () => {
+describe("links", { timeout: 30_000 }, () => {
   const ticket = note(NAMES[0] ?? "");
   const map = note("wayfinder/repo/one/map.md");
   const run = join(vault, "wayfinder", "repo", "runs", "2026-11-13-one");
