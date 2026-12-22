@@ -17,9 +17,15 @@ if TYPE_CHECKING:
 _Item = TypeVar("_Item", bound=Mapping[str, Any])
 
 
-def dirty_files(repo: str | Path) -> list[str]:
-    """The tracked files with unsaved changes in the checkout."""
-    rc, out, _ = hub_git._git_run(repo, "status", "--porcelain", "--untracked-files=no", timeout=60, strip=False)
+def dirty_files(repo: str | Path, among: Iterable[str] | None = None) -> list[str]:
+    """The tracked files with unsaved changes in the checkout. `among`: only these files, untracked ones too, since
+    git refuses to land over either."""
+    only = sorted(among or ())
+    if among is not None and not only:
+        return []
+    rc, out, _ = hub_git._git_run(repo, *(("--literal-pathspecs", "status", "--porcelain", "--untracked-files=all", "--", *only)
+                                          if only else ("status", "--porcelain", "--untracked-files=no")),
+                                  timeout=60, strip=False)
     return sorted({l[3:].split(" -> ")[-1].strip('"') for l in out.splitlines() if len(l) > 3}) if rc == 0 else []
 
 

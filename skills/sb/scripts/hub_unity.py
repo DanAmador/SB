@@ -300,6 +300,7 @@ INTEGRATE_RETRY_MODEL = "opus"  # ...and every stage after one of its stages fai
 INTEGRATE_MINUTES = 45
 UNITY_WAIT = "waits for Unity"  # a recheck note: another ticket is in its Unity stage; not a try, not counted
 UNITY_POLL = 2 * 60
+STAGE_WAIT = "is in its Unity stage"  # ...the words of stage_wait: what Hub._wake_waiting looks for
 # ---- Unity not answering (ticket 189): an integrator that ended `no unity`, or a Unity check line that was not judged,
 # makes the hub ask editor_status itself. When the Editor does not answer, the repo is down (queue["unity_down"][repo]
 # = {since, at, why}): no landing and no integrator starts there, its tickets wait with no try spent, the owner gets
@@ -824,7 +825,7 @@ class UnityKind(hub_kinds.PlainKind):
         return scenes_closed(repo)
 
     def stage_wait(self, other: str) -> str:
-        return "{}: {} is in its Unity stage".format(UNITY_WAIT, other)
+        return "{}: {} {}".format(UNITY_WAIT, other, STAGE_WAIT)
 
     def review_pass(self, repo: str | Path, review: str) -> bool:
         """Short only for live Unity evidence, its code fine: the integrator plays it on main, no worker codes it again."""
@@ -978,7 +979,8 @@ class UnityKind(hub_kinds.PlainKind):
                 done_when=t.get("done_when") or "(none written)", minutes=INTEGRATE_MINUTES,
                 report=res.get("report") or folder / "{}.md".format(num), out=folder / "{}-integrate.md".format(num))
             env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(sup.runner.port),
-                   "SB_HUB_RUN": str(folder), "SB_HUB_UNITY": "integrator"}
+                   "SB_HUB_RUN": str(folder), "SB_HUB_UNITY": "integrator",
+                   hub_base.LOCK_BY_ENV: hub_git._landing_by(stage)}
             if sup.runner.stopping():
                 raise OSError("the hub is stopping")
             run["p"] = sup.hub.launcher(inst, brief, repo, integrate_model(item), env, stage["log"])
@@ -1266,7 +1268,8 @@ class UnityKind(hub_kinds.PlainKind):
                 b.get("name") or "bundle", candidates, repo, stage["before"], stage["sha"], folder, out,
                 "python3 " + shlex.quote(str(hub_base.SBMAP)))
             env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(sup.runner.port),
-                   "SB_HUB_RUN": str(folder), "SB_HUB_UNITY": "integrator"}
+                   "SB_HUB_RUN": str(folder), "SB_HUB_UNITY": "integrator",
+                   hub_base.LOCK_BY_ENV: hub_git._landing_by(stage)}
             if sup.runner.stopping():
                 raise OSError("the hub is stopping")
             int_run["p"] = sup.hub.launcher(inst, brief, repo, integrate_model(item), env, stage["log"])

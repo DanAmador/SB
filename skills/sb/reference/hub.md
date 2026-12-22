@@ -82,7 +82,9 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
      - **`no unity`:** the stage is backed out, and the ticket lands again at its recheck.
 
   **While a stage runs**, every other ticket of that repo waits for the Editor (`waits for Unity`). Waiting costs
-  it no try and no recheck. **While the owner works in Unity** (Unity is the front app and they touched the keyboard or
+  it no try and no recheck, and its checks run again only once the Editor is free. When a stage frees it, the first
+  waiting ticket lands at once; the others look every 2 minutes. The integrator's own `tools/compile` and `tools/play`
+  work under the hub's lock: `SB_HUB_LOCK_BY` in its environment names the holder. **While the owner works in Unity** (Unity is the front app and they touched the keyboard or
   mouse in the last 5 minutes), nothing lands in that repo and no Unity pass starts: the ticket `waits for Unity: you
   are working in Unity`, rechecked every 2 minutes with no try spent. Away, or in another app, it lands as before, so
   a night never needs the owner (`SB_HUB_OWNER_WAIT=0` turns it off). **A ticket whose own stage leaves Unity not
@@ -251,6 +253,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `wayfinder/<repo>/runs/<date>-validate.md` (one checkbox per ticket: what to do in Play and its link); the
   morning note links it under **Play these**. A look that fails: the owner reopens the ticket. A ticket with any other item
   `not met` gets its one more try as before.
+- **A review's time limit** (10 minutes plus 5 per ticket) leaves out its waiting for the Editor, up to an hour. A
+  review stopped at its limit still judges each ticket whose file ends in a verdict; the others are reviewed again.
 - **Items by label** (ticket 248): the review judges each Done when item by its label. `Command:` and an unlabelled
   item: `met` or `not met`. `In Play:`: as above. `Owner:` (or an item only the owner can do: their playtest, their
   ruling) is never judged: the review writes it `yours`, and it always goes on the checklist note with "(yours)",
@@ -379,7 +383,8 @@ Finished work has one door into a repo's session branch. Seven rules, each held 
 2. **One writer: the queue is the only door.** While the queue runs a repo, only the hub commits to its session
    branch and changes its main folder; a chat session works in its own worktree and queues its work. The hub
    never waits on, saves or restores anyone's unsaved edits there: a landing git refuses over them rechecks,
-   naming the files, until the owner clears them (RECHECKS_MAX, then it fails for the owner).
+   naming the files, until the owner clears them (RECHECKS_MAX, then it fails for the owner). A recheck looks for
+   such files before it runs the ticket's checks.
    Tests: `test_chat_guard.py` `test_a_commit_in_the_main_folder_of_a_running_repo_is_refused`, and
    `test_hub_runner.py` `test_a_landing_refused_over_unsaved_files_rechecks_naming_them_and_touches_nothing`.
 3. **Landing is one move.** Rebase onto the session branch in the ticket's own worktree, run its checks there,

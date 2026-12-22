@@ -948,6 +948,7 @@ class TicketRun:
         looked for). `to`: the joined chat it goes to (ticket 172): a worktree ticket whose checks pass is `handed`
         to it, rebased but not landed."""
         t = run["t"]
+        run["recheck"] = recheck
         if not run.get("session") and run.get("log"):
             inst = run.get("inst") or {}
             drv = hub_agents.driver_for(inst)
@@ -1348,6 +1349,9 @@ class TicketRun:
             if stuck:  # its files meet a landing whose undo failed: it waits for the owner, no try spent (ticket 192)
                 return None, "could not land yet: " + stuck[1], hub_git._git(tree, "rev-parse", "HEAD") or None, checks
             locked = hub_git.checkout_lock(t["repo"])
+            # a first landing runs its checks whatever holds it, so a failure is known early; one that waited already
+            # asks what would hold it now, and its checks run only once it can land
+            locked = locked or ("" if nothing or not run.get("recheck") else self.held_up(t, touched))
             if locked:  # before its checks run: they would only run again once the lock is gone
                 return None, "could not land yet: " + locked, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
             head = hub_git._git(t["repo"], "rev-parse", "HEAD")
@@ -1433,6 +1437,25 @@ class TicketRun:
         with self.hub._lock:
             return any(i["key"] == key and i.get("integrate") for i in self.hub._data["queue"]["items"])
 
+    def stage_of(self, held_by: object) -> str:
+        """The ticket whose stage after landing holds a lock taken by `held_by`, else ''."""
+        other = str(held_by or "")
+        key = other[len("sb-hub landing "):] if other.startswith("sb-hub landing ") else ""
+        return key if key and self.in_stage(key) else ""
+
+    def held_up(self, t: Mapping[str, Any], touched: Iterable[str]) -> str:
+        """What would refuse this landing right now, whatever its checks say, else '': another ticket's stage holds the
+        repo's lock, or the main folder has unsaved changes to a file the ticket changes."""
+        kind = self.kinds.of(t["repo"])
+        if kind.stage(t["repo"]):
+            with self.hub._lock:
+                by = (self.hub._data["locks"].get(kind.lock(t["repo"])) or {}).get("by")
+            other = self.stage_of(by)
+            if other and other != sbqueue.key(t):
+                return kind.stage_wait(other)
+        unsaved = hub_undo.dirty_files(t["repo"], touched)
+        return "the main folder has " + hub_git.UNSAVED + ", ".join(unsaved) if unsaved else ""
+
     def take_lock(self, landing: Landing) -> str | None:
         """Take the repo's lock for this landing, waiting up to LAND_LOCK_WAIT while someone else holds it:
         None once held, else who holds it."""
@@ -1443,8 +1466,8 @@ class TicketRun:
             got = self.hub.lock(key, by, landing=landing)
             if got.get("ok"):
                 return None
-            other = str(got.get("held_by") or "")[len("sb-hub landing "):]
-            if other and str(got.get("held_by")).startswith("sb-hub landing ") and self.in_stage(other):
+            other = self.stage_of(got.get("held_by"))
+            if other:
                 return kind.stage_wait(other)  # it may hold it long: no wait
             if time.time() >= end or self.stopping():
                 return "{} is held by {}".format(key, got.get("held_by"))
@@ -1886,14 +1909,16 @@ class TicketRun:
         """The result once the second pass ended: `finished` resolves the ticket with its commit; `partly` and `not
         met` leave it open and claimed by nobody, with the findings as a comment and the commit where it landed
         (result `failed`, naming the verdict); a review that crashed, ran past its limit or wrote no verdict
-        could not run: `recheck`, the commit and the claim stay and only the review runs again."""
+        could not run: `recheck`, the commit and the claim stay and only the review runs again. A review stopped at its
+        limit still judges each ticket whose file it had finished: the file is removed when a review starts
+        (review_start) and its verdict is its last line."""
         t = run["t"]
         path = ((rv or {}).get("files") or {}).get(item["key"]) or self.review_file(run, t)
         try:
             text = Path(path).read_text(encoding="utf-8", errors="replace") if path else ""
         except OSError:
             text = ""
-        verdict = None if over else sbqueue.review_verdict(text)
+        verdict = sbqueue.review_verdict(text)
         if verdict is None:
             code = getattr(rv.get("p"), "returncode", None) if rv else None
             why = ("it ran past {} minutes".format(int((rv or {}).get("limit") or hub_base.review_limit(1)) // 60) if over else

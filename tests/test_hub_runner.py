@@ -586,6 +586,15 @@ class DirtyMainFolderTest(RunnerCase):
         self.assertEqual(self.sup.streak, (None, 0))
         self.assertLessEqual(item.get("tries") or 0, 1)
 
+    def test_a_recheck_whose_files_are_still_unsaved_runs_no_check(self):
+        self.refused()
+        with mock.patch.object(sbqueue, "verdict", side_effect=AssertionError("its checks ran")):
+            self.tick_later(sbhub.RECHECK_EVERY + 1)
+            self.until(lambda: self.items()["repo/one#1"].get("rechecks") == 1)
+        item = self.items()["repo/one#1"]
+        self.assertEqual(item["state"], "recheck", item.get("note"))
+        self.assertIn("could not land yet: the main folder has unsaved changes to one/done.txt", item["note"])
+
     def test_once_the_file_is_cleared_its_recheck_lands_it_rebased_onto_the_moved_branch(self):
         item = self.refused()
         (self.repo / "one" / "done.txt").unlink()  # cleared, and a landing came meanwhile

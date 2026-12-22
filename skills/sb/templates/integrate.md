@@ -43,7 +43,8 @@ again in a later call. A slow command takes `--timeout` in milliseconds, e.g. `u
      it: it asks no dialog. For PlayMode tests, or in a repo without `sb_tests`, a test the ticket asks for is met when
      it is written and compiles: say so, verify the behaviour it tests directly in Play or with `eval` when you can,
      and the owner runs the test;
-   - take or free `{lock}` (it is yours until you end);
+   - take or free `{lock}` (it is yours until you end): the repo's `tools/compile` and `tools/play` know you hold it,
+     so run them without `--by` and never with `--ignore-lock`;
    - resolve the ticket (the hub does).
 
 When it works, end. When you cannot make it work within about {minutes} minutes, or making it work needs a decision
@@ -106,7 +107,8 @@ again in a later call. A slow command takes `--timeout` in milliseconds, e.g. `u
      it: it asks no dialog. For PlayMode tests, or in a repo without `sb_tests`, a test the ticket asks for is met when
      it is written and compiles: say so, verify the behaviour it tests directly in Play or with `eval` when you can,
      and the owner runs the test;
-   - take or free `{lock}` (it is yours until you end);
+   - take or free `{lock}` (it is yours until you end): the repo's `tools/compile` and `tools/play` know you hold it,
+     so run them without `--by` and never with `--ignore-lock`;
    - resolve any ticket (the hub does).
 
 ## Your report

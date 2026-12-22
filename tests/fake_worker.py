@@ -292,7 +292,7 @@ def integrator(brief):
             locks = json.load(open(state)).get("locks", {}) if state and os.path.exists(state) else {}
             with open(calls, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"bundle": True, "tickets": bundle_tickets, "cwd": os.getcwd(),
-                                    "unity": os.environ.get("SB_HUB_UNITY"), "locks": locks,
+                                    "unity": os.environ.get("SB_HUB_UNITY"), "lock_by": os.environ.get("SB_HUB_LOCK_BY"), "locks": locks,
                                     "start": start, "end": time.time()}) + "\n")
         result({"type": "result", "subtype": "success", "is_error": False, "result": "integrated bundle"})
         return 0
@@ -321,7 +321,7 @@ def integrator(brief):
         state = os.environ.get("FAKE_COMPILE_STATE")
         locks = json.load(open(state)).get("locks", {}) if state and os.path.exists(state) else {}
         with open(calls, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"ticket": ticket, "cwd": os.getcwd(), "unity": os.environ.get("SB_HUB_UNITY"),
+            f.write(json.dumps({"ticket": ticket, "cwd": os.getcwd(), "unity": os.environ.get("SB_HUB_UNITY"), "lock_by": os.environ.get("SB_HUB_LOCK_BY"),
                                 "locks": locks, "start": start, "end": time.time()}) + "\n")
     result({"type": "result", "subtype": "success", "is_error": False, "result": "integrated"})
     return 0

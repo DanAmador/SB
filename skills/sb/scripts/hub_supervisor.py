@@ -2409,7 +2409,7 @@ class Supervisor:
         for m, rv in list(self.reviews.items()):
             try:
                 ended = rv["p"].poll() is not None
-                over = not ended and self.hub.now() - rv["at"] > rv["limit"]
+                over = not ended and self._review_over(rv)
                 if not (ended or over):
                     self._play_note(rv)
                     continue
@@ -2436,6 +2436,13 @@ class Supervisor:
                 self._start_reviews()
             except Exception as e:  # tried again at the next look
                 print("sb hub queue: reviews: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
+
+    def _review_over(self, rv: Mapping[str, Any]) -> bool:
+        """True once a review ran past its limit. Waiting for the Editor (its refused lock tries, Hub.lock_waited) is
+        not its own time and is left out, up to REVIEW_WAIT_MAX."""
+        by = (rv.get("unity") or {}).get("by")
+        waited = min(self.hub.lock_waited.get(by, 0.0), hub_base.REVIEW_WAIT_MAX) if by else 0.0
+        return self.hub.now() - rv["at"] - waited > rv["limit"]
 
     def _play_free(self, rv: Mapping[str, Any]) -> None:
         """Let go of the Unity lock a review's play still holds once the review ended (a play cut off mid-way): only
@@ -2689,6 +2696,7 @@ class Supervisor:
                 continue
             rv["at"] = self.hub.now()
             rv["unity"] = play
+            self.hub.lock_waited.pop((play or {}).get("by") or "", None)  # its map's earlier review's waits
             rv["note"] = pick["note"]
             self.counter_waits.pop(m, None)
             self.reviews[m] = rv

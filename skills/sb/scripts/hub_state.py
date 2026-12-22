@@ -396,6 +396,7 @@ CHAT_IDLE = 1800
 # hub. A live chat answers a hand-off within minutes (its `sbhub watch` wakes it and every tool call reports), and a
 # long review still reports; 30 min also lets the hub recover before the 60-min stall alarm (STALL_AFTER) fires.
 ORPHAN_AFTER = 30 * 60
+LOCK_TRY_GAP = 15  # two refused tries this close are one wait: `sbhub.py hold` tries every hub_run.HOLD_POLL (2 s)
 STALL_AFTER = 60 * 60  # the queue runs, tickets are queued, and nothing started or ended for this long: the owner is asked
 STALL_ASK_WAIT = 8 * 3600  # the owner may be asleep: with no answer the default (carry on) holds by morning
 OWNER = "owner"  # `sbhub integrate KEY land --agent owner`: the owner lands a ticket whose chat is gone
@@ -588,6 +589,8 @@ class Hub:
         # holder -> (key, who held it, when) of its last refused lock try, until it takes that lock or frees it: a
         # review's play waiting in `sbhub.py hold` (the Supervisor's note names who holds the Editor). Memory only
         self.lock_refused: dict[str, tuple[str, str, float]] = {}
+        # holder -> seconds its refused tries add up to: what a review waited for the Editor (Supervisor._review_over)
+        self.lock_waited: dict[str, float] = {}
         self._scan_lock = threading.Condition()  # guards the _scan fields; never held while git runs
         # (when, the signature it was read for, unlanded_scan's rows)
         self._scan: tuple[float, tuple[Any, ...] | None, list[hub_git.UnlandedBranch] | None] = (0.0, None, None)
@@ -1445,6 +1448,9 @@ class Hub:
         can undo a landing it left half done."""
         with self._lock:
             held = self._data["locks"].get(key)
+            last = self.lock_refused.get(by)
+            if last and last[0] == key and self.now() - last[2] <= LOCK_TRY_GAP:  # it kept trying since
+                self.lock_waited[by] = self.lock_waited.get(by, 0.0) + max(0.0, self.now() - last[2])
             if held and held["by"] != by:
                 self.lock_refused[by] = (key, held["by"], self.now())
                 return {"ok": False, "held_by": held["by"]}
@@ -1459,8 +1465,21 @@ class Hub:
             held = self._data["locks"].get(key)
             if held and held["by"] == by:
                 del self._data["locks"][key]
+                self._wake_waiting(key)
                 self._save()
             return {"ok": True}
+
+    def _wake_waiting(self, key: str) -> None:
+        """The lock `key` is free: the first ticket in queue order that waits for another ticket's stage on it is rechecked
+        now, not at its next poll. Only one, since only one can take it; the others keep their polls. Call it with
+        the hub's lock held."""
+        for item in self._data["queue"]["items"]:
+            if (item.get("kind") == "ticket" and item.get("state") == "recheck" and item.get("repo")
+                    and hub_unity.STAGE_WAIT in (item.get("note") or "")
+                    and hub_kinds.of(item["repo"]).lock(item["repo"]) == key):
+                self.timer_recheck(item, self.now())
+                self.queue_kick.set()
+                return
 
     def ask(self, agent: str, q: str, options: list[str], default: str, wait: float, worker: bool = False) -> AskReply:
         """A question card. With `worker` (a queue worker's sb_ask: `agent` is its ticket key) the asking worker's run
@@ -3346,6 +3365,7 @@ class Hub:
 import hub_agents  # noqa: E402
 import hub_base  # noqa: E402
 import hub_git  # noqa: E402
+import hub_kinds  # noqa: E402
 import hub_providers  # noqa: E402
 import hub_quick  # noqa: E402
 import hub_run  # noqa: E402

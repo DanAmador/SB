@@ -15,6 +15,7 @@ from unittest import mock
 from test_hub_runner import TEMPLATES, RunnerCase, git, go
 from test_hub_worktrees import FAKE_COMPILE, SK4TE_CHECKS
 import hub_agents
+import hub_base
 import hub_git
 import hub_http
 import hub_kinds
@@ -83,6 +84,7 @@ class UnityStageTest(RunnerCase):
         self.assertEqual(os.path.realpath(stage["cwd"]), os.path.realpath(self.repo))  # the main folder
         self.assertEqual(stage["unity"], "integrator")
         self.assertEqual(stage["locks"][self.lock]["by"], "sb-hub landing repo/one#1")  # it held the Editor
+        self.assertEqual(stage["lock_by"], "sb-hub landing repo/one#1")  # and its tools are told so
         [ran] = self.compiles()
         self.assertGreaterEqual(ran["at"], stage["end"])  # the compile ran after the integrator, with its fix in
         self.assertEqual(ran["head"], git(self.repo, "rev-parse", "HEAD"))
@@ -304,6 +306,93 @@ class StageResultTest(SupCase):
         self.assertEqual(res["state"], "landed")
         self.assertEqual(res["unplayed"], "the integrator ended with no verdict")
         self.assertNotIn("played", res)
+
+
+class WaitForEditorTest(SupCase):
+    """What waits for the one Editor: a landing asks before its checks, the next one is woken when it frees, and a
+    review's limit leaves the waiting out."""
+    PLAY = "sb-hub play game/m"
+
+    def waiting(self, key, **kw):
+        self.add(key, **{"state": "recheck", "note": "could not land yet: " + self.kind.stage_wait("game/m#1"), **kw})
+        with self.hub._lock:
+            item = next(i for i in self.hub._data["queue"]["items"] if i["key"] == key)
+            self.hub.timer_recheck(item, self.clock() + 100)
+
+    def held_up(self, num):
+        return self.sup.runner.held_up({"map": "game/m", "num": num, "repo": str(self.repo)}, ["a.cs"])
+
+    def test_another_tickets_stage_holds_a_landing_up_and_its_own_or_none_does_not(self):
+        self.add("game/m#1", integrate={"key": "game/m#1"})
+        self.assertEqual(self.held_up(2), "")
+        self.hub.lock(self.lock, "sb-hub landing game/m#1")
+        self.assertEqual(self.held_up(2), "waits for Unity: game/m#1 is in its Unity stage")
+        self.assertEqual(self.held_up(1), "")
+        self.hub.unlock(self.lock, "sb-hub landing game/m#1")
+        self.hub.lock(self.lock, "chat-unity")  # a chat's hold is short: the landing waits for it, as before
+        self.assertEqual(self.held_up(2), "")
+
+    def test_a_freed_editor_wakes_the_first_ticket_that_waits_for_it_and_no_other(self):
+        self.waiting("game/m#5", note="the main folder has unsaved changes to a.cs")
+        self.waiting("game/m#6", repo=str(self.root))  # another repo's
+        self.waiting("game/m#2")
+        self.waiting("game/m#3")
+        self.hub.lock(self.lock, "sb-hub landing game/m#1")
+        self.hub.queue_kick.clear()
+        self.hub.unlock(self.lock, "someone else")  # frees nothing
+        self.assertFalse(self.hub.queue_kick.is_set())
+        self.hub.unlock(self.lock, "sb-hub landing game/m#1")
+        self.assertTrue(self.hub.queue_kick.is_set())
+        now = self.clock()
+        self.assertEqual([self.due("game/m#%d" % n) - now for n in (5, 6, 2, 3)], [100, 100, 0, 100])
+
+    def test_a_reviews_limit_leaves_out_its_wait_for_the_editor_up_to_a_cap(self):
+        rv = {"at": self.clock(), "limit": 900, "unity": {"lock": self.lock, "by": self.PLAY}}
+        self.hub.lock(self.lock, "sb-hub landing game/m#1")
+        for _ in range(301):  # 600 s of tries, 2 s apart
+            self.hub.lock(self.lock, self.PLAY)
+            self.clock.t += 2
+        self.hub.unlock(self.lock, "sb-hub landing game/m#1")
+        self.hub.lock(self.lock, self.PLAY)
+        self.assertEqual(self.hub.lock_waited[self.PLAY], 602)
+        self.clock.t = rv["at"] + 602 + 900
+        self.assertFalse(self.sup._review_over(rv))
+        self.clock.t += 1
+        self.assertTrue(self.sup._review_over(rv))
+        self.assertTrue(self.sup._review_over({**rv, "unity": None, "at": self.clock() - 901}))
+        self.hub.lock_waited[self.PLAY] = 10 * hub_base.REVIEW_WAIT_MAX
+        self.clock.t = rv["at"] + hub_base.REVIEW_WAIT_MAX + 901
+        self.assertTrue(self.sup._review_over(rv))
+
+    def test_two_tries_far_apart_are_not_one_wait(self):
+        self.hub.lock(self.lock, "chat-unity")
+        self.hub.lock(self.lock, self.PLAY)
+        self.clock.t += 300  # it read code meanwhile
+        self.hub.lock(self.lock, self.PLAY)
+        self.assertEqual(self.hub.lock_waited, {})
+
+
+class LateReviewTest(SupCase):
+    """A review stopped at its limit: a ticket whose file it finished is judged, any other is reviewed again."""
+
+    def end(self, text):
+        item = self.add()
+        path = self.root / "1-review.md"
+        path.write_text(text)
+        t = {"map": "game/m", "num": 1, "repo": str(self.repo), "done_when": "1. Command: it works"}
+        with mock.patch.object(self.sup.runner, "resolve", return_value={"state": "done"}) as resolve:
+            res = self.sup.runner.review_end(item, {"t": t, "folder": str(self.root), "log": str(self.root / "1.log")},
+                                             "d" * 40, "", [], {"files": {item["key"]: str(path)}, "limit": 900}, over=True)
+        return res, resolve.called
+
+    def test_a_finished_file_is_judged(self):
+        res, resolved = self.end("- it works: met\n\nVerdict: finished\n")
+        self.assertEqual((res["state"], resolved), ("done", True))
+
+    def test_a_file_with_no_verdict_yet_is_reviewed_again(self):
+        res, resolved = self.end("- it works: met\n")
+        self.assertEqual((res["state"], resolved), ("recheck", False))
+        self.assertIn("it ran past 15 minutes", res["note"])
 
 
 class AppliedTest(SupCase):

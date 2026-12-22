@@ -165,7 +165,7 @@ class HubCase(unittest.TestCase):
         if os.environ.get("SB_VAULT") == _OUTER_VAULT:
             (Path(self._tmp.name) / "Vault").mkdir()
             self.env["SB_VAULT"] = str(Path(self._tmp.name) / "Vault")
-        for k in ("SB_HUB_PORT", "SB_HUB_AGENT", "SB_HUB_PARENT"):  # a test run by a queued worker is not that worker
+        for k in ("SB_HUB_PORT", "SB_HUB_AGENT", "SB_HUB_PARENT", "SB_HUB_LOCK_BY"):  # a test run by a queued worker is not that worker
             self.env.pop(k, None)
         self.port = free_port()
         self.procs = []

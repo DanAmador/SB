@@ -43,6 +43,32 @@ class QueueLockTest(HubCase):
         g.close()
 
 
+class LockHandedOnTest(HubCase):
+    """A run the hub gave a lock to: the tools it starts ask for that lock by their own name and are let through."""
+    ts = False
+    HOLDER = "sb-hub landing game/m#1"
+
+    def ask(self, verb, by, mine=None):
+        return subprocess.run([sys.executable, SCRIPT, verb, "unity:game", "--by", by, "--port", str(self.port)],
+                              capture_output=True, text=True,
+                              env={**self.env, **({"SB_HUB_LOCK_BY": mine} if mine else {})}, timeout=30).returncode
+
+    def test_a_tool_of_the_run_that_holds_the_lock_works_under_it_and_cannot_free_it(self):
+        self.assertEqual(self.ask("lock", self.HOLDER), 0)
+        self.assertEqual(self.ask("lock", "tools/play:7"), 1)
+        self.assertEqual(self.ask("lock", "tools/play:7", mine="sb-hub landing game/m#2"), 1)
+        self.assertEqual(self.ask("lock", "tools/play:7", mine=self.HOLDER), 0)
+        self.assertEqual(self.ask("unlock", "tools/play:7", mine=self.HOLDER), 0)
+        self.assertEqual(self.get("/api/state")["locks"]["unity:game"]["by"], self.HOLDER)
+        self.assertEqual(self.ask("unlock", self.HOLDER), 0)
+
+    def test_a_command_run_in_a_hold_is_handed_the_holders_name(self):
+        r = subprocess.run([sys.executable, SCRIPT, "hold", "unity:game", "--by", "sb-hub play game/m", "--port",
+                            str(self.port), "--", "sh", "-c", "echo $SB_HUB_LOCK_BY"],
+                           capture_output=True, text=True, env=self.env, timeout=30)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "sb-hub play game/m"), r.stderr)
+
+
 class DeadHolderTest(unittest.TestCase):
     def test_a_lock_held_by_a_dead_pid_is_taken_over(self):
         home = tempfile.mkdtemp()

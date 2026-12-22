@@ -119,7 +119,10 @@ def cmd_lock(a: argparse.Namespace, verb: str) -> int:
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2
-    if out.get("ok"):
+    # the hub handed this run the lock (LOCK_BY_ENV): a tool it starts works under it, and the tool's own unlock, by
+    # another name, frees nothing
+    mine = os.environ.get(hub_base.LOCK_BY_ENV)
+    if out.get("ok") or (verb == "lock" and mine and out.get("held_by") == mine):
         print("ok")
         return 0
     print("held by {}".format(out.get("held_by", "someone")), file=sys.stderr)
@@ -140,6 +143,7 @@ def cmd_hold(a: argparse.Namespace, cmd: Sequence[str]) -> int:
     def stop(*_: object) -> None:
         raise SystemExit(143)
     signal.signal(signal.SIGTERM, stop)
+    os.environ[hub_base.LOCK_BY_ENV] = a.by  # the command works under this lock (cmd_lock)
     return hub_run.hold(lock, lambda key, by: call(a.port, "/api/unlock", {"key": key, "by": by}), a.key, a.by,
                         list(cmd), a.wait)
 

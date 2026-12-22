@@ -318,6 +318,10 @@ BUSY = ("running",) + CHECKING  # at work on its repo: a worker, or the hub chec
 # the queue holds the ticket: `run-ticket` refuses it rather than start a second worker on it (ticket 141)
 QUEUE_HOLDS = BUSY + ("asks", "review", "landed", "recheck", "handed")
 RECHECKS_MAX = 6  # ...this many times, then it waits for the Recheck button
+# the environment variable that names the lock holder a run works under (an integrator's stage, `sbhub.py hold`):
+# `sbhub.py lock` answers ok to a tool that asks for a lock this holder has, so no agent types a holder's name
+LOCK_BY_ENV = "SB_HUB_LOCK_BY"
+REVIEW_WAIT_MAX = 60 * 60  # at most this much waiting for the Editor is left out of a review's limit
 REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 minutes plus 5 per ticket, then it is killed
 # a busy map's second pass does not wait for its run to end (ticket 295): it starts once this many landed tickets wait
 # for it, or once the first of them has waited this long
