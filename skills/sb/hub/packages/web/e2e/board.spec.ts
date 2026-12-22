@@ -518,13 +518,14 @@ test("Waits for you: the question first, then the failed run in plain words, the
   await expect(page.getByRole("region", { name: "Done" })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("3");
 
-  // Open the run: it is marked seen, so it leaves Waits for you and sits in History
+  // Open the run: shows the run panel, and a failed run stays on Waits for you until dealt with
   await page.getByRole("region", { name: "Fell short" }).getByRole("button", { name: "Open the run" }).first().click();
   await expect(page).toHaveURL(/view=history/);
+  await expect(page.getByRole("region", { name: "Run", exact: true })).toBeVisible();
   await page.goBack(); // Back returns to Waits for you
   await expect(page).toHaveURL(/view=waits/);
-  await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(1);
-  await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("2");
+  await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(2);
+  await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("3");
 });
 
 test("Cmd-K opens the command menu with New job and Message", async ({ page }) => {

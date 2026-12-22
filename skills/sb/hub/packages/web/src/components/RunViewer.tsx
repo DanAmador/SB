@@ -25,8 +25,8 @@ const ENDED_ICON: Readonly<Partial<Record<StatusKind | "unknown", typeof IconCir
 export function RunViewer({ run }: { run: Run }): React.JSX.Element {
   const { ix, enqueue, down, writes, state } = useBoard();
   const link = useLink();
-  const mark = run.ended === null || state.seen.includes(seenKey(run)) ? null : seenKey(run);
-  // opening a run is looking at it: it leaves Waits for you and stays in History
+  const mark = run.outcome !== "done" || run.ended === null || state.seen.includes(seenKey(run)) ? null : seenKey(run);
+  // opening a done run is looking at it: it leaves Home and Waits for you; failed and stopped runs stay until dealt with
   useEffect(() => {
     if (mark !== null) void writes.seen([mark]);
   }, [mark, writes]);
