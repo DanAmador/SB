@@ -34,6 +34,8 @@ FIELDS = {
     "pid": 0, "pid_start": "Mon Nov 16 10:05:45 2026",
     # how long things took, and the clock
     "secs": 0, "check_minutes": 0, "run_minutes": 0, "now": 0, "asked": 0, "deadline": 0, "since": 0,
+    # the day a ticket was made: the real today (a kept template hides it until the next day)
+    "created": (r"\d{4}-\d{2}-\d{2}", "2026-12-22"),
     # random ids: (what one looks like, its stand-in); another value of the field is kept
     "session": (r"[0-9a-f-]{36}", NO_UUID), "id": (r"[0-9a-f]{12}", "0" * 12), "qid": (r"[0-9a-f]{8}", "0" * 8),
 }

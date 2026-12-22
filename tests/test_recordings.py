@@ -181,7 +181,7 @@ class RunnerNamesAWriterTest(Checkout):
 class NightFromAnyFolderTest(unittest.TestCase):
     def test_the_night_recording_matches_from_two_temp_folders_of_different_length(self):
         """The hub's real answers for a real night, recorded under a short and a long temp folder: the byte offsets in
-        them differ, the recording does not."""
+        them differ, and so does the day (a fresh folder has no template of an earlier day); the recording does not."""
         def night(tmp):
             tmp.mkdir()
             return subprocess.run([sys.executable, str(TESTS / "test_hub_runner.py"), NIGHT], capture_output=True,
@@ -196,9 +196,9 @@ class NightFromAnyFolderTest(unittest.TestCase):
 class ByFieldTest(unittest.TestCase):
     def test_fields_are_made_stable_by_name_and_a_null_or_another_id_is_kept(self):
         got = recordings.by_field({"log_start": 812, "start": 9.5, "pid": None, "id": "night-1", "running": True,
-                                   "asks": {"1a2b3c4d": {"qid": "1a2b3c4d", "since": 1e9}}, "open": ["1a2b3c4d"]})
+                                   "created": "2031-01-02", "asks": {"1a2b3c4d": {"qid": "1a2b3c4d", "since": 1e9}}, "open": ["1a2b3c4d"]})
         self.assertEqual(got, {"log_start": 0, "start": 0, "pid": None, "id": "night-1", "running": True,
-                               "asks": {"00000000": {"qid": "00000000", "since": 0}}, "open": ["00000000"]})
+                               "created": "2026-12-22", "asks": {"00000000": {"qid": "00000000", "since": 0}}, "open": ["00000000"]})
         self.assertEqual(json.dumps(recordings.by_field({"secs": 3, "pid": 7}, recordings.RUN_TICKET)),
                          '{"secs": 0.5, "pid": 4242}')
 
