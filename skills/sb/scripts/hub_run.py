@@ -574,6 +574,24 @@ def hub_commit(tree: str | Path, tickets: Sequence[Mapping[str, Any]], folder: s
     files = unsaved_files(tree)
     if not files:
         return [], ""
+    subs = [s for s in hub_git.submodule_paths(tree) if s in files]
+    if subs:  # a submodule shows as one entry (`open`): its own files are the work, committed inside it first
+        files = sorted([f for f in files if f not in subs] + [
+            p for s in subs for p in (["{}/{}".format(s, g) for g in unsaved_files(Path(tree) / s)] or [s])])
+
+    def commit_in(where: str | Path, paths: Sequence[str], msg: str) -> tuple[int, str]:
+        rc, _, err = hub_git._git_run(where, "add", "-A", "--", *[":(literal)" + f for f in paths])
+        if rc == 0:
+            fd, tmp = tempfile.mkstemp(prefix="sb-commit-", suffix=".txt")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(msg + "\n")
+                rc, _, err = hub_git._git_run(where, "commit", "-q", "-F", tmp)
+            finally:
+                os.unlink(tmp)
+        if rc != 0:
+            hub_git._git_run(where, "reset", "-q")  # unstaged again: the files stay as the worker left them
+        return rc, err
 
     def message(t: Mapping[str, Any]) -> str:
         f = Path(folder) / COMMIT_FILE.format(int(t["num"])) if folder else None
@@ -600,17 +618,18 @@ def hub_commit(tree: str | Path, tickets: Sequence[Mapping[str, Any]], folder: s
             msg = "{}\n\nCommitted by the hub: the worker could not commit and left no message.".format(t.get("title") or "work")
         if not re.search(r"^\s*Ticket: \S+/0*{}\s*$".format(num), msg, re.M):
             msg = msg.rstrip() + "\n\nTicket: {}/{:03d}".format(t["map"], num)
-        rc, _, err = hub_git._git_run(tree, "add", "-A", "--", *[":(literal)" + f for f in mine])
+        rc, err, top = 0, "", [f for f in mine if not any(f.startswith(s + "/") for s in subs)]
+        for s in subs:
+            inner = [f[len(s) + 1:] for f in mine if f.startswith(s + "/")]
+            if inner:
+                rc, err = commit_in(Path(tree) / s, inner, msg)
+                if rc != 0:
+                    break
+                if s not in top:
+                    top.append(s)  # its pointer moved: the outer commit carries it
         if rc == 0:
-            fd, tmp = tempfile.mkstemp(prefix="sb-commit-", suffix=".txt")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(msg + "\n")
-                rc, _, err = hub_git._git_run(tree, "commit", "-q", "-F", tmp)
-            finally:
-                os.unlink(tmp)
+            rc, err = commit_in(tree, top, msg)
         if rc != 0:
-            hub_git._git_run(tree, "reset", "-q")  # unstaged again: the files stay as the worker left them
             said.append("the hub could not commit {} for its worker: {}".format(
                 "the work" if not bundle else "{}/{:03d}".format(t["map"], num), hub_base.firstline(err) or "git failed"))
             break

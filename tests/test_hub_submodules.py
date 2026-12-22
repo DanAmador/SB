@@ -144,6 +144,27 @@ class SubmoduleTreesTest(unittest.TestCase):
                                                hub_git.claim_paths(self.repo, [".sb/branch"])))
         self.assertEqual(hub_git.claim_paths(self.repo, ["README.md"]), ["README.md"])
 
+    def test_hub_commit_inside_the_submodule(self):
+        """A sandboxed Codex worker cannot commit, so the hub commits for it (hub_run.hub_commit). Its work inside
+        open/ showed as the one entry `open`, whose pointer had not moved, so `git commit` found nothing and every
+        such ticket failed with "git failed" (2026-12-19, semantra auto-sinks 302 and 303)."""
+        import hub_run
+        tree = self.make_ticket_tree()
+        (tree / "open" / "packages" / "core").mkdir(parents=True, exist_ok=True)
+        (tree / "open" / "packages" / "core" / "new.ts").write_text("export {}\n")
+        (tree / "open" / "packages" / "web" / "a.txt").write_text("changed\n")
+        folder = self.tmp / "runs"
+        folder.mkdir()
+        (folder / "302.commit").write_text("Group notes\n\nTicket: semantra/auto-sinks/302\n")
+        ticket = {"num": 302, "map": "semantra/auto-sinks", "title": "t", "paths": ["open/packages/core/"]}
+        shas, note = hub_run.hub_commit(tree, [ticket], folder)
+        self.assertEqual(len(shas), 1, note)
+        self.assertEqual(git(tree, "status", "--porcelain"), "")
+        self.assertEqual(git(tree / "open", "status", "--porcelain"), "")
+        inner = git(tree / "open", "rev-parse", "HEAD")
+        self.assertIn("Ticket: semantra/auto-sinks/302", git(tree / "open", "log", "-1", "--format=%B"))
+        self.assertIn(inner, git(tree, "ls-tree", "HEAD", "open"))
+
 
 class NoSubmoduleTest(unittest.TestCase):
     def test_a_repo_without_submodules_lands_as_before(self):
