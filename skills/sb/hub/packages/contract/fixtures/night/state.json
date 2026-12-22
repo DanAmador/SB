@@ -192,7 +192,7 @@
     "landed_at": 1794528000.0,
     "layer": null,
     "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
-    "log_start": 2864,
+    "log_start": 0,
     "map": "repo/one",
     "map_title": "repo/one",
     "media": [],
@@ -228,7 +228,7 @@
      "pid": 0,
      "pid_start": "Mon Nov 16 10:05:45 2026",
      "repo": "/tmp/sb/repoA",
-     "start": 1597,
+     "start": 0,
      "tree": "/tmp/sb/hub/review-trees/repoA-repo-one-1-1794528000"
     },
     "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
