@@ -1,12 +1,10 @@
 import json
-import shutil
 import unittest
 from pathlib import Path
 
 from helpers import VaultCase
 
 MAP = "monorepo/bundles"
-REAL = Path(__file__).parent / "fixtures" / "night-spend"  # a copy of the vault's sb-workflow/night-spend open tickets
 
 class Bundles(VaultCase):
     def setUp(self):
@@ -75,18 +73,26 @@ class Bundles(VaultCase):
         got = json.loads(self.sb("bundle", MAP, "--suggest", "--json").stdout)
         self.assertEqual([g["tickets"] for g in got], [[3, 4, 5, 6]])
 
-    def test_suggest_on_a_copy_of_the_real_night_spend_map(self):
-        shutil.copytree(REAL, self.vault / "wayfinder" / "sb-workflow" / "night-spend")
-        real = "sb-workflow/night-spend"
-        got = json.loads(self.sb("bundle", real, "--suggest", "--json").stdout)
+    def test_suggest_on_a_map_of_mixed_tickets_never_offers_a_bundled_one_again(self):
+        """A map as a night leaves it: shared files, a blocker chain, tickets with no paths, a talk, mixed tiers."""
+        self.new("Seeds are listed by season", paths="garden/seeds.py,tests/test_seeds.py")             # 1
+        self.new("Beds know their soil", paths="garden/beds.py,garden/seeds.py")                        # 2
+        self.new("Watering waits for rain", paths="garden/water.py", tier="opus")                       # 3
+        self.new("A dry bed is watered first", paths="garden/water.py,garden/beds.py", blocked="3")     # 4
+        self.new("The harvest page shows weights", paths="site/harvest", blocked="4")                   # 5
+        self.new("The harvest page prints on one sheet", paths="site/harvest,site/print.css")           # 6
+        self.new("Tools have a home")                                                                  # 7
+        self.sb("new", MAP, "--title", "Who may pick the beans", "--why", "Because.", "--no-sync", "--type", "grilling",
+                "--question", "Who?", "--option", "Everyone", "--option", "The gardener", "--default", "1")  # 8
+        got = json.loads(self.sb("bundle", MAP, "--suggest", "--json").stdout)
         self.assertTrue(got)
         for g in got:
             self.assertTrue(2 <= len(g["tickets"]) <= 4)
-        lanes = json.loads(self.sb("lanes", real, "--json").stdout)
+        lanes = json.loads(self.sb("lanes", MAP, "--json").stdout)
         self.assertTrue(lanes["lanes"] or lanes["serial"])
         first = got[0]["tickets"]
-        self.sb("bundle", real, ",".join(map(str, first)), "--name", "real")
-        again = json.loads(self.sb("bundle", real, "--suggest", "--json").stdout)
+        self.sb("bundle", MAP, ",".join(map(str, first)), "--name", "picked")
+        again = json.loads(self.sb("bundle", MAP, "--suggest", "--json").stdout)
         self.assertTrue(all(not set(first) & set(g["tickets"]) for g in again))
 
     def test_unity_project_bundles_queue_as_one_item_while_stack_layer_stays_single(self):
