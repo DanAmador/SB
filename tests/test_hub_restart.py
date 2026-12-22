@@ -148,12 +148,13 @@ class HubRestartTest(unittest.TestCase):
         code, _ = _http(self.port, "/api/queue/pause", {"paused": False})
         self.assertEqual(code, 200)
 
-        # Wait until ticket 1 is running with a live worker pid, while ticket 2 remains queued.
+        # Wait until ticket 1 is running with a live worker pid, while ticket 2 remains queued, and the hub has added
+        # its own daily close-off job: it comes a moment later, so a snapshot without it differs after the restart.
         def running_item():
             _, s = _http(self.port, "/api/state")
             items = s["queue"]["items"]
             first = next((i for i in items if i["key"] == "repo/one#1"), None)
-            if first and first["state"] == "running" and first.get("pid"):
+            if first and first["state"] == "running" and first.get("pid") and any(i.get("close_off") for i in items):
                 return s
             return None
 

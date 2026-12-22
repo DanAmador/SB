@@ -292,6 +292,7 @@ class OldStateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             home = Path(t)
             shutil.copy(REAL_STATE, home / "state.json")
+            real = (home / "state.json").stat().st_size  # the copy's: the running hub rewrites its own file meanwhile
             old = disk(home)
             h = Hub(home, run=lambda: "[]")
             h.sole_writer = True
@@ -307,7 +308,7 @@ class OldStateTest(unittest.TestCase):
             self.assertFalse(any(n.get("state") == "ended" for n in h._data["nights"]))
             # what stays is live work (the live night's items): on 2026-12-03, 3.0 MB became 0.31 MB. A hub that
             # already moved its history holds no ended night, and its state.json only must not grow
-            size, real = (home / "state.json").stat().st_size, REAL_STATE.stat().st_size
+            size = (home / "state.json").stat().st_size
             if ended:
                 self.assertLess(size, real / 4)
             else:
