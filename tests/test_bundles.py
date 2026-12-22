@@ -30,13 +30,13 @@ class Bundles(VaultCase):
         for n in "abc":
             self.new(n)
         self.new("d", tier="opus")
-        self.assertIn("runs on sonnet", self.sb("bundle", MAP, "3,1,2", "--name", "trio").stdout)
+        self.assertIn("runs on fast", self.sb("bundle", MAP, "3,1,2", "--name", "trio").stdout)
         rows = self.rows()
         self.assertEqual([(rows[n]["bundle"], rows[n]["position"]) for n in (3, 1, 2)],
                          [("trio", 1), ("trio", 2), ("trio", 3)])
         self.assertEqual((rows[4]["bundle"], rows[4]["position"]), (None, None))
         self.assertIn("[bundle trio #1]", self.sb("info", MAP).stdout)
-        self.assertIn("runs on opus", self.sb("bundle", MAP, "3,4", "--name", "trio").stdout)  # renaming replaces
+        self.assertIn("runs on smart", self.sb("bundle", MAP, "3,4", "--name", "trio").stdout)  # renaming replaces
         self.assertIsNone(self.rows()[1]["bundle"])
         self.sb("bundle", MAP, "--clear", "trio")
         self.assertIsNone(self.rows()[3]["bundle"])

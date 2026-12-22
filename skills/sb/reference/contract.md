@@ -31,9 +31,10 @@ Each is a ruling the owner has repeated, with its reason.
   is which; when silent, ask in the proposal. While lanes share a machine, per ticket runs only the
   ticket's own test files plus the touched packages' typecheck: two full suites at once fail on
   timeouts, not on the code.
-- **Models by tier** ([models.md](models.md)): Sonnet builds; Opus charts, orchestrates, reviews
-  and builds the complex tickets. Dispatch the `implementer` (Sonnet) and `scout` (Haiku) agents;
-  any other dispatch names its `model:`. Opus-for-everything once took 84% of a month's tokens.
+- **Models by tier** ([models.md](models.md)): `fast` builds; `smart` charts, orchestrates, reviews
+  and builds the complex tickets; `small` sweeps. Dispatch the `implementer` (`fast`) and `scout`
+  (`small`) agents; any other dispatch names its `model:`. Running the `smart` tier for everything
+  once took 84% of a month's tokens.
 - **One session per ticket** in an unattended run, where the host can start sessions: the owner can
   open and steer each, and the operator reads a short note instead of a report, so its context
   stays flat. The `implementer` agent is the fallback ([tonight](../verbs/tonight.md) step 6).

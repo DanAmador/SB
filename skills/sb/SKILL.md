@@ -93,7 +93,7 @@ Read a ticket's properties, not its body, to know what happened to it; a board s
 
 | property | says | written by |
 |---|---|---|
-| `tier` | the model it runs on: `sonnet` or `opus` | `sbmap new --tier` (sonnet by default) |
+| `tier` | how hard the work is: `small`, `fast` or `smart` | `sbmap new --tier` (`fast` by default) |
 | `check` | who can tell it is done: `tests` or `owner` (never sent to a worker) | `sbmap new --check` |
 | `filed_during` | the night it was filed while that night ran | `sbmap new`, from the hub |
 | `review` | the second pass: `met`, `partly`, `not met`, or `skipped` (closed with no review) | the hub; `sbmap resolve` |

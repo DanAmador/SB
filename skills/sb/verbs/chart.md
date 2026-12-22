@@ -19,7 +19,7 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    on the one you recommend. Say in one line which choices were challenged and which rung won.
 4. **Initialize the map:** `sbmap init <repo>/<effort> --title "<title>" --why "<why, in the owner's words>" --said "<owner's dictation, verbatim>" --destination "<dest>" --done-when "<dw>"`. Its `--why` becomes the map's `## In plain words`.
 5. **Author tickets:**
-   `sbmap new <map> --title "<title>" --why "<problem → what changes, plain words>" --type <type> --question "<question>" --done-when "<done-when>" [--out "<what it leaves alone>"] [--said "<owner's words>"] [--blocked-by 624,625] [--paths a,b] [--names a,b] [--tier opus] [--check owner] [--not-decided "<open question>"]`
+   `sbmap new <map> --title "<title>" --why "<problem → what changes, plain words>" --type <type> --question "<question>" --done-when "<done-when>" [--out "<what it leaves alone>"] [--said "<owner's words>"] [--blocked-by 624,625] [--paths a,b] [--names a,b] [--tier smart] [--check owner] [--not-decided "<open question>"]`
    - **Title**: one sentence on what is true once it is done, about 60 characters; the rest goes in `--why`.
    - `--why`, `--said` and `--out` follow [SKILL.md](../SKILL.md#every-ticket-and-map-says-why-in-the-owners-words).
    - Refused because an open ticket reads the same: open it. The same problem goes on that ticket
@@ -93,7 +93,7 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
      - **Editor checks go under `In Play:`.** Anything checked by playing in the Unity Editor is its
        own item starting `In Play:` ("3. In Play: a dash then Rewind rolls the body back; the console
        is clean."), with what to do and the numbers to see. A worker never has the Editor: its brief
-       lists these as "played by the review, leave it", and it is not judged on them. The map's Opus
+       lists these as "played by the review, leave it", and it is not judged on them. The map's smart-tier
        review plays them on main under the repo's Unity lock and records what it saw (numbers,
        screenshots in the ticket's media folder). When the Editor stays busy, or no one could play
        them, the ticket still lands as "waits for your look" and goes on the night's checklist of
@@ -101,8 +101,8 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
    - **Who checks it** (`--check`): `tests` (the default) or `owner`. Anything only the owner can
      do (tap a link on the phone, judge a look, play it) is its own `--check owner` ticket: the
      hub never gives it to a worker and lists it under Waits for you.
-   - **Model** (`--tier`): `sonnet` (the default) or `opus` for a ticket judged hard. It is always
-     written, so the board shows it.
+   - **Tier** (`--tier`): `fast` (the default), `smart` for a ticket judged hard, or `small` for a
+     mechanical sweep. It is always written, so the board shows it.
 6. **Shape:** once the tickets are drafted, look for a shorter route before showing it:
    - `sbmap bundle <map> --suggest`: tickets one worker should run together (same files, or a
      blocker chain), each with its one-line why.

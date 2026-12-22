@@ -35,7 +35,9 @@ class QueueFactsTest(VaultCase):
         self.assertEqual(self.tickets()[0]["tier"], "sonnet")
         self.sb("set", "repo/one", "1", "tier=opus", "--no-sync")
         self.assertEqual(self.tickets()[0]["tier"], "opus")
-        self.sb("set", "repo/one", "1", "tier=fast", "--no-sync", ok=False)
+        self.sb("set", "repo/one", "1", "tier=fast", "--no-sync")
+        self.assertEqual(self.tickets()[0]["tier"], "sonnet")
+        self.sb("set", "repo/one", "1", "tier=turbo", "--no-sync", ok=False)
 
     def test_blocked_by_open_empties_after_resolve(self):
         self.init("repo/one")

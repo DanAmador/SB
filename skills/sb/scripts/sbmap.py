@@ -111,7 +111,7 @@ Bases see the whole route. It answers what an agent should never compute or type
     sbmap.py mapset   <map> key=value ...
                                         map properties (checks="cmd one; cmd two"; stack="base,mid,top": a
                                         stack of git branches, bottom to top, each merged into the next);
-                                        `set` also takes tier=sonnet|opus, checks="..." and layer=<branch>
+                                        `set` also takes tier=small|fast|smart (or haiku|sonnet|opus), checks="..." and layer=<branch>
                                         (one of the map's stack; empty: none) on a ticket
                                         and names=a,b (as --names; empty drops it)
     sbmap.py claim    <map> <NNN> --by "<session or harness/model>" [--no-sync]
@@ -223,7 +223,30 @@ MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "githu
 OPERON_PRIORITIES = ("S", "A", "B", "C", "D", "E", "F")
 PRIORITY_WORDS = {"urgent": "S", "critical": "S", "high": "A", "normal": "C", "medium": "C", "low": "E",
                   "someday": "F"}
-TIERS = ("haiku", "sonnet", "opus")  # the model tier a queue runs a ticket on; sonnet when absent
+TIERS = ("small", "fast", "smart")  # how hard the work is; fast when absent
+TIER_LEGACY = {"haiku": "small", "sonnet": "fast", "opus": "smart"}  # old product names, still accepted on read and write
+TIER_HUB = {"small": "haiku", "fast": "sonnet", "smart": "opus"}  # what `tickets --json` sends the hub
+
+
+def parse_tier(value, default="fast"):
+    """Validate a tier (`small`/`fast`/`smart` or legacy `haiku`/`sonnet`/`opus`) and return its canonical word."""
+    raw = str(value or default).strip().lower()
+    if raw in TIER_LEGACY:
+        return TIER_LEGACY[raw]
+    return one_of("tier", raw, TIERS)
+
+
+def read_tier(value):
+    """Read a ticket's stored tier (new or legacy word), defaulting to `fast` when absent or unknown."""
+    raw = str(value or "fast").strip().lower()
+    if raw in TIER_LEGACY:
+        return TIER_LEGACY[raw]
+    return raw if raw in TIERS else "fast"
+
+
+def hub_tier(value):
+    """Translate a ticket's tier to the hub's word (`haiku`/`sonnet`/`opus`)."""
+    return TIER_HUB[read_tier(value)]
 CHECKERS = ("tests", "owner")  # who can tell it is done: a command a worker runs, or the owner (never a worker)
 REVIEWS = ("met", "partly", "not met", "skipped")  # the second pass's verdict; skipped: closed without one
 REVIEWED_TYPES = ("task", "prototype")  # the types a second pass judges; the others close without one
@@ -1687,7 +1710,7 @@ def cmd_new(args):
     n = next_number(m)
     path = m.folder / "issues" / f"{n:03d} {file_title(title)}.md"
     path.parent.mkdir(exist_ok=True)
-    extra = {"title": title, "why": " ".join(why.split()), "tier": one_of("tier", opt(args, "--tier", "sonnet"), TIERS),
+    extra = {"title": title, "why": " ".join(why.split()), "tier": parse_tier(opt(args, "--tier", "fast")),
              "check": one_of("check", opt(args, "--check", "tests"), CHECKERS), "filed_during": live_night()}
     props = ticket_props(m, n, status="open", type_=type_, priority=priority, blocked=blocked_links(m, refs),
                          extra=extra)
@@ -1896,7 +1919,7 @@ def cmd_set(args):
                 props.pop("names", None)
                 continue
         if k == "tier":
-            one_of("tier", v, TIERS)
+            v = parse_tier(v)
         if k == "check":
             one_of("check", v, CHECKERS)
         if k == "review":
@@ -3367,7 +3390,7 @@ def map_tickets(m):
     for t in m.order():
         rows.append({
             "num": t.num, "title": t.title, "type": t.type, "status": t.status, "why": t.props.get("why", ""),
-            "priority": t.props.get("priority") or None, "tier": str(t.props.get("tier") or "sonnet"),
+            "priority": t.props.get("priority") or None, "tier": hub_tier(t.props.get("tier")),
             "blocked_by": [blocker_ref(m, ref) for ref in t.blocked_by], "file": str(t.path),
             "bundle": t.bundle, "position": t.position})
     return {"map": m.rel_name, "title": m.title, "status": m.status, "words": short(" ".join(l for l in plain_words(m).splitlines() if not l.startswith(">")).strip(), 300),
@@ -3547,7 +3570,7 @@ def cmd_tickets(args):
                 "type": t.type, "status": t.status, "priority": t.props.get("priority") or None,
                 "blocked_by": [b for b, _ in blockers],
                 "blocked_by_open": [b for b, cleared in blockers if not cleared],
-                "paths": t.paths, "names": t.names, "tier": str(t.props.get("tier") or "sonnet"),
+                "paths": t.paths, "names": t.names, "tier": hub_tier(t.props.get("tier")),
                 "layer": str(t.props.get("layer") or "").strip() or None, "stack": stack_of(m),
                 "check": str(t.props.get("check") or "tests"),
                 "agent": str(t.props.get("agent") or "") or None,
@@ -3784,7 +3807,7 @@ def cmd_reviews(args):
             why = (f"{len(items)} open review comment{'s' if len(items) > 1 else ''} on the stack's PRs point at "
                    f"lines {b} adds; fixed there, the merge up carries them to every PR above")
             props = ticket_props(m, n, extra={
-                "title": title, "why": why, "tier": "sonnet", "check": "tests", "filed_during": live_night(),
+                "title": title, "why": why, "tier": "fast", "check": "tests", "filed_during": live_night(),
                 "paths": sorted({f["path"] for f in items}), "layer": b})
             path = m.folder / "issues" / f"{n:03d} {file_title(title)}.md"
             path.parent.mkdir(exist_ok=True)
@@ -3859,7 +3882,7 @@ def cmd_bundle(args):
         return
     if "--suggest" in args:
         found = [{"tickets": [t.num for t in g], "paths": sorted({p for t in g for p in t.paths}),
-                  "tier": max((str(t.props.get("tier") or "sonnet") for t in g), key=TIERS.index)} for g in suggest_bundles(m)]
+                  "tier": max((read_tier(t.props.get("tier")) for t in g), key=TIERS.index)} for g in suggest_bundles(m)]
         if "--json" in args:
             print(json.dumps(found))
             return
@@ -3894,7 +3917,7 @@ def cmd_bundle(args):
     for i, n in enumerate(nums, 1):
         t = m.tickets[n]
         t.save({**t.props, "bundle": name, "bundle_position": i})
-    tier = max((str(m.tickets[n].props.get("tier") or "sonnet") for n in nums), key=TIERS.index)
+    tier = max((read_tier(m.tickets[n].props.get("tier")) for n in nums), key=TIERS.index)
     print(f"bundle {name}: {', '.join(f'{n:03d}' for n in nums)} (runs on {tier})")
 
 

@@ -21,11 +21,43 @@ class TicketFields(VaultCase):
 
     def test_a_new_ticket_names_its_model_and_who_checks_it(self):
         text = self.new("First").read_text()
-        self.assertIn("tier: sonnet\n", text)
+        self.assertIn("tier: fast\n", text)
         self.assertIn("check: tests\n", text)
-        text = self.new("Second", "--tier", "opus", "--check", "owner").read_text()
-        self.assertIn("tier: opus\n", text)
+        text = self.new("Second", "--tier", "smart", "--check", "owner").read_text()
+        self.assertIn("tier: smart\n", text)
         self.assertIn("check: owner\n", text)
+        text = self.new("Third", "--tier", "small").read_text()
+        self.assertIn("tier: small\n", text)
+        # Legacy model names are still accepted and written as the new tier words.
+        text = self.new("Legacy", "--tier", "opus").read_text()
+        self.assertIn("tier: smart\n", text)
+        # What the hub reads (`tickets --json` and `tickets --json --map`) keeps opus, sonnet and haiku.
+        rows = {r["num"]: r for r in json.loads(self.sb("tickets", "--json").stdout)}
+        self.assertEqual([rows[n]["tier"] for n in (1, 2, 3, 4)], ["sonnet", "opus", "haiku", "opus"])
+        map_rows = {r["num"]: r for r in json.loads(self.sb("tickets", "--json", "--map", MAP).stdout)["tickets"]}
+        self.assertEqual([map_rows[n]["tier"] for n in (1, 2, 3, 4)], ["sonnet", "opus", "haiku", "opus"])
+
+    def test_legacy_sonnet_ticket_reads_bundles_and_sorts_as_before(self):
+        # Write a ticket with the old `tier: sonnet` word directly in frontmatter (like an existing vault ticket).
+        p1 = self.new("Old sonnet", "--paths", "a.py")
+        p1.write_text(p1.read_text().replace("tier: fast\n", "tier: sonnet\n"))
+        self.new("Small peer", "--tier", "small", "--paths", "a.py")
+        self.new("Smart peer", "--tier", "smart", "--paths", "b.py")
+        # Reads as sonnet for the hub, and keeps map order.
+        rows = json.loads(self.sb("tickets", "--json").stdout)
+        self.assertEqual([(r["num"], r["tier"]) for r in rows], [(1, "sonnet"), (2, "haiku"), (3, "opus")])
+        # Bundles with a small peer -> highest tier is fast (sonnet > small).
+        suggested = json.loads(self.sb("bundle", MAP, "--suggest", "--json").stdout)
+        self.assertEqual(suggested, [{"tickets": [1, 2], "paths": ["a.py"], "tier": "fast"}])
+        self.assertIn("runs on fast", self.sb("bundle", MAP, "1,2", "--name", "pair").stdout)
+        # Bundles with a smart peer -> highest tier is smart (smart > sonnet).
+        self.sb("bundle", MAP, "--clear", "pair")
+        self.assertIn("runs on smart", self.sb("bundle", MAP, "1,3", "--name", "up").stdout)
+        # `set tier=` accepts both new and legacy words and writes the new word.
+        self.sb("set", MAP, "1", "tier=haiku", "--no-sync")
+        self.assertIn("tier: small\n", p1.read_text())
+        self.sb("set", MAP, "1", "tier=smart", "--no-sync")
+        self.assertIn("tier: smart\n", p1.read_text())
 
     def test_unknown_model_or_checker_is_refused(self):
         self.new("Bad", "--tier", "mini", ok=False)

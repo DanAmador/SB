@@ -39,8 +39,8 @@ Without a running hub, see *No hub* at the end.
      shared ones included, since the queue runs two tickets side by side only when their paths share
      nothing. `sem find <name> --callers` on what it changes gives them;
      `sbmap set <map> <NNN> paths=a,b`.
-   - `tier=opus` on a ticket judged complex, by [models.md](../reference/models.md), with the
-     reason as a comment ("Opus: migrates serialized assets and changes 9 callers").
+   - `tier=smart` on a ticket judged complex, by [models.md](../reference/models.md), with the
+     reason as a comment ("Smart: migrates serialized assets and changes 9 callers").
    - Hours from this repo's commits closest in kind, ~1.5 h each. The pool's pacing decides how many
      run at once; queue about what the window holds, in map order. Tickets only the owner can close
      (a playtest, a call) never queue: list them as 👤.
