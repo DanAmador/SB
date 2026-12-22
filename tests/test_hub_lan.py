@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -16,11 +17,13 @@ LAN = str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts" / "s
 
 class LanTest(HubCase):
     def setUp(self):
-        super().setUp()
         self.lan_port = free_port()
+        with mock.patch.dict(os.environ, {"SB_HUB_LAN_PORT": str(self.lan_port)}):
+            super().setUp()
         # 127.0.0.1 in a test: binding every interface would ask the macOS firewall
         p = subprocess.Popen([sys.executable, LAN, "serve", "--port", str(self.lan_port), "--hub-port", str(self.port),
                               "--bind", "127.0.0.1"], stdout=subprocess.PIPE, text=True, env=self.env)
+        self.lan_proc = p
         self.procs.append(p)
         self.assertIn(f":{self.lan_port}/v/", p.stdout.readline())
         self.token = Path(self._tmp.name, "lan-token").read_text().strip()
@@ -97,6 +100,21 @@ class LanTest(HubCase):
         self.assertEqual(code, 200)
         self.assertTrue(json.loads(body)["ok"])
         self.server.wait(timeout=5)
+
+    def test_phone_route_matches_cli_tracks_server_and_is_refused_over_lan(self):
+        cli = subprocess.run([sys.executable, LAN, "url", "--port", str(self.lan_port)],
+                             capture_output=True, text=True, env=self.env, check=True).stdout.strip()
+        ans = self.get("/api/phone")
+        self.assertEqual(ans, {"url": cli, "up": True})
+        # Refused when asked through the Wi-Fi server (403 with token, 404 without token).
+        code, body = self.req(self.v("api/phone"))
+        self.assertEqual(code, 403)
+        self.assertFalse(json.loads(body)["ok"])
+        self.assertEqual(self.req("/api/phone"), (404, b""))
+        # Stopping the Wi-Fi server flips up to False while keeping the same link.
+        self.lan_proc.kill()
+        self.lan_proc.wait()
+        self.assertEqual(self.get("/api/phone"), {"url": cli, "up": False})
 
     def test_a_hub_that_is_down_is_a_502_not_a_hang(self):
         self.server.kill()

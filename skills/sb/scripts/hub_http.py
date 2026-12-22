@@ -123,6 +123,8 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
             path = self.path.split("?", 1)[0]
             if path == "/api/state":
                 self.send(200, hub.state())
+            elif path == "/api/phone":
+                self.send(200, sbhub_lan.phone_info(), headers=[("Cache-Control", "no-store")])
             elif path == "/api/event":
                 from urllib.parse import parse_qs, urlsplit
                 try:
@@ -520,3 +522,4 @@ import hub_rebuild  # noqa: E402
 import hub_run  # noqa: E402
 import hub_state  # noqa: E402
 import hub_supervisor  # noqa: E402
+import sbhub_lan  # noqa: E402

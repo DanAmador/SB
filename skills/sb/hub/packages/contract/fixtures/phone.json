@@ -1,0 +1,9 @@
+{
+  "body": {
+    "up": true,
+    "url": "http://192.0.2.10:8766/v/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+  },
+  "contentType": "application/json",
+  "route": "GET /api/phone",
+  "status": 200
+}

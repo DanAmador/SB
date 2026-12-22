@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "
 from helpers import SBMAP, free_port  # noqa: E402
 import hub_quick  # noqa: E402
 import sbhub  # noqa: E402
+import sbhub_lan  # noqa: E402
 from sbhub import Hub, Supervisor, make_handler  # noqa: E402
 
 FAKE = Path(__file__).resolve().parent / "fake_worker.py"
@@ -76,6 +77,10 @@ class ContractFixturesTest(unittest.TestCase):
         for name, value in (("on", lambda agent: agent.get("sandbox") != "off"), ("ok", lambda: (True, "")),
                             ("wrap", lambda cmd, repo, run, full: cmd)):
             patcher = mock.patch.object(sbhub.hub_bwrap, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name, value in (("wifi_address", lambda: "192.0.2.10"), ("token", lambda: "a" * 32), ("is_up", lambda port=None: True)):
+            patcher = mock.patch.object(sbhub_lan, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         for k in ("SB_HUB_PORT", "SB_HUB_AGENT", "SB_HUB_PARENT", "CLAUDE_CONFIG_DIR"):
@@ -547,6 +552,7 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual([i["key"] for i in self.record("history", "/api/history")["items"]], [tidy, "repo/one#4"])  # #4 taken out above
         self.record("history-page", "/api/history?limit=1&offset=1&since={}".format(int(START)))
         self.record("history-refused", "/api/history?limit=many", status=400)
+        self.record("phone", "/api/phone")
 
         self.settle_fixtures()
 

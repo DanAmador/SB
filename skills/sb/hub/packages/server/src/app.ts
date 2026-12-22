@@ -83,6 +83,7 @@ export function createApp(o: AppOptions): Hono {
         return new Response(null, { status: 302, headers: { Location: to, "Set-Cookie": `${COOKIE}=${proof}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`, "Cache-Control": "no-store", ...SAFETY } });
       }
       if (!same(cookieOf(c.req.header("cookie"), COOKIE) ?? "", proof)) return new Response(null, { status: 404, headers: SAFETY });
+      if (c.req.path === "/api/phone" || c.req.path.startsWith("/api/phone/")) return error(403, "forbidden");
     }
     await next();
     for (const [k, v] of Object.entries(SAFETY)) c.res.headers.set(k, v);

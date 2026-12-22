@@ -12,6 +12,7 @@ characters in $SB_HUB_HOME/lan-token (default ~/.sb-hub), made on the first run.
 """
 import argparse
 import hmac
+import http.client
 import json
 import mimetypes
 import os
@@ -34,6 +35,41 @@ DIST = Path(__file__).resolve().parents[1] / "hub" / "packages" / "web" / "dist"
 
 def home():
     return Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
+
+
+def lan_port():
+    try:
+        port = int(os.environ.get("SB_HUB_LAN_PORT") or LAN_PORT)
+    except ValueError:
+        return LAN_PORT
+    return port if 0 < port < 65536 else LAN_PORT
+
+
+def url(port=None):
+    """The phone link: http://<the Mac's WiFi address>:<port>/v/<token>/."""
+    p = lan_port() if port is None else port
+    return "http://{}:{}/v/{}/".format(wifi_address(), p, token())
+
+
+def is_up(port=None):
+    """Whether the phone server answers on 127.0.0.1:<port>."""
+    p = lan_port() if port is None else port
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", p, timeout=1)
+        try:
+            conn.request("GET", "/")
+            conn.getresponse().read()
+            return True
+        finally:
+            conn.close()
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def phone_info(port=None):
+    """The phone link and whether the phone server answers."""
+    p = lan_port() if port is None else port
+    return {"url": url(p), "up": is_up(p)}
 
 
 def token():
@@ -132,6 +168,8 @@ def make_handler(secret, hub_port):
                     self.end_headers()
                     return
                 self.asset("index.html")
+            elif path == "/api/phone" or path.startswith("/api/phone/"):
+                self.send(403, b'{"ok": false, "error": "phone link is only on this Mac"}')
             elif path.startswith("/api/"):
                 self.forward(rest)
             else:
@@ -177,12 +215,12 @@ def main(argv=None):
     s.add_argument("--hub-port", type=int, default=sbhub.default_port())  # pyright: ignore[reportAttributeAccessIssue]
     s.add_argument("--bind", default="0.0.0.0", help=argparse.SUPPRESS)  # tests: 127.0.0.1
     u = sub.add_parser("url")
-    u.add_argument("--port", type=int, default=LAN_PORT)
+    u.add_argument("--port", type=int, default=lan_port())
     a = ap.parse_args(argv)
-    secret = token()
     if a.cmd == "url":
-        print("http://{}:{}/v/{}/".format(wifi_address(), a.port, secret))
+        print(url(a.port))
         return
+    secret = token()
     server = ThreadingHTTPServer((a.bind, a.port), make_handler(secret, a.hub_port))
     print("sb hub phone page on http://{}:{}/v/{}/ (read-only; the hub on 127.0.0.1:{})".format(
         wifi_address() if a.bind == "0.0.0.0" else a.bind, server.server_address[1], secret, a.hub_port), flush=True)

@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { PhoneAnswer, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -330,10 +330,20 @@ const TRAILS: Record<string, Record<string, unknown>[]> = {
   "demo/board#8": [act("Read", "usage.json", 500), act("Grep", "usage", 450)],
 };
 
+const DEFAULT_PHONE = { url: "http://192.0.2.42:8766/v/test-token-0123456789abcdef012345/", up: true };
+let phoneInfo = { ...DEFAULT_PHONE };
+
 createServer((req, res) => {
   void (async () => {
     const path = (req.url ?? "").split("?")[0];
     if (req.method === "GET" && path === "/api/state") { send(res, 200, state()); return; }
+    if (req.method === "GET" && path === "/api/phone") { send(res, 200, PhoneAnswer.parse(phoneInfo)); return; }
+    if (req.method === "POST" && path === "/api/__phone") {
+      const b = PhoneAnswer.parse(await body(req));
+      phoneInfo = { ...b };
+      send(res, 200, { ok: true });
+      return;
+    }
     if (req.method === "GET" && path === "/api/trail") {
       const agent = new URL(req.url ?? "", "http://x").searchParams.get("agent") ?? "";
       const actions = TRAILS[agent];
@@ -615,7 +625,7 @@ createServer((req, res) => {
       send(res, 200, { ok: true });
       return;
     }
-    if (req.method === "POST" && path === "/api/__restore") { idle = false; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__restore") { idle = false; phoneInfo = { ...DEFAULT_PHONE }; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "GET" && path === "/api/__actions") { send(res, 200, actions); return; }
     if (req.method === "POST" && path?.startsWith("/api/ticket/") === true) {
       const b = TicketActionBody.parse(await body(req));

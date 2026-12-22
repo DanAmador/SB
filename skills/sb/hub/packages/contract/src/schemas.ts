@@ -1301,3 +1301,10 @@ export const RestartAnswer = z.strictObject({
   waits: z.string().nullable().optional(),
 });
 export const RestartLanding = z.strictObject({ ok: z.literal(false), error: z.string(), landings: z.array(z.string()) });
+
+/** GET /api/phone: the phone link (`sbhub_lan.py url`) and whether the phone server answers. */
+export const PhoneAnswer = z.strictObject({
+  url: z.string().min(1),
+  up: z.boolean(),
+});
+export type PhoneAnswer = z.infer<typeof PhoneAnswer>;

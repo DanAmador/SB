@@ -6,13 +6,14 @@ import type * as React from "react";
 import { RestartLanding, type State } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { get, IN_WIDGET, post } from "@/lib/api.ts";
+import { get, IN_PHONE, IN_WIDGET, post } from "@/lib/api.ts";
 import { plural } from "@/lib/board.ts";
 import { setGraphLayout, useGraphLayout, type GraphLayout } from "@/lib/layout.ts";
 import { say } from "@/lib/notice.ts";
 import { setTheme, useTheme } from "@/lib/theme.ts";
 import { cn } from "@/lib/utils";
 import { RunIcon } from "./bits.tsx";
+import { PhoneLink } from "./PhoneLink.tsx";
 import { Status } from "./Status.tsx";
 import { useBoard } from "./context.tsx";
 
@@ -387,17 +388,18 @@ const LAYOUTS: readonly [GraphLayout, string, string][] = [
   ["horizontal", "Horizontal", "Time runs across; a ticket's box is as wide as its run took."],
 ];
 
-/** The board's settings, for this browser: how the run's graph and a map's graph are laid out. */
+/** The board's settings, for this browser: how the run's graph and a map's graph are laid out, plus the phone link. */
 function Settings(): React.JSX.Element {
   const layout = useGraphLayout();
+  const [open, setOpen] = useState(false);
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="icon-sm" aria-label="Settings" title="Settings">
           <IconSettings aria-hidden />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72">
+      <PopoverContent align="end" className="w-80">
         <div role="radiogroup" aria-label="Graph layout" className="flex flex-col gap-1.5">
           <p className="text-sm font-semibold">Graph layout</p>
           {LAYOUTS.map(([value, label, hint]) => (
@@ -419,6 +421,7 @@ function Settings(): React.JSX.Element {
             </button>
           ))}
         </div>
+        {!IN_PHONE && !IN_WIDGET && open && <PhoneLink />}
       </PopoverContent>
     </Popover>
   );

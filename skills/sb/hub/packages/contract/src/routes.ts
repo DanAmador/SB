@@ -17,6 +17,7 @@ const post = <B extends z.ZodType, A extends Answers>(body: B, answers: A) => ({
 
 export const ROUTES = {
   "GET /api/state": json({ 200: s.State }),
+  "GET /api/phone": json({ 200: s.PhoneAnswer }),
   "GET /api/trail": json({ 200: s.Trail, 404: s.ApiError }),
   "GET /api/nights": json({ 200: s.NightsAnswer }),
   "GET /api/night": json({ 200: s.NightDetail, 404: s.ApiError }),
