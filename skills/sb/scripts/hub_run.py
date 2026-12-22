@@ -1108,7 +1108,7 @@ class TicketRun:
         why = (hub_git.rebase_tree(tree, head, "its layer " + layer if layer else "the checkout's branch") if head else
                "its layer branch {} is gone".format(layer) if layer else "the checkout has no commit")
         if why:
-            return False, "could not hand it over: " + why, None, checks
+            return False, "could not hand it over: " + why, hub_git.worktree_commit(tree, t["repo"], head) if head else None, checks
         passed, reason, sha = sbqueue.verdict({**t, "checks": sbqueue.before_landing(t["checks"])}, tree, head,
                                               run=hub_base._recording(checks), report=report, first_base=run.get("first_base"))
         return passed, reason, sha, checks
@@ -1223,7 +1223,7 @@ class TicketRun:
                 tip = hub_git.layer_tip(repo, layer)  # pyright: ignore[reportArgumentType]  # _land_layer is only called when layer is set
                 why = hub_git.rebase_tree(tree, tip, "its layer " + layer) if tip else "its layer branch {} is gone".format(layer)  # pyright: ignore[reportOperatorIssue]  # _land_layer is only called when layer is set
                 if why:
-                    return False, "could not land: " + why, None, checks
+                    return False, "could not land: " + why, hub_git.worktree_commit(tree, repo, tip) if tip else None, checks
                 passed, reason, sha = sbqueue.verdict(first, tree, tip, run=hub_base._recording(checks), report=report,
                                                         first_base=run.get("first_base"))
                 if not passed:
@@ -1353,7 +1353,7 @@ class TicketRun:
             head = hub_git._git(t["repo"], "rev-parse", "HEAD")
             why = hub_git.rebase_tree(tree, head) if head else "the checkout has no commit"
             if why:
-                return False, "could not land: " + why, None, checks
+                return False, "could not land: " + why, hub_git.worktree_commit(tree, t["repo"], head) if head else None, checks
             # main moved while its checks ran: when no file main gained since is one of its own or beside one, it lands
             # on top at once, unchecked again; the after-landing checks judge the two together (they back it out)
             gained = set(hub_git._git(t["repo"], "diff", "--name-only", checked, head).split()) if checked else None

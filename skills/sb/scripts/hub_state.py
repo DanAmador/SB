@@ -659,6 +659,10 @@ class Hub:
         for i in self._data["queue"].get("items") or []:  # an item an older hub saved with no start time at all
             if isinstance(i, dict):
                 i.setdefault("started", None)
+                if i.get("kind") == "ticket" and i.get("state") == "failed" and i.get("tree") and not i.get("commit"):
+                    sha = hub_git.worktree_commit(i["tree"])
+                    if sha:
+                        i["commit"] = sha
         self._sync_maps(self._data["queue"])  # a queue saved before maps: its maps in their first tickets' order
         self._adopt_timers()
         with self._lock:

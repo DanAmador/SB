@@ -640,6 +640,19 @@ def landing_failed(item: Mapping[str, Any]) -> bool:
             and bool(item.get("commit")) and Path(item["tree"]).is_dir())
 
 
+def worktree_commit(tree: str | Path, repo: str | Path | None = None, onto: str = "HEAD") -> str | None:
+    """The worktree's HEAD when it holds commits not on `onto` (the checkout's branch), else None."""
+    if not tree or not Path(tree).is_dir():
+        return None
+    head = _git(tree, "rev-parse", "HEAD")
+    if not head:
+        return None
+    base = repo or project_root(tree)
+    if not base or not Path(base).is_dir():
+        return None
+    return head if (commits_ahead(base, head, onto) or 0) > 0 else None
+
+
 def commits_ahead(repo: str | Path, branch: str, onto: str) -> int | None:
     """How many commits of `branch` are not on `onto` (by id, and by patch: a commit that landed as a different id
     counts as landed); None when git cannot say. 0 means all of its work is on `onto`."""

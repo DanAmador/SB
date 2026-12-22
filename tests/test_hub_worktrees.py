@@ -20,6 +20,7 @@ from unittest import mock
 from test_hub_runner import TEMPLATES, RunnerCase, git, go, make_repo
 import hub_git
 import hub_run
+import hub_usage
 import sbhub
 from sbhub import Hub, Supervisor
 
@@ -73,6 +74,74 @@ class WorktreeTest(RunnerCase):
         self.assertEqual(git(self.repo, "branch", "--list", "sb/*"), "")
         self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
         self.assertEqual(self.open_tickets(), {})
+
+    def test_a_conflicting_ticket_keeps_its_commit_and_land_again_lands_it_without_rerunning_its_worker(self):
+        # A conflicting commit lands on main while the worker runs in its worktree; TRIES_MAX=1 so it fails after try 1.
+        orig_launcher = self.hub.launcher
+        conflicted = []
+
+        def launch_and_conflict(inst, brief, *a, **kw):
+            if not conflicted:
+                conflicted.append(add_commit(self.repo, "one/done.txt", "the owner's line\n", "owner conflict"))
+            return orig_launcher(inst, brief, *a, **kw)
+
+        with mock.patch.object(hub_usage, "TRIES_MAX", 1):
+            self.hub.launcher = launch_and_conflict
+            self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+            self.hub.night_start(drain=False)  # an open run stays open when a ticket fails, so Land again is there
+            self.until(lambda: self.state_of("repo/one#1") == "failed")
+
+        item = self.items()["repo/one#1"]
+        tree_head = git(item["tree"], "rev-parse", "HEAD")
+        self.assertEqual(item["commit"], tree_head)
+        self.assertTrue(hub_git.landing_failed(item))
+        self.assertIn("conflict", item["note"])
+        self.assertEqual([l for l in self.launched if l["key"] == "repo/one#1"], self.launched[:1])
+
+        # Once main no longer conflicts, Land again puts the ticket back to its checks and lands the kept commit
+        # without starting the worker a second time.
+        git(self.repo, "revert", "--no-edit", "HEAD")
+        self.assertEqual(self.hub.recheck_now("repo/one#1"), {"ok": True})
+        self.assertEqual(self.state_of("repo/one#1"), "recheck")
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertIn("work for repo/one/001", (self.repo / "one" / "done.txt").read_text())
+        self.assertEqual(len([l for l in self.launched if l["key"] == "repo/one#1"]), 1)
+
+    def test_loading_saved_state_fills_missing_commit_for_kept_worktree_with_work_only(self):
+        # Start from a real saved state.json produced by Hub: a failed ticket saved before this change has a kept
+        # worktree and commit=None. One with unlanded commits gets its HEAD filled in; one with no work of its own stays None.
+        self.hub.queue_set(["repo/one#1", "repo/one#2"], self.hub.state()["queue"]["version"])
+        night = self.hub.night_start(drain=False)["night"]["id"]
+        tree_work = self.root / "kept-work"
+        tree_empty = self.root / "kept-empty"
+        git(self.repo, "worktree", "add", "-q", "-b", "sb/kept-work", str(tree_work))
+        git(self.repo, "worktree", "add", "-q", "-b", "sb/kept-empty", str(tree_empty))
+        work_sha = add_commit(tree_work, "one/done.txt", "work for repo/one/001\n", "Ticket: repo/one/001")
+        add_commit(self.repo, "one/done.txt", "the owner's line\n", "owner conflict")
+
+        state_path = self.hub.home / "state.json"
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        saved["queue"]["items"] = [
+            {"key": "repo/one#1", "kind": "ticket", "state": "failed", "night": night, "tree": str(tree_work),
+             "branch": "sb/kept-work", "commit": None, "base_sha": git(self.repo, "rev-parse", "HEAD^"),
+             "log": str(self.root / "1.log"), "note": "could not land: its commits conflict"},
+            {"key": "repo/one#2", "kind": "ticket", "state": "failed", "night": night, "tree": str(tree_empty),
+             "branch": "sb/kept-empty", "commit": None, "base_sha": git(self.repo, "rev-parse", "HEAD^"),
+             "log": str(self.root / "2.log"), "note": "could not land: nothing"},
+        ]
+        state_path.write_text(json.dumps(saved), encoding="utf-8")
+
+        reloaded = Hub(self.hub.home)
+        by_key = {i["key"]: i for i in reloaded.state()["queue"]["items"]}
+        self.assertEqual(by_key["repo/one#1"]["commit"], work_sha)
+        self.assertTrue(hub_git.landing_failed(by_key["repo/one#1"]))
+        self.assertIsNone(by_key["repo/one#2"].get("commit"))
+        self.assertFalse(hub_git.landing_failed(by_key["repo/one#2"]))
+        # Land again (recheck_now) takes the backfilled item and refuses the empty one.
+        self.assertEqual(reloaded.recheck_now("repo/one#1"), {"ok": True})
+        self.assertEqual({i["key"]: i for i in reloaded.state()["queue"]["items"]}["repo/one#1"]["state"], "recheck")
+        with self.assertRaises(ValueError):
+            reloaded.recheck_now("repo/one#2")
 
 
 # sk4te's real .sb/checks (2026-11-16), its compile line marked to run in the checkout after landing
