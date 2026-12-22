@@ -48,8 +48,6 @@ export interface Link {
   readonly mv: string;
   /** The map graph's picked state chip: boxes of another state dim. Empty picks none. */
   readonly ms: string;
-  /** The sidebar's "Active only" switch: "1" hides every project and map with nothing queued or running. */
-  readonly act: string;
   /** The ticket table's chosen state, type and priority, its sort ("-title" is descending) and its page. */
   readonly ts: string;
   readonly tt: string;
@@ -58,7 +56,7 @@ export interface Link {
   readonly page: string;
 }
 
-const KEYS = ["view", "rt", "q", "project", "map", "s", "t", "run", "night", "pic", "range", "out", "pics", "acct", "model", "sess", "mv", "ms", "act", "ts", "tt", "tp", "sort", "page"] as const;
+const KEYS = ["view", "rt", "q", "project", "map", "s", "t", "run", "night", "pic", "range", "out", "pics", "acct", "model", "sess", "mv", "ms", "ts", "tt", "tp", "sort", "page"] as const;
 
 export function readLink(search: string): Link {
   const s = new URLSearchParams(search);
@@ -84,7 +82,6 @@ export function readLink(search: string): Link {
     sess: s.get("sess") ?? "",
     mv: s.get("mv") === "table" ? "table" : "",
     ms: s.get("ms") ?? "",
-    act: s.get("act") === "1" ? "1" : "",
     ts: s.get("ts") ?? "",
     tt: s.get("tt") ?? "",
     tp: s.get("tp") ?? "",

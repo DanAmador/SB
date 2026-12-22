@@ -1,13 +1,44 @@
-/** The sidebar: Everything, then each project with its maps (collapsible, one list, busiest first), each row with can-run and queued counts. On a phone it is a sheet. */
-import { IconAlertTriangle, IconChevronDown, IconChevronRight, IconFilter, IconMenu2, IconX } from "@tabler/icons-react";
+/** The sidebar: Everything, then each project with maps that have work, and one line to open the rest with their reasons. On a phone it is a sheet. */
+import { IconAlertTriangle, IconChevronDown, IconChevronRight, IconMenu2, IconX } from "@tabler/icons-react";
 import type { QueueItem } from "@sb-hub/contract";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type * as React from "react";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { isScoped, itemInScope, type Scope } from "@/lib/board.ts";
-import { activeOnly, type Counts, type Sidebar as Tree, type SidebarMap } from "@/lib/sidebar.ts";
-import { setLink, useLink } from "@/lib/link.ts";
+import type { Counts, Sidebar as Tree, SidebarMap } from "@/lib/sidebar.ts";
+import { setLink } from "@/lib/link.ts";
+import { Store } from "@/lib/store.ts";
 import { cn } from "@/lib/utils";
+
+const REST_KEY = "sbhub.sidebarRest";
+function readOpenRest(): ReadonlySet<string> {
+  try {
+    const raw = localStorage.getItem(REST_KEY);
+    if (raw === null) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((x): x is string => typeof x === "string"));
+  } catch {
+    return new Set();
+  }
+}
+const openRestStore = new Store<ReadonlySet<string>>(typeof window === "undefined" ? new Set() : readOpenRest());
+
+export function useOpenRest(): ReadonlySet<string> {
+  return useSyncExternalStore(openRestStore.subscribe, openRestStore.get, openRestStore.get);
+}
+
+function toggleOpenRest(project: string): void {
+  const next = new Set(openRestStore.get());
+  if (next.has(project)) next.delete(project);
+  else next.add(project);
+  openRestStore.set(next);
+  try {
+    localStorage.setItem(REST_KEY, JSON.stringify([...next]));
+  } catch {
+    // a private window: the open state lasts until reload
+  }
+}
 
 const rowCls = (on: boolean): string =>
   cn(
@@ -15,15 +46,24 @@ const rowCls = (on: boolean): string =>
     on && "bg-accent font-medium",
   );
 
-/** Can run now · queued; a zero is dimmed so the non-zero ones stand out. */
-function CountPair({ c }: { c: Counts }): React.JSX.Element {
+/** Can run now · queued; 0 counts are left out. */
+function CountPair({ c }: { c: Counts }): React.JSX.Element | null {
+  if (c.canRun === 0 && c.queued === 0) return null;
   return (
     <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs tabular-nums">
-      <span className={cn("min-w-4 text-right", c.canRun > 0 ? "font-medium text-foreground" : "text-muted-foreground")} title={`${String(c.canRun)} can run now`} aria-label={`${String(c.canRun)} can run now`}>
-        {c.canRun}
+      <span
+        className="min-w-4 text-right font-medium text-foreground"
+        title={c.canRun > 0 ? `${String(c.canRun)} can run now` : undefined}
+        aria-label={c.canRun > 0 ? `${String(c.canRun)} can run now` : undefined}
+      >
+        {c.canRun > 0 ? c.canRun : ""}
       </span>
-      <span className={cn("min-w-4 text-right", c.queued > 0 ? "font-medium text-foreground" : "text-muted-foreground")} title={`${String(c.queued)} queued`} aria-label={`${String(c.queued)} queued`}>
-        {c.queued}
+      <span
+        className="min-w-4 text-right font-medium text-foreground"
+        title={c.queued > 0 ? `${String(c.queued)} queued` : undefined}
+        aria-label={c.queued > 0 ? `${String(c.queued)} queued` : undefined}
+      >
+        {c.queued > 0 ? c.queued : ""}
       </span>
     </span>
   );
@@ -37,9 +77,15 @@ function Dot({ on }: { on: boolean }): React.JSX.Element | null {
 function MapRow({ m, project, on, pick }: { m: SidebarMap; project: string; on: boolean; pick: (p: string, m: string) => void }): React.JSX.Element {
   return (
     <div className="flex pl-6">
-      <button type="button" aria-current={on ? "page" : undefined} title={m.map} className={rowCls(on)} onClick={() => { pick(project, m.map); }}>
+      <button
+        type="button"
+        aria-current={on ? "page" : undefined}
+        title={m.map}
+        className={cn(rowCls(on), m.dimmed && "opacity-60")}
+        onClick={() => { pick(project, m.map); }}
+      >
         <span className="truncate text-muted-foreground">{m.title}</span>
-        {m.reason !== "" && <span className="shrink-0 text-xs text-muted-foreground">{m.reason}</span>}
+        {m.reason !== "" && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{m.reason}</span>}
         <Dot on={m.running} />
         <CountPair c={m} />
       </button>
@@ -47,9 +93,7 @@ function MapRow({ m, project, on, pick }: { m: SidebarMap; project: string; on: 
   );
 }
 
-function ProjectTree({ tree: whole, scope, onPick }: { tree: Tree; scope: Scope; onPick: () => void }): React.JSX.Element {
-  const active = useLink().act === "1";
-  const tree = active ? activeOnly(whole, scope) : whole;
+function ProjectTree({ tree, scope, onPick }: { tree: Tree; scope: Scope; onPick: () => void }): React.JSX.Element {
   const [shut, setShut] = useState<ReadonlySet<string>>(new Set());
   const flip = (set: ReadonlySet<string>, p: string): Set<string> => {
     const n = new Set(set);
@@ -66,22 +110,8 @@ function ProjectTree({ tree: whole, scope, onPick }: { tree: Tree; scope: Scope;
   };
   return (
     <nav aria-label="Projects and maps" className="flex flex-col gap-0.5 text-sm">
-      <div className="flex items-center px-2 pb-1 text-xs text-muted-foreground">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={active}
-          title="Show only the projects and maps with something running or queued"
-          onClick={() => { setLink({ act: active ? "" : "1" }); }}
-          className={cn(
-            "inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-            active ? "border-foreground bg-foreground text-background" : "hover:text-foreground",
-          )}
-        >
-          <IconFilter className="size-3" aria-hidden />
-          Active only
-        </button>
-        <span className="ml-auto pr-0.5 font-medium">can run · queued</span>
+      <div className="flex items-center justify-end px-2 pb-1 text-xs text-muted-foreground">
+        <span className="pr-0.5 font-medium">can run · queued</span>
       </div>
       <div className="flex">
         <button type="button" aria-current={!isScoped(scope) ? "page" : undefined} className={rowCls(!isScoped(scope))} onClick={() => { pick("", ""); }}>
@@ -90,29 +120,53 @@ function ProjectTree({ tree: whole, scope, onPick }: { tree: Tree; scope: Scope;
           <CountPair c={tree.all} />
         </button>
       </div>
-      {active && tree.projects.length === 0 && <p className="px-2 py-1.5 text-xs text-muted-foreground">Nothing is running or queued.</p>}
       {tree.projects.map((p) => {
+        const shown = p.maps.filter((m) => !m.dimmed);
+        const restRows = p.maps.filter((m) => m.dimmed);
+        const hasShown = shown.length > 0;
         const open = !shut.has(p.project) || scope.project === p.project;
         const onProject = scope.project === p.project && scope.map === "";
         return (
           <div key={p.project} className="flex flex-col">
             <div className="flex items-center">
-              <button
-                type="button"
-                aria-label={`${open ? "Collapse" : "Expand"} ${p.project}`}
-                aria-expanded={open}
-                className="rounded-md p-1 text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                onClick={() => { toggle(p.project); }}
-              >
-                {open ? <IconChevronDown className="size-3.5" aria-hidden /> : <IconChevronRight className="size-3.5" aria-hidden />}
-              </button>
+              {hasShown ? (
+                <button
+                  type="button"
+                  aria-label={`${open ? "Collapse" : "Expand"} ${p.project}`}
+                  aria-expanded={open}
+                  className="rounded-md p-1 text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  onClick={() => { toggle(p.project); }}
+                >
+                  {open ? <IconChevronDown className="size-3.5" aria-hidden /> : <IconChevronRight className="size-3.5" aria-hidden />}
+                </button>
+              ) : (
+                <span className="w-[22px] shrink-0" aria-hidden />
+              )}
               <button type="button" aria-current={onProject ? "page" : undefined} className={rowCls(onProject)} onClick={() => { pick(p.project, ""); }}>
-                <span className="truncate">{p.project}</span>
+                <span className={cn("truncate", !hasShown && !onProject && "text-muted-foreground")}>{p.project}</span>
                 <Dot on={p.running} />
                 <CountPair c={p} />
               </button>
             </div>
-            {open && p.maps.map((m) => <MapRow key={m.map} m={m} project={p.project} on={scope.map === m.map} pick={pick} />)}
+            {(!hasShown || open) && (
+              <>
+                {shown.map((m) => <MapRow key={m.map} m={m} project={p.project} on={scope.map === m.map} pick={pick} />)}
+                {p.rest.length > 0 && (
+                  <div className="flex pl-6">
+                    <button
+                      type="button"
+                      aria-expanded={p.restOpen}
+                      onClick={() => { toggleOpenRest(p.project); }}
+                      className="flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      {p.restOpen ? <IconChevronDown className="mt-0.5 size-3 shrink-0" aria-hidden /> : <IconChevronRight className="mt-0.5 size-3 shrink-0" aria-hidden />}
+                      <span className="leading-snug">{p.restLine}</span>
+                    </button>
+                  </div>
+                )}
+                {p.restOpen && restRows.map((m) => <MapRow key={m.map} m={m} project={p.project} on={scope.map === m.map} pick={pick} />)}
+              </>
+            )}
           </div>
         );
       })}

@@ -612,30 +612,14 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
   }).toPass({ timeout: 20_000 });
 });
 
-test("Active only leaves the projects and maps with something running or queued, and survives a reload", async ({ page }) => {
-  await page.goto("/next/?view=run");
+test("maps without work fold behind a per-project line; a picked map stays listed after a reload; old act=1 links still load", async ({ page }) => {
+  await page.goto("/next/?view=run&act=1");
   const side = page.getByRole("navigation", { name: "Projects and maps" });
-  const sw = side.getByRole("switch", { name: "Active only" });
-  await expect(sw).toHaveAttribute("aria-checked", "false");
-  await expect(side.getByRole("button", { name: /^old/ })).toBeVisible();
-  await sw.click();
-  await expect(page).toHaveURL(/act=1/);
-  await expect(sw).toHaveAttribute("aria-checked", "true");
-  await expect(side.getByRole("button", { name: /^old/ })).toHaveCount(0);
-  await expect(side.getByRole("button", { name: /^board / })).toBeVisible();
-  await page.reload();
-  await expect(side.getByRole("switch", { name: "Active only" })).toHaveAttribute("aria-checked", "true");
-  await side.getByRole("switch", { name: "Active only" }).click();
-  await expect(page).not.toHaveURL(/act=/);
-  await expect(side.getByRole("button", { name: /^old/ })).toBeVisible();
-});
-
-test("every map shows in one list with no fold; a picked map stays picked after a reload", async ({ page }) => {
-  await page.goto("/next/?view=run");
-  const side = page.getByRole("navigation", { name: "Projects and maps" });
+  await expect(side.getByRole("switch", { name: "Active only" })).toHaveCount(0);
   await expect(side.getByRole("button", { name: /^site/ })).toBeVisible();
+  await expect(side.getByRole("button", { name: /^old/ })).toHaveCount(0);
+  await side.getByRole("button", { name: "1 more: 1 claimed" }).click();
   await expect(side.getByRole("button", { name: /^old/ })).toBeVisible();
-  await expect(side.getByRole("button", { name: /quiet map/ })).toHaveCount(0);
   await side.getByRole("button", { name: /^old/ }).click();
   await expect(page).toHaveURL(/map=other%2Fold/);
   await page.reload();

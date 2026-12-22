@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import { CommandMenu, JobDialog, MessageDialog, type Dialogs } from "./CommandMenu.tsx";
 import { tally } from "./bits.tsx";
 import { BoardContext, type BoardData } from "./context.tsx";
-import { Breadcrumb, MenuButton, SidebarColumn, SidebarSheet } from "./Sidebar.tsx";
+import { Breadcrumb, MenuButton, SidebarColumn, SidebarSheet, useOpenRest } from "./Sidebar.tsx";
 import { HistoryView } from "./HistoryView.tsx";
 import { HomeView } from "./HomeView.tsx";
 import { NowPanel } from "./NowPanel.tsx";
@@ -74,13 +74,14 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialogs>({ kind: "none" });
   const [menu, setMenu] = useState(false);
+  const openRest = useOpenRest();
   const scope = { project: link.project || projOf(link.map), map: link.map };
 
   const agents = splitAgents(state);
   const qv = queueView(state);
   const ix = ticketIndex(tickets ?? [], state);
   const allWaits = waitsFor(state, tickets, ix, new Set(state.seen));
-  const tree = sidebarTree(state, tickets, scope);
+  const tree = sidebarTree(state, tickets, scope, openRest);
   const waits = scopeWaits(allWaits, scope, state);
   const alerts = waits.count;
   // the projects with something waiting, counted before the page is narrowed, for Waits' project chips
