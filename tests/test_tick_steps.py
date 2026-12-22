@@ -101,7 +101,7 @@ class TickStepsTest(unittest.TestCase):
         self.sup._tick_failed(ValueError("other"))  # a new error starts its own count
         self.assertEqual(self.hub.state()["queue"]["tick_error"]["passes"], 1)
         self.assertEqual(self.hub.state()["queue"]["tick_error"]["error"], "ValueError: other")
-        state_fixture(self.hub.state(), self.root, "tick-error.json")  # a real answer: the contract test parses it
+        state_fixture(self, self.hub.state(), "tick-error.json")  # a real answer: the contract test parses it
         self.sup._tick_ok()
         self.assertNotIn("tick_error", self.hub.state()["queue"])
 

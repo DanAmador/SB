@@ -17,7 +17,6 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
-from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SBMAP, SCRIPT, free_port, go  # noqa: E402
@@ -25,6 +24,7 @@ import sbhub  # noqa: E402
 import sbqueue  # noqa: E402
 from sbhub import Hub, Supervisor  # noqa: E402
 from fake_worker import CODEX_LIMIT, PROBE_REPLY  # noqa: E402
+import recordings  # noqa: E402
 import hub_base  # noqa: E402
 import hub_git  # noqa: E402
 import sbmap as sbmap_mod  # noqa: E402
@@ -305,38 +305,11 @@ def alive(pid):
     return bool(stat) and not stat.startswith("Z")
 
 
-def state_fixture(state, root, name, folder="state", subs=None):
-    """Write a real /api/state answer (or another route's, in `folder`), its temp paths, shas, times and pids made
-    stable, as a contract fixture the hub's Vitest tests parse (packages/contract/fixtures/<folder>/<name>). `subs`:
-    more text to replace, such as a run's random id."""
-    text = json.dumps(state, indent=1, sort_keys=True).replace(str(root), "/tmp/sb")
-    for path in (os.path.realpath(root), str(root)):  # an obsidian:// link carries the path percent-encoded
-        text = text.replace(quote(path, safe=""), "%2Ftmp%2Fsb")
-    for old, new in (subs or {}).items():
-        text = text.replace(old, new)
-    text = re.sub(r"\b[0-9a-f]{40}\b", "0" * 40, text)
-    text = re.sub(r"\b[0-9a-f]{9}\b", "0" * 9, text)
-    text = re.sub(r"\d{4}-\d{2}-\d{2}-", "2026-11-13-", text)
-    # log_start and review_run.start are byte offsets into logs that hold temp/checkout paths, so their length
-    # varies across worktrees and would rewrite tracked fixtures on every run
-    text = re.sub(r'"(secs|pid|check_minutes|run_minutes|log_start|start)": [\d.e-]+', r'"\1": 0', text)
-    # a worker's start time from ps: left live, every run of the tests edits this tracked fixture and a landing
-    # that touches it then meets what looks like someone's unsaved edit
-    text = re.sub(r'"pid_start": "[^"]+"', '"pid_start": "Mon Nov 16 10:05:45 2026"', text)
-    text = re.sub(r"worktrees/[^/\"]+-[0-9a-f]{6}/", "worktrees/repoA-000000/", text)
-    text = re.sub(r'"session": "[0-9a-f-]{36}"', '"session": "00000000-0000-0000-0000-000000000000"', text)
-    # a check's id (ticket 141) and a question's id are random: left live, every run edits these tracked fixtures
-    text = re.sub(r'"id": "[0-9a-f]{12}"', '"id": "000000000000"', text)
-    # the clock: a state's own time, a question's times and the queue loop's failing-since (and the HH:MM the
-    # question's text names) change on every run
-    text = re.sub(r'"(now|asked|deadline|since)": [\d.e+-]+', r'"\1": 0', text)
-    text = re.sub(r"failed the same way (\d+) passes in a row since \d\d:\d\d", r"failed the same way \1 passes in a row since 00:00", text)
-    text = re.sub(r'"[0-9a-f]{8}": \{', '"00000000": {', text)
-    for qid in set(re.findall(r'"qid": "([0-9a-f]{8})"', text)):
-        text = text.replace('"{}"'.format(qid), '"00000000"')
-    fixture = Path(SCRIPT).resolve().parents[1] / "hub" / "packages" / "contract" / "fixtures" / folder / name
-    fixture.parent.mkdir(exist_ok=True)
-    fixture.write_text(text + "\n", encoding="utf-8")
+def state_fixture(test, state, name, folder="state", subs=None):
+    """Settle a real /api/state answer (or another route's, in `folder`) with its contract fixture, which the hub's
+    Vitest tests parse (packages/contract/fixtures/<folder>/<name>): compared, and saved only when asked (recordings.py,
+    which also makes it stable). `subs`: more text to replace, such as a run's random id."""
+    recordings.settle(test, {recordings.FIXTURES / folder / name: recordings.stable(state, test.root, subs=subs)})
 
 
 def settled_state(hub):
@@ -1720,10 +1693,10 @@ class ReviewTest(RunnerCase):
         self.assertTrue(last[1]["landed_at"])
         subs = {night["id"]: "night-landed"}
         state["queue"]["version"] = 40  # how many writes the run took depends on timing
-        state_fixture(state, self.root, "state.json", "night", subs)
-        state_fixture(nights, self.root, "nights.json", "night", subs)
-        state_fixture(self.hub.map_tickets("repo/one"), self.root, "map.json", "night", subs)
-        state_fixture(self.hub.tickets(), self.root, "tickets.json", "night", subs)
+        state_fixture(self, state, "state.json", "night", subs)
+        state_fixture(self, nights, "nights.json", "night", subs)
+        state_fixture(self, self.hub.map_tickets("repo/one"), "map.json", "night", subs)
+        state_fixture(self, self.hub.tickets(), "tickets.json", "night", subs)
 
     def test_a_night_that_ends_closes_the_maps_it_finished(self):
         self.sup.close_off = True  # the morning housekeeping, which closing finished maps is part of
@@ -2063,7 +2036,7 @@ class SlowCloseTest(RunnerCase):
             self.until(lambda: self.items().get("repo/one#1", {}).get("unclosed"))
             for _ in range(5):
                 self.tick_later(3600)
-        state_fixture(settled_state(self.hub), self.root, "unclosed.json")  # the board reads it (fixtures.test.ts)
+        state_fixture(self, settled_state(self.hub), "unclosed.json")  # the board reads it (fixtures.test.ts)
         item = self.items()["repo/one#1"]
         self.assertEqual((item["state"], item["verdict"], item["commit"]), ("landed", "finished", self.sha(1)))
         self.assertIn("closing the ticket (`sbmap resolve repo/one 001`) timed out 3 times", item["note"])
@@ -3304,7 +3277,7 @@ class WorkerAsksTest(RunnerCase):
         self.until(lambda: self.state_of("repo/one#2") in ("landed", "done"))
         self.assertEqual(self.reviewed, [])  # under an hour, its map's second pass waits for it
         # the hub's own /api/state answer with the waiting item, for the contract's Vitest test to parse
-        state_fixture(settled_state(self.hub), self.root, "asks.json")
+        state_fixture(self, settled_state(self.hub), "asks.json")
         self.clock.t += 7 * 86400
         for _ in range(3):
             self.sup.tick()
@@ -4426,7 +4399,7 @@ class BundleTest(RunnerCase):
         self.assertEqual({t["num"]: t["queued"] for t in self.hub.tickets(fresh=True) if t["map"] == "repo/one"},
                          {1: True, 2: True, 3: True})  # each of its tickets reads as queued
         # the hub's own /api/state answer with the bundle queued, for the page's tests (ticket 118)
-        state_fixture(settled_state(self.hub), self.root, "bundle-queued.json")
+        state_fixture(self, settled_state(self.hub), "bundle-queued.json")
 
     def test_a_bundle_of_three_that_all_pass_runs_one_worker_and_lands_three_commits(self):
         os.environ.update(FAKE_BUNDLE_TURNS="1,3,2", FAKE_WORKER_COST="0.9")
@@ -4479,11 +4452,11 @@ class BundleTest(RunnerCase):
         pid, child = self.pids()
         # the hub's own answers for the page's tests (ticket 118): the bundle while its worker runs, and once judged
         # (one landed, two back in the queue) just before its tickets become items of their own
-        state_fixture(settled_state(self.hub), self.root, "bundle-running.json")
+        state_fixture(self, settled_state(self.hub), "bundle-running.json")
         fan_out = Supervisor._fan_out
 
         def judged(sup, *a):
-            state_fixture(settled_state(sup.hub), self.root, "bundle-judged.json")
+            state_fixture(self, settled_state(sup.hub), "bundle-judged.json")
             return fan_out(sup, *a)
         patch = mock.patch.object(Supervisor, "_fan_out", judged)
         patch.start()

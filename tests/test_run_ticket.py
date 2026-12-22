@@ -2,11 +2,10 @@
 
 The same temp vault, repos and tests/fake_worker.py as the runner tests (RunnerCase). Most tests call
 sbhub.run_ticket in process with the test hub (its fixed clock and launcher); one runs the real command, one
-detaches it and reads it back with --status. Every result is also written to
-contract/fixtures/run-ticket/<name>.json, which the contract's Vitest test parses with RunTicketResult."""
+detaches it and reads it back with --status. Every result is also compared with
+contract/fixtures/run-ticket/<name>.json (SB_UPDATE_FIXTURES=1 saves it), which the contract's Vitest test parses with RunTicketResult."""
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -17,10 +16,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SCRIPT  # noqa: E402
+import recordings  # noqa: E402
 import sbhub  # noqa: E402
 from test_hub_runner import RunnerCase, git  # noqa: E402
 
-FIXTURES = Path(__file__).resolve().parents[1] / "skills" / "sb" / "hub" / "packages" / "contract" / "fixtures" / "run-ticket"
+FIXTURES = recordings.FIXTURES / "run-ticket"
 KEYS = {"key", "state", "note", "commit", "checks", "media", "retry", "stop", "agent", "model", "tries", "stops", "base",
         "log", "report", "run", "tree", "branch", "verdict", "review", "redo"}
 
@@ -31,22 +31,8 @@ class RunTicketCase(RunnerCase):
         return sbhub.run_ticket(key, hub=self.hub, port=4321, **kw)
 
     def fixture(self, name, obj):
-        """Write a result for the contract with paths, shas, pids and timings made stable."""
-        text = json.dumps(obj, indent=1, sort_keys=True).replace(str(self.root), "/tmp/sb")
-        text = re.sub(r"\b[0-9a-f]{40}\b", "0" * 40, text)
-        text = re.sub(r"\b[0-9a-f]{9}\b", "0" * 9, text)
-        text = re.sub(r"\d{4}-\d{2}-\d{2}-", "2026-11-13-", text)
-        text = re.sub(r"-\d{8}-\d{6}-\d{6}\.", "-20261113-010000-000000.", text)
-        text = re.sub(r"run-ticket/\d+\.json", "run-ticket/4242.json", text)
-        text = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", "2026-11-13 01:00", text)
-        out = json.loads(text)
-
-        def stable(o):
-            if isinstance(o, dict):
-                return {k: (0.5 if k == "secs" else 4242 if k == "pid" else stable(v)) for k, v in o.items()}
-            return [stable(x) for x in o] if isinstance(o, list) else o
-        FIXTURES.mkdir(parents=True, exist_ok=True)
-        (FIXTURES / (name + ".json")).write_text(json.dumps(stable(out), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        """Settle a result with its contract fixture: compared, and saved only when asked (recordings.py)."""
+        recordings.settle(self, {FIXTURES / (name + ".json"): recordings.stable(obj, self.root, recordings.RUN_TICKET)})
 
     def assertResult(self, res, state):
         self.assertEqual(set(res) - {"fails"}, KEYS)  # fails: on a failure after its last try
@@ -281,7 +267,8 @@ class RunTicketCommandTest(RunTicketCase):
         self.assertTrue(any(s["running"] for s in seen), seen)
         running = next(s for s in seen if s["running"])
         self.assertEqual((running["key"], running["note"]), ("repo/one#1", "running"))
-        self.fixture("status-running", running)
+        # whether the worker has started by the first look depends on the machine's load: recorded as not yet
+        self.fixture("status-running", {**running, "worker": None})
         last = seen[-1]
         self.assertEqual((last["running"], last["note"]), (False, "ended: done"), Path(started["log"]).read_text())
         self.assertResult(last["result"], "done")
