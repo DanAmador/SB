@@ -20,7 +20,7 @@ import hub_quick  # noqa: E402
 import hub_usage  # noqa: E402
 from sbhub import Hub, make_handler  # noqa: E402
 
-REAL = Path(__file__).resolve().parent / "fixtures" / "quick-stream.jsonl"  # a real `claude -p` run on Quick.command
+REAL = Path(__file__).resolve().parent / "fixtures" / "quick-stream.jsonl"  # a real `claude -p` run on Quick.command, home made up
 # the stand-in for `claude -p`: logs its arguments and prompt, then answers; words with HANG make it sleep instead
 FAKE = r'''
 import json, os, sys, time

@@ -107,8 +107,8 @@ class RunsTest(unittest.TestCase):
 
 
 class StoppingNightTest(unittest.TestCase):
-    """A stopping night ends once nothing of it is at work. The record is a verbatim copy of night-20261117-014410
-    from ~/.sb-hub/state.json (fixtures/), put back in the shape it had while it stopped: items on the queue line,
+    """A stopping night ends once nothing of it is at work. The record is night-20261117-014410 from
+    ~/.sb-hub/state.json (fixtures/) with its paths, account and texts made up, put back in the shape it had while it stopped: items on the queue line,
     seven tickets not reached, and #1048 at work. That night was not stuck: #1048 ran a try from 18:39, landed at
     18:42, was reviewed at 18:55, its next try was dropped as the eighth not reached, and the night ended at 18:56."""
 

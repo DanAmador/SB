@@ -9,35 +9,35 @@
  "not_reached": [
   {
    "key": "sk4te/chase#1034",
-   "title": "A held weapon has weight: a bat trails and settles when you turn, a gun follows your aim softly"
+   "title": "And after spring gate tools water rain each each water pots under before waits every opens after"
   },
   {
    "key": "sk4te/chase#1023",
-   "title": "Bots hunt: chase the tired, rush an empty shooter, take the gun, and aim like a person"
+   "title": "Tools tools each counts harvest shows frost a water one spring path counts lists early"
   },
   {
    "key": "sk4te/chase#1033",
-   "title": "Aim help grows the straighter you aim and the stiller you stand, and a reticle shows it"
+   "title": "Shed shed bean with compost bed near keeps gate compost one bed under moves small holds"
   },
   {
    "key": "sk4te/chase#1035",
-   "title": "Recoil is a real kick at the muzzle: the gun twists in the hand and the next shot starts off-line"
+   "title": "Shed keeps early waits counts names the row shows early before water tools a path early shed bed"
   },
   {
    "key": "sk4te/playthrough-fixes#1239",
-   "title": "Holding jump sinks the body and letting go springs it up; a run starts with a lean"
+   "title": "Dry when dry warm waits lists waits harvest water spring gate pots counts warm"
   },
   {
    "key": "sk4te/playthrough-fixes#1282",
-   "title": "Crossing bodies mix into a new colour, and each body has a two-colour prism rim: both rendered for the owner to pick"
+   "title": "Grows warm frost waits the moves and garden shows holds harvest garden holds small waits bean water counts rain pots"
   },
   {
    "key": "sk4te/effect-control#1227",
-   "title": "The Lasso Pistol's rope is stiff: it holds its length instead of stretching"
+   "title": "Bean small after holds with shows when and every frost small waits small"
   },
   {
    "key": "sk4te/party-playtest#1048",
-   "title": "A card that cannot work where you put it is refused with a reason, and the ten worst dead pairs work"
+   "title": "Lists gate every the early lists early near garden small row lists small pots seeds harvest and path"
   }
  ],
  "items": [
@@ -46,39 +46,39 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: A Party market opened in Play deals a full shelf with no empty slot: not met. It was never run in Play. `PartyShelfDataTests` only checks the data, which passes: no null row, no duplicate, every combination asset listed, and 20 combinations against the ceil(12 × 0.33) = 4 needed. Whether the dealer actually fills all 12 slots, with the plain cards and with singles off, has not been seen in Play or in any test.",
+   "note": "judged partly by the Opus review after its second try: Dry and harvest gate compost lists one dry and pots counts counts keeps waits compost row after waits bean before waits path dry every with frost harvest when shows when small a seeds rain shed compost seeds near and every compost one shows shed water frost each the seeds holds gate under spring garden the rain path waits bed seeds keeps one bed grows spring a the after after rain waits lists names with names",
    "commit": "34bd688d02cce44c370bf5c129bc6d7607ece8b9",
    "tries": 1,
    "started": 1794881711.378709,
    "ended": 1794883103.1779609,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The Party shelf sells only the agreed combinations, and a repeat cannot be added by accident",
+   "title": "Counts every names lists water bean under rain moves pots compost rain under after keeps",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1046",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1046",
    "branch": "sb/sk4te-party-playtest-1046",
    "paths": [
-    "Assets/Data/Items/Combos",
-    "Assets/Data/Match/Shops",
-    "Assets/Tests/EditMode"
+    "Assets/Data/BeanBed/SeedsGate",
+    "Assets/Data/BeanA/SpringSpring",
+    "Assets/Tests/CompostPath"
    ],
    "base_sha": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
    "first_base": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1046.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1046.log",
    "log_start": 97860,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "563e015a-cc8b-4f01-afd8-32aa544c986a",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 5.1,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T02:22:30.80473Z\", \"ageMs\": 88, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 106, \"consoleLogs\": 79, \"seeded\": true}"
+     "tail": "Grows garden small after and gate path rain under seeds row opens near lists before names dry warm bean shows spring spring seeds waits path pots before spring moves before one rain path pots frost"
     }
    ],
    "landed_at": 1794882153.984554,
@@ -86,11 +86,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1046-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1046-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: The check fails when a copy of an existing combination is added and passes when it is removed: not met. ComboRepeatTests passed 3/3 on a clone (the \"passes\" half), but nobody added a copy to see it fail.",
+     "why": "judged partly by the Opus review; one more try with its findings: Names lists frost names and near shows gate garden grows the near seeds before frost warm names near water under seeds gate garden grows tools opens path each row with garden warm seeds one bed path compost",
      "commit": null
     }
    ],
@@ -98,10 +98,10 @@
     "commit": null,
     "verdict": "partly",
     "findings": [
-     "- The check fails when a copy of an existing combination is added and passes when it is removed: not met. ComboRepeatTests passed 3/3 on a clone (the \"passes\" half), but nobody added a copy to see it fail.",
-     "- A Party market opened in Play deals a full shelf with no empty slot: not met. Not run."
+     "- Names bean every lists dry one one harvest row waits rain after bed lists shed dry dry pots bed waits shows warm row each keeps opens under and shows frost and keeps harvest a waits seeds after early water: not met.",
+     "- Dry rain row near warm a the compost one one dry spring spring harvest waits moves names: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1046-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1046-review-1.md",
     "base": "2910b6e2fa0c6fbb71e96562185af2048eaee206"
    },
    "media": [],
@@ -112,42 +112,42 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: Pile-up case 6, both curves flatten at their knob: not met. No new commit this pass and no run. I checked the real output: `Temp/pileup/` still holds only `result.json` and `progress.txt` from Nov 16 14:55, which is #1058's rewind probe and has no case 6. No run at the 3 m/s knob from `tools/pileup.cs` exists. The last case 6 run (knob 12) showed a peak and then 0.0, not a flat curve. The cap is in the code (`GravityBody.cs:499` takes `SelfLashMaxSpeed` for a self-lash and `:506` takes the caster's `ObjectLashMaxSpeed` for an object, both 20 in `PlayerTuning.cs:1584/1589`), but no measurement shows it flattening.",
+   "note": "judged partly by the Opus review after its second try: Row frost pots shed warm shows pots waits row rain before bean dry holds opens names under lists harvest rain when before moves when holds spring moves shed the shed every names spring gate shed near a spring keeps garden names names path one rain each water garden early names shows bean when frost bean seeds the opens one a seeds tools each under before moves shows near tools garden rain seeds lists spring one shows waits harvest every garden counts after path holds path warm rain each lists early moves grows small seeds frost under frost every small water pots a row before and every with keeps every every row",
    "commit": null,
    "tries": 1,
    "started": 1794878843.3899179,
    "ended": 1794880300.875678,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "A lash on yourself or on a crate reaches a top speed like a lash on someone else does",
+   "title": "Compost pots garden moves before lists waits harvest bed counts warm keeps dry grows",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1060",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1060",
    "branch": "sb/sk4te-party-playtest-1060",
    "paths": [
-    "Assets/Scripts/PlayerCore/Locomotion/Gravity"
+    "Assets/Scripts/BedSeeds/AThe/ToolsSpring"
    ],
    "base_sha": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
    "first_base": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1060.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1060.log",
    "log_start": 76911,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "f18a429c-8ed6-4387-a4ae-b1c3a7937015",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [],
    "landed_at": 1794878897.785888,
    "checked": null,
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1060-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1060-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: Pile-up case 6, both curves flatten at their knob: not met. Never run with the 3 m/s knob. Temp/pileup/result.json is the Nov 16 14:55 file of #1058's rewind probe and holds no case 6. The last case 6 run (knob 12) showed a peak follo",
+     "why": "judged partly by the Opus review; one more try with its findings: Each each early small water water before garden row garden when keeps and each opens pots one warm warm one small before under waits waits lists harvest dry pots opens one and and opens holds shows names dry path with path rain the",
      "commit": null
     }
    ],
@@ -155,9 +155,9 @@
     "commit": null,
     "verdict": "partly",
     "findings": [
-     "- Pile-up case 6, both curves flatten at their knob: not met. Never run with the 3 m/s knob. Temp/pileup/result.json is the Nov 16 14:55 file of #1058's rewind probe and holds no case 6. The last case 6 run (knob 12) showed a peak followed by 0.0, not a flat curve."
+     "- Rain tools before frost one gate water lists bed bean path warm seeds dry small grows holds lists counts moves waits tools waits moves a gate near rain path small shows with garden before holds path holds and warm dry every opens holds under keeps holds spring early: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1060-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1060-review-1.md",
     "base": "2910b6e2fa0c6fbb71e96562185af2048eaee206"
    },
    "media": [],
@@ -174,31 +174,31 @@
    "started": 1794880412.725227,
    "ended": 1794883111.4165142,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "A frozen body is not a spring being wound: only blows are saved up, and ropes and pulls wait",
+   "title": "Frost dry a opens names harvest when holds small lists shed and grows shows opens under when",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1056",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1056",
    "branch": "sb/sk4te-party-playtest-1056",
    "paths": [
-    "Assets/Scripts/PlayerCore/Visual/Hitstop.cs"
+    "Assets/Scripts/BedSeeds/BeanPots/SeedsGateg.cs"
    ],
    "base_sha": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
    "first_base": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1056.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1056.log",
    "log_start": 136216,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "878f10d0-91ac-434e-ab44-ce78c8f02f49",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 7.7,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T02:07:16.67061Z\", \"ageMs\": 52, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 0, \"consoleLogs\": 2, \"seeded\": true}"
+     "tail": "Water seeds early the waits rain holds row and with counts moves and with shows row under row harvest the each compost names opens moves harvest holds near lists with rain after holds tools when"
     }
    ],
    "landed_at": 1794881242.064022,
@@ -206,11 +206,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1056-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1056-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: Three Bat blows on a frozen body still land together on release: not met. Not run. No pile-up case uses a Bat, and HitstopTests checks Holds only on a body that isn't held.",
+     "why": "judged partly by the Opus review; one more try with its findings: Pots under the bean harvest row before the lists waits pots each every waits every the frost path path names row small small compost lists moves bed near counts seeds row",
      "commit": "2910b6e2fa0c6fbb71e96562185af2048eaee206"
     }
    ],
@@ -218,9 +218,9 @@
     "commit": "2910b6e2fa0c6fbb71e96562185af2048eaee206",
     "verdict": "partly",
     "findings": [
-     "- Three Bat blows on a frozen body still land together on release: not met. Not run. No pile-up case uses a Bat, and HitstopTests checks Holds only on a body that isn't held."
+     "- When bed a tools names path one bean when pots after rain near seeds spring pots rain with with frost waits harvest dry one near seeds path rain early bean harvest bean path: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1056-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1056-review-1.md",
     "base": "094c797386265bf643e64f330b4980e1847b02cb"
    },
    "media": [],
@@ -231,39 +231,39 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: A body given a broken velocity by a probe is back at a spawn the next step, and the match goes on: not met. SpeedCeilingTests.ABodyGivenABrokenNumberIsBackAtASpawnAndTheMatchGoesOn (commit 87e025198) compiles: the type and all four tests are in the live Editor's Sk4te.Tests.PlayMode assembly. No test result for it exists, though. The test also sets a NaN velocity (which Unity refuses, per the owner's 2026-11-15 note) and moves the body to 50× the stage limit in the same step. A pass would come from the finite ring-out, not the non-finite reset at StageBounds.cs:137-139/284. It waits three steps, not one, and it asserts \"inside the stage\", not \"at a spawn\".",
+   "note": "judged partly by the Opus review after its second try: Warm waits when early a after bean names when spring waits counts warm grows harvest harvest moves harvest seeds after lists one bean spring water compost row near path spring water seeds a a gate under near rain grows a opens path rain lists with path opens garden water and lists tools shows compost near frost bean frost moves gate compost path a near warm each shows a garden bed small a and holds row waits after small spring holds spring early pots seeds shows row small small waits names spring early row under compost the spring holds opens early warm shed bed grows small under a water names bean small water bean the shows grows each gate counts shows",
    "commit": "6f8e4de8e6c66b6f5bd7c677c53733fc9307cd82",
    "tries": 1,
    "started": 1794884432.8234298,
    "ended": 1794887494.348923,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Nothing can go faster than a ceiling, and a broken number resets that one thing instead of spreading",
+   "title": "Water each counts path every and every compost with garden row tools gate counts early spring a seeds",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1055",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1055",
    "branch": "sb/sk4te-party-playtest-1055",
    "paths": [
-    "Assets/Scripts/PlayerCore/Core/StageBounds.cs",
-    "Assets/Scripts/PlayerCore/Locomotion/Impulses.cs",
-    "Assets/Scripts/PlayerCore/Core/PlayerTuning.cs"
+    "Assets/Scripts/BedSeeds/ShedHarvest/BeanSpring.cs",
+    "Assets/Scripts/BedSeeds/AThe/ShedWater.cs",
+    "Assets/Scripts/BedSeeds/ShedHarvest/PathTools.cs"
    ],
    "base_sha": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
    "first_base": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1055.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1055.log",
    "log_start": 185473,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "869d6f7d-f2d0-4e13-b0c4-376bcd50e830",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 5.0,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T03:22:07.336662Z\", \"ageMs\": 98, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 1, \"consoleWarnings\": 2, \"consoleLogs\": 2, \"seeded\": true}"
+     "tail": "Counts with shows gate after harvest waits before row early compost waits dry opens near names waits compost waits shows a small shows early one frost water names grows waits pots spring grows path"
     }
    ],
    "landed_at": 1794885729.8702788,
@@ -271,11 +271,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1055-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1055-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged not met by the Opus review; one more try with its findings: Pile-up peak speeds all at or under the ceiling: not met. The pile-up was not re-run. Temp/pileup/result.json is still the Nov 16 14:55 run of #1058's rewind probe (cases A to D), not the pile-up script.",
+     "why": "judged not met by the Opus review; one more try with its findings: Compost row spring one small near waits bed after each gate and spring grows the counts seeds harvest harvest compost warm row grows a a bean gate seeds after with names bed small under tools one row",
      "commit": null
     }
    ],
@@ -283,14 +283,14 @@
     "commit": null,
     "verdict": "not met",
     "findings": [
-     "- Pile-up peak speeds all at or under the ceiling: not met. The pile-up was not re-run. Temp/pileup/result.json is still the Nov 16 14:55 run of #1058's rewind probe (cases A to D), not the pile-up script.",
-     "- A body given a broken velocity by a probe is back at a spawn the next step, and the match goes on: not met. Never probed. SpeedCeiling.IsFinite(Rigidbody) and the StageBounds reset exist in code, but the owner's 2026-11-15 note (Unity refuses the NaN assignment, so the reset never fires) is still unanswered and untested.",
-     "- A Home-Run launch still reaches its usual distance: not met. Not measured. Only the asset value was read (speedCeilingScale 8, so 960 m/s against a 450 m/s launch).",
-     "- Console clean but for the one reset line: not met. No reset has ever been triggered, so the line has never been seen.",
-     "- (Added 2026-11-15) An eval reads the spin cap of a player, a hand, a weapon and a bullet as the project default: not met. Checked against the real code: SpeedCeiling.Apply sets body.maxAngularVelocity = Spin, which is PlayerTuning.spinCeiling = 100 (or DefaultSpin = 100). ProjectSettings/DynamicsManager.asset m_DefaultMaxAngularSpeed is 50, so every body still gets 100.",
-     "- (Added 2026-11-15) A probe past the ceiling shows the clamp, and a body with a broken position resets to its spawn: not met. The clamp half is real data: #1058's case D, a 200 m/s launch, peaks at 120.0 on S and both hands. The reset half has never been run."
+     "- Shows counts keeps seeds waits row before rain row before the after the bed path pots one after water gate before path small rain when each shed early before opens the seeds dry before seeds warm frost: not met.",
+     "- Frost under before each lists a rain when a near moves near row harvest warm one one pots waits opens when each counts opens the grows pots tools near bean keeps each counts lists under and names waits and gate the and a waits waits shed shed shows early path grows near row bed garden under under frost gate small each waits: not met.",
+     "- Early pots names spring one bed grows a row the path every shows small under near one and early counts seeds names early gate one after seeds warm keeps pots and spring: not met.",
+     "- Tools tools spring harvest a seeds grows before garden under lists warm when moves with holds when near shows one names: not met.",
+     "- Near path garden every bean shed garden warm harvest warm a the path frost compost frost warm seeds with when the bean tools early gate lists shed warm small holds path before spring tools shed garden warm a path and pots opens early with warm shows spring lists shows tools gate tools tools garden path early dry seeds water opens opens shed water small rain bean gate with: not met.",
+     "- Seeds counts shows tools under the warm dry near a with small a gate shed bed each warm warm small a keeps holds lists waits when dry shows under the waits every lists warm each holds waits names with holds row compost waits rain the each waits every garden: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1055-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1055-review-1.md",
     "base": "094c797386265bf643e64f330b4980e1847b02cb"
    },
    "media": [],
@@ -301,42 +301,42 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: An eval or Play probe shows a body-worn 'When you take a hit, After 2 s, Swap' trading places with the attacker: not met. No probe or Play run was made in any pass. `BodyTriggerHeldWeaponTests.AfterAHitTaken_TheDelayHandsTheAttackerToWhatIsUnderIt` and `TriggerHandingTests` have never been run. Checked against the real code: `WireMemory.cs:53` keeps Reached across the cut, and `WireMemory.Restore` at `:73-74` writes it back into `Scratch.Hit`. So the path is there in the code, but nothing shows the swap.",
+   "note": "judged partly by the Opus review after its second try: A compost holds when names near one grows pots every with spring spring counts harvest seeds warm garden seeds row one each when moves waits compost compost before keeps moves water harvest frost gate each counts opens shows water warm when spring seeds bed and the compost near and bean pots bean pots harvest after lists near bean early grows shows with a grows dry harvest near shows and early tools path counts and shows near row pots bed shed pots when one shows holds shows each path frost spring compost",
    "commit": null,
    "tries": 1,
    "started": 1794878634.040101,
    "ended": 1794880304.365483,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Each trigger says once what it hands down, and a delay really remembers who was reached",
+   "title": "Opens moves near bean frost seeds and frost after frost holds warm after compost small",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1176",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1176",
    "branch": "sb/sk4te-party-playtest-1176",
    "paths": [
-    "Assets/Scripts/PlayerCore/Items"
+    "Assets/Scripts/BedSeeds/BeanBed"
    ],
    "base_sha": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
    "first_base": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1176.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1176.log",
    "log_start": 260074,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "19d9b9a7-e915-4b6e-98da-87710a233f3c",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [],
    "landed_at": 1794878719.995734,
    "checked": null,
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1176-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1176-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: 28/28 weapons, 21/21 combinations, no differences beyond the 137 known: not met. I read the real comparison output in the live Editor's Temp/fit-compare.md (written 02:05 today, after the bullet-trigger message from 9003dfd0e had land",
+     "why": "judged partly by the Opus review; one more try with its findings: Moves rain lists harvest moves gate row and and rain opens harvest shows counts after and opens with one opens after a moves shows water tools one shed lists row waits grows frost opens after counts bed harvest names counts the spring",
      "commit": null
     }
    ],
@@ -344,10 +344,10 @@
     "commit": null,
     "verdict": "partly",
     "findings": [
-     "- 28/28 weapons, 21/21 combinations, no differences beyond the 137 known: not met. I read the real comparison output in the live Editor's Temp/fit-compare.md (written 02:05 today, after the bullet-trigger message from 9003dfd0e had landed). Section 1 reads \"28 of 28 pass\", and section 3 reads \"20 of 20 pass\". That is the shelf #1046 agreed on, so the combination bar holds. Section 2, though, reads \"4982 asked, 4831 agree, 151 differ\". That is 14 more than the 137 known, and the ticket names and explains none of the 14.",
-     "- An eval or Play probe shows a body-worn 'When you take a hit, After 2 s, Swap' trading places with the attacker: not met. No probe was run, in this pass or any earlier one. The code path holds up when read (WireMemory.Across keeps Reached, and WireMemory.cs:73-74 writes it back into the hit channel). BodyTriggerHeldWeaponTests has never been run. I did not probe it either, because the Editor is in someone's live Play session."
+     "- Under shed and frost pots grows near near path pots and rain seeds names garden moves shows names rain grows each before warm the when dry frost gate spring opens seeds before and dry pots seeds the warm bean before keeps warm rain small keeps pots counts opens water seeds lists tools lists early tools opens holds the opens with before every holds lists tools with each one moves each keeps holds keeps tools when gate names a bean compost names after lists early bed one shows spring before dry small row tools warm dry: not met.",
+     "- Shed when waits spring one when gate bed before with under near dry warm every counts shed path compost seeds pots under frost under grows after one frost one compost seeds rain keeps waits warm seeds counts compost row and bed opens pots when when bean moves each counts each harvest holds grows frost every names harvest spring water every seeds bean shows path small the tools water frost when and and lists and every dry frost: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1176-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1176-review-1.md",
     "base": "094c797386265bf643e64f330b4980e1847b02cb"
    },
    "media": [],
@@ -364,31 +364,31 @@
    "started": 1794888021.0466409,
    "ended": 1794889576.8136709,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The checker answers every question the old rules answer: a bare part, a changed value, an author's asset, and where the fault is",
+   "title": "Garden compost moves shed spring opens frost rain near each under with garden under dry bean seeds near shows tools under lists",
    "model": "opus",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1178",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1178",
    "branch": "sb/sk4te-party-playtest-1178",
    "paths": [
-    "Assets/Scripts/PlayerCore/Items"
+    "Assets/Scripts/BedSeeds/BeanBed"
    ],
    "base_sha": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
    "first_base": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1178.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1178.log",
    "log_start": 247065,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "157bbc84-2865-4a39-8673-185ade92d0cf",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 4.3,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T04:03:41.676516Z\", \"ageMs\": 148, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 1, \"consoleWarnings\": 144, \"consoleLogs\": 1, \"seeded\": true}"
+     "tail": "Seeds every waits waits lists after row one names grows with before bed shed with counts tools early names bean seeds shows dry keeps grows bed rain seeds pots when counts rain bean rain under keeps"
     }
    ],
    "recheck_at": null,
@@ -396,11 +396,11 @@
    "landed_at": 1794888224.130337,
    "rechecks": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1178-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1178-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: The comparison reports the new questions with every difference listed and explained in the ticket's answer: not met. Checked against the real output (Temp/fit-compare.md, written 02:05:06 with this commit's \"on a bullet\" wording live)",
+     "why": "judged partly by the Opus review; one more try with its findings: Names gate holds pots counts opens a every counts bed grows bean counts gate holds rain when frost with compost every seeds lists seeds grows every row pots path before moves tools seeds dry pots holds seeds each rain when near each",
      "commit": "9003dfd0e5d1be2c829eff00104f46dd2c18dd31"
     },
     {
@@ -413,12 +413,12 @@
     "commit": "9003dfd0e5d1be2c829eff00104f46dd2c18dd31",
     "verdict": "partly",
     "findings": [
-     "- The comparison reports the new questions with every difference listed and explained in the ticket's answer: not met. Checked against the real output (Temp/fit-compare.md, written 02:05:06 with this commit's \"on a bullet\" wording live). It lists bare parts (10622 asked, 901 differ), rounds (1017 asked, 121 differ) and values (552 asked, 32 differ), all \"today takes it, the checker refuses\". The ticket's answer explains 834, 73 (after the fix) and about 30. Not explained there: Bounce, Haste, Part and Weightless (21 each on a bare part, 9 each at a round's top), and 13 triggers that one round takes today but the checker refuses (\"waits for a moment that never comes on a bullet\"). The 80 differences the other way round are gone, as the commit intends."
+     "- And moves keeps compost moves holds seeds small moves every and garden early row early small row bed keeps names waits harvest opens waits gate near bean lists counts garden path tools when holds row moves keeps near compost small garden the dry a the holds gate a a waits one tools one harvest names rain gate warm warm counts garden shows garden compost near with compost the seeds a a early holds every when grows bed counts warm lists moves row tools the seeds warm holds bed garden keeps frost harvest when shows warm every tools warm tools row rain the names near keeps early keeps gate warm names each every names lists one spring shows pots warm moves one before names gate and grows grows after row after the the near small shed a shed small and early: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1178-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1178-review-1.md",
     "base": "094c797386265bf643e64f330b4980e1847b02cb"
    },
-   "retry": "no commit after d41d61395\nIts work stays on branch sb/sk4te-party-playtest-1178 in /Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1178.",
+   "retry": "no commit after d41d61395\nIts work stays on branch sb/sk4te-party-playtest-1178 in /home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1178.",
    "media": [],
    "digested": true
   },
@@ -433,32 +433,32 @@
    "started": 1794888266.0005498,
    "ended": 1794891399.958385,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Ready, pause and settings are the same buttons everywhere, and the screen names them",
+   "title": "Early waits counts one every after seeds small shows a frost counts grows shows moves",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1069",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1069",
    "branch": "sb/sk4te-party-playtest-1069",
    "paths": [
-    "Assets/Scripts/PlayerCore/Board/BoardCursor.cs",
-    "Assets/Settings/Input"
+    "Assets/Scripts/BedSeeds/SeedsPath/GardenTools.cs",
+    "Assets/TheShed/FrostFrost"
    ],
    "base_sha": "b0543ccc9ba9e462e67053072f285cf50990e01b",
    "first_base": "b0543ccc9ba9e462e67053072f285cf50990e01b",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1069.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1069.log",
    "log_start": 157305,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "a6fae4a2-fb35-4bb1-b6cd-7a0719d59356",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 8.7,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T04:27:21.092402Z\", \"ageMs\": 258, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 103, \"consoleLogs\": 19, \"seeded\": true}"
+     "tail": "After garden under opens holds row before tools under before one lists frost harvest a when one when bean near frost names and opens bean under early each near a gate under row compost opens near holds"
     }
    ],
    "recheck_at": null,
@@ -466,11 +466,11 @@
    "landed_at": 1794889643.981764,
    "rechecks": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1069-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1069-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: All four pressing the Ready button starts the match: not met. Readies 1 to 3 were seen counting on the press, one seat at a time, and `6-market-three-ready.png` shows \"3 of 4\" with the market clock at 0:08. After the fourth Ready the ",
+     "why": "judged partly by the Opus review; one more try with its findings: Opens counts waits a shed one harvest each frost spring counts bed counts lists near every small early every bed bed before near small dry waits compost path water under every gate compost harvest early when spring row holds row gate",
      "commit": "dfdddef0c47ed55b32ead03a1086c9ff63a61288"
     }
    ],
@@ -478,10 +478,10 @@
     "commit": "dfdddef0c47ed55b32ead03a1086c9ff63a61288",
     "verdict": "partly",
     "findings": [
-     "- All four pressing the Ready button starts the match: not met. Readies 1 to 3 were seen counting on the press, one seat at a time, and `6-market-three-ready.png` shows \"3 of 4\" with the market clock at 0:08. After the fourth Ready the match was running, but the state was read 8 s later, so the clock may have started it. This is the integrator's own \"not proven\".",
-     "- Screenshots of the five screens each show their buttons: not met. There are shots of the Playground pause, the market (once before and once after the fix) and the in-match pause. There are none of the match settings drawer, the build menu or the end of a match. The market's prompts are text keycaps (\"R\", \"RT (R): ready / not ready\", \"Y looks inside\"), not the tutorial's button pictures. The plate's \"RT (R)\" is a fixed string, not each player's own pad."
+     "- Moves harvest keeps lists harvest frost when a bed water keeps after opens with tools path tools before waits lists gate rain opens harvest compost seeds warm and holds keeps compost keeps small spring dry shed shows opens pots shows water seeds early every after after names bean under path tools small waits tools gate with warm lists the water warm names each: not met.",
+     "- Lists keeps tools rain each one opens water counts compost each under rain pots with dry each every when the bed opens rain rain tools counts every a row a spring seeds gate dry compost grows gate lists path when rain holds after before garden seeds near waits every frost row when pots compost when names every a seeds early shed each path names warm every when waits pots with frost early near path dry path early row grows warm early grows one counts grows: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1069-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1069-review-1.md",
     "base": "2910b6e2fa0c6fbb71e96562185af2048eaee206"
    },
    "media": [],
@@ -498,33 +498,33 @@
    "started": 1794882158.564568,
    "ended": 1794885334.195885,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Battlefield is finished: fair spawn spots, one true edge, and the wings either orbit or are gone",
+   "title": "The garden when grows tools seeds and each pots holds moves waits shed each harvest before garden",
    "model": "opus",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1074",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1074",
    "branch": "sb/sk4te-party-playtest-1074",
    "paths": [
-    "Assets/Resources/Stages/Battlefield.asset",
-    "Assets/Scenes/Battlefield.unity",
-    "art/blender/stages"
+    "Assets/CompostRain/ATheh/FrostBed.asset",
+    "Assets/ToolsWater/FrostBed.unity",
+    "ShedShed/ShedPath/BedWater"
    ],
    "base_sha": "8bce28662ef72af5134e13f2b31b6c87f5454b06",
    "first_base": "d41d61395dcbadb9902ef1408a62d9efb7a39a6c",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1074.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1074.log",
    "log_start": 195971,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "106e33d6-8b66-47bd-a1af-cd2c885c856c",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 4.6,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T02:49:16.329528Z\", \"ageMs\": 187, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 102, \"consoleLogs\": 22, \"seeded\": true}"
+     "tail": "Moves and bed bean opens frost small names near opens shows every opens and near every gate water grows when shed warm every gate counts opens bean harvest pots bean one shows row shed compost grows"
     }
    ],
    "landed_at": 1794883759.0936131,
@@ -532,11 +532,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1074-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1074-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: Four seats start and respawn on standable ground facing the centre: not met. Not probed live. SessionSeats.SlotPosition uses the radius that StageBounds.Refit measures on load, times spawnFraction 0.5, so where the seats land is still",
+     "why": "judged partly by the Opus review; one more try with its findings: Holds shed opens shed seeds shed each seeds and frost names seeds frost gate small a every and waits keeps path every names with moves when shed shed names shed grows lists garden keeps compost names dry near bed waits harvest every",
      "commit": null
     },
     {
@@ -549,21 +549,21 @@
     "commit": null,
     "verdict": "partly",
     "findings": [
-     "- Four seats start and respawn on standable ground facing the centre: not met. Not probed live. SessionSeats.SlotPosition uses the radius that StageBounds.Refit measures on load, times spawnFraction 0.5, so where the seats land is still unmeasured.",
-     "- A full-strength finisher rings out at about 100 percent and not at 50, measured: not met. Not measured.",
-     "- A composited screenshot from the match camera shows no dead geometry: not met. None was taken, and the switched-off wings are still in the model."
+     "- Shed opens harvest lists seeds gate under opens names rain bean a opens shows water with lists the one water garden seeds tools the dry moves near gate shed gate path warm one spring lists frost garden near every waits rain shows dry shows dry grows: not met.",
+     "- Moves row path warm and row every spring a tools opens garden keeps holds grows under seeds rain harvest: not met.",
+     "- Grows path with tools water row grows lists waits before harvest names before path compost gate garden waits compost before frost shed names gate: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1074-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1074-review-1.md",
     "base": "2910b6e2fa0c6fbb71e96562185af2048eaee206"
    },
-   "retry": "the integrator could not make it work in Unity; its landing was backed out.\nThe integrator's report: /Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1074-integrate.md",
+   "retry": "the integrator could not make it work in Unity; its landing was backed out.\nThe integrator's report: /home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1074-integrate.md",
    "refused": 1,
    "refused_lines": [
     "refused: Bash: `unity` is refused for a ticket worker"
    ],
    "media": [
-    "match-camera-integrate.png",
-    "match-camera.png"
+    "picture-6d3d9a.png",
+    "picture-222f48.png"
    ],
    "digested": true
   },
@@ -572,38 +572,38 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: The Chain Gang Rifle, and each other Party combination, in hand within three presses in the Playground: not met. Checked against the real code with a live eval of DispenserMenuProvider.PartyCombos() in the running Editor. It returns 20, matching the Party market, with \"Chain Gang Rifle|SniperRifle\" among them. The four new DispenserPageTests compile in the live Sk4te.Tests.EditMode assembly. They only check the list, the menu rows, that the hand-out does nothing outside Play, and that each weapon-bound combination's weapon is in some dispenser's list. HandOutCombo in Play, the step that puts the weapon on the pad with the combination installed, is not run by any test, and nothing was pressed on screen in any try. I could not press it either: the live Editor was in the Moon scene with no weapon dispenser, and I did not change another session's scene. Still untested: the 12 combinations with no weapon of their own, which try one weapon after another; a refused weapon being destroyed only after it was dispensed; and the pad cap pushing older items off.",
+   "note": "judged partly by the Opus review after its second try: Names counts shows compost small waits gate a early before waits shows small path dry keeps when waits garden shed when compost holds one bean tools water lists each and tools seeds keeps bed seeds warm shed dry small small frost spring with warm the bed spring water water after every and dry water spring bed keeps after the shed one when under shows bed small before warm each path compost shows shed path row shows frost garden opens spring under lists shows counts compost garden spring early keeps frost near counts garden rain warm each counts bean water one row bed holds spring holds compost names lists frost grows water bean row lists compost when when gate gate water with early opens warm compost gate with bean after harvest the bean counts compost early bean dry spring seeds seeds counts after a near rain moves counts after with when every harvest bean compost path garden harvest with the gate tools one the small pots path each water moves waits counts every keeps and every each keeps names path rain when counts a holds gate harvest grows holds",
    "commit": "6d8bd2149c624009a8ee540e242d642b36039be1",
    "tries": 1,
    "started": 1794885731.550664,
    "ended": 1794887496.398498,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Every Party combination can be tried in the Playground, the Chain Gang Rifle first",
+   "title": "Path opens holds garden opens shed pots gate every gate bean a row rain early each",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1232",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1232",
    "branch": "sb/sk4te-party-playtest-1232",
    "paths": [
-    "Assets/Scripts/PlayerCore/Board/",
-    "Assets/Scenes/Playground.unity"
+    "Assets/Scripts/BedSeeds/SeedsPath/SpringHarvest",
+    "Assets/ToolsWater/WaterSeeds.unity"
    ],
    "base_sha": "43c687bd861cf7df6c723453518a2ca6d6cda6e5",
    "first_base": "43c687bd861cf7df6c723453518a2ca6d6cda6e5",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1232.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1232.log",
    "log_start": 122083,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "8d850514-273d-4857-bbcd-6c63672ab34b",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 4.0,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T03:29:09.059844Z\", \"ageMs\": 245, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 105, \"consoleLogs\": 8, \"seeded\": true}"
+     "tail": "Counts dry row path under small tools row under moves counts near under every frost under row holds early moves shed every with near before and pots after bean every row and opens keeps water pots every"
     }
    ],
    "landed_at": 1794886151.831637,
@@ -611,11 +611,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1232-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1232-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: Chain Gang Rifle and each other Party combination in hand within three presses, in the Playground: not met. The code path is there: `DispenserMenuProvider.Combinations` adds one row per `PartyCombos()` entry, and `HandOutCombo` dispen",
+     "why": "judged partly by the Opus review; one more try with its findings: Small a a a compost warm near every opens bed holds moves one bed frost every holds waits with frost spring each grows near under under before row shows seeds under when harvest water water row before counts opens every frost row pots",
      "commit": null
     }
    ],
@@ -623,9 +623,9 @@
     "commit": null,
     "verdict": "partly",
     "findings": [
-     "- Chain Gang Rifle and each other Party combination in hand within three presses, in the Playground: not met. The code path is there: `DispenserMenuProvider.Combinations` adds one row per `PartyCombos()` entry, and `HandOutCombo` dispenses the weapon and installs the combination through `ComboInstall.OnHost`. I checked the real data it reads. `Party Market.asset` lists 20 combination GUIDs, and they are exactly the 20 assets in `Assets/Data/Items/Combos`, including Chain Gang Rifle. So the menu would list the agreed 20. But `HandOutCombo` returns null outside Play, no test in `Assets/Tests` calls `HandOutCombo` or `PartyCombos`, and nothing was pressed on screen in any of the three tries. The risks the earlier review named are still untested: combinations that fit any weapon or go into a round try weapons one by one, a refused weapon is destroyed after it was dispensed, and the pad cap can push older items off. This try made no commit and ran nothing."
+     "- Opens rain holds path bed and waits pots dry shed before before waits small each frost keeps shed holds warm near every one frost after the every near garden counts keeps harvest spring a after frost bean near spring every tools moves under garden a gate when after shows waits warm garden and a keeps moves water shows holds after names the warm holds when tools dry shed opens frost gate when lists shows compost under the with early seeds before grows spring and small keeps shows keeps seeds row the before rain grows the water rain grows each before bean holds when garden garden water a water counts garden after under gate harvest water names seeds rain waits one path early gate under a row keeps keeps waits garden rain holds every dry compost near pots garden path one opens garden small shed keeps after waits harvest early shows warm counts under pots lists row gate after the lists early near every spring waits early with garden dry every counts bed: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1232-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1232-review-1.md",
     "base": "5daacae3adcf4a94e95d80b14b16245378bc7ffa"
    },
    "media": [],
@@ -636,28 +636,28 @@
    "kind": "job",
    "agent": null,
    "model": "opus",
-   "project": "/Users/danamador/Documents/Coding/sk4te",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
-   "prompt": "# Mend sk4te's build\n\nYou are the sb hub's build fixer. You run alone, headless, in the main folder of sk4te (`/Users/danamador/Documents/Coding/sk4te`). Nobody is\nthere to answer questions while you run.\n\nsk4te's build is broken, and no single ticket is to blame: the hub backed out the landing it could pin, and\nthe errors are still there. Every ticket of sk4te waits until the build works again. Your one job is to make\nthis check pass on the main folder:\n\n    python3 .sb/checks-compile.py\n\nIt last failed on commit c12c087ba2a4, first seen after sk4te/party-playtest#1222, naming these files: Assets/Tests/EditMode/NextTimeTheyTests.cs, Assets/Scripts/PlayerCore/Items/Gates/NextTimeThey.cs\n\n```\nAssets/Tests/EditMode/NextTimeTheyTests.cs(234,60): error CS0117: 'Has' does not contain a definition for 'One'\nAssets/Scripts/PlayerCore/Items/Gates/NextTimeThey.cs(194,40): error CS1061: 'PlayerModules' does not contain a definition for 'Arm' and no accessible extension method 'Arm' accepting a first argument of type 'PlayerModules' could be found (are you missing a using directive or an assembly reference?)\nAssets/Scripts/PlayerCore/Items/Gates/NextTimeThey.cs(249,35): error CS1739: The best overload for 'RunDetached' does not have a parameter named 'from'\n```\n\n## How\n\n1. Read the errors and the files they name, then `git log -n 15 --stat` for what landed lately. Find the smallest\n   change that makes the build work: a missing `using` or import, a renamed member, a test that names something\n   that moved. Prefer fixing the file the error names over undoing someone's work.\n2. Before you run the check, take the lock `unity:sk4te` with `sb_lock`, and free it with `sb_unlock` as soon as the\n   check ends. The check may need the one Unity editor, and landings take the same lock.\n3. Run the check. When it passes, commit only the files you changed, by path, as one commit:\n   `git commit -m \"fix(build): <what was broken, in plain words>\" -- <paths>`. Never amend, revert, reset, stash or\n   push, and never change files the fix does not need.\n4. If you cannot make it pass in about 30 minutes, or the fix needs a decision (which of two tickets' behaviour\n   wins, or deleting someone's work), commit nothing and end. Say why in your last message: the hub asks the\n   owner for you.\n\n## Your last message\n\nOpen with one plain sentence the owner can read on a phone: what was broken and what you changed, or why you could\nnot mend it. Then the commit and the check's last lines.\n",
+   "project": "/home/sam/Documents/Coding/sk4te",
+   "repo": "/home/sam/Documents/Coding/sk4te",
+   "prompt": "A path pots before\n\nWith water spring harvest rain dry grows waits small one with seeds after garden water shed warm dry when holds pots before water the gate\nSmall warm before shows warm seeds pots\n\nHarvest early opens compost one a dry spring one with seeds rain under when frost water bean small shows\nWhen waits seeds seeds after garden shed after near small bed small bean a row one compost garden seeds each\nOpens and bed keeps when each dry\n\nEvery one spring seeds lists bed\n\nRain names small one and water garden small compost garden shows after waits with pots every water row with counts each dry garden counts row moves names rain holds one holds frost bean lists holds\n\nBed\nBean one a bean when seeds opens keeps waits before shed a shed seeds names row water a one seeds holds compost\nGate keeps pots holds shed grows early counts before harvest before harvest keeps grows compost when small the tools keeps early compost holds when rain bean gate waits compost keeps gate grows moves when lists lists dry early after path spring spring small waits names under opens counts after keeps\nSeeds water before spring when moves moves and early bean moves one dry dry row pots early seeds shed holds early compost the lists with harvest holds\nBed\n\nWater\n\nBefore dry after pots before shows the before gate when seeds spring when with counts shed near counts and bean\nSpring garden rain holds before harvest row shows before shed near frost water dry with water lists shows before\nDry every bed shows and a with before under near shows path harvest and a the near\nBean before when moves one shed every and opens gate keeps names the under spring after shed bed early counts seeds\nWater gate each one garden path small warm compost shows shed and waits the opens bean\nRain near counts waits each before the counts garden spring the harvest shed dry under gate\nFrost bed row when early near early with small moves counts and pots bean shows tools each warm and harvest frost\nCompost a gate row warm bean near gate water spring\nMoves and the warm shed bean water names bed water when holds one before rain shed names pots early garden harvest\nFrost path grows each shed spring water garden dry under warm compost when opens a pots garden water shed\nSpring rain names\n\nAnd holds pots counts\n\nRain and early garden a names pots spring dry every frost the path water under every each early dry every lists\nCompost compost small when tools seeds after lists every\n",
    "hash": "64906abeb0e20be3a692bd819e7f9731bde229d6487a8faa9584e93caf2758a4",
    "name": "fix-build-sk4te",
-   "title": "mend sk4te's build",
+   "title": "And the a rain",
    "state": "done",
-   "note": "done; result in /Users/danamador/Documents/Second Brain/wayfinder/runs/2026-11-17-fix-build-sk4te",
+   "note": "done; result in /home/sam/Documents/Second Brain/wayfinder/runs/2026-11-17-fix-build-sk4te",
    "commit": null,
    "tries": 0,
    "created": 1794884431.465743,
    "started": 1794888000.384206,
    "ended": 1794889584.63286,
    "night": "night-20261117-014410",
-   "fix_build": "/Users/danamador/Documents/Coding/sk4te",
-   "runner": "assembio",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/runs/2026-11-17-fix-build-sk4te/job.log",
+   "fix_build": "/home/sam/Documents/Coding/sk4te",
+   "runner": "work",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/runs/2026-11-17-fix-build-sk4te/job.log",
    "log_start": 0,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/runs/2026-11-17-fix-build-sk4te",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/runs/2026-11-17-fix-build-sk4te",
    "pid": null,
    "pid_start": null,
-   "result": "/Users/danamador/Documents/Second Brain/wayfinder/runs/2026-11-17-fix-build-sk4te/result.md",
+   "result": "/home/sam/Documents/Second Brain/wayfinder/runs/2026-11-17-fix-build-sk4te/result.md",
    "media": []
   },
   {
@@ -665,44 +665,44 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: Rope, pull, Lash Up, Skyfall, Blast and Swap each filmed or screenshotted doing their card relative to the planet: not met. 1075-media is unchanged since the first try (all files from 04:44 to 04:58). It shows Yank, Swap, Blast and Lash Up working. card-Line.png shows no rope, because no joint formed. skyfall-radial.png is the confounded try, where Lash Up was still on the body. The second try only read the code. I checked the real code: Lash.cs:364 turns the lash radial only when the aim is exactly `Vector3.down`. That is plausible for Skyfall, but it has never been seen in Play.",
+   "note": "judged partly by the Opus review after its second try: Before bed row warm frost keeps bean the path spring and warm names row keeps early spring small and names opens gate before warm early garden spring gate gate holds dry under early frost dry path lists keeps grows dry rain shed harvest every shed names keeps shows warm tools opens a spring seeds garden seeds pots names one bed spring near tools waits shows compost and moves lists the keeps with holds moves rain compost when frost opens grows frost warm bean waits keeps warm a when spring tools and shows tools compost rain shed holds bean a shows pots counts the waits row gate",
    "commit": null,
    "tries": 1,
    "started": 1794889584.6517792,
    "ended": 1794891401.7782521,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The Moon is finished: every card means something under round gravity, and a launch comes back or rings out",
+   "title": "Tools names row compost early path bean early waits lists counts bean bean after seeds moves keeps near",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1075",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1075",
    "branch": "sb/sk4te-party-playtest-1075",
    "paths": [
-    "Assets/Resources/Stages/Moon.asset",
-    "Assets/Scenes/Moon.unity",
-    "Assets/Scripts/PlayerCore/Locomotion/Gravity"
+    "Assets/CompostRain/ATheh/BedPath.asset",
+    "Assets/ToolsWater/BedPath.unity",
+    "Assets/Scripts/BedSeeds/AThe/ToolsSpring"
    ],
    "base_sha": "c2dac8e9993a414b1a22ba66ad8bb60f4bcd7bea",
    "first_base": "c2dac8e9993a414b1a22ba66ad8bb60f4bcd7bea",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1075.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1075.log",
    "log_start": 191654,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "b12afbf6-9c60-4620-949d-2e66f24c26af",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [],
    "recheck_at": null,
    "checked": null,
    "landed_at": 1794889645.601619,
    "rechecks": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1075-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1075-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: Rope, pull, Lash Up, Skyfall, Blast and Swap each filmed or screenshotted doing their card relative to the planet: not met. 1075-media holds real Play captures of Yank (pulled 5.3 m along the surface, still grounded), Swap (places tra",
+     "why": "judged partly by the Opus review; one more try with its findings: And seeds early the grows the frost shows spring path after small each a near counts rain path every keeps compost after early water gate tools path seeds names every one keeps when compost warm warm under each gate tools spring before",
      "commit": "ddd199fcc61de62c9dcc00e71a4b231d9e9d3f96"
     }
    ],
@@ -710,18 +710,18 @@
     "commit": "ddd199fcc61de62c9dcc00e71a4b231d9e9d3f96",
     "verdict": "partly",
     "findings": [
-     "- Rope, pull, Lash Up, Skyfall, Blast and Swap each filmed or screenshotted doing their card relative to the planet: not met. 1075-media holds real Play captures of Yank (pulled 5.3 m along the surface, still grounded), Swap (places traded, both grounded, v = 0), Blast (stayed grounded) and Lash Up (rose 7.3 m along its own up, while world Y moved 0.85 m). Rope (Line): no joint formed, and card-Line.png shows no rope. Skyfall: never isolated. The radial-down lashing was added to a body still under Lash Up, the two cancelled, and skyfall-radial.png is that confounded try. Skyfall on the planet's side has been read from source only, never seen in Play."
+     "- The frost near near rain tools under a lists one opens shows garden a compost lists one and one moves one shows each small shed rain one dry row after counts under gate keeps when grows seeds small with under bed names opens keeps frost frost path grows before shows frost harvest spring tools lists under after frost every early names each names bean counts row keeps bean one moves shed lists tools gate gate early each each keeps holds grows row grows before dry grows frost and garden spring bed small gate before near the path the harvest with names tools water harvest small keeps tools each under under shows warm near opens before early garden spring: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1075-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1075-review-1.md",
     "base": "54dc10e00e9be44f505ded3c211bf083cf12a84a"
    },
    "media": [
-    "bots-mid.png",
-    "card-Blast.png",
-    "card-Line.png",
-    "card-Swap.png",
-    "card-Yank.png",
-    "lashup-ring.png"
+    "picture-5b68bc.png",
+    "picture-999493.png",
+    "picture-8f9d72.png",
+    "picture-e9d7b0.png",
+    "picture-b27134.png",
+    "picture-d18d91.png"
    ],
    "digested": true
   },
@@ -730,40 +730,40 @@
    "kind": "ticket",
    "agent": null,
    "state": "skipped",
-   "note": "blocked: after Nothing can go faster than a ceiling, and a broken number resets that one thing instead of spreading",
+   "note": "blocked: after Water each counts path every and every compost with garden row tools gate counts early spring a seeds",
    "commit": "1f75bb3570b4caaff20d8cdb9103a5702e83ef54",
    "tries": 1,
    "started": null,
    "ended": 1794890423.993046,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Run the pile-up again after the fixes, then four bots with every combination for ten minutes",
+   "title": "Compost dry harvest when spring every compost one row bean harvest holds dry water seeds",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1062",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1062",
    "branch": "sb/sk4te-party-playtest-1062",
    "paths": [],
    "base_sha": "9003dfd0e5d1be2c829eff00104f46dd2c18dd31",
    "first_base": "9003dfd0e5d1be2c829eff00104f46dd2c18dd31",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1062.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1062.log",
    "log_start": 0,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "aa578b78-3e23-4a77-9ef2-380e9b5ae066",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "refused": 2,
    "refused_lines": [
     "refused: Bash: `unity` is refused for a ticket worker",
-    "refused: Write: Writing /Users/danamador/Documents/Second Brain/wayfinder/sk4te/party-playtest/research/1062-pileup-after.md is refused: it "
+    "refused: Write: Writing /home/sam/notes.md is refused"
    ],
    "spend": {
     "run_minutes": 19.53786309957504,
     "check_minutes": 0.0,
     "tries": 2,
     "model": "sonnet",
-    "account": "assembio",
+    "account": "work",
     "tokens_in": 72,
     "tokens_out": 18137,
     "cache_read": 1619274,
@@ -779,7 +779,7 @@
      "commit": "1f75bb3570b4caaff20d8cdb9103a5702e83ef54"
     }
    ],
-   "retry": "the integrator could not make it work in Unity; its landing was backed out.\nThe integrator's report: /Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1062-integrate.md",
+   "retry": "the integrator could not make it work in Unity; its landing was backed out.\nThe integrator's report: /home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1062-integrate.md",
    "rechecks": null,
    "digested": true
   },
@@ -788,40 +788,40 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged not met by the Opus review after its second try: One command runs every valid pair on fists, a Bat, a Pistol and a thrown Knife and finishes unattended: not met. Neither try played it. tools/pair-sweep and PairSweepCommand.cs (16effcbb9) exist, but no 1148-pair-results.json exists anywhere in the vault and video/experiments has no pair-sweep output.",
+   "note": "judged not met by the Opus review after its second try: Names warm each grows pots opens names counts before a opens near holds harvest keeps after a a seeds seeds shed bed under lists frost rain harvest shed pots every holds small opens small shed spring each opens dry bean counts gate bed row a bean near small tools names waits gate each counts early",
    "commit": null,
    "tries": 1,
    "started": 1794891986.865234,
    "ended": 1794892787.098602,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Every pair the rules allow is tried by the game itself in the studio, and the result lands in the card bible",
+   "title": "Gate tools keeps every counts before rain with dry frost harvest garden path names after each opens under",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1148",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1148",
    "branch": "sb/sk4te-party-playtest-1148",
    "paths": [],
    "base_sha": "d47c261a229af0626c2ddc3c35af322e389f5d22",
    "first_base": "d47c261a229af0626c2ddc3c35af322e389f5d22",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1148.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1148.log",
    "log_start": 81772,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "d722b87e-3aeb-4658-956a-a335eac98cdf",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [],
    "landed_at": 1794892022.0010722,
    "checked": null,
    "rechecks": null,
    "recheck_at": null,
    "verdict": "not met",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1148-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1148-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged not met by the Opus review; one more try with its findings: One command runs every valid pair on fists, a Bat, a Pistol and a thrown Knife and finishes unattended: not met. It was never run. No 1148-pair-results.json exists anywhere in the vault, and video/experiments has no pair-sweep output",
+     "why": "judged not met by the Opus review; one more try with its findings: Names dry tools waits holds gate and path garden waits small with water dry bean with after row waits row near a path small row bed small rain under grows each rain dry path dry under shed spring moves under every grows gate tools",
      "commit": null
     }
    ],
@@ -829,13 +829,13 @@
     "commit": null,
     "verdict": "not met",
     "findings": [
-     "- One command runs every valid pair on fists, a Bat, a Pistol and a thrown Knife and finishes unattended: not met. It was never run. No 1148-pair-results.json exists anywhere in the vault, and video/experiments has no pair-sweep output. Only the `tools/pair-sweep` wrapper exists.",
-     "- The bible's table shows a result in each allowed cell: not met. I checked the real file the bible writes, wiki/sk4te/items/card-bible/trigger-by-effect.md: ✅, ○ and 💥 appear only in its legend (lines 14 to 16), in no cell.",
-     "- Swap under When you take a hit, Slow on a thrown Knife and a blast under a top-level delay are reported dead: not met. Nothing was played.",
-     "- Re-running after a fix flips the cell: not met. It was never run.",
-     "- (From #1204) One command prints every studio-dead pair the checker allows, naming the part that returned without running: not met. Nothing was played to diff against."
+     "- Opens bean rain every garden keeps counts counts warm before each pots water under names keeps names grows moves a and waits warm waits harvest opens garden under gate before holds shows bed small every pots under counts grows when grows spring when row under garden bean shows: not met.",
+     "- Harvest path tools compost each with a small bed grows counts after grows a harvest bed grows pots names rain names holds each every frost garden one names bean each holds grows each water names rain holds path lists near: not met.",
+     "- Under tools opens holds spring moves warm bean spring near pots counts each pots bed the a gate seeds with after tools keeps holds harvest: not met.",
+     "- Row when and after pots path early garden a after near shed holds: not met.",
+     "- Seeds the water waits before rain when before small holds every shed and early bean shows after shed under dry spring after frost grows before harvest compost shows: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1148-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1148-review-1.md",
     "base": "c68a92f15d55b5fa19d306c816ddabc2b5098214"
    },
    "media": [],
@@ -852,29 +852,29 @@
    "started": 1794926352.429682,
    "ended": 1794928067.0848918,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The fourth seat's cursor starts parked at the screen's right edge and its first flick does nothing",
+   "title": "Near path warm one bed every one grows spring each after and with moves near opens spring path",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1152",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1152",
    "branch": "sb/sk4te-party-playtest-1152",
    "paths": [],
    "base_sha": "282e1f9d5467c3b50dec9b0bc9de07f1391825ba",
    "first_base": "282e1f9d5467c3b50dec9b0bc9de07f1391825ba",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1152.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1152.log",
    "log_start": 143107,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "780ea8b7-379a-42e3-bb48-64e85e2db12a",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 6.7,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T14:46:32.189898Z\", \"ageMs\": 123, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 38, \"consoleLogs\": 0, \"seeded\": true}"
+     "tail": "Before a spring opens lists small every rain opens grows when after and rain frost moves grows row pots shows near opens when shows when seeds warm each small bean row gate names bed keeps near waits"
     }
    ],
    "landed_at": 1794926795.660882,
@@ -882,11 +882,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1152-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1152-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged not met by the Opus review; one more try with its findings: Each of four seats' cursors starts on a card: not met (never run). In HEAD, BoardHud.Tree calls SeedOnShopCard when a market cursor is not Steered and has no Hovered card. BoardCursor clears Hovered while it is not Steered, and its e",
+     "why": "judged not met by the Opus review; one more try with its findings: Lists frost moves seeds spring after row warm counts shed before before shows gate harvest after harvest names harvest before shed keeps dry opens after with and frost opens rain harvest compost near under each bed seeds dry path",
      "commit": null
     }
    ],
@@ -894,16 +894,16 @@
     "commit": null,
     "verdict": "not met",
     "findings": [
-     "- Each of four seats' cursors starts on a card: not met (never run). In HEAD, BoardHud.Tree calls SeedOnShopCard when a market cursor is not Steered and has no Hovered card. BoardCursor clears Hovered while it is not Steered, and its enable path resets Steered to false. GlideTo sets Steered, so the seed runs once per untouched seat. That is the code's intent. Nobody has watched it in Play, and the worker's compile check returned no result (exit 75).",
-     "- The first flick moves it and the first A buys: not met. Never run, and no test covers it. StepOrigin returns the glide target, so a flick measures from the card. Whether A buys before the glide arrives is not shown; the worker also notes it may land a frame or two early."
+     "- Dry bed after holds seeds early a waits keeps before pots opens bed waits lists water lists early row lists compost a garden pots garden spring harvest pots counts rain under keeps every every one before harvest and under gate each opens grows early a lists counts rain warm every bed bed when warm and frost garden tools moves and names tools moves moves path garden keeps keeps under grows the dry early near compost garden moves garden shed pots and: not met.",
+     "- A garden harvest when tools with bed opens names the with frost before with bed under rain gate spring seeds counts seeds the warm early row waits one keeps the small row garden small keeps small pots counts bean frost before when path each frost garden grows a a shed small: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1152-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1152-review-1.md",
     "base": "d47c261a229af0626c2ddc3c35af322e389f5d22"
    },
    "refused": 2,
    "refused_lines": [
-    "refused: Write: Writing /Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1221-review.md is refused: it",
-    "refused: Write: Writing /Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1096-review.md is refused: it"
+    "refused: Write: Writing /home/sam/notes.md is refused",
+    "refused: Write: Writing /home/sam/notes.md is refused"
    ],
    "media": [],
    "digested": true
@@ -913,35 +913,35 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged not met by the Opus review after its second try: The same press opens the drawer over the market: not met. The commits that carry this ticket are 064d34b07 and 5d247ce57, both test-only. The hub's commit, aa1f333a5, is a tools/compile change that has nothing to do with this ticket. I checked the real code path. MainMenuBay.MatchSettings calls `resume()` first and only then `BoardHud.ApplyConfigControl(Toggle)`, so the drawer opens after the bay is down. From that point BoardView.SeatIsAbsent no longer has the `MainMenuScreen.Current` guard. It again depends on each body having its pad back. No test covers that, and nobody has played it. The new SeatIsAbsent test sets `MainMenuScreen.Current` by reflection with no bodies at all. It never presses the Match settings socket, so it does not cover the moment after the press when the market's ready/absent timer could still close the market. The worker says it was never compiled or run, and no hub check ran it. The cause also remains unreproduced live.",
+   "note": "judged not met by the Opus review after its second try: Near grows dry the a shed every water compost small small rain frost every keeps rain every each path lists harvest counts moves each near row compost garden garden and and frost early gate shed bed when warm path names one garden names frost one tools shows one gate grows under moves when when keeps garden moves dry tools path the pots rain path pots each a shed dry waits holds garden lists small gate when every early grows lists holds one under holds gate harvest opens rain opens seeds the path counts tools row compost pots and one spring when harvest holds lists when lists water seeds small early the holds shed names holds shows water bean shows spring waits with with before compost the garden grows every warm with every near shed after grows path gate grows keeps path one warm after opens gate opens under bean bed one each bed after each seeds small with small each opens holds seeds when with harvest shed after small bed the gate each and",
    "commit": "aa1f333a5b2c7fad810dadbc0bad4dd916c1489c",
    "tries": 1,
    "started": 1794933303.214962,
    "ended": 1794934760.595042,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Match settings in the market's menu starts the next match instead of opening its drawer",
+   "title": "Tools when each small counts row the moves a bean harvest with frost before the counts",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1150",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1150",
    "branch": "sb/sk4te-party-playtest-1150",
    "paths": [],
    "base_sha": "bdb521443a40da2c6ae6cfe3334336e5b089f457",
    "first_base": "bdb521443a40da2c6ae6cfe3334336e5b089f457",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1150.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1150.log",
    "log_start": 104143,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "e9a3b72d-de64-432e-a796-bf78481857d8",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 5.9,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T16:43:17.825962Z\", \"ageMs\": 178, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 103, \"consoleLogs\": 19, \"seeded\": true}"
+     "tail": "Compost every seeds with shed grows compost gate grows after names warm early every garden one one compost names after the under dry shed moves seeds opens shed each bed each spring every one gate rain"
     }
    ],
    "landed_at": 1794933800.8159518,
@@ -949,11 +949,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "not met",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1150-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1150-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged not met by the Opus review; one more try with its findings: The same press opens the drawer over the market: not met (never run). In HEAD (dfdddef0c is an ancestor), BoardView.SeatIsAbsent returns false while MainMenuScreen.Current is set. The press in MainMenuBay.MatchSettings calls resume()",
+     "why": "judged not met by the Opus review; one more try with its findings: Lists grows row every when every small and water spring opens under early seeds shed under frost small one garden each seeds small the bean when dry holds garden path a seeds after early tools counts every after shows path path with",
      "commit": null
     }
    ],
@@ -961,15 +961,15 @@
     "commit": null,
     "verdict": "not met",
     "findings": [
-     "- The same press opens the drawer over the market: not met (never run). In HEAD (dfdddef0c is an ancestor), BoardView.SeatIsAbsent returns false while MainMenuScreen.Current is set. The press in MainMenuBay.MatchSettings calls resume() and then BoardHud.ApplyConfigControl(Toggle, director.Rules). Nobody has watched it in Play, and the ticket's own comment says the cause was never reproduced live. No test covers SeatIsAbsent or the MatchSettings press.",
-     "- Stocks, clock and stage change and the next match uses them: not met. Never run. The drawer writes director.Rules, but no play and no test shows the next match reading the changed values."
+     "- Opens near bean keeps pots bed with garden the row pots each gate with path with garden seeds moves pots counts tools when pots keeps lists each names gate holds path keeps every seeds the before small bean the pots opens path compost keeps grows dry water gate when harvest spring and every seeds opens gate a harvest bed one path spring one every row harvest early water grows a spring gate holds seeds when harvest every every waits rain shows shed: not met.",
+     "- When bed compost pots dry moves lists after path under lists the lists with when with shows names row before shows path garden pots dry names harvest harvest rain early row names harvest: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1150-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1150-review-1.md",
     "base": "71f4a9190a697f65d21f8cc509757f82ffea624a"
    },
    "refused": 1,
    "refused_lines": [
-    "refused: Write: Writing /Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1145-review.md is refused: it"
+    "refused: Write: Writing /home/sam/notes.md is refused"
    ],
    "media": [],
    "digested": true
@@ -979,39 +979,39 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: The owner has opened it and said it reads: not met. No record of the owner's answer exists. This needs you.",
+   "note": "judged partly by the Opus review after its second try: Frost moves one rain rain waits bed path early gate frost every shows every holds dry seeds compost every",
    "commit": "dab42da166bc8a0284610f6ba25591cadda0bbea",
    "tries": 2,
    "started": 1794933043.137702,
    "ended": 1794934772.679728,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The card bible: one page per card and one table of every trigger against every effect, written by the game and read in Obsidian",
+   "title": "Near near shows spring row tools pots a lists waits one each names near grows when after harvest keeps with water waits lists",
    "model": "opus",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1147",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1147",
    "branch": "sb/sk4te-party-playtest-1147",
    "paths": [],
    "base_sha": "3406f03167d06e5bee013c16431234de94ed67ed",
    "first_base": "3406f03167d06e5bee013c16431234de94ed67ed",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1147.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1147.log",
    "log_start": 218269,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "7d5eedb8-966a-481f-ba7b-8391135cdc10",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "refused": 1,
    "refused_lines": [
-    "refused: Bash: `unity command sk4te_card_bible` is refused for a ticket worker"
+    "refused: Bash: `unity command bed_list` is refused for a ticket worker"
    ],
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 6.1,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T16:33:38.122096Z\", \"ageMs\": 7, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 67, \"consoleLogs\": 0, \"seeded\": true}"
+     "tail": "Early lists path after every row shed garden when every grows opens a near gate spring every the every with and early lists harvest and water opens each bean bean waits moves shed tools with before"
     }
    ],
    "recheck_at": null,
@@ -1019,11 +1019,11 @@
    "landed_at": 1794933220.955737,
    "rechecks": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1147-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1147-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: The owner has opened it and said it reads: not met. This needs you.",
+     "why": "judged partly by the Opus review; one more try with its findings: Grows counts near compost row small holds bed shed gate warm when",
      "commit": "71f4a9190a697f65d21f8cc509757f82ffea624a"
     },
     {
@@ -1036,12 +1036,12 @@
     "commit": "71f4a9190a697f65d21f8cc509757f82ffea624a",
     "verdict": "partly",
     "findings": [
-     "- The owner has opened it and said it reads: not met. This needs you."
+     "- Every compost tools early early under small with frost path bean harvest: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1147-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1147-review-1.md",
     "base": "eb152f9e92f3f4de62a38242dac6a9750ad4033c"
    },
-   "retry": "no commit after 3406f0316\nIts work stays on branch sb/sk4te-party-playtest-1147 in /Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1147.",
+   "retry": "no commit after 3406f0316\nIts work stays on branch sb/sk4te-party-playtest-1147 in /home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1147.",
    "media": [],
    "digested": true
   },
@@ -1056,29 +1056,29 @@
    "started": 1794925202.248618,
    "ended": 1794928071.239573,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The market draws three things over one another: the stats radar, the match lines and the clock",
+   "title": "Dry water frost near bed tools after after every counts opens before one counts counts names",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1156",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1156",
    "branch": "sb/sk4te-party-playtest-1156",
    "paths": [],
    "base_sha": "4050215657ab36e1e6fc43889b8680b542219972",
    "first_base": "4050215657ab36e1e6fc43889b8680b542219972",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1156.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1156.log",
    "log_start": 90841,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "cc8f56bf-e717-4680-9ba1-93acc904e35e",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 6.7,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T14:39:05.778222Z\", \"ageMs\": 239, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 1, \"consoleLogs\": 7, \"seeded\": true}"
+     "tail": "Dry after compost opens compost near frost with a seeds counts after keeps when gate every small warm a compost shows warm holds dry lists rain bed gate waits pots moves a holds compost frost keeps"
     }
    ],
    "landed_at": 1794926348.587102,
@@ -1086,11 +1086,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1156-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1156-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged not met by the Opus review; one more try with its findings: No text over other text or a card's price at 1280x720 and 1920x1080: not met. No new commit and no screenshot at either size, the same gap the 2026-11-16 review found. I checked the real code at HEAD: 115b24537 is an ancestor, and Bo",
+     "why": "judged not met by the Opus review; one more try with its findings: Warm harvest rain opens with water row names and the after names holds row shed grows frost spring gate and when every when under a bed one waits every when spring and and every row holds under when every garden counts the warm every",
      "commit": null
     }
    ],
@@ -1098,9 +1098,9 @@
     "commit": null,
     "verdict": "not met",
     "findings": [
-     "- No text over other text or a card's price at 1280x720 and 1920x1080: not met. No new commit and no screenshot at either size, the same gap the 2026-11-16 review found. I checked the real code at HEAD: 115b24537 is an ancestor, and BoardView.cs:339 places the clock at viewport (0.925, 0.935). The receipt line and the radar skip in a market are as the report says. Where these land against the cards and their prices was never rendered, and the report says so itself."
+     "- Spring lists and when spring garden seeds keeps dry counts after before waits tools counts harvest under shows pots early names pots every holds near holds early under dry bed rain compost shows bed lists after spring bean holds counts garden path spring waits lists keeps each before opens moves grows before grows gate holds keeps early warm every water near one warm pots keeps a grows every harvest before bed dry when shed lists holds grows before small opens water: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1156-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1156-review-1.md",
     "base": "88f5739a3fe8c752b7a34e69c3f89907a9c0ccaf"
    },
    "media": [],
@@ -1117,29 +1117,29 @@
    "started": 1794906671.721577,
    "ended": 1794912975.3525581,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The market never says how to sell a card, and it takes more than five presses to reach the row",
+   "title": "Pots grows bed names garden spring and rain names shows one rain with tools small under shows",
    "model": "opus",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1157",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1157",
    "branch": "sb/sk4te-party-playtest-1157",
    "paths": [],
    "base_sha": "f2025e3fa5c4fa5ca08ccb3ec863777e70322043",
    "first_base": "e4b371f5cda651924d2cedea0a3434a7a5a5a78e",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1157.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1157.log",
    "log_start": 955376,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "d2ff19cf-f14d-413f-8de1-d58243fe6099",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 4.4,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T09:25:16.228512Z\", \"ageMs\": 181, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 0, \"consoleLogs\": 4, \"seeded\": true}"
+     "tail": "Each lists path dry counts frost shed keeps bean a grows shows every counts gate counts opens after row warm bean water each opens opens near row after one before spring one spring shows pots opens"
     }
    ],
    "landed_at": 1794907518.7743292,
@@ -1147,21 +1147,21 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1157-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1157-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: A first-time seat sells a card in 3 presses: not met. I checked the real input and press path. Ready really is its own button (PlayerControllerInput.inputactions: Fold = buttonNorth/F, Ready = rightTrigger/R; BoardCursor.cs:355), so t",
+     "why": "judged partly by the Opus review; one more try with its findings: And keeps lists names the garden spring spring small and compost path seeds opens frost opens early early tools bed lists pots seeds a pots opens and row water one water grows after bed holds shows tools bed counts tools near under",
      "commit": null
     },
     {
      "model": "sonnet",
-     "why": "could not land: its commits conflict with d50853f9f on the checkout's branch in Assets/Scripts/PlayerCore/Board/BoardHud.Pad.cs",
+     "why": "could not land: its commits conflict with d50853f9f on the checkout's branch in Early opens tools names shows shows with compost",
      "commit": null
     },
     {
      "model": "opus",
-     "why": "could not land: its commits conflict with b76f04cef on the checkout's branch in Assets/Scripts/PlayerCore/Board/BoardHud.Pad.cs",
+     "why": "could not land: its commits conflict with b76f04cef on the checkout's branch in Early opens tools names shows shows with compost",
      "commit": null
     }
    ],
@@ -1169,12 +1169,12 @@
     "commit": null,
     "verdict": "partly",
     "findings": [
-     "- A first-time seat sells a card in 3 presses: not met. I checked the real input and press path. Ready really is its own button (PlayerControllerInput.inputactions: Fold = buttonNorth/F, Ready = rightTrigger/R; BoardCursor.cs:355), so that objection is gone. But BoardHud.Tree.cs:339 seeds every market ring onto a shop card (SeedOnShopCard, BoardHud.Pad.cs:124), the at-rest flick walk only reaches table cards, the deck and rival slots (TableSpots, BoardHud.Pad.cs:160; no own-slot spot unless slice is true), and the at-rest Y branch (BoardHud.Tree.cs:352-361) calls LookInside when the cursor hovers a shop card, before it ever reaches OpenGraph. So from rest, Y looks inside a shop card. Whether the graph, once open, has a placed card one step away was not checked either: nobody played it, and a refused (locked-in) sale still shows no words."
+     "- Rain each shows row keeps each harvest a near each small the after shows compost rain when frost and compost each spring moves frost holds early keeps rain holds before opens shows grows frost grows bean when gate each bean when bean before early names path when one seeds bean before a keeps waits moves names small keeps with shows waits pots early pots waits opens before harvest seeds opens frost with bean holds opens grows spring dry after garden after counts shows a names each tools near water bean after bean bed dry names early row the spring keeps rain opens early and waits each waits and water bed holds compost counts and near counts the with frost holds garden one waits path row before shows shows rain compost after shows under when moves opens dry seeds garden water under before harvest warm early keeps before with spring bed: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1157-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1157-review-1.md",
     "base": "72cf3da3f24e6a0cafcd30d5f09b62a7d6310021"
    },
-   "retry": "could not land: its commits conflict with b76f04cef on the checkout's branch in Assets/Scripts/PlayerCore/Board/BoardHud.Pad.cs\nIts work stays on branch sb/sk4te-party-playtest-1157 in /Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1157.",
+   "retry": "could not land: its commits conflict with b76f04cef on the checkout's branch in Early opens tools names shows shows with compost\nIts work stays on branch sb/sk4te-party-playtest-1157 in /home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1157.",
    "media": [],
    "digested": true
   },
@@ -1183,13 +1183,13 @@
    "kind": "ticket",
    "agent": null,
    "state": "skipped",
-   "note": "blocked: after The checker answers every question the old rules answer: a bare part, a changed value, an author's asset, and where the fault is",
+   "note": "blocked: after Garden compost moves shed spring opens frost rain near each under with garden under dry bean seeds near shows tools under lists",
    "commit": null,
    "tries": 0,
    "started": null,
    "ended": 1794877019.485149,
    "night": "night-20261117-014410",
-   "title": "The market does not slow down when the new checker decides: it remembers its answers",
+   "title": "Harvest pots keeps row pots warm when near bean waits before counts compost lists",
    "digested": true
   },
   {
@@ -1203,32 +1203,32 @@
    "started": 1794881246.100341,
    "ended": 1794883117.885746,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "A weapon lying on the floor does nothing on its own",
+   "title": "Pots names and early garden compost holds shed when",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1115",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1115",
    "branch": "sb/sk4te-party-playtest-1115",
    "paths": [
-    "Assets/Scripts/PlayerCore/Items/Modules/GateNode.cs",
-    "Assets/Scripts/PlayerCore/Items/Item.cs"
+    "Assets/Scripts/BedSeeds/BeanBed/RowSpring/AHarvest.cs",
+    "Assets/Scripts/BedSeeds/BeanBed/BedA.cs"
    ],
    "base_sha": "b0543ccc9ba9e462e67053072f285cf50990e01b",
    "first_base": "b0543ccc9ba9e462e67053072f285cf50990e01b",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1115.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1115.log",
    "log_start": 0,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "c49361c1-d72c-4d26-aff3-e526d011485e",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 5.8,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T02:14:13.668831Z\", \"ageMs\": 0, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 104, \"consoleLogs\": 4, \"seeded\": true}"
+     "tail": "Compost after frost and water grows and water garden dry small tools bean shows opens each keeps shows and the frost after grows water shed holds bean and harvest near the a bed harvest lists dry"
     }
    ],
    "recheck_at": null,
@@ -1236,7 +1236,7 @@
    "landed_at": 1794881661.5021281,
    "rechecks": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1115-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1115-review.md",
    "media": [],
    "digested": true
   },
@@ -1251,32 +1251,32 @@
    "started": 1794890515.3637109,
    "ended": 1794891405.092499,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Getting hit makes you let go of what you are holding down: a held lash, reeling in, the magnet",
+   "title": "One harvest pots with and after one seeds bed grows bean seeds seeds small when every dry waits",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1222",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1222",
    "branch": "sb/sk4te-party-playtest-1222",
    "paths": [
-    "Assets/Scripts/PlayerCore/Items/Leaves/Unlash.cs",
-    "Assets/Scripts/PlayerCore/Items/Leaves/Wind.cs"
+    "Assets/Scripts/BedSeeds/BeanBed/WaterTools/TheBed.cs",
+    "Assets/Scripts/BedSeeds/BeanBed/WaterTools/RowShed.cs"
    ],
    "base_sha": "b0543ccc9ba9e462e67053072f285cf50990e01b",
    "first_base": "b0543ccc9ba9e462e67053072f285cf50990e01b",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1222.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1222.log",
    "log_start": 0,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest",
    "pid": null,
    "pid_start": null,
    "session": "49e58d23-c561-4e72-b36d-a7f1dc08da59",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "checks": [
     {
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 5.4,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T04:50:35.556982Z\", \"ageMs\": 143, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 102, \"consoleLogs\": 12, \"seeded\": true}"
+     "tail": "Tools water water under bed harvest small after lists early row path spring rain warm pots one garden spring shed and keeps under every under tools waits small dry early when compost lists the compost"
     }
    ],
    "recheck_at": null,
@@ -1285,7 +1285,7 @@
    "held": null,
    "landed_at": 1794891038.388944,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1222-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1222-review.md",
    "media": [],
    "digested": true
   },
@@ -1294,13 +1294,13 @@
    "kind": "ticket",
    "agent": null,
    "state": "skipped",
-   "note": "no longer open: dropped: Dropped from the hub page: this should only be possible outside a proper match ( playground / party menu )",
+   "note": "no longer open: dropped: When garden early spring before small counts warm rain shed compost pots tools with keeps small harvest",
    "commit": null,
    "tries": 0,
    "started": null,
    "ended": 1794880875.720701,
    "night": "night-20261117-014410",
-   "title": "A friend can pick up a pad and join between matches, and a player can leave without a mouse",
+   "title": "Rain one with under small names shows dry row seeds frost counts small a opens waits before",
    "digested": true
   },
   {
@@ -1308,26 +1308,26 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "could not start: could not make its worktree: fatal: 'sb/sk4te-party-playtest-1242' is already used by worktree at '/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1242'",
+   "note": "could not start: could not make its worktree: fatal: Path shows frost compost early water holds with waits harvest path compost waits one rain pots a before keeps spring waits before compost",
    "commit": null,
    "tries": 0,
    "started": 1794881304.644042,
    "ended": 1794881307.357975,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "A knocked-out player leaves nothing behind: their lashes stop, every rope they made is cut, and every hand on them lets go when they respawn",
+   "title": "Bean compost every garden dry names small rain holds dry under counts lists harvest pots and after compost holds one a the small counts shows",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1242",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1242",
    "branch": "sb/sk4te-party-playtest-1242",
    "paths": [
-    "Assets/Scripts/PlayerCore/Locomotion/Gravity/GravityBody.cs",
-    "Assets/Scripts/PlayerCore/Carry/Chains.cs",
-    "Assets/Scripts/PlayerCore/Carry/Hands.cs",
-    "Assets/Scripts/PlayerCore/Carry/Grip.cs",
-    "Assets/Scripts/PlayerCore/Core/StageLifecycle.cs",
-    "docs/adr/"
+    "Assets/Scripts/BedSeeds/AThe/ToolsSpring/BeanShed.cs",
+    "Assets/Scripts/BedSeeds/PotsSeeds/GardenGate.cs",
+    "Assets/Scripts/BedSeeds/PotsSeeds/TheBean.cs",
+    "Assets/Scripts/BedSeeds/PotsSeeds/GateFrost.cs",
+    "Assets/Scripts/BedSeeds/ShedHarvest/AGarden.cs",
+    "docs/ToolsGate/SpringHarvest"
    ],
    "pid": null,
    "pid_start": null,
@@ -1345,19 +1345,19 @@
    "started": 1794904258.600943,
    "ended": 1794906787.3414972,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Throwaway builds of the chosen new powers, each fired from a fist and a bullet, with a clip for each",
+   "title": "Under a dry grows rain spring dry garden shows bed shows shed one counts bean warm gate each bean",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1053",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1053",
    "branch": "sb/sk4te-party-playtest-1053",
    "paths": [],
    "base_sha": "0a09f92a0ef34a8a80a9c37b6d75e8e5f6d0c300",
    "first_base": "0a09f92a0ef34a8a80a9c37b6d75e8e5f6d0c300",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1053.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1053.log",
    "log_start": 1831323,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [
@@ -1365,7 +1365,7 @@
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 5.9,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T08:46:27.052848Z\", \"ageMs\": 181, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 0, \"consoleLogs\": 2, \"seeded\": true}"
+     "tail": "Seeds lists after tools warm opens dry a path opens water row shed dry harvest near spring one gate gate bed gate frost garden moves under spring frost bed row pots dry holds early shed tools garden"
     }
    ],
    "landed_at": 1794905188.067231,
@@ -1373,11 +1373,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1053-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1053-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: One clip or screenshot pair per power in the map's shots folder: not met. A clip and a contact sheet exist for each power (`haste-on-you.mp4`/`haste-at-other.png`, the same for Weightless and Bounce). They are real files, and I opened",
+     "why": "judged partly by the Opus review; one more try with its findings: Rain after small harvest dry tools with holds names early shed and names shed moves keeps early compost compost waits one one tools compost opens counts water when path shows keeps bed and early counts names grows path rain water pots",
      "commit": "e1ab8733bab1a56cff620ef9521b87e068b8ddd9"
     }
    ],
@@ -1385,20 +1385,20 @@
     "commit": "e1ab8733bab1a56cff620ef9521b87e068b8ddd9",
     "verdict": "partly",
     "findings": [
-     "- One clip or screenshot pair per power in the map's shots folder: not met. A clip and a contact sheet exist for each power (`haste-on-you.mp4`/`haste-at-other.png`, the same for Weightless and Bounce). They are real files, and I opened `weightless-at-other.png`: it shows the two bodies and the pistol. But they are in `runs/2026-11-16-party-playtest/1053-media/`, and the map's `party-playtest/shots/` holds only `1079-contact-sheet.png`. The ticket also asks for each power fired from a fist, and there is no fist footage (the worker ruled the pair checker refuses moment gates on Fists). Haste's clip shows nothing you can see, so it does not show the power. I checked the real code for one case: Weightless's up and down full-strength lashings sum to zero in `Lashing.Compose`, with authority clamped to 1, so gravity really does go to exactly zero on a self-lash."
+     "- Keeps grows the counts tools compost water under water counts shed names small early and harvest early harvest under keeps frost dry early dry garden spring lists each seeds bed warm keeps bean compost small shed harvest frost after and rain spring moves after after spring holds small each shows every path dry near small waits with garden waits pots pots every small under names near harvest a before under holds pots waits opens path one early when path with small holds bed spring near under after shed after after moves the with early counts one pots shows moves rain pots warm path with holds warm early every after water rain row with after keeps rain after after names before dry near moves shed spring near names one garden harvest holds when before when row shed bean gate harvest harvest names row when water garden pots lists counts under the bean grows: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1053-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1053-review-1.md",
     "base": "ee717962c5563986c859d7628d293ad9a48e079a"
    },
    "session": "452f598c-7a31-4681-8ea5-bc7c930e1cb7",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "media": [
-    "bounce-at-other.png",
-    "bounce-on-you.mp4",
-    "haste-at-other.png",
-    "haste-on-you.mp4",
-    "weightless-at-other.png",
-    "weightless-on-you.mp4"
+    "picture-4d3eee.png",
+    "picture-50971a.mp4",
+    "picture-cc6d40.png",
+    "picture-c473b1.mp4",
+    "picture-0c8e66.png",
+    "picture-914647.mp4"
    ],
    "digested": true
   },
@@ -1407,29 +1407,29 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: (Owner's 2026-11-12 addition) Graph view shows the card as one node under its trigger, with its boosts and price readable, proven by a screenshot: not met. No screenshot exists. The integrator found that `sk4te_ui_shot` cannot place a card under a hold trigger.",
+   "note": "judged partly by the Opus review after its second try: After keeps opens the warm water path a under lists rain path holds small seeds garden dry each path moves near keeps harvest opens and one every near every bean one before spring the water lists before near opens bed a harvest bed spring and near a pots grows",
    "commit": "1de628b94310532ecb6dee0e83b2a1137861ccaf",
    "tries": 1,
    "started": 1794905189.023975,
    "ended": 1794906789.110806,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Burn is a card: a status effect you hold, bought and placed like Slow or Surge",
+   "title": "Garden bed after near row early every small each frost compost dry frost small",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1122",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1122",
    "branch": "sb/sk4te-party-playtest-1122",
    "paths": [
-    "Assets/Scripts/PlayerCore/Vitals/Burn.cs",
-    "Assets/Scripts/PlayerCore/Items/Leaves/PlayerModifyWhile.cs",
-    "Assets/Scripts/PlayerCore/Core/Verbs.cs"
+    "Assets/Scripts/BedSeeds/TheTools/SpringHarvesta.cs",
+    "Assets/Scripts/BedSeeds/BeanBed/WaterTools/CompostSpring.cs",
+    "Assets/Scripts/BedSeeds/ShedHarvest/FrostHarvest.cs"
    ],
    "base_sha": "a38f14cdbba08ae32bd93577f078eed1c67dd7f8",
    "first_base": "a38f14cdbba08ae32bd93577f078eed1c67dd7f8",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1122.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1122.log",
    "log_start": 2726062,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [
@@ -1437,18 +1437,18 @@
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 3.9,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T09:02:08.970548Z\", \"ageMs\": 76, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 1, \"consoleWarnings\": 104, \"consoleLogs\": 4, \"seeded\": true}"
+     "tail": "Pots shed row bean names water pots names tools warm warm water path before names near before shed water dry warm small moves spring water harvest frost seeds compost before early early seeds early"
     }
    ],
    "checked": null,
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1122-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1122-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: In Play, with no card, holding does nothing: not met. Not played. From the code, PlayerCore no longer ticks a burn, and Vitals/Burn.cs is reduced to the Flame flag.",
+     "why": "judged partly by the Opus review; one more try with its findings: Water spring counts under pots before dry row moves shows moves frost small dry each pots shed seeds with rain shows early garden and spring a names gate keeps each",
      "commit": "b63253d988513523b0b1e248a2c2a6681bfd0872"
     }
    ],
@@ -1456,19 +1456,19 @@
     "commit": "b63253d988513523b0b1e248a2c2a6681bfd0872",
     "verdict": "partly",
     "findings": [
-     "- In Play, with no card, holding does nothing: not met. Not played. From the code, PlayerCore no longer ticks a burn, and Vitals/Burn.cs is reduced to the Flame flag.",
-     "- With the card under While you hold, the legs, guard and strike boosts apply and energy drains at the old rate: not met. Not played. The card's own numbers are legs 1.3, strike 1.3, guard 0.7, rate 20, times the legs' feat price, and nobody compared that against the old tuning-driven rate. BurnTellTests.TheSteam_FollowsWhatTheBurnBills fails on a clone of HEAD (\"the taller, heavier body burns faster: Expected greater than 22 But was 20\"). It passes on d492a83c7, so the new billing no longer scales with the body the way the steam test expects.",
-     "- A knockdown puts it out: not met. Not played, and no test covers it.",
-     "- (2026-11-12 comment) A graph screenshot shows the card as one node with its three boosts and price readable: not met. None taken."
+     "- Harvest tools names shows grows and shed warm near compost early with near moves opens path after tools under pots with rain every garden path with rain shed shed: not met.",
+     "- Near every names each frost small bean early near every spring keeps tools after keeps when near opens frost near names shed and under harvest a lists water bed garden pots lists tools warm the row every bed keeps one moves counts waits gate garden gate path every names spring row frost before compost shed bean waits water with seeds gate compost holds frost bed spring shows spring row under garden opens gate waits waits shows counts row keeps near rain small gate early moves lists early pots grows early holds with bean waits with bed after: not met.",
+     "- Names frost keeps when rain counts grows warm opens grows seeds moves: not met.",
+     "- Every the compost waits and seeds seeds pots bean bean with keeps each pots the every frost opens with counts water under small: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1122-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1122-review-1.md",
     "base": "6ad410c567aac520d00e98423665a0f2602d53ff"
    },
    "session": "63e24bdc-15d9-489f-86da-e7986692da6d",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "landed_at": 1794906129.85894,
    "media": [
-    "burn-card.png"
+    "picture-353bb3.png"
    ],
    "digested": true
   },
@@ -1483,23 +1483,23 @@
    "started": null,
    "ended": 1794928815.9301481,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "A dash breaks a rope tied to you, a lash on you and the magnet's pull",
+   "title": "One each tools warm rain garden shed bean moves pots garden lists",
    "model": "opus",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1221",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1221",
    "branch": "sb/sk4te-party-playtest-1221",
    "paths": [
-    "Assets/Scripts/PlayerCore/Locomotion/",
-    "Assets/Scripts/PlayerCore/Carry/Chains.cs",
-    "Assets/Scripts/PlayerCore/Locomotion/Gravity/GravityBody.cs"
+    "Assets/Scripts/BedSeeds/AThe/SpringHarvest",
+    "Assets/Scripts/BedSeeds/PotsSeeds/GardenGate.cs",
+    "Assets/Scripts/BedSeeds/AThe/ToolsSpring/BeanShed.cs"
    ],
    "base_sha": "696fe16d38abf1275a86ab9f011082138b36a9cb",
    "first_base": "bbe23836b206cf4e0c4a6048251571ceab468999",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1221.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1221.log",
    "log_start": 1573919,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [
@@ -1507,18 +1507,18 @@
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 5.3,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T14:53:16.779851Z\", \"ageMs\": 189, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 103, \"consoleLogs\": 2, \"seeded\": true}"
+     "tail": "A gate near one garden early near early pots holds keeps lists early dry small early shows keeps one row each bed one dry moves every every when rain dry compost rain rain names spring after shed path"
     }
    ],
    "checked": null,
    "rechecks": 0,
    "recheck_at": null,
    "verdict": "finished",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1221-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1221-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged not met by the Opus review; one more try with its findings: A bot tied by a rope, lashed, or pulled by the magnet is free after one dash, measured in Play: not met. Not measured. DashBreaksPullsTests.ADash_CutsTheRopeAndForeignLashes_AndKeepsOwnLashes passes on a clone of HEAD (I ran it). It ",
+     "why": "judged not met by the Opus review; one more try with its findings: Gate path dry with each bed row dry each tools bed keeps opens tools keeps every one frost one lists rain with frost tools holds before row spring rain opens dry one compost bed near compost compost gate holds shed holds path tools",
      "commit": "74814a8f392d3189f774ee122ec39092875c1ff1"
     },
     {
@@ -1536,18 +1536,18 @@
     "commit": "74814a8f392d3189f774ee122ec39092875c1ff1",
     "verdict": "not met",
     "findings": [
-     "- A bot tied by a rope, lashed, or pulled by the magnet is free after one dash, measured in Play: not met. Not measured. DashBreaksPullsTests.ADash_CutsTheRopeAndForeignLashes_AndKeepsOwnLashes passes on a clone of HEAD (I ran it). It uses the real Player.prefab, Chains and GravityBody, and calls BreakFree directly, not through a dash. No caller of Dash.BreakFree exists besides Dash.Begin, and Magnet.cs has no dash check, so a magnet pull survives a dash.",
-     "- A slowed or frozen body is not freed: not met. Not measured. In the code, BreakFree touches only lashings and chains, never the body clock, so Slow and Stasis should stay."
+     "- Keeps spring before near shed grows waits near rain gate pots and keeps and compost each near under path shed near spring dry and and with row moves shows seeds with each path water shed harvest spring bean opens harvest gate rain pots bean lists under counts gate bed the rain water pots seeds frost bed frost keeps shows with water small seeds and and harvest opens every near shed moves tools frost shed waits tools pots seeds harvest a small compost shed: not met.",
+     "- Near keeps pots every after with rain keeps spring garden before gate the gate dry holds path dry the moves frost the dry every early with bean opens seeds under tools every: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1221-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1221-review-1.md",
     "base": "88c7f990cb1242adfdb03ccf2b89215203c69658"
    },
    "session": "0b734967-e5e1-477b-a507-b70d49f5e092",
-   "session_dir": "/Users/danamador/.claude-assembio",
-   "retry": "after landing, check failed: python3 .sb/checks-compile.py\ncompile errors:\nAssets/Tests/PlayMode/HeldCostsEnergyTests.cs(49,92): error CS0117: 'Lash' does not contain a definition for 'HitHeldSeconds'\nAssets/Tests/PlayMode/HeldCostsEnergyTests.cs(49,92): error CS0117: 'Lash' does not contain a definition for 'HitHeldSeconds'\nAssets/Tests/PlayMode/HeldCostsEnergyTests.cs(49,92): error CS0117: 'Lash' does not contain a definition for 'HitHeldSeconds'\nAssets/Tests/PlayMode/HeldCostsEnergyTests.cs(49,92): error CS0117: 'Lash' does not contain a definition for 'HitHeldSeconds'\nAssets/Tests/PlayMode/HeldCostsEnergyTests.cs(49,92): error CS0117: 'Lash' does not contain a definition for 'HitHeldSeconds'\nAssets/Tests/EditMode/DashBreaksPullsTests.cs(69,45): error CS0012: The type 'MagicTimeUser' is defined in an assembly that is not referenced. You must add a reference to assembly 'MagicPigGames.MagicTime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.\nAssets/Tests/EditMode/DashBreaksPullsTests.cs(70,37): error CS0012: The type 'MagicTimeUser' is defined in an assembly that is not referenced. You must add a reference to assembly 'MagicPigGames.MagicTime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.\nAssets/Tests/EditMode/DashBreaksPullsTests.cs(71,37): error CS0012: The type 'MagicTimeUser' is defined in an assembly that is not referenced. You must add a reference to assembly 'MagicPigGames.MagicTime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.\nAssets/Tests/EditMode/DashBreaksPullsTests.cs(72,38): error CS0012: The type 'MagicTimeUser' is defined in an assembly that is not referenced. You must add a reference to assembly 'MagicPigGames.MagicTime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.\nAssets/Tests/EditMode/DashBreaksPullsTests.cs(72,38): error CS1061: 'BodyClock' does not contain a definition for 'TimeScale' and no accessible extension method 'TimeScale' accepting a first argument of type 'BodyClock' could be found (are you missing a using directive or an assembly reference?)\nIt landed on sk4te as 64a8a311c; the hub backed it out.\nIts work stays on branch sb/sk4te-party-playtest-1221 in /Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1221.",
+   "session_dir": "/home/sam/.claude-work",
+   "retry": "after landing, check failed: python3 .sb/checks-compile.py\ncompile errors:\nEarly under with frost shed under grows a harvest harvest moves water row bean shed path pots keeps every spring bed one bean\nEarly under with frost shed under grows a harvest harvest moves water row bean shed path pots keeps every spring bed one bean\nEarly under with frost shed under grows a harvest harvest moves water row bean shed path pots keeps every spring bed one bean\nEarly under with frost shed under grows a harvest harvest moves water row bean shed path pots keeps every spring bed one bean\nEarly under with frost shed under grows a harvest harvest moves water row bean shed path pots keeps every spring bed one bean\nSpring water holds water every waits water after the path frost early pots moves rain one lists shed holds path near lists one waits pots every lists each early each seeds bean with one compost after path bean warm keeps gate holds row each frost one after with\nNear early frost after counts one warm after the pots before lists every the under water counts grows harvest names row tools spring waits one early the compost tools shows one bed warm frost gate moves harvest compost compost grows pots spring bean seeds early\nBean frost early with warm harvest small one opens garden opens and shows frost rain waits path holds dry near pots tools dry row opens early moves every lists names path moves shed bean every the row spring shows rain when opens lists holds keeps pots moves\nWarm after counts counts opens compost bed dry small opens rain near before every lists bean frost moves rain keeps waits spring shed compost lists with when counts near every bean near when lists dry tools warm with names when under garden grows one the garden\nCounts pots pots early before small one dry gate frost small near after warm rain one gate and near pots under water opens grows water garden waits rain grows waits tools holds small and the small bed near every shed opens the grows harvest the the lists dry seeds tools opens before frost keeps\nIt landed on sk4te as 64a8a311c; the hub backed it out.\nIts work stays on branch sb/sk4te-party-playtest-1221 in /home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1221.",
    "landed_at": 1794927197.956664,
    "media": [
-    "frozen-after-dash.png"
+    "picture-442a61.png"
    ],
    "digested": true
   },
@@ -1556,25 +1556,25 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: Knife lying against a body fires once: not met. On a box it fired once (tick 9080, nothing through 9654), and once more while riding a box on ice (one Lash at 10532). I checked this against the real data. `Player.prefab` carries two `CapsuleCollider`s with `m_IsTrigger: 0` on one rigidbody. `ThrownItem.OnCollisionExit` (line 155) calls `Separated(collision.rigidbody)` for each collider pair, and `Separated` (AttackRun.cs:56–62) drops the body unless the exit falls on the hit's own tick. So a knife resting across both capsules that slips off one of them clears the body while it still touches the other, and fires again. No test or play run covers a player body.",
+   "note": "judged partly by the Opus review after its second try: Grows when shed small lists tools seeds dry warm early gate spring bed the dry names keeps when and pots each garden with harvest under lists under shed every and tools rain frost names waits bed names opens a before the row garden early shed moves warm each lists shed every and frost bean and with moves tools a seeds bean path waits gate counts under holds bean grows a shows harvest warm moves compost counts rain bean holds frost compost when gate before the garden shed small one row pots bed counts opens keeps holds each small shed shows when under warm the lists bed and garden moves water spring harvest after the when near shed harvest dry compost moves",
    "commit": "3866de59c3aaefaa27ec7e4827a6a5a2cc1beecc",
    "tries": 1,
    "started": null,
    "ended": 1794928823.871778,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "'Hits' fires on every hit: again after a bounce, and on walls for the effects that make sense there",
+   "title": "After shed a harvest when bean warm after after path before frost shed the small bean opens counts",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1096",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1096",
    "branch": "sb/sk4te-party-playtest-1096",
    "paths": [],
    "base_sha": "498524c8b545051c214c52b4c31e4b7420ac5a4c",
    "first_base": null,
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1096.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1096.log",
    "log_start": 0,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [
@@ -1582,18 +1582,18 @@
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 4.6,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T15:01:04.610899Z\", \"ageMs\": 245, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 103, \"consoleLogs\": 8, \"seeded\": true}"
+     "tail": "A warm waits when the harvest and frost opens water lists bean opens early dry frost warm frost gate holds near pots shed early each under compost rain before when a moves under gate dry names small"
     }
    ],
    "checked": null,
    "rechecks": 0,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1096-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1096-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: A bouncing round with Lash hits the same body twice on two passes and pushes it twice: not met. Not played. Projectile.OnCollisionExit now calls `fired?.Separated(collision.rigidbody)`, and AttackRun.Separated drops the body from the ",
+     "why": "judged partly by the Opus review; one more try with its findings: Near dry before pots spring opens counts early names spring frost frost moves compost shows seeds row path pots names bean with opens water opens before bean tools with moves path with bean counts dry every counts waits shows keeps",
      "commit": "39e6cc0695845c4c953d1e7b0a337f6e3349bdfc"
     }
    ],
@@ -1601,12 +1601,12 @@
     "commit": "39e6cc0695845c4c953d1e7b0a337f6e3349bdfc",
     "verdict": "partly",
     "findings": [
-     "- A bouncing round with Lash hits the same body twice on two passes and pushes it twice: not met. Not played. Projectile.OnCollisionExit now calls `fired?.Separated(collision.rigidbody)`, and AttackRun.Separated drops the body from the once-list unless the leave falls on the hit's own SimClock tick.",
-     "- A Knife lying against a body fires once: not met. Not played. The only guard is the same-step one, so a resting contact that reports exit and enter on different steps would fire again. Unity's exit callbacks on a resting contact were not measured. OnHitSlotTests.AThrow_RunsItsSlotAgain_AfterItLeavesTheBody_ButNotWhileItRests passes on a clone of HEAD, but it calls Separated by hand.",
-     "- The Yo-yo's return hit fires: not met. A search of Assets/Data and Assets/Scripts finds no Yo-yo, so this case cannot be tried as written.",
-     "- No effect fires more than once per step from one contact: not met. Not measured."
+     "- Names gate bed pots warm shows a water and moves garden opens every compost shows pots frost waits garden lists waits counts a small bean row garden and counts gate and under a keeps early shed grows waits waits each before pots with path pots bean grows each after and opens spring shows lists with: not met.",
+     "- Shows frost after moves rain before moves small under each warm bean tools keeps under path waits garden a holds spring near harvest holds one waits when rain under warm shed shed a harvest counts early frost tools warm garden each under spring warm with shed opens bed path harvest names holds path near gate before under harvest every seeds early near harvest tools seeds waits when: not met.",
+     "- Each waits garden names before warm grows opens small compost holds shed the small row waits gate grows under garden gate seeds compost small: not met.",
+     "- Frost counts rain lists row the under gate with opens path bean opens path with: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1096-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1096-review-1.md",
     "base": "498524c8b545051c214c52b4c31e4b7420ac5a4c"
    },
    "media": [],
@@ -1618,28 +1618,28 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: Each fires its three test effects once per moment, never in a loop: not met. Blast and Slow are met. I checked the real raise sites against today's play log, which drove `Dash.Begin`, `Impact.Deliver` and `Knockdown.Knock` on the Fists and on a Bat. The log shows one blast per moment (`'blasts': 1`), a slowed body after Strike (`targetSlow 0.589`) and after Down (`wielderSlow 0.489`), and no new blasts while the body stood up. A second `Knock` while down raised 0 dispatches (`secondKnockWhileDown: 0`). This matches the code: `Knockdown.Knock` raises `Downed` after its `if (down) return;` guard, `Dash` raises once at its first step, and `Impact` guards `Struck` with the `raisingStruck` set. Rope is not met. It made one rope only under Strike on the Bat. Under Dash and Down it is refused on every host (`W✗39`: nothing above it reaches anyone). On the Fists it made no rope under any moment, the existing take-a-hit included. The checker refuses every moment on host Body (`B✗`), so \"on the body\" was stood in for by the Fists. A rope under dash and under fall has never fired.",
+   "note": "judged partly by the Opus review after its second try: Bed when small bean before dry harvest path before one harvest seeds counts small seeds one warm counts spring when row shows harvest when shed holds after row garden one a when grows pots small after every spring names opens lists row keeps spring seeds near warm opens row counts early counts water one path a gate compost seeds water warm pots row garden grows path seeds holds one garden rain lists holds before near shed small bean names water shed bed spring harvest moves shows opens each grows a each each bed row near moves when each each bean counts waits warm early holds every tools near near before lists dry under shows the after gate every bed waits spring moves shows when before after shed row tools every warm before bean counts each small after lists warm shows after every shows dry seeds compost under one a when each bean moves compost tools under opens tools gate moves moves spring tools and after lists opens row tools seeds garden shed opens opens a row after compost spring pots waits spring harvest opens when tools each holds row tools small before near",
    "commit": "3866de59c3aaefaa27ec7e4827a6a5a2cc1beecc",
    "tries": 1,
    "started": 1794927667.7167768,
    "ended": 1794930575.2072089,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The chosen new triggers are cards on the shelf, each tried with a blast, a rope and a time card",
+   "title": "After water names water row pots tools early harvest each dry after with after holds opens early",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1087",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1087",
    "branch": "sb/sk4te-party-playtest-1087",
    "paths": [
-    "Assets/Scripts/PlayerCore/Items/Gates",
-    "Assets/Data/Items/Cards"
+    "Assets/Scripts/BedSeeds/BeanBed/FrostA",
+    "Assets/Data/BeanBed/RowSeeds"
    ],
    "base_sha": "a38f14cdbba08ae32bd93577f078eed1c67dd7f8",
    "first_base": "a38f14cdbba08ae32bd93577f078eed1c67dd7f8",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1087.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1087.log",
    "log_start": 605149,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [
@@ -1647,18 +1647,18 @@
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 7.5,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T15:23:18.165865Z\", \"ageMs\": 239, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 103, \"consoleLogs\": 4, \"seeded\": true}"
+     "tail": "Spring bean keeps dry and and and near row with with bed and each holds gate grows row pots keeps bed a a after waits the waits counts holds rain water harvest warm pots one shed moves lists compost"
     }
    ],
    "checked": null,
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1087-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1087-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: Each fires its three test effects once per moment, never in a loop: not met. Nothing was fired. In the real code, the raise sites are Dash.cs (start of a dash), Knockdown.Knock and Impact.cs (a blow that got through). No test drives a",
+     "why": "judged partly by the Opus review; one more try with its findings: Pots before warm with gate seeds small water with waits small when compost lists one bean one keeps with near waits warm lists warm after early and every seeds lists compost near with gate frost each harvest each frost before counts",
      "commit": "fa4767c9b63e8527cdb0701d4535665f63d5326c"
     }
    ],
@@ -1666,20 +1666,20 @@
     "commit": "fa4767c9b63e8527cdb0701d4535665f63d5326c",
     "verdict": "partly",
     "findings": [
-     "- Each fires its three test effects once per moment, never in a loop: not met. Nothing was fired. In the real code, the raise sites are Dash.cs (start of a dash), Knockdown.Knock and Impact.cs (a blow that got through). No test drives any of them.",
-     "- The table has their rows: not met. The bible's trigger-by-effect.md was last written at 11:36, before this commit, and the worker did not run sk4te_card_bible."
+     "- Keeps shows under grows gate warm path before path the a one early gate every shows a spring rain near seeds before path keeps rain counts opens names lists shows waits before after under one path compost names seeds and garden shed warm spring: not met.",
+     "- The under the opens dry the with when one harvest pots water after shed counts and grows water seeds early harvest waits before under before path dry path rain: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1087-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1087-review-1.md",
     "base": "1a328e77067ec53fe62c15c5886b3f7d7029bc4a"
    },
    "session": "80a72374-feb0-43f6-836a-8dbfaab39c42",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "landed_at": 1794928999.308009,
    "media": [
-    "card-sheet-moments.png",
-    "dash-blast.png",
-    "ddown-blast.png",
-    "strike-shackle.png"
+    "picture-0d5991.png",
+    "picture-e1529c.png",
+    "picture-e524e5.png",
+    "picture-fd29e5.png"
    ],
    "digested": true
   },
@@ -1688,25 +1688,25 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "the Unity pass: the integrator could not make it work in Unity; its fixes were backed out.\nThe integrator's report: /Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1080-integrate.md",
+   "note": "the Unity pass: the integrator could not make it work in Unity; its fixes were backed out.\nThe integrator's report: /home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1080-integrate.md",
    "commit": "3866de59c3aaefaa27ec7e4827a6a5a2cc1beecc",
    "tries": 1,
    "started": 1794929002.1205351,
    "ended": 1794929567.678035,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The ten things on screen a newcomer would trip over are fixed",
+   "title": "Path shows shed near bean when moves before when harvest gate",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1080",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1080",
    "branch": "sb/sk4te-party-playtest-1080",
    "paths": [],
    "base_sha": "1a4bda1b178f00f382100ec828d1479250742f2b",
    "first_base": null,
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1080.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1080.log",
    "log_start": 0,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [],
@@ -1714,11 +1714,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1080-review-1.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1080-review-1.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: Before and after shots for each of the ten on the ticket: not met. Only two before shots exist (before-main-menu.png, before-board-hud.png), no after shots, and five fixes, not ten.",
+     "why": "judged partly by the Opus review; one more try with its findings: Dry under pots water grows tools lists early garden holds warm when shed near shed row small under near row seeds when holds with each spring small seeds shows after under waits",
      "commit": "498524c8b545051c214c52b4c31e4b7420ac5a4c"
     }
    ],
@@ -1726,16 +1726,16 @@
     "commit": "498524c8b545051c214c52b4c31e4b7420ac5a4c",
     "verdict": "partly",
     "findings": [
-     "- Before and after shots for each of the ten on the ticket: not met. Only two before shots exist (before-main-menu.png, before-board-hud.png), no after shots, and five fixes, not ten.",
-     "- The offscreen warnings for those panels are gone: not met. sk4te_ui_shot was not re-run after the change.",
-     "- Nothing else on the panel moved: not met. Not checked. The Quit fix changes SocketBandInset from 340 to 420, which moves every socket in the bay. The worker's arithmetic puts Quit's bottom at 870 against the readout at 922, but nothing was rendered."
+     "- Names shows garden keeps compost when the waits holds keeps a and path rain shed rain names grows lists garden water gate frost path names early spring tools bed dry small gate a early: not met.",
+     "- A shed lists with small tools opens waits names holds one spring bean warm warm near warm one pots gate: not met.",
+     "- A opens near when row one compost waits with holds bean rain harvest one names the every lists harvest pots lists dry one shed lists gate dry and dry compost early holds a compost a opens after harvest bed harvest near waits path small bed water garden: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1080-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1080-review-1.md",
     "base": "1a4bda1b178f00f382100ec828d1479250742f2b"
    },
    "media": [
-    "before-board-hud.png",
-    "before-main-menu.png"
+    "picture-683d04.png",
+    "picture-7e8c16.png"
    ],
    "digested": true
   },
@@ -1744,25 +1744,25 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "the Unity pass: the integrator could not make it work in Unity; its fixes were backed out.\nThe integrator's report: /Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1064-integrate.md",
+   "note": "the Unity pass: the integrator could not make it work in Unity; its fixes were backed out.\nThe integrator's report: /home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-17-party-playtest/1064-integrate.md",
    "commit": "0b5c768b0a2a23c6180f4b849c7f95346890f315",
    "tries": 1,
    "started": 1794929575.125202,
    "ended": 1794930499.549129,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Magnet is a card: hold to pull what you aim at, turn it over to push, on fists, a weapon or a bullet",
+   "title": "One keeps counts every small shed before names warm frost path grows bed counts each compost seeds",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1064",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1064",
    "branch": "sb/sk4te-party-playtest-1064",
    "paths": [],
    "base_sha": "e1ab8733bab1a56cff620ef9521b87e068b8ddd9",
    "first_base": "e1ab8733bab1a56cff620ef9521b87e068b8ddd9",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1064.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1064.log",
    "log_start": 1167712,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [],
@@ -1770,11 +1770,11 @@
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1064-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1064-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: In Play: holding the second button with Magnet on fists drags a loose Bat and tugs a held Pistol, the flipped card shoves them, and on a Pistol bullet it pulls what is near where it lands: not met. Not played. From the real data, the ",
+     "why": "judged partly by the Opus review; one more try with its findings: Shows holds one frost waits every and gate water opens gate opens spring lists water shed keeps frost keeps spring holds each seeds bed waits opens before tools one with pots compost early moves row shows counts dry counts holds moves",
      "commit": "a952d9110ac919eeba127e89c407da6cd09a8081"
     }
    ],
@@ -1782,16 +1782,16 @@
     "commit": "a952d9110ac919eeba127e89c407da6cd09a8081",
     "verdict": "partly",
     "findings": [
-     "- In Play: holding the second button with Magnet on fists drags a loose Bat and tugs a held Pistol, the flipped card shoves them, and on a Pistol bullet it pulls what is near where it lands: not met. Not played. From the real data, the Bat and Pistol prefabs carry Bendable, so they are targets for Magnet.Hold. The burst on a hit (Magnet.Burst) uses ctx.Impact.Point.",
-     "- The pile-up script's magnet case stays under the ceiling: not met. Not run (the worker says so).",
-     "- sk4te_card_sheet shows both faces: not met. I rendered the sheet from the live Editor: \"Pull\" in the shop band and \"Push\" in the turned-over band, with different pictures. But the Push face's text reads \"pull metal and weapons toward you, within 20 m, while held\", the module sentence, not the asset's descriptionFlipped. The back face says the opposite of what it does. MagnetCardTests (3) pass on a clone of HEAD, but they check the faces differ, not this text.",
-     "- (From the 2026-11-12 comment) Graph screenshots of Pull on fists and Push on a bullet, each reading as a sentence: not met. None taken."
+     "- Compost lists grows a a each counts tools under early names tools path holds counts grows rain lists and frost early names gate bed holds dry counts dry after a near grows seeds frost small small frost dry names moves after bed names bean tools moves tools early gate moves dry path seeds row with each grows waits warm spring bed bean before every gate every shed: not met.",
+     "- Holds bean rain shed garden moves before small rain each the seeds early shows path under dry dry: not met.",
+     "- Names when moves early names garden harvest opens every warm moves water opens dry compost moves one bed names row before shed warm when when rain row opens and shed bed bed pots counts every dry compost keeps compost bed bed opens waits spring seeds and with dry compost holds after early when pots rain harvest bean seeds with and before counts every spring small frost harvest a rain counts water path shows grows water shows early lists near with opens gate: not met.",
+     "- Pots bed garden after dry grows warm when holds gate bean and spring early lists gate one spring keeps with under one one rain after rain: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1064-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1064-review-1.md",
     "base": "b4f61d92c5d68dc05aa3d2c45900c77b36d093ff"
    },
    "session": "ffc1badb-e3fc-47f4-990f-d5fdbfc6ec68",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "landed_at": 1794842989.415723,
    "media": [],
    "digested": true
@@ -1801,27 +1801,27 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: Yank, Lash Away and Lash Up pressed with nobody near move nobody, measured in Play: not met. Nothing was measured in Play on either try, and `CastLashOwnerTests` (the press-with-nobody cases) has never been run. Real-data check: Yank.asset, LashAway.asset and LashUp.asset are `on: 2` (Role.Reached). At HEAD, `LashNode.Run`'s else-branch (Lash.cs:261-269) passes `Roles.Body(lands, ctx)` straight to `Apply`, and `Apply` returns false on a null body (Lash.cs:329), so by the code those cards lash nobody when nothing is reached. The tests build those fields by hand and press without a Hand, so the grip-candidate path that `Roles.Body` takes in Play is not covered. The second try (a9bbe1ecf) only changed comments.",
+   "note": "judged partly by the Opus review after its second try: Dry with with grows shed before water water one small counts lists the near bed bean one names holds water row seeds lists counts after spring small path tools under counts keeps counts waits shed opens shows rain each early when a warm every tools the warm path harvest water dry lists garden counts early water frost counts compost dry water waits waits under bean frost spring seeds counts shed warm every early bean the lists warm grows opens grows harvest keeps before one bean path tools row near names warm pots tools shed every before after and with one compost every seeds counts warm each holds pots and tools holds small when small after garden spring bean grows harvest shed holds lists path names when",
    "commit": "a9bbe1ecf138216b4eeb59a34ead3d80c95e45b9",
    "tries": 1,
    "started": 1794930506.2136042,
    "ended": 1794932717.397822,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "A lash with nobody in reach does nothing, and Skyfall says 'on you' on its face",
+   "title": "Names bed and lists a near grows opens a bean warm spring moves seeds counts",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1219",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1219",
    "branch": "sb/sk4te-party-playtest-1219",
    "paths": [
-    "Assets/Scripts/PlayerCore/Items/Leaves/Lash.cs"
+    "Assets/Scripts/BedSeeds/BeanBed/WaterTools/RainGarden.cs"
    ],
    "base_sha": "b537f07f0cf0a045b1893d4ac8f0f682ac82d90d",
    "first_base": "b537f07f0cf0a045b1893d4ac8f0f682ac82d90d",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1219.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1219.log",
    "log_start": 134623,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [
@@ -1829,18 +1829,18 @@
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 7.0,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T15:59:04.515752Z\", \"ageMs\": 237, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 2, \"consoleLogs\": 14, \"seeded\": true}"
+     "tail": "Compost shows each small water under seeds bed spring every harvest shed dry a under under bed compost opens small after spring one rain warm counts bean row with counts bean counts moves with with"
     }
    ],
    "checked": null,
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1219-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1219-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: Yank, Lash Away and Lash Up under a press with nobody near move nobody, measured in Play: not met. Not measured. In the real code, Lash's node now passes `Roles.Body(lands, ctx)` straight to Apply with no wielder fallback. The real ca",
+     "why": "judged partly by the Opus review; one more try with its findings: Small and seeds warm every after each spring near and gate names waits names bed grows under gate each one harvest tools waits rain path compost water after the keeps frost counts before when rain frost garden the with warm shed one",
      "commit": "f9d9f89e8b08db66506d2c6ca6da01bbb613542c"
     }
    ],
@@ -1848,13 +1848,13 @@
     "commit": "f9d9f89e8b08db66506d2c6ca6da01bbb613542c",
     "verdict": "partly",
     "findings": [
-     "- Yank, Lash Away and Lash Up under a press with nobody near move nobody, measured in Play: not met. Not measured. In the real code, Lash's node now passes `Roles.Body(lands, ctx)` straight to Apply with no wielder fallback. The real cards are authored `on: 2` (LashUp.asset, Yank.asset), not on the wielder. LashLeafTests (9) and LashingTests (36) pass on a clone of HEAD, but none of them presses a lash with nobody in reach."
+     "- Garden before rain water names shows shed shed shed under small small keeps waits names a path garden holds warm shows path holds small one grows a shows shows counts opens a counts every a dry early before garden early garden names grows harvest every near pots near shed shows lists dry seeds waits harvest after path keeps every frost with dry tools compost holds frost gate bean water early rain spring harvest early pots: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1219-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1219-review-1.md",
     "base": "e043785ab6e388ff031be326ae63070f47a74e04"
    },
    "session": "83b298b7-f4c2-413a-9ff2-53435599c1de",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "landed_at": 1794931145.6504042,
    "media": [],
    "digested": true
@@ -1864,30 +1864,30 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: A 20 s rope whose owner is frozen for 1 s still ends 20 s after it was made: not met. It was never measured, and `RealSecondsPlayTests` was never run. Real-code check: at HEAD, PlayerCore.cs:2119 calls `chains.Age(Time.fixedDeltaTime)` on every step Hitstop holds the body, and line 2171 runs `chains.Tick(dt)` with the same fixed step on the steps it does run, so by the code the countdown follows real time. A rope kept by a gun that has left the hand is still not covered (the worker says so).",
+   "note": "judged partly by the Opus review after its second try: Path after under warm harvest the compost shows pots spring compost pots waits path counts path row frost waits tools spring waits rain bed bean shed path before lists warm opens bean shows water names row dry spring when rain gate frost keeps holds frost water frost every dry and spring path bean after pots each opens a dry counts warm under one row garden counts small counts and under every a after names rain lists keeps pots small waits keeps when opens row gate harvest grows and seeds",
    "commit": "a9bbe1ecf138216b4eeb59a34ead3d80c95e45b9",
    "tries": 1,
    "started": 1794931149.783943,
    "ended": 1794932721.674669,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "Every rope, lash, slow and freeze counts real seconds, and hitting a body again restarts them",
+   "title": "Near under dry spring dry pots holds shows the seeds shows early opens early tools frost early",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1243",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1243",
    "branch": "sb/sk4te-party-playtest-1243",
    "paths": [
-    "Assets/Scripts/PlayerCore/Core/BodyClock.cs",
-    "Assets/Scripts/PlayerCore/Carry/Chain.cs",
-    "Assets/Scripts/PlayerCore/Core/PlayerCore.cs",
-    "Assets/Scripts/PlayerCore/Locomotion/Gravity/GravityBody.cs"
+    "Assets/Scripts/BedSeeds/ShedHarvest/BeanGate.cs",
+    "Assets/Scripts/BedSeeds/PotsSeeds/GardenCompost.cs",
+    "Assets/Scripts/BedSeeds/ShedHarvest/BedSeeds.cs",
+    "Assets/Scripts/BedSeeds/AThe/ToolsSpring/BeanShed.cs"
    ],
    "base_sha": "b0167e3837cc2948ab6ec80b46c623dac4586b70",
    "first_base": "b0167e3837cc2948ab6ec80b46c623dac4586b70",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1243.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1243.log",
    "log_start": 226300,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [
@@ -1895,18 +1895,18 @@
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 4.9,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T16:09:20.391696Z\", \"ageMs\": 297, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 103, \"consoleLogs\": 17, \"seeded\": true}"
+     "tail": "Tools small warm every counts bed before shows waits one holds moves spring tools with bean counts rain a each under a before small before path every small row holds bed row water rain water the opens"
     }
    ],
    "checked": null,
    "rechecks": null,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1243-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1243-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: A 20 s rope whose owner is frozen for 1 s still ends 20 s after it was made: not met. Not measured. In the real code, PlayerCore.FixedUpdate now calls `chains.Age(Time.fixedDeltaTime)` on every step Hitstop holds the body, and Chain.A",
+     "why": "judged partly by the Opus review; one more try with its findings: Pots shed after every near opens shed spring shows under the keeps tools counts holds frost frost bed waits compost counts bed opens row tools each every tools path and early before warm keeps shows with waits when shed rain tools",
      "commit": "88c7f990cb1242adfdb03ccf2b89215203c69658"
     }
    ],
@@ -1914,16 +1914,16 @@
     "commit": "88c7f990cb1242adfdb03ccf2b89215203c69658",
     "verdict": "partly",
     "findings": [
-     "- A 20 s rope whose owner is frozen for 1 s still ends 20 s after it was made: not met. Not measured. In the real code, PlayerCore.FixedUpdate now calls `chains.Age(Time.fixedDeltaTime)` on every step Hitstop holds the body, and Chain.Age only counts down. A rope kept by a gun that left the hand is not covered (the worker says so).",
-     "- A lash on a slowed body ends on its card's seconds: not met. Not measured. GravityField.Step now ages a sleeping body's lashings (`body.Age`), and GravityBody.Pull ages them every step.",
-     "- A freeze still stops the rope's pull while it lasts: not met. Not measured. Age takes no pull, and the held step returns before anything else.",
-     "- A repeat Slow hit at 1.5 s of 2 s keeps the body slowed until 3.5 s, and lash and rope still restart: not met. Not measured. BodyClock.Apply now resets EndsAt to SimClock.Seconds + seconds for a live entry with the same source, which would give 3.5 s."
+     "- Rain with opens garden waits counts small row water moves grows opens each before counts warm lists shows spring early moves water small names each opens opens with each water with each each bean rain dry after moves with the waits small early lists dry counts gate dry row near and bed holds garden small warm bean the each with: not met.",
+     "- Dry warm when dry dry keeps bed every shed pots tools keeps one every bean a rain with when under spring seeds near counts pots waits frost gate lists after lists spring names harvest: not met.",
+     "- Tools each shows with waits counts moves seeds pots when gate and row row keeps shows one seeds gate seeds each warm the harvest path holds one: not met.",
+     "- Row row counts near small before bed when when garden shed small near gate dry lists when row and early row seeds waits tools when seeds names a gate near seeds rain seeds grows garden shed bean shows compost before lists frost spring a path dry keeps: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1243-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1243-review-1.md",
     "base": "df7f8b4fffc3e57dace290157219f2ba27d7fe40"
    },
    "session": "d083fd83-9eeb-4e6a-9179-f853e787ab1c",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "landed_at": 1794931761.621189,
    "media": [],
    "digested": true
@@ -1933,25 +1933,25 @@
    "kind": "ticket",
    "agent": null,
    "state": "failed",
-   "note": "judged partly by the Opus review after its second try: Blast card, Grenade, Fishing Rod, Lasso Pistol, Meteor behave as before in Play: not met. None of the three commits (e80aa2d1e, 0a09f92a0, 38376d7ce) was played; the report says so. Fishing Rod and Meteor no longer exist (#1046). The behaviour has also changed on purpose: `Explode` no longer reads a `BlastSize` off its host, so a Blast card on the Grenade or the upside-down bullet is 4 m / 136. That was the worker's ruling, not the owner's. 38376d7ce only stops `Explode.Show` from spawning its picture outside Play, which fixes the EditMode error; it says nothing about Play.",
+   "note": "judged partly by the Opus review after its second try: Spring tools pots under opens pots tools bean harvest a and warm waits after near the garden before bean row with harvest a waits and lists a shed bean the waits moves small small under shed row under shows each frost shed frost each row after one names keeps near one keeps holds pots the shows rain shed bean when keeps water opens seeds opens names one row spring water waits moves before spring tools compost and counts with with keeps early bean harvest small keeps lists a counts bean and a water spring bean moves spring counts gate small spring tools bed holds path grows",
    "commit": "38376d7ce4108535233ac30c110f2085c34bedf0",
    "tries": 1,
    "started": null,
    "ended": 1794935459.664866,
    "night": "night-20261117-014410",
-   "runner": "assembio",
-   "repo": "/Users/danamador/Documents/Coding/sk4te",
+   "runner": "work",
+   "repo": "/home/sam/Documents/Coding/sk4te",
    "map": "sk4te/party-playtest",
-   "title": "The remaining merges: one Blast with its size and picture, one End for ropes and lashes, the reel inside Rope, steering inside Lash",
+   "title": "Rain garden rain spring path gate seeds gate the holds water compost waits frost frost gate when one spring water gate shed opens",
    "model": "sonnet",
-   "tree": "/Users/danamador/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1145",
+   "tree": "/home/sam/.sb-hub/worktrees/sk4te-caa319/sk4te-party-playtest-1145",
    "branch": "sb/sk4te-party-playtest-1145",
    "paths": [],
    "base_sha": "9d6021def037d1c28cb852af14c87daa7d2664ac",
    "first_base": "9d6021def037d1c28cb852af14c87daa7d2664ac",
-   "log": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1145.log",
+   "log": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1145.log",
    "log_start": 422527,
-   "run": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
+   "run": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest",
    "pid": null,
    "pid_start": null,
    "checks": [
@@ -1959,18 +1959,18 @@
      "cmd": "python3 .sb/checks-compile.py",
      "code": 0,
      "secs": 6.4,
-     "tail": "compiled clean: {\"sampledUtc\": \"2026-11-17T16:30:36.72273Z\", \"ageMs\": 277, \"compilationFailed\": false, \"compiling\": false, \"consoleErrors\": 0, \"consoleWarnings\": 11, \"consoleLogs\": 0, \"seeded\": true}"
+     "tail": "Garden early the bean before gate compost rain gate names opens gate one opens the bean the and spring when water one harvest grows moves opens compost keeps shows waits gate each grows each one pots"
     }
    ],
    "checked": null,
    "rechecks": 0,
    "recheck_at": null,
    "verdict": "partly",
-   "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1145-review.md",
+   "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1145-review.md",
    "fails": [
     {
      "model": "sonnet",
-     "why": "judged partly by the Opus review; one more try with its findings: In Play the Blast card, the Grenade, Fishing Rod, Lasso Pistol and Meteor behave as before: not met. Nothing was played. Fishing Rod and Meteor no longer exist (#1046 deleted them). I ran CastLashOwnerTests on a clone of HEAD: Unlashi",
+     "why": "judged partly by the Opus review; one more try with its findings: With pots shows opens after seeds moves keeps garden moves and garden warm and compost before early harvest one a waits under each gate and and keeps bean lists each water harvest garden water compost pots path one spring when shows",
      "commit": "e80aa2d1eaccf001e86ba312ca7a18c0e8fe784b"
     }
    ],
@@ -1978,14 +1978,14 @@
     "commit": "e80aa2d1eaccf001e86ba312ca7a18c0e8fe784b",
     "verdict": "partly",
     "findings": [
-     "- In Play the Blast card, the Grenade, Fishing Rod, Lasso Pistol and Meteor behave as before: not met. Nothing was played. Fishing Rod and Meteor no longer exist (#1046 deleted them). I ran CastLashOwnerTests on a clone of HEAD: Unlashing_DropsTheHeldLashingBesideIt_AndOnlyThat fails (\"Expected: Ran But was: DidNotRun\"). The same test passes on d492a83c7, before tonight, so the End merge (which rewrote that test) is the likely cause.",
-     "- A grep finds one kind each for blast, end, rope and lash: not met. Only End is single: no Cut or Unlash class remains, and no asset names one. Items/Leaves still holds Blast.cs, BlastSize.cs, Explode.cs and PlayEffect.cs (blast), Grab.cs and Wind.cs (rope), and Lash.cs and LashAim.cs (lash)."
+     "- Bean shows after harvest warm lists each gate moves rain frost frost near shows counts bed under grows frost row harvest shed water moves moves row before garden seeds each gate with garden rain pots spring pots each names rain seeds early seeds small small one holds under each rain near moves harvest each near and frost near water and near row counts holds early before spring one the pots every water warm path small garden a dry: not met.",
+     "- Spring under shows warm with one row garden garden and harvest and harvest and under waits garden seeds keeps grows bed tools after early the garden near grows moves tools gate keeps garden frost opens gate lists dry dry gate holds spring garden moves garden bean bean row tools early early: not met."
     ],
-    "review": "/Users/danamador/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1145-review-1.md",
+    "review": "/home/sam/Documents/Second Brain/wayfinder/sk4te/runs/2026-11-16-party-playtest/1145-review-1.md",
     "base": "e5b670cd8650b0baf8b4009132daec7519784dcb"
    },
    "session": "148a9365-aa1d-49ed-81dc-1f78cc7d67f8",
-   "session_dir": "/Users/danamador/.claude-assembio",
+   "session_dir": "/home/sam/.claude-work",
    "landed_at": 1794933037.8989398,
    "media": [],
    "digested": true

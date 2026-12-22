@@ -1,11 +1,10 @@
 """`sbmap ready`: whether a ticket can run alone tonight, and each reason it cannot (ticket 245).
 
 One test per rule, each with a ticket that passes and one refused with its reason; a ticket filed with
-`--not-decided` that reads ready once `sbmap rule --entry` rules it; and three real ticket files copied from the
-vault (tests/fixtures/ready/), not hand-written ones.
+`--not-decided` that reads ready once `sbmap rule --entry` rules it; and three made-up tickets in the shape of old
+ones, written before the rules.
 """
 import json
-import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -16,7 +15,6 @@ from helpers import VaultCase, rewrite_done_when  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 import sbmap  # noqa: E402
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ready"
 MAP = "monorepo/ready"
 GOOD = "1. Command: `python3 -m unittest tests.test_x` passes.\n2. In Play: the menu opens.\n3. Owner: it feels right."
 
@@ -169,21 +167,33 @@ class Command(VaultCase):
         path.write_text(path.read_text().replace("It works.", GOOD))  # an edit between two reads, as after a restart
         self.assertEqual(self.ready("001")[0]["not_ready"], [])
 
-    def test_real_tickets_from_the_vault(self):
-        """Copies of three real tickets (tests/fixtures/ready/): sk4te/dots 1770 (In Play items, numbers held
-        against main), sb-workflow/engine 117, and sk4te playthrough-fixes 1345 (In Play items)."""
-        issues = self.vault / "wayfinder" / MAP / "issues"
-        for f in sorted(FIXTURES.glob("*.md")):
-            shutil.copy(f, issues / f.name)
-        rows = {r["num"]: r["not_ready"] for n in ("1770", "117", "1345") for r in self.ready(n)}
+    def test_old_tickets_written_before_the_rules_name_each_line(self):
+        """Three made-up tickets in the shape of old ones, whose Done when `sbmap new` would refuse today: numbers held
+        against main, no prover on any line, and In Play items beside two plain ones."""
+        done = {1: "1. In Play: the tap, the hose and the sprinkler each run once at dawn.\n"
+                   "2. One picture of this year's bed beside last year's, labelled.\n"
+                   "3. A table on the ticket: per bed, every number both logs share, main against new.\n"
+                   "4. Every number of every bed is within a fifth of main's (|new - main| <= 0.2 × |main|).\n"
+                   "5. tools/bed-check.py prints the table and exits 0 only when every bed is in it.",
+                2: "1. A test waters a row of three beds: one tap, three wet beds.\n"
+                   "2. A test where bed 2 stays dry: bed 1 is done, beds 2 and 3 are watered again.\n"
+                   "3. Next step: rain during a watering keeps the wet beds and stops the rest.",
+                3: "1. tools/compile exits 0.\n"
+                   "2. The report lists the hose length and the watering time, before and after.\n"
+                   "3. In Play: two gardeners 2 m apart, one jumps; the hose moves less than 0.2 m.\n"
+                   "4. In Play: the gate opens once and closes once per trip. A film of it is in the ticket's media folder."}
+        paths = {n: self.new(f"Old ticket {n}", GOOD.replace("\n", "\\n")) for n in done}
+        for n, text in done.items():
+            rewrite_done_when(self.vault, MAP, n, text)
+        before = {n: f.read_text(encoding="utf-8") for n, f in paths.items()}
+        rows = {r["num"]: r["not_ready"] for n in done for r in self.ready(str(n))}
         no_prover = "Done when {} does not start with who proves it: Command:, In Play:, Owner: or Picture:"
         vs_main = "Done when {} compares a number with main or another ticket but names no ticket that owns the number"
-        self.assertEqual(rows[1770], [no_prover.format(2), no_prover.format(3), vs_main.format(3),
-                                      no_prover.format(4), vs_main.format(4), no_prover.format(5)])
-        self.assertEqual(rows[117], [no_prover.format(n) for n in range(1, 7)])
-        self.assertEqual(rows[1345], [no_prover.format(1), no_prover.format(2)])  # its In Play items 3 and 4 pass
-        for f in sorted(FIXTURES.glob("*.md")):  # read, never rewritten
-            self.assertEqual((issues / f.name).read_text(), f.read_text())
+        self.assertEqual(rows[1], [no_prover.format(2), no_prover.format(3), vs_main.format(3),
+                                   no_prover.format(4), vs_main.format(4), no_prover.format(5)])
+        self.assertEqual(rows[2], [no_prover.format(n) for n in range(1, 4)])
+        self.assertEqual(rows[3], [no_prover.format(1), no_prover.format(2)])  # its In Play items 3 and 4 pass
+        self.assertEqual({n: f.read_text(encoding="utf-8") for n, f in paths.items()}, before)  # read, never rewritten
 
 
 if __name__ == "__main__":

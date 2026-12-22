@@ -11,7 +11,7 @@ Real data: the hub's answers come from saved /api/state answers, served by a sta
       items still to do): tickets waiting `after` unlanded blockers with no repo yet, a close-off job waiting `time`;
   contract fixtures state/landing.json and state/unclean.json, which test_hub_runner records from the real hub's
       state() mid-landing and once the queue has nothing queued or running.
-The saved repo folder is swapped for a throwaway repo of the test's own; nothing else in the answer is touched."""
+The saved answers' home folder is made up. The saved repo folder is swapped for a throwaway repo of the test's own; nothing else in the answer is touched."""
 import http.server
 import json
 import os

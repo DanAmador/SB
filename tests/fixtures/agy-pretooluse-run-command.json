@@ -1,5 +1,5 @@
 {
-  "artifactDirectoryPath": "/Users/danamador/.gemini/antigravity-cli/brain/db5080ac-b3da-48f7-a4a9-a01dc3bdda38",
+  "artifactDirectoryPath": "/home/sam/.gemini/antigravity-cli/brain/db5080ac-b3da-48f7-a4a9-a01dc3bdda38",
   "conversationId": "db5080ac-b3da-48f7-a4a9-a01dc3bdda38",
   "cwd": "/tmp/agyt",
   "hookEventName": "PreToolUse",
@@ -15,7 +15,7 @@
     "id": "call_9261002121600793653",
     "name": "run_command"
   },
-  "transcriptPath": "/Users/danamador/.gemini/antigravity-cli/brain/db5080ac-b3da-48f7-a4a9-a01dc3bdda38/.system_generated/logs/transcript_full.jsonl",
+  "transcriptPath": "/home/sam/.gemini/antigravity-cli/brain/db5080ac-b3da-48f7-a4a9-a01dc3bdda38/.system_generated/logs/transcript_full.jsonl",
   "workspacePaths": [
     "/tmp/agyt"
   ]
