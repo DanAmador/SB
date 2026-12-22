@@ -1,0 +1,9 @@
+{
+  "body": {
+    "error": "no such quick question",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "route": "GET /api/quick/nope",
+  "status": 404
+}

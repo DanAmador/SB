@@ -27,6 +27,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SBMAP, free_port  # noqa: E402
+import hub_quick  # noqa: E402
 import sbhub  # noqa: E402
 from sbhub import Hub, Supervisor, make_handler  # noqa: E402
 
@@ -135,11 +136,14 @@ class ContractFixturesTest(unittest.TestCase):
 
     # ---- HTTP, and writing what came back ----
 
-    def call(self, path, data=None):
-        """(status, content type, raw body) of one request; a POST when `data` is given."""
+    def call(self, path, data=None, page=False):
+        """(status, content type, raw body) of one request; a POST when `data` is given, with the page's own Origin
+        when `page`."""
         url = "http://127.0.0.1:{}{}".format(self.port, path)
-        req = urllib.request.Request(url) if data is None else urllib.request.Request(
-            url, json.dumps(data).encode(), {"Content-Type": "application/json"})
+        head = {"Content-Type": "application/json"}
+        if page:
+            head["Origin"] = "http://127.0.0.1:{}".format(self.port)
+        req = urllib.request.Request(url) if data is None else urllib.request.Request(url, json.dumps(data).encode(), head)
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.status, r.headers.get("Content-Type"), r.read()
@@ -153,9 +157,9 @@ class ContractFixturesTest(unittest.TestCase):
         text = re.sub(r"\b\d+(?:\.\d+)? s\b", "0.0 s", text)  # a check's seconds in a report
         return re.sub(r"\(\d+ \w+ ago\)", "(1 minute ago)", text)  # git's relative commit time
 
-    def record(self, name, path, data=None, status=200):
+    def record(self, name, path, data=None, status=200, page=False):
         """Call the route, assert its status and write the fixture; returns the parsed JSON answer (or text)."""
-        code, ctype, raw = self.call(path, data)
+        code, ctype, raw = self.call(path, data, page)
         self.assertEqual(code, status, "{} {}: {}".format(name, path, raw[:300]))
         fix = {"route": "{} {}".format("GET" if data is None else "POST", self.stable(path.split("?", 1)[0])),
                "status": code, "contentType": ctype}
@@ -413,6 +417,19 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("question", "/api/question/" + waiting)
         self.record("question-answered", "/api/question/" + answered)
         self.record("question-unknown", "/api/question/nope", status=404)
+        # a quick question from the page's box (ticket 335): its session stands in here, answering at once
+        quick = self.hub.quick
+
+        def answer(qid, rec):
+            quick._set(qid, state="working", started=self.clock.t, account="main")
+            quick._set(qid, state="answered", ended=self.clock.t, answer="Two tickets landed today: **A** and **B**.")
+        with mock.patch.object(quick, "_answer", answer), mock.patch.object(hub_quick, "new_id", lambda: "0000c0de"):
+            asked = self.record("quick-ask", "/api/quick", {"words": "what landed?", "on": {"map": "repo/one"}}, page=True)
+            self.assertEqual(quick.wait(asked["id"], 10)["state"], "answered")
+        self.record("quick", "/api/quick/" + asked["id"])
+        self.record("quick-not-the-page", "/api/quick", {"words": "what landed?"}, status=403)
+        self.record("quick-refused", "/api/quick", {"words": "  "}, status=400, page=True)
+        self.record("quick-unknown", "/api/quick/nope", status=404)
         self.record("not-found", "/api/nothing", status=404)
 
         # the answers that take things away

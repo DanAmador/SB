@@ -1,0 +1,18 @@
+{
+  "body": {
+    "account": "main",
+    "answer": "Two tickets landed today: **A** and **B**.",
+    "asked": 1794528060.0,
+    "ended": 1794528060.0,
+    "id": "0000c0de",
+    "ok": true,
+    "on": {
+      "map": "repo/one"
+    },
+    "state": "answered",
+    "words": "what landed?"
+  },
+  "contentType": "application/json",
+  "route": "GET /api/quick/0000c0de",
+  "status": 200
+}

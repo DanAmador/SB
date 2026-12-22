@@ -1,0 +1,12 @@
+{
+  "body": {
+    "error": "words must be some text",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "request": {
+    "words": "  "
+  },
+  "route": "POST /api/quick",
+  "status": 400
+}

@@ -31,6 +31,7 @@ export const ROUTES = {
   "GET /api/item/feed": json({ 200: s.ItemFeed, 404: s.ApiError }),
   "GET /api/media": { kind: "media" as const, answers: { 200: s.MediaType, 206: s.MediaType, 404: z.literal(""), 416: z.literal("") } },
   "GET /api/question/:id": json({ 200: s.Question, 404: s.ApiError }),
+  "GET /api/quick/:id": json({ 200: s.Quick, 404: s.ApiError }),
   "GET /api/event": json({ 200: s.EventAnswer, 404: s.ApiError }),
 
   "POST /api/answer/defaults": post(s.AnswerDefaultsBody, { 200: s.AnswerDefaultsOut }),
@@ -38,6 +39,7 @@ export const ROUTES = {
   "POST /api/lock": post(s.LockBody, { 200: s.Ok, 409: s.LockHeld }),
   "POST /api/unlock": post(s.LockBody, { 200: s.Ok }),
   "POST /api/ask": post(s.AskBody, { 200: s.IdAnswer }),
+  "POST /api/quick": post(s.QuickBody, { 200: s.QuickAsked }),
   "POST /api/answer": post(s.AnswerBody, { 200: s.Ok, 404: s.ApiError }),
   "POST /api/send": post(s.SendBody, { 200: s.IdAnswer }),
   "POST /api/unsend": post(s.UnsendBody, { 200: s.Ok, 404: s.ApiError }),
@@ -96,6 +98,7 @@ export function routeOf(method: string, path: string): RouteName | undefined {
   const exact = `${method} ${bare}`;
   if (exact in ROUTES) return exact as RouteName;
   if (method === "GET" && /^\/api\/question\/[^/]+$/.test(bare)) return "GET /api/question/:id";
+  if (method === "GET" && /^\/api\/quick\/[^/]+$/.test(bare)) return "GET /api/quick/:id";
   const action = /^\/api\/ticket\/([^/]+)$/.exec(bare)?.[1];
   if (method === "POST" && action !== undefined && s.TicketAction.safeParse(action).success) return "POST /api/ticket/:action";
   return undefined;

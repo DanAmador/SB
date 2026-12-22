@@ -217,6 +217,11 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     self.send(200, hub.run((parse_qs(urlsplit(self.path).query).get("key") or [""])[0]))
                 except (KeyError, OSError):
                     self.send(404, {"ok": False, "error": "no such run"})
+            elif path.startswith("/api/quick/"):
+                try:
+                    self.send(200, hub.quick.get(path[len("/api/quick/"):]))
+                except KeyError:
+                    self.send(404, {"ok": False, "error": "no such quick question"})
             elif path.startswith("/api/question/"):
                 try:
                     self.send(200, hub.question(path[len("/api/question/"):]))
@@ -269,6 +274,12 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     out = hub.report(d)
                     if out["needs_you"]:
                         alert = ("sb hub: needs you", "{}: {}".format(out["agent"], d.get("note") or d.get("state")))
+                elif path == "/api/quick":  # the page's own box only: a program has the queue's one-off jobs
+                    port = self.server.server_address[1]  # pyright: ignore[reportIndexIssue]  # ThreadingHTTPServer.server_address is (host, port)
+                    if self.headers.get("Origin") not in ("http://127.0.0.1:{}".format(port), "http://localhost:{}".format(port)):
+                        code, out = 403, {"ok": False, "error": "a quick question comes only from the page's own box"}
+                    else:
+                        out = hub.quick.ask(d)
                 elif path == "/api/lock":
                     out = hub.lock(d["key"], d["by"])
                     code = 200 if out["ok"] else 409
@@ -436,6 +447,7 @@ def serve(port: int) -> int:
         server.server_close()
         if supervisor:
             supervisor.stop()
+        hub.quick.stop()
         hub.stop_inbox()
         hub.flush()
         try:

@@ -1,0 +1,16 @@
+{
+  "body": {
+    "id": "0000c0de",
+    "ok": true,
+    "state": "working"
+  },
+  "contentType": "application/json",
+  "request": {
+    "on": {
+      "map": "repo/one"
+    },
+    "words": "what landed?"
+  },
+  "route": "POST /api/quick",
+  "status": 200
+}

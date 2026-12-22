@@ -73,8 +73,10 @@ export const Landing = z.strictObject({
   only: z.boolean().optional(),
   /** A Unity pass of an item landed and compiled but never played: the claim from its landing that still holds. */
   unplayed_before: z.string().optional(),
+  /** The back-out's retry after a git lock (hub_supervisor): the landing's own commits it reverts and puts back. */
+  own: z.array(z.string()).optional(),
 });
-export const Lock = z.strictObject({ by: z.string(), at: Seconds, landing: Landing.optional() });
+export const Lock =z.strictObject({ by: z.string(), at: Seconds, landing: Landing.optional() });
 export type Lock = z.infer<typeof Lock>;
 
 export const Question = z.strictObject({
@@ -90,6 +92,27 @@ export const Question = z.strictObject({
   answered: Seconds.optional(),
 });
 export type Question = z.infer<typeof Question>;
+
+/** A quick question from the page's box (ticket 335): waiting behind another quick one, working, or ended with its
+ * markdown `answer` (answered, out_of_time after three minutes, stopped by a hub restart, failed). */
+export const QUICK_STATES = ["waiting", "working", "answered", "out_of_time", "stopped", "failed"] as const;
+export const QuickState = z.enum(QUICK_STATES);
+/** What was on screen when it was asked: a project, a map ("<project>/<map>") or a ticket. */
+export const QuickOn = z.strictObject({ project: z.string().nullable().optional(), map: z.string().nullable().optional(), ticket: z.string().nullable().optional() });
+export const Quick = z.strictObject({
+  ok: z.literal(true),
+  id: z.string(),
+  state: QuickState,
+  words: z.string(),
+  on: QuickOn,
+  /** Markdown, once it ended; null while it waits or works. */
+  answer: z.string().nullable(),
+  /** The account that answered: the one with the most 5-hour room when it started. */
+  account: z.string().nullable(),
+  asked: Seconds,
+  ended: Seconds.nullable(),
+});
+export type Quick = z.infer<typeof Quick>;
 
 export const Message = z.strictObject({
   to: z.string(),
@@ -1089,6 +1112,8 @@ export const AskBody = z.strictObject({
 export const AnswerBody = z.strictObject({ qid: z.string(), answer: z.string(), by: z.string().optional(), typed: z.boolean().optional() });
 /** Take all the defaults on the question cards still open. */
 export const AnswerDefaultsBody = z.strictObject({ by: z.string().optional() });
+/** POST /api/quick: the words typed in the page's box (sent with the page's own Origin), and what is on screen. */
+export const QuickBody = z.strictObject({ words: z.string().trim().min(1).max(2000), on: QuickOn.optional() });
 export const SendBody = z.strictObject({ to: z.string().min(1), text: z.string().min(1).max(4000) });
 export const UnsendBody = z.strictObject({ id: z.string() });
 export const TakeBody = z.strictObject({ agent: z.string(), how: z.string().nullable().optional() });
@@ -1171,6 +1196,8 @@ export type ApiError = z.infer<typeof ApiError>;
 export const ReportAnswer = z.strictObject({ ok: z.literal(true), needs_you: z.boolean(), agent: z.string(), ref: z.string().nullable().optional() });
 export const LockHeld = z.strictObject({ ok: z.literal(false), held_by: z.string() });
 export const IdAnswer = z.strictObject({ ok: z.literal(true), id: z.string() });
+/** POST /api/quick: its id, working at once, or waiting behind the quick question that runs. */
+export const QuickAsked = z.strictObject({ ok: z.literal(true), id: z.string(), state: z.enum(["waiting", "working"]) });
 export const TakeAnswer = z.strictObject({ ok: z.literal(true), messages: z.array(z.string()) });
 export const QueueAnswer = z.strictObject({ ok: z.literal(true), queue: Queue });
 /** 409: the version sent is not the queue's; nothing changed, here is the queue as it is. */

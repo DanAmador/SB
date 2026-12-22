@@ -1,0 +1,12 @@
+{
+  "body": {
+    "error": "a quick question comes only from the page's own box",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "request": {
+    "words": "what landed?"
+  },
+  "route": "POST /api/quick",
+  "status": 403
+}

@@ -619,6 +619,8 @@ class Hub:
         self._inbox_stop = threading.Event()
         self._apply_lock = threading.Lock()
         self.timers_kick = False  # a timer was set already due: the scheduler's next tick passes at once, not in 20 s
+        # the page's quick questions (ticket 335): answered at once by a session of their own, never by the queue
+        self.quick = hub_quick.Quick(self)
         self._ev = threading.local()
         # aliases: session id -> the agent id that session reports as (`report --agent X`)
         self._data = {"agents": {}, "locks": {}, "questions": {}, "aliases": {}, "messages": {},
@@ -3338,6 +3340,7 @@ import hub_agents  # noqa: E402
 import hub_base  # noqa: E402
 import hub_git  # noqa: E402
 import hub_providers  # noqa: E402
+import hub_quick  # noqa: E402
 import hub_run  # noqa: E402
 import hub_unity  # noqa: E402
 import hub_usage  # noqa: E402

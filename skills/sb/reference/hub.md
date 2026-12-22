@@ -654,6 +654,28 @@ unlocked.
   <holder>`. Tickets are never locked here: `sbmap claim` holds its own lock and exits 3 when it
   cannot get it in 5 s.
 
+## Quick questions
+
+The page's box asks the hub a short question and gets a few lines back, outside the queue (ticket
+335): a paused or full queue never holds it up, and the same words asked twice get two answers (a
+one-off job refuses them the second time in a day).
+
+- **`POST /api/quick`** `{words, on?: {project?, map?, ticket?}}` answers `{ok, id, state}` at
+  once, `state` `working` or `waiting` (behind the quick question that runs: one at a time). Only
+  the page's own box asks: a request without the hub's own `Origin` gets 403.
+- **`GET /api/quick/:id`** answers `{ok, id, state, words, on, answer, account, asked, ended}`:
+  `answer` is markdown once `state` is `answered`, `out_of_time` (three minutes from its start: the
+  session is killed), `stopped` (the hub restarted while it was open: "Stopped, ask again.") or
+  `failed`; null while it is `waiting` or `working`.
+- The session (`hub_quick.py`): one `claude -p` on the everyday model (sonnet) of the Claude account
+  with the most 5-hour room, the queue's own workers not counted against it; its usage readings
+  update that account as a worker's do. It runs with `--tools Read Grep Glob Bash`,
+  `--permission-mode dontAsk`, Bash allowed only for sbmap, Edit, Write and `git` refused, and no
+  MCP server: it reads the vault (sbmap, Read) and a few lines on the queue and recent history in its
+  prompt, files an idea as a ticket with `sbmap new` and names it, and never edits code, touches the
+  queue or commits. The questions are kept in `<home>/quick.json` (the newest 50), each log in
+  `<home>/quick/<id>.log`.
+
 ## Providers
 
 A provider turns a project's state into widgets for the hub page. For every project that has an
