@@ -3,8 +3,10 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { addLinks } from "@sb-hub/contract";
 
-/** Tests share one fixture hub; they run one after another, in this order. */
-test.describe.configure({ mode: "serial" });
+// Tests share one fixture hub; they run one after another, in this order (the config has one worker). Not "serial": there
+// one failure runs the whole file again from the top, so on a loaded machine one slow test cost 24 others their run and
+// the check its 20 minutes (2026-12-23). Here only the test that failed runs again.
+test.describe.configure({ mode: "default" });
 
 const queuedKeys = async (page: Page): Promise<string[]> => {
   const state = (await (await page.request.get("/api/state")).json()) as { queue: { items: { key: string; state: string }[] } };
@@ -600,7 +602,10 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
   await expect(page.locator("main li:focus")).toHaveCount(1);
   // on to the first ticket row (a map's fold row opens no panel)
   for (let n = 0; n < 15 && (await page.locator("main li:focus button[aria-label='Show details']").count()) === 0; n += 1) await page.keyboard.press("j");
+  // the row takes the key for itself: left to the browser, the same press went on to the opened panel's Close button
+  await page.evaluate(() => { window.addEventListener("keydown", (ev) => { document.documentElement.dataset.taken = String(ev.defaultPrevented); }, { once: true }); });
   await page.keyboard.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-taken", "true");
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -1241,6 +1246,42 @@ test.describe("Map view", () => {
     await expect.poll(() => queuedKeys(page)).toEqual([...before, "demo/batch#1", "demo/batch#2", "demo/batch#3"]);
     await expect(bar).toHaveCount(0);
     await page.request.post("/api/queue/set", { data: { keys: before, version: null } });
+  });
+
+  test("a box drag ticks only what it covers while the page is slow to measure the boxes again", async ({ page }) => {
+    // a loaded machine, made certain: once the graph is drawn, every size report comes 2 s late (2026-12-23: a redraw
+    // dropped the boxes' measurements and the next pointer move ticked all five, which failed ticket 346's landing)
+    await page.addInitScript(() => {
+      sessionStorage.setItem("vertical-test", "1");
+      localStorage.removeItem("sbhub.graphLayout");
+      const Real = window.ResizeObserver;
+      window.ResizeObserver = class extends Real {
+        constructor(cb: ResizeObserverCallback) {
+          super((entries, self) => {
+            if (document.documentElement.dataset.slow === "1") setTimeout(() => { cb(entries, self); }, 2_000);
+            else cb(entries, self);
+          });
+        }
+      };
+    });
+    await page.goto("/next/?project=demo&map=demo%2Fbatch");
+    const graph = page.getByTestId("map-graph");
+    await expect(graph.locator(".react-flow__node")).toHaveCount(5);
+    await expect(graph.locator(".react-flow__edge").first()).toBeAttached();
+    await graph.evaluate((el) => { el.scrollIntoView({ block: "center" }); });
+    const a = await graph.getByRole("button", { name: /^Batch A / }).boundingBox();
+    const c = await graph.getByRole("button", { name: /^Batch C / }).boundingBox();
+    if (a === null || c === null) throw new Error("the row is not on screen");
+    await page.evaluate(() => { document.documentElement.dataset.slow = "1"; });
+    await page.mouse.move(a.x + 20, a.y - 6);
+    await page.mouse.down();
+    for (let n = 1; n <= 8; n += 1) {
+      await page.mouse.move(a.x + 20 + ((c.x + c.width / 2 - a.x - 20) * n) / 8, a.y - 6 + ((a.height / 2 + 6) * n) / 8);
+      await page.waitForTimeout(50); // the page redraws between two moves
+    }
+    await page.mouse.up();
+    await expect(page.getByTestId("selection-bar")).toContainText("3 tickets ticked");
+    await expect(graph.getByText("Ticked")).toHaveCount(3);
   });
 
   test("at 375 px a plain list shows instead of the graph, and nothing scrolls sideways", async ({ page }) => {

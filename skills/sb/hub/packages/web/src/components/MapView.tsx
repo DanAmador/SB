@@ -410,8 +410,10 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
     return held === null || n.ticket === null ? {} : { foot: `${String(n.ticket.num)} · Held: ${held}` };
   };
   const running = new Set(layout.nodes.filter((n) => n.state === "running" && n.ticket !== null).map((n) => n.id));
+  // `measured` keeps what React Flow knows of a box across a redraw: without it every redraw drops that until the box is
+  // measured again, and meanwhile a box drag counts every box as covered and ticks them all
   const nodes: Node<Data>[] = layout.nodes.map((n) => ({
-    id: n.id, type: "box", position: { x: n.x, y: n.y }, width: n.w, height: n.h, data: { n, map, ...footWith(n), mins: minsOf(n), dim: dimmed(n, pick), ticked: keys.has(keyOf(map, n.ticket ?? { num: -1 })) }, selected: n.ticket !== null && keys.has(keyOf(map, n.ticket)), draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
+    id: n.id, type: "box", position: { x: n.x, y: n.y }, width: n.w, height: n.h, measured: { width: n.w, height: n.h }, data: { n, map, ...footWith(n), mins: minsOf(n), dim: dimmed(n, pick), ticked: keys.has(keyOf(map, n.ticket ?? { num: -1 })) }, selected: n.ticket !== null && keys.has(keyOf(map, n.ticket)), draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
   }));
   // an arrow into or out of a running box takes the accent, so the eye follows what the run feeds
   const edges: Edge[] = layout.edges.map((e) => {

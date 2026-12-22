@@ -43,10 +43,14 @@ function stepRow(by: 1 | -1): void {
   next.scrollIntoView({ block: "nearest" });
 }
 
-/** Enter on a focused row opens its panel (the Show details button), else its first link or button. */
-function openRow(el: HTMLElement | null): void {
+/**
+ * Enter on a focused row opens its panel (the Show details button), else its first link or button. The row takes the key
+ * for itself: the panel can take the focus at once, and the same press would go on to its Close button and shut it.
+ */
+function openRow(ev: KeyboardEvent, el: HTMLElement | null): void {
   const li = el?.closest("li") ?? null;
   if (li === null || el !== li) return;
+  ev.preventDefault();
   const go = li.querySelector<HTMLElement>("button[aria-label='Show details']") ?? li.querySelector<HTMLElement>("a, button");
   go?.click();
 }
@@ -171,7 +175,7 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
       } else if (ev.key === "j" || ev.key === "k") {
         stepRow(ev.key === "j" ? 1 : -1);
       } else if (ev.key === "Enter") {
-        openRow(el);
+        openRow(ev, el);
       }
     };
     document.addEventListener("keydown", onKey);
