@@ -164,5 +164,5 @@ describe("Home from the hub's recorded state", () => {
     expect([keys(k.unlanded), keys(k.short)]).toEqual([["r/a#1"], []]);
     // the failed one looked at and gone: the tickets behind it keep rows of their own
     expect(foldBehind(items.filter((i) => i.key !== "r/a#1")).map((r) => r.item.key)).toEqual(["r/a#2", "r/a#3"]);
-  });
+  }, 60_000); // it starts a real hub in python: ~3 s alone, past the 5 s default while check.py runs every suite at once
 });
