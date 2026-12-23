@@ -410,6 +410,9 @@ export const TicketItem = z.strictObject({
   integrate: z.record(z.string(), z.unknown()).optional(),
   /** Queued for a Unity pass: its work is already in the main folder, so no worker runs; the integrator plays it. */
   integrate_only: z.boolean().optional(),
+  /** Queued only to land its finished branch (ticket 345): no worker runs for it, and one repo's land one after the
+   * other, lowest first. Gone once it landed or is queued for a worker again. */
+  land_n: z.number().int().positive().optional(),
   /** The accounts its next tries never run on: each ended a try with no commit and its work left unsaved
    * (ticket 270). With none other in the pool, it waits for one. */
   not_on: z.array(z.string()).optional(),
@@ -1217,6 +1220,16 @@ export const QueueJobAnswer = QueueAnswer.extend({ key: z.string() });
 /** A Unity pass for failed tickets whose work is in the checkout (sbhub queue integrate). */
 export const QueueIntegrateBody = z.strictObject({ keys: z.array(z.string()).min(1) });
 export const QueueIntegrateAnswer = z.strictObject({ ok: z.literal(true), queued: z.array(z.string()) });
+/** `sbhub queue land` (ticket 345): land finished work still on its hub branch, no worker run again. `keys`: these
+ * tickets; absent: every open ticket whose branch holds work that is not landed. */
+export const QueueLandBody = z.strictObject({ keys: z.array(z.string()).min(1).optional() });
+export const QueueLandAnswer = z.strictObject({
+  ok: z.literal(true),
+  /** In landing order: the branch that lands, and the ticket's older branches, which are kept as they are. */
+  queued: z.array(z.strictObject({ key: z.string(), branch: z.string(), others: z.array(z.string()) })),
+  /** `key`: the ticket, or the branch when no ticket is known for it. */
+  left_out: z.array(z.strictObject({ key: z.string(), reason: z.string() })),
+});
 /** Each ticket of the map left out, with why: it needs the owner, has no done-when or checks, is claimed, or waits
  * on a map that is not queued. */
 export const QueueMapAnswer = QueueAnswer.extend({
@@ -1270,7 +1283,7 @@ export const EventRow = z.strictObject({
 export type EventRow = z.infer<typeof EventRow>;
 const EVENT_KINDS: readonly string[] = [
   "timer/fire", "queue/set", "queue/add", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
-  "queue/agent", "queue/agents", "queue/options", "queue/job", "queue/integrate", "queue/remove_job", "queue/stop",
+  "queue/agent", "queue/agents", "queue/options", "queue/job", "queue/integrate", "queue/land", "queue/remove_job", "queue/stop",
   "queue/item_agent", "night/start", "night/stop", "night/rename", "night/fresh", "run/integrate", "run/take", "run/done",
   ...TicketAction.options.map((a) => `ticket/${a}`),
 ];

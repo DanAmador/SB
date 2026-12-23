@@ -51,6 +51,9 @@ and never fail a session when it is down.
                                       (or lands it); prints how it went, or what to fix when its checks fail
   sbhub.py queue integrate <map> <NNN>...   a Unity pass for failed tickets whose work is in the checkout: no
                                       worker, the integrator plays what the review found short and fixes it
+  sbhub.py queue land [<ticket>...]   land finished work still on its branch, no worker run again: the named
+                                      tickets' (map#N, or <map> <NNN>...), or with none every open ticket's that
+                                      waits; prints what it queued, in order, and what it left out with why
   sbhub.py queue pause|resume         hold or release the queue
   sbhub.py queue job --project P --agent A [--model M] [--name N] [--at HH:MM] (--prompt T | --prompt-file F)
                                       queue a one-off job (never started before --at);

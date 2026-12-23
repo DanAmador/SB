@@ -547,6 +547,21 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("history-page", "/api/history?limit=1&offset=1&since={}".format(int(START)))
         self.record("history-refused", "/api/history?limit=many", status=400)
         self.record("phone", "/api/phone")
+        # ticket 345: a ticket with two finished branches, and one that is resolved; last, so its item is in no other
+        self.sb("new", "repo/one", "--title", "H", "--why", "Because.", "--done-when", "1. Command: the test works.",
+                "--paths", "six/", "--no-sync")
+        num = max(t["num"] for t in json.loads(self.sb("tickets", "--json")) if t["map"] == "repo/one")
+        folder, name = sbhub.hub_git.tree_of(self.hub.home, str(self.repo), "repo/one", num)
+        for suffix, day in (("", "12"), ("-2", "13")):  # as the hub makes them, one commit each
+            self.assertIsNone(sbhub.hub_git.make_tree(self.repo, folder + suffix, name + suffix, "HEAD"))
+            Path(folder + suffix, "six.txt").write_text(day)
+            git(folder + suffix, "add", "six.txt")
+            with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2026-11-{}T01:00:00".format(day)}):
+                git(folder + suffix, "commit", "-q", "-m", "work\n\nTicket: repo/one/{:03d}".format(num))
+        landing = self.record("queue-land", "/api/queue/land", {"keys": ["repo/one#{}".format(num), "repo/one#3"]})
+        self.assertEqual([(x["branch"], x["others"]) for x in landing["queued"]], [(name + "-2", [name])])
+        self.assertEqual([x["key"] for x in landing["left_out"]], ["repo/one#3"])
+        self.record("queue-land-refused", "/api/queue/land", {"keys": []}, 400)
 
         self.settle_fixtures()
 

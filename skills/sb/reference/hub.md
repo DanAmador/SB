@@ -96,6 +96,15 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   checkout, for example one judged short because nobody could play it. No worker runs: the integrator takes the
   lock on the checkout as it stands, plays what the review found short and fixes it, and the review judges the
   ticket again. A pass that cannot fix it backs out only its own fixes, and the ticket goes back to the owner.
+  **Land what is finished** (`sbhub queue land [<ticket>...]`, `POST /api/queue/land {keys?}`, ticket 345): finished
+  work still on its hub branch lands with no worker run again. With no ticket named it takes every open ticket whose
+  branch holds work the checkout's branch lacks (a layer ticket: its layer), whether it failed in this run or an
+  earlier one, oldest commit first. A worktree that is gone is made again from the branch. Each goes from checks to
+  landing, a conflict to the merge fixer, and one repo's land one after the other, so each is settled on top of the
+  last. One that has to wait (the build, the Editor, no account free for the fixer) lets the next go. One that fails
+  waits for the owner, never for a worker. The answer names each ticket's branch, the older branches it kept, and each
+  ticket left out with why: resolved, claimed, or already in the queue. It lands even where a chat has joined the run.
+  Branches of resolved tickets are named, not landed and not deleted. Tests: `test_hub_land_all.py`.
 - **Tier**: `sbmap set <map> <NNN> tier=opus` on a complex ticket; Sonnet when absent. Each agent runs
   its own model for a tier (`agents`): Claude `sonnet`/`opus`, Antigravity `gemini-4-neon-medium`/
   `claude-opus-5-5-high`. A Codex account follows the model list Codex fetches for its own sign-in
@@ -362,6 +371,7 @@ Commands (`scripts/sbhub.py`):
 |---|---|
 | `queue` | the queue in run order, each item with its state |
 | `queue add\|rm <map> <NNN>... [--by <agent id>]` | tick or untick tickets (running and finished items stay); `add --by` puts that session in charge of the map unless another live session is |
+| `queue land [<map> <NNN>... \| <map#N>...]` | land finished work still on its branch, with no worker: these tickets', or every open ticket's that waits; prints the order and what it left out with why |
 | `queue pause\|resume` | hold or release the queue |
 | `queue agents <name>...` | the night's pool, in preference order |
 | `queue job --project P --agent A [--model M] [--name N] (--prompt T \| --prompt-file F)` | a one-off job |

@@ -1669,7 +1669,7 @@ class Supervisor:
         if state == "landed" and res.get("unplayed"):  # compiled, not played: it waits for an integrator (ticket 257)
             self._update(key, state="queued", integrate_only=True, unplayed=res["unplayed"], ended=None, pid=None,
                          pid_start=None, started=None, rechecks=None, recheck_at=None, commit=res["commit"],
-                         compiled=res.get("compiled"), drop=("played",), checked=None, note=res["note"])
+                         compiled=res.get("compiled"), drop=("played", "land_n"), checked=None, note=res["note"])
             return
         if state == "landed" and res.get("unclosed"):  # judged, only its close timed out: no second review, nothing asked
             self._update(key, state="landed", unclosed=True, ended=None, landed_at=item.get("landed_at") or self.hub.now(),
@@ -1681,7 +1681,7 @@ class Supervisor:
             # its compile and its play, each kept only when this landing had one: an earlier landing's never lingers
             got = cast("Mapping[str, Any]", res)  # cast: two optional keys read by name
             kept = {k: got[k] for k in ("compiled", "played") if got.get(k)}
-            self._update(key, drop=("unplayed", "unity_hangs", "unclosed") + tuple(k for k in ("compiled", "played") if k not in kept),
+            self._update(key, drop=("unplayed", "unity_hangs", "unclosed", "land_n") + tuple(k for k in ("compiled", "played") if k not in kept),
                          state="landed", ended=None, landed_at=self.hub.now(), commit=res["commit"], **kept,
                          checked=res["checked"], pid=None,
                          pid_start=None, rechecks=None, recheck_at=None, verdict=None, review=None, note=res["note"])
@@ -2164,11 +2164,14 @@ class Supervisor:
         self.hub.timers_pass()
 
     def _rechecks(self) -> None:
-        """Each `recheck` item that is due: only its checks run again, on the commit its worker made."""
+        """Each `recheck` item that is due: only its checks run again, on the commit its worker made. Those queued to
+        land (Hub.queue_land) go in the order of their `land_n`, one of a repo at a time."""
         with self.hub._lock:
             due = [dict(i) for i in self.hub._data["queue"]["items"]
                    if i["kind"] == "ticket" and i["state"] == "recheck" and i.get("recheck_due")]
-        for item in due:
+        for item in sorted(due, key=lambda i: i.get("land_n") or 0):
+            if self._lands_after(item):
+                continue  # it stays due
             self._update(item["key"], drop=("recheck_due",))  # the mark is taken; a failed run sets a new timer below
             try:
                 self._recheck(item)
@@ -2176,6 +2179,36 @@ class Supervisor:
                 self._update(item["key"], recheck_at=self.hub.now() + hub_base.RECHECK_EVERY,
                              note="the recheck did not run: {}: {}".format(type(e).__name__, e))
                 self._repo_failed(item.get("repo"), "recheck", e, item["key"])
+
+    def _lands_after(self, item: Item) -> bool:
+        """Whether an item queued to land waits for an earlier one of its repo: one that is due, or in its checks, its
+        merge fixer, its landing or its Unity stage. The repo's lock alone does not keep the order: it is free while
+        the fixer runs. One that waits for a time or for the owner holds nothing back."""
+        n = item.get("land_n")
+        if not n:
+            return False
+        with self.hub._lock:
+            return any(i["kind"] == "ticket" and i.get("repo") == item.get("repo") and 0 < (i.get("land_n") or 0) < n
+                       and (i["state"] in hub_base.CHECKING or i["state"] == "recheck" and bool(i.get("recheck_due")))
+                       for i in self.hub._data["queue"]["items"])
+
+    def _land_tree(self, item: Item, run: Run) -> str | None:
+        """The worktree of an item queued to land (Hub.queue_land), made again from its branch when it is gone: None,
+        or why it could not be. A folder that is there but not on that branch is somebody's and stays."""
+        repo, branch = run["t"]["repo"], str(run.get("branch") or "")
+        there = hub_git.checked_out(repo, branch)
+        tree = str(there if there and Path(there).is_dir() else run.get("tree"))
+        if tree != there:
+            stem, n = tree, 2
+            while Path(tree).exists():
+                tree, n = "{}-{}".format(stem, n), n + 1
+            why = hub_git.make_tree(repo, tree, branch, branch, run["t"].get("paths"))
+            if why:
+                return "its worktree could not be made again from its branch {}: {}".format(branch, why)
+        if tree != run.get("tree"):
+            run["tree"] = tree
+            self._update(item["key"], tree=tree)
+        return None
 
     def _handoffs(self) -> None:
         """Each handed ticket its chat asked to land or send back (Hub.integrate), one at a time."""
@@ -2503,6 +2536,11 @@ class Supervisor:
         if item.get("checked") is not None:  # the checks passed and the review could not run: only it runs again
             self._update(key, state="review", recheck_at=None, note="the review runs again")  # in its map's next one
             return
+        if item.get("land_n") and not (item.get("log") and Path(item["log"]).parent.is_dir()):
+            board = self._board(row["map"])  # the hub kept no run of it: tonight's run folder takes its reports
+            if board:
+                item = {**item, "run": str(Path(board).parent), "log": str(Path(board).parent / "{}.log".format(row["num"]))}
+                self._update(key, run=item["run"], log=item["log"])
         run = {"t": row, "agent": item.get("runner"), "inst": {}, "base": item.get("base_sha"),
                "first_base": item.get("first_base"), "log": item.get("log"), "folder": item.get("run"),
                "tree": item.get("tree"), "branch": item.get("branch")}
@@ -2516,7 +2554,13 @@ class Supervisor:
         if item.get("bundle"):
             self._finish_bundle(item, self._bundle_run(item, run), False)
             return
-        res = self.runner.finish(item, run, False, recheck=True, to=self.hub.integrator_for(item))
+        why = self._land_tree(item, run) if item.get("land_n") else None
+        if why:
+            self._apply(item, self.runner.fail(item, run, why, item.get("commit")))
+            return
+        # queued to land: it lands, whoever joined the run
+        res = self.runner.finish(item, run, False, recheck=True,
+                                 to=None if item.get("land_n") else self.hub.integrator_for(item))
         self._update(item["key"], checks=res["checks"])
         self._apply(item, res)
         if res["state"] in hub_rebuild.ON_DISK and res["commit"]:

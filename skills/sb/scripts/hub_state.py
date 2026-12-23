@@ -239,6 +239,20 @@ class IntegrateReply(TypedDict):
     queued: list[str]
 
 
+class LandQueued(TypedDict):
+    """A ticket queue_land queued: the branch that lands and the older ones it kept, which do not."""
+    key: str
+    branch: str
+    others: list[str]
+
+
+class LandReply(TypedDict):
+    """Hub.queue_land's answer, `queued` in landing order."""
+    ok: bool
+    queued: list[LandQueued]
+    left_out: list[LeftOut]
+
+
 class ReportReply(TypedDict):
     """Hub.report's answer to a session."""
     ok: bool
@@ -828,11 +842,12 @@ class Hub:
             return True
 
     def _past_live(self) -> list[QueueItem]:
-        """(the lock is held) Finished items still in the live state, their write to history.db not done yet: the
-        ended nights' newest first, then the cleared ones."""
-        past = [i for n in reversed(self._data.get("nights") or []) if n.get("state") == "ended"
+        """(the lock is held) Finished items still in the live state, their write to history.db not done yet,
+        newest first as History.items gives them: a night's by its night's end, a cleared one by its own."""
+        past = [(n.get("ended") or 0, i) for n in reversed(self._data.get("nights") or []) if n.get("state") == "ended"
                 for i in n.get("items") or []]
-        return past + list(self._data["queue"].get("cleared") or [])
+        past += [(i.get("ended") or 0, i) for i in reversed(self._data["queue"].get("cleared") or [])]
+        return [i for _, i in sorted(past, key=lambda p: -p[0])]
 
     def history_page(self, since: float = 0, offset: int = 0, limit: int = 100) -> HistoryPage:
         """GET /api/history: the items cleared off the queue's list (no night's), newest first, one page."""
@@ -1857,7 +1872,7 @@ class Hub:
         if got is None:
             raise KeyError(name)
         rows = {t["num"]: t for t in self.tickets() if t["map"] == got["map"]}
-        # history.db's, oldest first: the cleared ones, then the nights' by their nights' ends
+        # history.db's, oldest first
         old = [i for i in reversed(self.history.items(map_=got["map"])) if i["kind"] == "ticket"]
         with self._lock:
             q = self._data["queue"]
@@ -2015,7 +2030,7 @@ class Hub:
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
                   "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed",
-                  "done_when_lock", "done_when_changed", "review_hold"):
+                  "done_when_lock", "done_when_changed", "review_hold", "land_n"):
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -2058,8 +2073,7 @@ class Hub:
     NIGHT_ENDED = ("done", "failed", "skipped")
 
     def _ever_find(self, key: str) -> QueueItem | None:
-        """The item of `key` the hub knows, a copy: the live line's, else the newest finished one (an ended night's
-        before a cleared one), in the live state or in history.db. The hub's lock is held only to read the live state."""
+        """The item of `key` the hub knows, a copy: the live line's, else the newest finished one, in the live state or in history.db. The hub's lock is held only to read the live state."""
         with self._lock:
             q = self._data["queue"]
             item = next((i for i in q["items"] + self._past_live() if i["key"] == key), None)
@@ -3092,6 +3106,175 @@ class Hub:
         out = self._queue_write(None, change)
         return {"ok": out["ok"], "queued": keys}
 
+    # what a try, a night or a chat left on an item that says nothing about its landing: gone once it is queued to land
+    LAND_DROPS = ("retry", "digested", "pid", "pid_start", "result", "resume", "stop_asked", "unreviewed", "look",
+                  "done_when_changed", "review_hold", "integrate", "integrate_only", "integrate_ask", "done_ask", "unplayed",
+                  "unclosed", "bundle", "handed", "held", "waits", "check", "asks", "by")
+
+    def queue_land(self, keys: Iterable[str] | None = None) -> LandReply:
+        """Land finished work that is still on its hub branch (ticket 345): the named tickets', or with none named
+        every open ticket's whose branch holds work its checkout's branch (a layer ticket: its layer) lacks. Each
+        becomes a `recheck` item with a `land_n`, the order they land in: no worker runs for it, one repo's land one
+        after the other (Supervisor._rechecks), and its worktree is made again when it is gone. A ticket's newest
+        branch lands; its older ones are named and stay. What is left out is named with why; a branch of a ticket
+        that is no longer open is neither landed nor deleted."""
+        if keys is not None:
+            if isinstance(keys, str) or not all(isinstance(k, str) for k in keys):
+                raise ValueError("keys must be a list of ticket keys (map#N)")
+            keys = list(keys)
+            if not keys:
+                raise ValueError("name the tickets, or leave keys out for every branch that waits")
+        rows = self._fresh_tickets()
+        if rows is None:
+            raise ValueError("tickets unavailable")
+        with self._lock:
+            live = self._night_live()
+            if live and live["state"] == "stopping":
+                raise ValueError("the night is stopping: queue again once it has ended")
+            asked = None if keys is None else list(dict.fromkeys(self._renamed.get(k, k) for k in keys))
+            busy = self._land_busy()
+            self._mcache = {}  # the maps as fresh as `rows`: a ticket resolved a moment ago reads `resolved`
+            repos = {i.get("repo") for i in self._data["queue"]["items"]}
+        by = {sbqueue.key(t): t for t in rows}
+        left: list[LeftOut] = []
+        if asked is None:
+            scan = hub_git.unlanded_scan(repos | {t.get("repo") for t in rows}, self.home)
+        else:
+            scan = hub_git.unlanded_scan({by[k].get("repo") for k in asked if k in by})
+        found: dict[str, list[hub_git.UnlandedBranch]] = {}
+        for r in scan:
+            t = self._branch_ticket(r, rows)
+            if t is not None:
+                found.setdefault(sbqueue.key(t), []).append(r)
+            elif asked is None:
+                left.append(self._land_closed(r))
+        plan: list[dict[str, Any]] = []
+        for k in asked if asked is not None else sorted(found):
+            got = self._land_plan(k, by.get(k), found.get(k) or [], busy)
+            if isinstance(got, str):
+                left.append({"key": k, "reason": got})
+            elif got is not None:
+                plan.append(got)
+            elif asked is not None:
+                left.append({"key": k, "reason": "no hub branch of it holds work that is not landed"})
+        if asked is None:  # oldest work first: what a ticket was built on lands before it
+            plan.sort(key=lambda p: (p["at"], p["row"]["map"], int(p["row"]["num"])))
+        held: list[dict[str, Any]] = []
+        for p in plan:  # a failed run let go of its ticket: the hub holds it again, so its review can close it
+            rc, out, err = hub_base.sbmap_call("claim", p["row"]["map"], "{:03d}".format(int(p["row"]["num"])), "--by",
+                                               "hub " + str(p["last"].get("runner") or "land-again"))
+            if rc == 0:
+                held.append(p)
+            else:
+                left.append({"key": p["key"], "reason": "could not take the ticket: " + hub_base.firstline(err or out)})
+        if not held:
+            return {"ok": True, "queued": [], "left_out": left}
+
+        def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            now_busy = self._land_busy()
+            n = max([i.get("land_n") or 0 for i in q["items"]], default=0)
+            for p in held:
+                if p["key"] in now_busy:
+                    raise ValueError("{} was queued meanwhile: try again".format(p["key"]))
+            for n, p in enumerate(held, n + 1):
+                item = next((i for i in q["items"] if i["key"] == p["key"]), None)
+                q["items"] = [i for i in q["items"] if i["key"] != p["key"]]
+                if item is None:  # of a night that ended, or never the queue's: it joins the live line as a copy
+                    item = {**p["last"], "night": None} if p["last"] else self._item(p["key"])
+                for f in self.LAND_DROPS:
+                    item.pop(f, None)
+                hub_base._STOP_ASKED.discard(p["key"])
+                item.update(p["fields"], state="recheck", land_n=n, started=None, ended=None, checked=None, review=None,
+                            verdict=None, rechecks=0, note="queued to land from its branch {}; no worker runs".format(p["branch"]))
+                self.timer_recheck(item, None)
+                item["recheck_due"] = True  # due at once, all of them in this one write: their order holds from the start
+                q["items"].append(item)
+        try:
+            self._queue_write(None, change)
+        except Exception:
+            self._reopen_held([p["key"] for p in held])
+            raise
+        self.tickets(fresh=True)  # the claims just taken
+        return {"ok": True, "queued": [{"key": p["key"], "branch": p["branch"], "others": p["others"]} for p in held],
+                "left_out": left}
+
+    def _land_busy(self) -> dict[str, str]:
+        """(the lock is held) Each ticket the queue holds or has yet to run -> its item's state."""
+        return {k: i["state"] for i in self._data["queue"]["items"] if i["kind"] == "ticket"
+                and i["state"] not in self.NIGHT_ENDED for k in sbqueue.item_keys(i)}
+
+    def _branch_ticket(self, r: hub_git.UnlandedBranch, rows: Sequence[TicketRow]) -> TicketRow | None:
+        """The open ticket whose work a hub branch holds: the one it is named after (tree_of, with the -2 or -bundle
+        a later try adds), or, once that ticket moved to another map, the one with its project and number."""
+        m = re.fullmatch(r"(sb/.+-(\d{3,}))(?:-(?:\d{1,2}|bundle))?", r["branch"])
+        if not m:
+            return None
+        real = os.path.realpath(r["repo"])
+        same = [t for t in rows if int(t["num"]) == int(m.group(2)) and t.get("repo")
+                and os.path.realpath(str(t["repo"])) == real]
+        named = [t for t in same if hub_git.tree_of(self.home, r["repo"], t["map"], t["num"])[1] == m.group(1)]
+        trailer = r["trailer"] or ""
+        if len(named) == 1:
+            return named[0]
+        told = [t for t in named if trailer == "{}/{:03d}".format(t["map"], int(t["num"]))]
+        moved = [t for t in same if trailer.split("/")[0] == t["map"].split("/")[0]
+                 and trailer.rsplit("/", 1)[-1] == "{:03d}".format(int(t["num"]))]
+        return next(iter(told or ([] if named else moved)), None)
+
+    def _land_closed(self, r: hub_git.UnlandedBranch) -> LeftOut:
+        """Why a hub branch with no open ticket does not land, under its ticket's key when its newest commit names it."""
+        name, _, num = (r["trailer"] or "").rpartition("/")
+        if not name or not num.isdigit() or not re.search(r"-{:03d}(-(\d{{1,2}}|bundle))?$".format(int(num)), r["branch"]):
+            return {"key": r["branch"], "reason": "no open ticket is known for this branch; it stays"}
+        return {"key": "{}#{}".format(name, int(num)), "reason": "{}; its branch {} is not landed and stays".format(
+            self._land_status(name, int(num)), r["branch"])}
+
+    def _land_status(self, name: str, num: int) -> str:
+        """Where a ticket that is not in the open list stands: `resolved`, `out-of-scope`, or that it is unknown."""
+        try:
+            t = next((t for t in self.map_tickets(name)["tickets"] if int(t["num"]) == num), None)
+        except KeyError:
+            t = None
+        return str(t["status"]) if t else "no such ticket"
+
+    def _land_plan(self, key: str, t: TicketRow | None, found: Sequence[hub_git.UnlandedBranch],
+                   busy: Mapping[str, str]) -> dict[str, Any] | str | None:
+        """What queue_land needs to queue ticket `key`, why it is left out, or None: it has no branch to land. Runs git,
+        so outside the lock."""
+        if t is None:
+            name, _, num = key.rpartition("#")
+            return self._land_status(name, int(num)) if num.isdigit() else "not a ticket key (map#N)"
+        repo, layer = str(t.get("repo") or ""), sbqueue.layer_of(t)
+        ahead = [r for r in found if not layer or hub_git.commits_ahead(repo, r["branch"], layer) != 0]
+        if key in busy:
+            return "already in the queue: " + busy[key]
+        if t["status"] != "open":  # a hub claim with no item is a run outside the queue (run-ticket): not ours to take
+            return hub_run._ticket_now(t)
+        if not ahead:
+            return None
+        at = {r["branch"]: int(hub_git._git(repo, "log", "-1", "--format=%ct", r["branch"]) or 0) for r in ahead}
+        ahead = sorted(ahead, key=lambda r: (at[r["branch"]], r["branch"]), reverse=True)
+        r, branch = ahead[0], ahead[0]["branch"]
+        others = [o["branch"] for o in ahead[1:]]
+        if branch.endswith("-bundle"):
+            return "its newest branch {} holds a bundle's work, other tickets' too: land it by hand".format(branch)
+        if r["tree"] and not Path(os.path.realpath(r["tree"])).is_relative_to(os.path.realpath(Path(self.home) / "worktrees")):
+            return "its branch {} is checked out in {}, which is not the hub's folder".format(branch, r["tree"])
+        last = self._ever_find(key) or {}
+        fork = hub_git._git(repo, "merge-base", branch, layer or "HEAD")
+
+        def base(f: str) -> str | None:  # what its run recorded, while it is still under this very branch
+            sha = last.get(f) if last.get("branch") == branch else None
+            return sha if sha and hub_git._git_run(repo, "merge-base", "--is-ancestor", sha, branch)[0] == 0 else None
+        sha = base("base_sha") or fork
+        if not sha:
+            return "its branch {} shares no commit with {}".format(branch, layer or "the checkout")
+        fields = {"repo": repo, "map": t["map"], "title": t["title"], "paths": list(t.get("paths") or []), "layer": layer,
+                  "branch": branch, "tree": r["tree"] or hub_git.tree_of(self.home, repo, t["map"], t["num"])[0],
+                  "commit": hub_git._git(repo, "rev-parse", branch), "base_sha": sha, "first_base": base("first_base") or sha,
+                  **hub_run.frozen_of(t)}
+        return {"key": key, "row": t, "branch": branch, "others": others, "at": at[branch], "last": last, "fields": fields}
+
     @staticmethod
     def _recheck_spent(item: Mapping[str, Any]) -> bool:
         """A ticket that failed because its rechecks ran out (Supervisor._apply): Recheck takes it up again."""
@@ -3401,6 +3584,7 @@ EVENT_KINDS: dict[str, Callable[[Hub, dict[str, Any]], Mapping[str, Any]]] = {
     "queue/job": lambda h, d: h.queue_job(d["project"], d["prompt"], d.get("agent"), d.get("model"), d.get("name"),
                                           d.get("at") or None),
     "queue/integrate": lambda h, d: h.queue_integrate(d["keys"]),
+    "queue/land": lambda h, d: h.queue_land(d.get("keys")),
     "queue/remove_job": lambda h, d: h.queue_remove_job(d["key"], d["version"]),
     "queue/stop": lambda h, d: h.queue_stop(d["key"], d["reason"], d["version"]),
     "queue/item_agent": lambda h, d: h.queue_item_agent(d["key"], d["name"] if "name" in d else _KEEP,

@@ -1067,7 +1067,11 @@ class TicketRun:
         """A try that failed (its check, its landing, its time, no commit): `retry`, queued again at the front from
         its kept work with every try's reason, up to TRIES_MAX tries, from OPUS_FROM on Opus; `failed` for the owner
         after the last, or once the same failure came SAME_MAX tries in a row with no new commit. A stop at a limit
-        or a logout never gets here: it is no try."""
+        or a logout never gets here: it is no try. An item queued only to land (`land_n`, Hub.queue_land) fails at
+        once: no worker runs for it."""
+        if item.get("land_n"):
+            return self.fail(item, run, reason + "\nIt was queued only to land, so no worker runs again: it waits for you.",
+                             sha, checks)
         t = run["t"]
         fails: list[FailRecord] = list(item.get("fails") or []) + [{"model": item.get("model") or t.get("tier") or "sonnet",
                                                    "why": hub_base.firstline(reason)[:300], "commit": sha}]
