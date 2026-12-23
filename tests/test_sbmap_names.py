@@ -47,8 +47,7 @@ class NamesCase(VaultCase):
         return next(self.vault.glob("wayfinder/r/m/issues/001*.md")).read_text(encoding="utf-8")
 
     def warnings(self, r):
-        return [line for line in r.stderr.splitlines()  # the line about guessing paths is ticket 291's
-                if line.startswith("sbmap:") and not line.startswith("sbmap: paths not guessed:")]
+        return [line for line in r.stderr.splitlines() if line.startswith("sbmap:")]
 
 
 class FakeSemTest(NamesCase):
