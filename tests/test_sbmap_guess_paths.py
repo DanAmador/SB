@@ -40,7 +40,8 @@ class GuessPathsTest(VaultCase):
             "if len(names) == 1:\n"
             "    print(json.dumps(MAPPING.get(names[0], [])))\n"
             "else:\n"
-            "    print(json.dumps([{'query': n, 'matches': MAPPING.get(n, [])} for n in names]))\n",
+            "    print(json.dumps([{'query': n, 'matches': MAPPING.get(n, [])} for n in names]))\n"
+            "    sys.exit(0 if any(MAPPING.get(n) for n in names) else 1)  # as real sem: all names missing\n",
             encoding="utf-8",
         )
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -65,6 +66,18 @@ class GuessPathsTest(VaultCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(Path(calls[0]["cwd"]).resolve(), self.repo.resolve())
         self.assertEqual(calls[0]["args"], ["find", "--json", "--", "parse_config"])
+
+    def test_unknown_names_keep_the_backticked_paths(self):
+        """Real sem exits 1, with valid JSON, when two or more names all miss: no match, not a failed lookup."""
+        path = self.fake_sem({})
+        r = self.sb("new", MAP, "--title", "Add `new_one` and `new_two` to `docs/guide.md`", "--why", "Why.",
+                    "--done-when", "1. Command: python3 -m unittest passes.", "--no-sync", path=path)
+        self.assertEqual(r.stderr, "")
+        self.assertIn("paths:\n  - docs/guide.md\npaths_from: sem\n", self.ticket_text(1))
+        r = self.sb("new", MAP, "--title", "Add `new_three` and `new_four`", "--why", "Why.",
+                    "--done-when", "1. Command: python3 -m unittest passes.", "--no-sync", path=path)
+        self.assertEqual(r.stderr.strip(), "sbmap: paths not guessed: no match in at most 3 places")
+        self.assertNotIn("paths:", self.ticket_text(2))
 
     def test_new_without_sem_keeps_no_paths_and_prints_reason(self):
         r = self.sb("new", MAP, "--title", "Fix `parse_config`", "--why", "It crashes.",
@@ -226,6 +239,12 @@ class GuessPathsTest(VaultCase):
         self.assertIn("paths:\n  - src/cfg.py\npaths_from: sem\n", t2)
         self.assertIn("paths_from: sem\n", t2)
         self.assertNotIn("m0.py", t2)
+
+        # Two names that both miss: real sem exits 1 here, and the backticked file still counts
+        r = self.sb("new", MAP, "--title", "Add `new_one` and `new_two` to `src/cfg.py`", "--why", "Real sem miss.",
+                    "--done-when", "1. Command: python3 -m unittest passes.", "--no-sync", path=path)
+        self.assertEqual(r.stderr, "")
+        self.assertIn("paths:\n  - src/cfg.py\npaths_from: sem\n", self.ticket_text(3))
 
 
 if __name__ == "__main__":
