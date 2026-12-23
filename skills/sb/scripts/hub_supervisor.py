@@ -2728,9 +2728,10 @@ class Supervisor:
         its run has ended (no item of it queued, running or in checks; a paused queue's queued items do not count),
         or at once with `now` (the owner's Review now), or when one of them is left in `review` by a hub that
         stopped while that review ran. A busy map does not wait for its run to end either (ticket 295): it gets one
-        once REVIEW_AFTER_TICKETS landed tickets wait, or REVIEW_AFTER after the first of them landed. One review at
-        a time per map: a map with one running waits for it, and a running review's tickets are never taken again,
-        so each ticket is judged once and a later review takes only the leftovers. Returns the maps started."""
+        once REVIEW_AFTER_TICKETS landed tickets wait, or REVIEW_AFTER after the first of them landed (an unclosed
+        ticket, judged already, counts toward neither). One review at a time per map: a map with one running waits
+        for it, and a running review's tickets are never taken again, so each ticket is judged once and a later
+        review takes only the leftovers. Returns the maps started."""
         with self.review_lock:
             return self._start_reviews_locked(now, only)
 
@@ -2796,11 +2797,14 @@ class Supervisor:
             # a landed research or gate ticket is judged at once: what waits on it starts only after its verdict
             types = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
             t = self.hub.now()
+            # an unclosed ticket is judged already (only its close is left): it stays in its map's group, which ends it
+            # once it is closed, but it never makes the group due
+            new = {m: [i for i in g if not i.get("unclosed")] for m, g in groups.items()}
             groups = {m: g for m, g in groups.items() if m not in self.reviews and (
-                now or m not in busy or len(g) >= hub_base.REVIEW_AFTER_TICKETS
-                or t - min(i.get("landed_at") or t for i in g) >= hub_base.REVIEW_AFTER
+                now or m not in busy or len(new[m]) >= hub_base.REVIEW_AFTER_TICKETS
+                or t - min((i.get("landed_at") or t for i in new[m]), default=t) >= hub_base.REVIEW_AFTER
                 or any(i["state"] == "review" or i["state"] == "landed"
-                       and not sbqueue.frees_on_landing(types.get(i["key"])) for i in g))}
+                       and not sbqueue.frees_on_landing(types.get(i["key"])) for i in new[m]))}
         # why each landed ticket still waits: its map's running review, or the tickets its map's run has yet to end
         holds: dict[str, Mapping[str, Any]] = {
             key: {"reviewing": True} if m in self.reviews else busy.get(m, {})

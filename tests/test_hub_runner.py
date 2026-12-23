@@ -2443,6 +2443,44 @@ class BusyMapReviewTest(RunnerCase):
         self.assertIs(self.sup.reviews["repo/one"], running)
         self.assertEqual([self.state_of(k) for k in self.keys(5, 6)], ["landed", "landed"])
 
+    def unclosed_first(self):
+        """Ticket 1 landed and judged, its close timed out every time: the hub's own `unclosed` landed item."""
+        real = subprocess.run
+
+        def run(cmd, *a, **kw):  # never gets as far as writing anything: the ticket stays open
+            if "resolve" in cmd[2:3] and cmd[4] == "001":
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return real(cmd, *a, **kw)
+        patcher = mock.patch.object(subprocess, "run", run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.only(1)
+        self.until(lambda: self.items().get("repo/one#1", {}).get("unclosed"))
+        self.assertEqual(self.reviewed_keys(), [self.keys(1)])
+        self.assertIn(1, self.open_tickets())
+
+    def test_an_unclosed_ticket_counts_toward_neither_the_four_nor_the_hour(self):
+        self.unclosed_first()
+        self.clock.t += 2 * 3600  # its old landing is past the hour
+        self.modes = {"repo/one#5": "hang"}
+        self.only(2, 3, 4, 5)
+        self.until(lambda: [self.state_of(k) for k in self.keys(2, 3, 4, 5)] == ["landed"] * 3 + ["running"])
+        self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [self.keys(1)])  # three wait for their second pass, not four
+        self.clock.t += 3600
+        self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [self.keys(1), self.keys(2, 3, 4)])
+        self.assertTrue(self.items()["repo/one#1"]["unclosed"])
+
+    def test_an_unclosed_research_ticket_does_not_start_a_busy_maps_review_at_once(self):
+        self.sb("set", "repo/one", "001", "type=research", "--no-sync")
+        self.unclosed_first()
+        self.modes = {"repo/one#3": "hang"}
+        self.only(2, 3)
+        self.until(lambda: [self.state_of(k) for k in self.keys(2, 3)] == ["landed", "running"])
+        self.sup.tick()
+        self.assertEqual(self.reviewed_keys(), [self.keys(1)])
+
 
 class ReviewRetryTest(RunnerCase):
     """A ticket the review judges partly or not met gets one more try (the item's `redo`), briefed with the review's
