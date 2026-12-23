@@ -1,5 +1,6 @@
 """checkout_lock clears a crashed git's leftover index.lock even while git's file watcher (fsmonitor--daemon) runs
-in the checkout (sk4te, 2026-12-12: the watcher was taken for the lock's holder, so the lock stayed all night)."""
+in the checkout (sk4te, 2026-12-12: the watcher was taken for the lock's holder, so the lock stayed all night), or a git
+that started after the lock was made (sb-workflow, 2026-12-23: the hub's own scans kept one)."""
 import os
 import shutil
 import subprocess
@@ -8,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_hub_runner import git, make_repo
 import hub_git
@@ -43,16 +45,40 @@ class FsmonitorLockTest(unittest.TestCase):
         self.assertIsNone(hub_git.checkout_lock(self.repo))
         self.assertFalse(self.lock.exists())
 
-    def test_an_old_lock_is_kept_while_a_live_git_that_is_not_the_file_watcher_works_in_the_checkout(self):
+    def live_git(self):
         (self.tmp / "bin").mkdir()
         p = run_named_git(self.tmp / "bin", self.repo)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         time.sleep(0.3)
-        why = hub_git.checkout_lock(self.repo)
+        return p
+
+    def test_an_old_lock_is_kept_while_a_git_that_started_before_it_works_in_the_checkout(self):
+        p = self.live_git()
+        os.utime(self.lock)  # written after that git started: it may be its own
+        with mock.patch.object(hub_git, "STALE_LOCK_AGE", 0):
+            why = hub_git.checkout_lock(self.repo)
         self.assertIn(hub_git.CHECKOUT_LOCKED, why or "")
         self.assertIn("{} git".format(p.pid), why or "")
         self.assertTrue(self.lock.exists())
+
+    def test_an_old_lock_is_removed_while_a_git_that_started_after_it_works_in_the_checkout(self):
+        p = self.live_git()  # as the hub's own scan for unlanded work, which runs nearly all the time
+        self.assertEqual(hub_git._lock_users(self.repo, self.lock), [])
+        self.assertIsNone(hub_git.checkout_lock(self.repo))
+        self.assertFalse(self.lock.exists())
+        self.assertIsNone(p.poll())  # it still ran
+
+    def test_a_git_whose_age_ps_does_not_give_may_own_the_lock(self):
+        p = self.live_git()
+        with mock.patch.object(hub_git, "_elapsed", return_value=None):
+            why = hub_git.checkout_lock(self.repo)
+        self.assertIn("{} git".format(p.pid), why or "")
+        self.assertTrue(self.lock.exists())
+
+    def test_ps_elapsed_times_are_read(self):
+        for text, seconds in (("00:07", 7), ("02:05", 125), ("01:00:01", 3601), ("2-01:00:00", 176400), ("", None), ("-", None)):
+            self.assertEqual(hub_git._elapsed(text), seconds, text)
 
 
 if __name__ == "__main__":

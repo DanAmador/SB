@@ -93,8 +93,8 @@ def _git_run(repo: str | Path, *args: str | Path, timeout: float = 120, strip: b
         time.sleep(0.25)  # another git in this checkout holds its index for a moment: wait it out
 
 
-# A checkout's index.lock that no process holds open, with no git running in the checkout, is a crashed git's
-# leftover once it is STALE_LOCK_AGE old: the hub removes it before it lands (2026-11-19: one left at 17:52 in
+# A checkout's index.lock that no process holds open, with no git running in the checkout since before the lock was
+# written, is a crashed git's leftover once it is STALE_LOCK_AGE old: the hub removes it before it lands (2026-11-19: one left at 17:52 in
 # sk4te failed every landing for hours, and each failure ran its worker again). A younger or held one is waited for:
 # the ticket is held (CHECKOUT_LOCKED), not failed, and tries to land again every LOCK_POLL seconds.
 STALE_LOCK_AGE = 10 * 60
@@ -102,10 +102,21 @@ LOCK_POLL = 60
 CHECKOUT_LOCKED = "another git holds the checkout's index.lock"
 
 
+def _elapsed(etime: str) -> int | None:
+    """Seconds in ps's etime, [[dd-]hh:]mm:ss; None when it is anything else."""
+    m = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", etime)
+    if not m:
+        return None
+    d, h, mi, s = (int(x or 0) for x in m.groups())
+    return ((d * 24 + h) * 60 + mi) * 60 + s
+
+
 def _lock_users(repo: str | Path, lock: str | Path) -> list[str] | None:
-    """Processes that may still own `lock`: those holding it open, and git processes working in `repo`, as
-    'pid name' strings; None when lsof could not tell."""
+    """Processes that may still own `lock`: those holding it open, and git processes working in `repo` that started
+    before it was last written, as 'pid name' strings; None when lsof could not tell. A git that started later cannot
+    have made it: the hub's own scans run one after another, and counting them kept a dead lock (2026-12-23)."""
     try:
+        written = os.stat(lock).st_mtime
         lsof = shutil.which("lsof") or "/usr/sbin/lsof"  # launchd's and the tests' PATH may lack /usr/sbin
         r = subprocess.run([lsof, "-F", "pc", "--", str(lock)], capture_output=True, text=True, timeout=10)
         users: list[str] = []
@@ -117,10 +128,15 @@ def _lock_users(repo: str | Path, lock: str | Path) -> list[str] | None:
                 users.append("{} {}".format(pid, line[1:]))
         gits = subprocess.run([shutil.which("pgrep") or "/usr/bin/pgrep", "-x", "git"], capture_output=True, text=True, timeout=10).stdout.split()
         if gits:  # git's file watcher (fsmonitor--daemon) lives in the checkout for days and never holds the lock
-            ps = subprocess.run([shutil.which("ps") or "/bin/ps", "-o", "pid=,command=", "-p", ",".join(gits)],
+            ps = subprocess.run([shutil.which("ps") or "/bin/ps", "-o", "pid=,etime=,command=", "-p", ",".join(gits)],
                                 capture_output=True, text=True, timeout=10).stdout
-            watchers = {ln.split()[0] for ln in ps.splitlines() if ln.split() and "fsmonitor--daemon" in ln}
-            gits = [g for g in gits if g not in watchers]
+            now, no_owner = time.time(), set[str]()
+            for f in (ln.split(None, 2) for ln in ps.splitlines()):
+                ran = _elapsed(f[1]) if len(f) > 1 else None
+                # 2 s: etime is in whole seconds; a time ps did not give counts as an owner
+                if len(f) > 1 and ("fsmonitor--daemon" in f[-1] or (ran is not None and now - ran > written + 2)):
+                    no_owner.add(f[0])
+            gits = [g for g in gits if g not in no_owner]
         if gits:
             r = subprocess.run([lsof, "-a", "-d", "cwd", "-F", "pn", "-p", ",".join(gits)], capture_output=True,
                                text=True, timeout=10)
