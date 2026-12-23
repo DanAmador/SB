@@ -5,13 +5,13 @@ test("the Usage panel shows the agy agent's tokens of today and per ticket", asy
   await page.goto("/next/?view=run");
   await page.getByTestId("status-button").click();
   await expect(page.getByTestId("status")).toBeVisible();
+  await page.getByRole("tab", { name: "Models" }).click();
   // the account list shows agy's tokens in place of the 5-hour and week bars it has no reading for
   const row = page.getByTestId("status").locator('[data-account="agy"]');
   await expect(row.getByTestId("agy-tokens")).toBeVisible();
   await expect(row.getByTestId("agy-tokens")).toHaveText(/^Today 1\.3M tokens over 3 runs · no quota share, not paced$/);
   if (process.env.SB_E2E_SHOTS) await page.screenshot({ path: `${process.env.SB_E2E_SHOTS}/accounts-agy.png` });
-  const panel = page.getByTestId("usage-fold");
-  await panel.locator("summary").click();
+  const panel = page.getByTestId("usage");
   await expect(panel.getByText("Today: 1.3M tokens")).toBeVisible();
   await expect(panel.getByText(/over 3 runs \(1\.3M in, 41k out\)/)).toBeVisible();
   await expect(panel.getByText(/About 442k tokens a ticket\./)).toBeVisible();
@@ -35,13 +35,13 @@ test("shows the agy quota limit and reset time in the account row and Usage pane
   await page.goto("/next/?view=run");
   await page.getByTestId("status-button").click();
   await expect(page.getByTestId("status")).toBeVisible();
+  await page.getByRole("tab", { name: "Models" }).click();
   const row = page.getByTestId("status").locator('[data-account="agy"]');
   await expect(row.getByTestId("agy-limit")).toBeVisible();
   await expect(row.getByText("Quota limit")).toBeVisible();
   await expect(row.getByTestId("agy-tokens")).toHaveText(/^resets .+ · Today 1\.3M tokens$/);
   await expect(row.getByRole("progressbar", { name: "Antigravity quota limit" })).toHaveAttribute("aria-valuenow", "100");
-  const panel = page.getByTestId("usage-fold");
-  await panel.locator("summary").click();
+  const panel = page.getByTestId("usage");
   await expect(panel.getByTestId("agy-usage-limit")).toHaveText(/^At its quota limit: nothing starts here until .+\.$/);
 });
 
@@ -64,11 +64,11 @@ test("shows agy's 5-hour and weekly quota bars when agy usage readings are prese
   await page.goto("/next/?view=run");
   await page.getByTestId("status-button").click();
   await expect(page.getByTestId("status")).toBeVisible();
+  await page.getByRole("tab", { name: "Models" }).click();
   const row = page.getByTestId("status").locator('[data-account="agy"]');
   await expect(row.getByTestId("bar-5 hours")).toContainText("8%");
   await expect(row.getByTestId("bar-week")).toContainText("3%");
-  const panel = page.getByTestId("usage-fold");
-  await panel.locator("summary").click();
+  const panel = page.getByTestId("usage");
   await expect(panel.getByText("8% used")).toBeVisible();
   await expect(panel.getByText("Today: 1.3M tokens")).toBeVisible();
 });

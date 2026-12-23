@@ -179,67 +179,51 @@ export function TickBar({ items }: { items: readonly QueueItem[] }): React.JSX.E
 
 // ---- how many run at once, and who is in the pool ----
 
-/** How many each repo runs at once and which accounts take work, each with its two usage bars; the toolbar's Status holds it. */
-export function Limits(): React.JSX.Element | null {
+/** How many tickets each repo runs at once, and the final review; the Run tab of the toolbar's Status holds it. */
+export function Limits(): React.JSX.Element {
   const { state, queueWrite, down, busy } = useBoard();
   const repos = repoLines(state.queue);
-  const accounts = accountLines(state);
-  if (repos.length === 0 && accounts.length === 0) return null;
   const can = !down && !busy;
-  const pool = poolOf(state);
   return (
-    <section aria-label="Limits and accounts" className="flex flex-col gap-2">
-      <SectionTitle>At once, and on which account</SectionTitle>
-      <div className="flex flex-col divide-y rounded-xl border bg-card">
-        {repos.map((r) => (
-          <div key={r.repo} data-testid="repo-line" data-repo={r.name} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm">
-            <div className="min-w-0 flex-[1_1_14rem]">
-              <p className="truncate font-medium">{r.name}</p>
-              <p data-testid="repo-words" className="text-xs text-muted-foreground">{r.words}</p>
+    <section aria-label="At once" className="flex flex-col gap-2">
+      <SectionTitle>At once</SectionTitle>
+      {repos.length > 0 && (
+        <div className="flex flex-col divide-y rounded-xl border bg-card">
+          {repos.map((r) => (
+            <div key={r.repo} data-testid="repo-line" data-repo={r.name} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm">
+              <div className="min-w-0 flex-[1_1_14rem]">
+                <p className="truncate font-medium">{r.name}</p>
+                <p data-testid="repo-words" className="text-xs text-muted-foreground">{r.words}</p>
+              </div>
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  disabled={!can || r.atOnce <= 1}
+                  aria-label={`Run one fewer at once in ${r.name}`}
+                  onClick={() => {
+                    void queueWrite("POST /api/queue/parallel", { repo: r.repo, n: r.atOnce - 1, version: state.queue.version }, `${r.name} runs ${String(r.atOnce - 1)} at once.`);
+                  }}
+                >
+                  <IconMinus aria-hidden />
+                </Button>
+                <span className="w-5 text-center tabular-nums" aria-hidden>{r.atOnce}</span>
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  disabled={!can || r.atOnce >= 8}
+                  aria-label={`Run one more at once in ${r.name}`}
+                  onClick={() => {
+                    void queueWrite("POST /api/queue/parallel", { repo: r.repo, n: r.atOnce + 1, version: state.queue.version }, `${r.name} runs ${String(r.atOnce + 1)} at once.`);
+                  }}
+                >
+                  <IconPlus aria-hidden />
+                </Button>
+              </div>
             </div>
-            <div className="ml-auto flex shrink-0 items-center gap-1">
-              <Button
-                variant="outline"
-                size="icon-sm"
-                disabled={!can || r.atOnce <= 1}
-                aria-label={`Run one fewer at once in ${r.name}`}
-                onClick={() => {
-                  void queueWrite("POST /api/queue/parallel", { repo: r.repo, n: r.atOnce - 1, version: state.queue.version }, `${r.name} runs ${String(r.atOnce - 1)} at once.`);
-                }}
-              >
-                <IconMinus aria-hidden />
-              </Button>
-              <span className="w-5 text-center tabular-nums" aria-hidden>{r.atOnce}</span>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                disabled={!can || r.atOnce >= 8}
-                aria-label={`Run one more at once in ${r.name}`}
-                onClick={() => {
-                  void queueWrite("POST /api/queue/parallel", { repo: r.repo, n: r.atOnce + 1, version: state.queue.version }, `${r.name} runs ${String(r.atOnce + 1)} at once.`);
-                }}
-              >
-                <IconPlus aria-hidden />
-              </Button>
-            </div>
-          </div>
-        ))}
-        {accounts.map((a) => (
-          <AccountRow
-            key={a.name}
-            a={a}
-            entry={state.installed[a.name]}
-            kind={state.installed[a.name]?.kind}
-            models={state.installed[a.name]?.models}
-            now={state.now}
-            disabled={!can || (a.inPool && pool.length <= 1)}
-            onSwitch={() => {
-              const next = poolWith(pool, a.name, !a.inPool);
-              if (next !== null) void queueWrite("POST /api/queue/agents", { names: next, version: state.queue.version }, a.inPool ? `${a.name} is out of the run's accounts.` : `${a.name} is in the run's accounts.`);
-            }}
-          />
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
       <label className="flex items-center gap-2 px-1 text-sm">
         <input
           type="checkbox"
@@ -257,6 +241,37 @@ export function Limits(): React.JSX.Element | null {
         />
         Final review after the last ticket
       </label>
+    </section>
+  );
+}
+
+/** Which accounts take work, each with its two usage bars; the Models tab of the toolbar's Status holds it. */
+export function Accounts(): React.JSX.Element | null {
+  const { state, queueWrite, down, busy } = useBoard();
+  const accounts = accountLines(state);
+  if (accounts.length === 0) return null;
+  const can = !down && !busy;
+  const pool = poolOf(state);
+  return (
+    <section aria-label="Accounts" className="flex flex-col gap-2">
+      <SectionTitle>Accounts in the run</SectionTitle>
+      <div className="flex flex-col divide-y rounded-xl border bg-card">
+        {accounts.map((a) => (
+          <AccountRow
+            key={a.name}
+            a={a}
+            entry={state.installed[a.name]}
+            kind={state.installed[a.name]?.kind}
+            models={state.installed[a.name]?.models}
+            now={state.now}
+            disabled={!can || (a.inPool && pool.length <= 1)}
+            onSwitch={() => {
+              const next = poolWith(pool, a.name, !a.inPool);
+              if (next !== null) void queueWrite("POST /api/queue/agents", { names: next, version: state.queue.version }, a.inPool ? `${a.name} is out of the run's accounts.` : `${a.name} is in the run's accounts.`);
+            }}
+          />
+        ))}
+      </div>
     </section>
   );
 }

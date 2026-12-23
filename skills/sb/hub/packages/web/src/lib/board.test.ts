@@ -16,6 +16,7 @@ import {
   endedToday,
   endsAt,
   mapEtas,
+  timeLeft,
   queueView,
   scopeItems,
   scopeWaits,
@@ -571,5 +572,11 @@ describe("brokenBuilds", () => {
   it("says nothing when no build is broken", () => {
     expect(brokenBuilds(undefined, title)).toEqual([]);
     expect(brokenBuilds({ "/r": { green: "abc" } }, title)).toEqual([]);
+  });
+});
+
+describe("timeLeft", () => {
+  it("says hours and minutes, and drops a part that is zero", () => {
+    expect([0, 29, 60, 25 * 60, 3599, 7200, 7800, 90000].map(timeLeft)).toEqual(["under 1 min", "under 1 min", "1 min", "25 min", "1 h", "2 h", "2 h 10 min", "25 h"]);
   });
 });

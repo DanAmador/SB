@@ -783,6 +783,13 @@ export function dur(secs: number): string {
 }
 export const ago = (now: number, t: number | null | undefined): string => `${dur(now - (t ?? 0))} ago`;
 export const hm = (sec: number): string => new Date(sec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** Time left until an estimated end, in words: "2 h 10 min", "25 min", "under 1 min". */
+export function timeLeft(secs: number): string {
+  const min = Math.round(secs / 60);
+  if (min < 1) return "under 1 min";
+  const h = Math.floor(min / 60);
+  return [h > 0 ? `${String(h)} h` : "", min % 60 > 0 ? `${String(min % 60)} min` : ""].filter(Boolean).join(" ");
+}
 export const plural = (n: number, w: string, ws?: string): string => `${String(n)} ${n === 1 ? w : (ws ?? `${w}s`)}`;
 
 /** The next epoch the clock shows HH:MM, or null for anything else. */

@@ -1526,14 +1526,14 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
     await expect(line.getByTestId("repo-words")).toContainText("of 2 at once");
   });
 
-  test("the toolbar shows when the run should finish, with no time input; final review lives in the Run settings", async ({ page }) => {
+  test("the toolbar shows the time the run has left, with no time input; final review lives in the Run settings", async ({ page }) => {
     await page.goto("/next/?view=run");
     await expect(page.locator("input[type=time]")).toHaveCount(0);
     const chip = page.getByTestId("status-button");
-    await expect(chip).toContainText(/Done ~\d/);
+    await expect(chip).toContainText(/^~.+ left$/);
     await chip.click();
     await expect(page.locator("input[type=time]")).toHaveCount(0);
-    // the Status fold-out: what runs, then at once and accounts, then the finish times folded away
+    // the Status fold-out: what runs, then at once, then each map's time left folded away
     await expect(page.getByTestId("status").getByRole("list", { name: "Running now" })).toBeVisible();
     await page.getByTestId("eta-fold").locator(":scope > summary").click();
     // earlier tests may have queued more; the demo board's queued ticket is always listed
@@ -1552,6 +1552,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
   test("an account's two bars, and its switch calls the agents route", async ({ page }) => {
     await page.goto("/next/?view=run");
     await page.getByTestId("status-button").click();
+    await page.getByRole("tab", { name: "Models" }).click();
     const spare = page.locator("[data-testid=account-line][data-account='spare']");
     await expect(spare.getByRole("progressbar", { name: "5 hours use" })).toHaveAttribute("aria-valuenow", "90");
     await expect(spare.getByRole("progressbar", { name: "week use" })).toHaveAttribute("aria-valuenow", "70");
