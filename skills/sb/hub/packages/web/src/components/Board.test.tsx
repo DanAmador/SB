@@ -48,7 +48,7 @@ describe("the board's first state read", () => {
       if (screen.queryByText(/The hub is not answering/) !== null) offline();
     });
     watch.observe(document.body, { childList: true, subtree: true, characterData: true });
-    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
     watch.disconnect();
     // At least the failed read and one more: at load 45 the board's poll had already read a third time (2026-12-07).
     expect(states).toBeGreaterThanOrEqual(2);
@@ -63,7 +63,7 @@ describe("the board's first state read", () => {
     app();
     await screen.findByText(/The hub is not answering/, undefined, { timeout: 4000 });
     up = true;
-    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 10000 });
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 10000 });
   }, 20000);
 });
 
@@ -97,7 +97,7 @@ describe("a field the page does not expect", () => {
       ? new Response(JSON.stringify(odd()), { status: 200, headers: { "Content-Type": "application/json", "X-Hub-Problem": "locks.port:5173.by" } })
       : json({ ok: false }, 404))));
     app();
-    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
     expect(screen.getByText("the hub sent something this page does not know: locks.port:5173.by")).not.toBeNull();
     expect(screen.queryByText(/The hub is not answering/)).toBeNull();
   });
@@ -105,7 +105,7 @@ describe("a field the page does not expect", () => {
   it("with no header: no banner", async () => {
     vi.stubGlobal("fetch", vi.fn((input: string) => Promise.resolve(input.startsWith("/api/state") ? json(real("state.json")) : json({ ok: false }, 404))));
     app();
-    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
     expect(screen.queryByText(/this page does not know/)).toBeNull();
   });
 });

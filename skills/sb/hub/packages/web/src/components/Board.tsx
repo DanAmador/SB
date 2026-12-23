@@ -26,7 +26,6 @@ import { RunHead } from "./RunHead.tsx";
 import { RunView } from "./RunView.tsx";
 import { DetailSheet } from "./TicketSheet.tsx";
 import { Toolbar } from "./Toolbar.tsx";
-import { WaitsView } from "./WaitsView.tsx";
 
 /** The list rows of the view on screen, in reading order. */
 const rows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>("main [role=tabpanel]:not([hidden]) li")].filter((li) => li.querySelector("a, button") !== null && li.closest("details:not([open])") === null);
@@ -51,11 +50,16 @@ function openRow(ev: KeyboardEvent, el: HTMLElement | null): void {
   const li = el?.closest("li") ?? null;
   if (li === null || el !== li) return;
   ev.preventDefault();
+  // Home's rows keep Show details in their menu: the row names its ticket itself
+  if (li.dataset.details !== undefined) {
+    setLink({ t: li.dataset.details });
+    return;
+  }
   const go = li.querySelector<HTMLElement>("button[aria-label='Show details']") ?? li.querySelector<HTMLElement>("a, button");
   go?.click();
 }
 
-const VIEW_WORDS: Readonly<Record<View, string>> = { home: "Home", run: "Run", waits: "Waits for you", history: "History" };
+const VIEW_WORDS: Readonly<Record<View, string>> = { home: "Home", run: "Run", history: "History" };
 
 export function Board(): React.JSX.Element {
   const stateQ = useHubState();
@@ -88,12 +92,11 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
   const tree = sidebarTree(state, tickets, scope, openRest);
   const waits = scopeWaits(allWaits, scope, state);
   const alerts = waits.count;
-  // the projects with something waiting, counted before the page is narrowed, for Waits' project chips
+  // the projects with something waiting, counted before the page is narrowed, for Home's project chips
   const waitProjects = tally([...allWaits.failed, ...allWaits.done].map((i) => itemProject(i, ix.byKey.get(i.key))).concat(allWaits.tickets.map((t) => projOf(t.map))));
   const counts: Readonly<Record<View, number>> = {
-    home: 0,
+    home: alerts,
     run: liveItems(state.queue, state).filter((i) => i.state === "running" && itemInScope(scope, i)).length,
-    waits: alerts,
     history: 0,
   };
 
@@ -156,7 +159,7 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
         ev.preventDefault();
         setDialog((d) => (d.kind === "command" ? { kind: "none" } : { kind: "command" }));
-      } else if (typing || ev.metaKey || ev.ctrlKey || ev.altKey || document.querySelector("[role=dialog]")) {
+      } else if (typing || ev.metaKey || ev.ctrlKey || ev.altKey || document.querySelector("[role=dialog], [data-row-menu]")) {
         return;
       } else if (ev.key === "/") {
         // the search sits in Run's Queue tab: with none on the page, open that tab first
@@ -215,7 +218,7 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
               {VIEWS.map((v) => (
                 <TabsTrigger key={v} value={v}>
                   {VIEW_WORDS[v]}
-                  {v === "waits" ? (
+                  {v === "home" ? (
                     alerts > 0 && (
                       <span className="min-w-5 rounded-full bg-destructive px-1.5 text-xs leading-5 font-medium text-white tabular-nums" aria-label={`${String(alerts)} waiting`}>
                         {alerts}
@@ -250,14 +253,11 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
             </div>
           )}
           <TabsContent value="home" className="outline-none">
-            <HomeView w={allWaits} />
+            <HomeView w={waits} projects={waitProjects} />
           </TabsContent>
           <TabsContent value="run" className="flex flex-col gap-6 outline-none">
             <RunHead />
             <RunView />
-          </TabsContent>
-          <TabsContent value="waits" className="outline-none">
-            <WaitsView w={waits} projects={waitProjects} />
           </TabsContent>
           <TabsContent value="history" className="outline-none">
             <HistoryView />

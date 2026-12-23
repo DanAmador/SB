@@ -130,7 +130,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `waits: the hub could not start it: <error>`. No try is spent on it, because a hub error is not the ticket's fault.
   The same error in one repo's step three passes in a row **holds that repo**: nothing new starts there, its
   queued items show `waits: the hub could not <step>: <error>` (wait kind `hub`), `queue.repo_holds` names it on
-  the Run tab, and one question goes to Waits for you. **Retry** lifts the hold and the next pass tries again;
+  the Run tab, and one question goes to Home. **Retry** lifts the hold and the next pass tries again;
   a hub restart lifts every hold too. An error outside any repo still ends the pass and reaches the whole-pass
   handler (three in a row: restart onto newer code, or tell the owner).
 - **Review that cannot start**: the landed commit stays on its branch, unreviewed, and the ticket ends `failed` with
@@ -157,7 +157,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   ticket's own session file gives its cost (the rise in 5-hour use), averaged per account apart from Claude's,
   so the panel can say how many more Codex tickets fit; before the first it says there is no estimate yet.
   Every hour the hub tries each Codex account's sandbox (`codex sandbox -- true`, no model call); one that
-  cannot start takes nothing and Waits for you says so. In `workspace-write` (the default) a Codex worker writes
+  cannot start takes nothing and Home says so. In `workspace-write` (the default) a Codex worker writes
   its repo, the repo's git folder, the run folder and the vault's `wayfinder/` (`sbmap comment`, research notes). On Linux the sandbox is bubblewrap, which Ubuntu
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
@@ -174,7 +174,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `MAX_PER_AGENT` workers at once and is ranked as `AgyDriver.fit` says. Its quota stop, `RESOURCE_EXHAUSTED (code
   429): Individual quota reached ... Resets in 95h53m12s`, parks it until now plus that time (an hour when
   none is named) and the ticket goes back to the front for another pool account; `You are not logged into
-  Antigravity` signs it out, Waits for you asks the owner to run `agy` and sign in, and the usage probe runs
+  Antigravity` signs it out, Home asks the owner to run `agy` and sign in, and the usage probe runs
   `agy models` (no model call; at most every 10 minutes while work waits for it, every 30 when idle) until
   it lists models again. An agy worker runs `agy -p --dangerously-skip-permissions` (headless it cannot ask)
   with the worker guard (an agy plugin under `~/.gemini/config`). It approves every tool call itself, so on Linux
@@ -543,7 +543,7 @@ notifications use `notify-send`.
   reads the log for 90 s for a `contract mismatch`. Its record is `$SB_HUB_HOME/hub-switch.json`. When the check
   fails the hub goes back to the previous build: a worktree of that commit in `$SB_HUB_HOME/hub-previous` (the main
   checkout's packages linked in, its page built), named in `$SB_HUB_HOME/hub-pinned.json`, which the service's
-  server and `sbhub.py serve` follow; the Run tab and Waits for you say so. The next hub change that lands drops
+  server and `sbhub.py serve` follow; the Run tab and Home say so. The next hub change that lands drops
   the pin and tries the new code; to try it at once, delete `hub-pinned.json` and run `sbhub_service.sh restart`.
 - To keep one account out of a night, set the pool without it (`sbhub queue agents assembio`); an
   item already running there finishes.

@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { PhoneAnswer, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { AnswerBody, PhoneAnswer, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -38,7 +38,7 @@ const tickets = (): TicketRow[] => Tickets.parse(addLinks("GET /api/tickets", [
   ticket(1, "Draw the header"),
   ticket(2, "Drag a ticket into the queue"),
   ticket(3, "Show the queue in order"),
-  ticket(4, "Decide the colour scheme", { state: "waits for you", type: "grilling" }),
+  ticket(4, "Decide the colour scheme", { state: "waits for you", type: "grilling", question: "Which colours does the board open in?", options: [{ text: "Follow the system", recommended: true }, { text: "Always dark", recommended: false }] }),
   ticket(5, "Run the board against the real hub", { status: "claimed", state: "claimed", reason: "claimed by hub main" }),
   ticket(6, "Fix the sheet's focus", { status: "claimed", state: "claimed", reason: "claimed by hub main" }),
   ticket(8, "Read the accounts' usage", { status: "claimed", state: "claimed", reason: "claimed by hub main" }),
@@ -104,6 +104,9 @@ const bareRoute = (): unknown => {
 let liveId: string | null = "n-live";
 /** POST /api/__idle (home.spec): no run live, nothing queued, nothing asks; POST /api/__restore ends it. */
 let idle = false;
+/** What the owner answered: q1's answer, and the decision tickets ruled on (each then off the open list). */
+let answered: { answer: string; at: number } | null = null;
+const ruled = new Set<string>();
 const item = (key: string, state: QueueItem["state"]): Raw<QueueItem> => ({
   key, kind: "ticket", agent: null, state, note: "", commit: null, tries: 0, started: state === "running" ? now() - 300 : null, ended: null, ...(liveId === null ? {} : { night: liveId }),
 });
@@ -156,6 +159,19 @@ const bundles: Raw<TicketItem>[] = [
     },
   },
   { ...item("demo/batch#4", "queued"), kind: "ticket", bundle: { name: "batch pair", keys: ["demo/batch#4", "demo/batch#5"] } },
+];
+
+/**
+ * What Home sorts apart (ticket 347): a run whose commit is kept in its worktree and not on main, and a failed one with
+ * two tickets stopped behind it, the second through the first. The notes are the hub's own words (hub_supervisor's
+ * STUCK_BEHIND; tests/test_hub_queue.py, WholeMapsTest). POST /api/__behind adds them.
+ */
+const STUCK = "blocked: after Batch A (demo/batch#1, failed): the map is stuck on it";
+const behind: Raw<TicketItem>[] = [
+  { ...item("demo/board#1", "failed"), kind: "ticket", started: start - 2400, ended: start - 700, note: "check failed: pnpm lint", commit: "89abcdef01234567", tree: "/vault/trees/board-1", run: RUN, log: `${RUN}/1.log` },
+  { ...item("demo/batch#1", "failed"), kind: "ticket", started: start - 2000, ended: start - 600, note: "check failed: pnpm test", run: RUN, log: `${RUN}/b1.log` },
+  { ...item("demo/batch#2", "skipped"), kind: "ticket", ended: start - 590, note: STUCK },
+  { ...item("demo/batch#3", "skipped"), kind: "ticket", ended: start - 590, note: STUCK },
 ];
 
 // ---- runs: a live one (the queue above) and an ended one the owner stopped, with two tickets it never reached ----
@@ -288,7 +304,7 @@ function state(): State {
       "demo/board#8": { agent: "demo/board#8", role: "worker", parent: "queue", project: "/demo", state: "working", note: "reading the usage file", at: start - 400 },
     },
     locks: {}, aliases: {}, charge: { "demo/board": "s-1" }, messages, providers: {},
-    questions: idle ? {} : { q1: { agent: "s-1", q: "Ship the new board tonight?", options: ["Yes", "Not yet"], default: "Yes", asked: now() - 10, deadline: now() + 600, answer: null, by: null } },
+    questions: idle ? {} : { q1: { agent: "s-1", q: "Ship the new board tonight?", options: ["Yes", "Not yet"], default: "Yes", asked: now() - 10, deadline: now() + 600, answer: answered?.answer ?? null, by: answered === null ? null : "web", ...(answered === null ? {} : { answered: answered.at }) } },
     installed: {
       main: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.42, five_hour_resets: now() + 7200, seven_day: 0.3, seven_day_resets: now() + 3 * 86400, at: now() } },
       spare: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.9, five_hour_resets: now() + 3600, seven_day: 0.7, seven_day_resets: now() + 2 * 86400, at: now() } },
@@ -397,7 +413,7 @@ createServer((req, res) => {
       res.end(svg(new URL(req.url ?? "", "http://x").searchParams.get("name") ?? ""));
       return;
     }
-    if (req.method === "GET" && path === "/api/tickets") { send(res, 200, Tickets.parse(addLinks("GET /api/tickets", [...tickets(), ...steerRows()], ctx)).map((t) => ({ ...t, queued: queue.items.some((i) => i.key === `${t.map}#${String(t.num)}`) }))); return; }
+    if (req.method === "GET" && path === "/api/tickets") { send(res, 200, Tickets.parse(addLinks("GET /api/tickets", [...tickets().filter((t) => !ruled.has(`${t.map}#${String(t.num)}`)), ...steerRows()], ctx)).map((t) => ({ ...t, queued: queue.items.some((i) => i.key === `${t.map}#${String(t.num)}`) }))); return; }
     if (req.method === "GET" && path === "/api/__vault") { send(res, 200, { vault }); return; }
     if (req.method === "GET" && path === "/api/map") {
       const which = new URL(req.url ?? "", "http://x").searchParams.get("map");
@@ -613,6 +629,8 @@ createServer((req, res) => {
       return;
     }
     if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__behind") { queue.items = [...queue.items.filter((i) => !behind.some((b) => b.key === i.key)), ...behind]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/answer") { answered = { answer: AnswerBody.parse(await body(req)).answer, at: now() }; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__advance") { advance(); send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__idle") {
@@ -625,7 +643,7 @@ createServer((req, res) => {
       send(res, 200, { ok: true });
       return;
     }
-    if (req.method === "POST" && path === "/api/__restore") { idle = false; phoneInfo = { ...DEFAULT_PHONE }; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__restore") { idle = false; answered = null; ruled.clear(); phoneInfo = { ...DEFAULT_PHONE }; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "GET" && path === "/api/__actions") { send(res, 200, actions); return; }
     if (req.method === "POST" && path?.startsWith("/api/ticket/") === true) {
       const b = TicketActionBody.parse(await body(req));
@@ -638,6 +656,7 @@ createServer((req, res) => {
       actions.push({ action: path.slice("/api/ticket/".length), key: b.key, text: b.text ?? "" });
       // as the hub: Comment, Done when or Files on a running ticket is saved and its worker told (ticket 197)
       const act = path.slice("/api/ticket/".length);
+      if (act === "rule") ruled.add(b.key);
       if (queue.items.some((i) => i.key === b.key && i.state === "running") && ["comment", "done_when", "paths"].includes(act)) {
         const id = `m${String(Object.keys(messages).length + 1)}`;
         const what = act === "comment" ? "commented on your ticket" : act === "paths" ? "changed your ticket's files" : "changed your ticket's Done when";

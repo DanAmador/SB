@@ -424,7 +424,7 @@ export function hubLines(queue: HubFields): { text: string; bad: boolean }[] {
     out.push({ text: `queue step ${step} keeps failing: ${f.error}. The other steps go on`, bad: true });
   }
   for (const [repo, h] of Object.entries(queue.repo_holds ?? {})) {
-    out.push({ text: `${repo.split("/").pop() ?? repo} is held: the hub could not ${h.step}: ${h.error}. The other repos go on; Retry is in Waits for you`, bad: true });
+    out.push({ text: `${repo.split("/").pop() ?? repo} is held: the hub could not ${h.step}: ${h.error}. The other repos go on; Retry is on Home`, bad: true });
   }
   return out;
 }
@@ -665,10 +665,43 @@ export interface Waits {
   readonly signedOut: readonly string[];
   readonly badWidgets: readonly { project: string; panel: string; label: string; value: string }[];
   /**
-   * The tab's count, the page's only alarm: open questions, failed runs, accounts signed out and failing
-   * widgets. Design tickets are listed but not counted: there are dozens and they wait days, not minutes.
+   * The Home tab's count, the page's only alarm: open questions, failed runs, accounts signed out and failing
+   * widgets. Design tickets are listed but not counted: there are dozens and they wait days, not minutes. A ticket
+   * stopped only behind a failed one is part of that one's row, so it is not counted either.
    */
   readonly count: number;
+}
+
+/** One failed run, with the tickets stopped only because they wait on it. */
+export interface FailedRow {
+  readonly item: QueueItem;
+  readonly behind: readonly QueueItem[];
+}
+
+/** The note hub_supervisor gives a ticket it skips behind a failed one (its STUCK_BEHIND); the group is that one's key. */
+const STUCK_BEHIND = /^blocked: after .*\(([^\s(),]+#\d+), [^()]*\): the map is stuck on it$/;
+
+/**
+ * The failed runs as rows: a ticket the hub stopped only because it waits on another one here goes under that one,
+ * through any chain between them. With the one it waits on not in the list, it keeps a row of its own.
+ */
+export function foldBehind(failed: readonly QueueItem[]): FailedRow[] {
+  const byKey = new Map(failed.map((i) => [i.key, i]));
+  const over = (i: QueueItem): QueueItem | undefined => (i.state === "skipped" ? byKey.get(STUCK_BEHIND.exec(firstLine(i.note))?.[1] ?? "") : undefined);
+  const behind = new Map<string, QueueItem[]>();
+  const rows: QueueItem[] = [];
+  for (const i of failed) {
+    let root = i;
+    const had = new Set([i.key]);
+    for (let up = over(root); up !== undefined; up = over(root)) {
+      if (had.has(up.key)) { root = i; break; } // a loop has no top: the row stays its own
+      had.add(up.key);
+      root = up;
+    }
+    if (root === i) rows.push(i);
+    else behind.set(root.key, [...(behind.get(root.key) ?? []), i]);
+  }
+  return rows.map((item) => ({ item, behind: behind.get(item.key) ?? [] }));
 }
 
 const valueOf = (w: object): string => {
@@ -676,7 +709,7 @@ const valueOf = (w: object): string => {
   return typeof v === "string" || typeof v === "number" ? String(v) : "";
 };
 
-/** What waits for the owner, in the order the tab shows it. Runs already looked at (seen) are left out. */
+/** What waits for the owner; Home lists it. Runs already looked at (seen) are left out. */
 export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix: TicketIndex, seen: ReadonlySet<string>): Waits {
   const questions = Object.entries(state.questions)
     .filter(([, q]) => q.answer === null || state.now - (q.answered ?? 0) < ANSWERED_FOR)
@@ -704,11 +737,11 @@ export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix:
     tickets: waiting,
     signedOut,
     badWidgets,
-    count: open + failed.length + signedOut.length + badWidgets.length,
+    count: open + foldBehind(failed).length + signedOut.length + badWidgets.length,
   };
 }
 
-/** The ended runs Waits lists, counted by the one status function: the numbers its sections show. */
+/** The ended runs not looked at yet, counted by the one status function, as every other count of a run is. */
 export const waitsCounts = (w: Pick<Waits, "failed" | "done">): StatusCounts => tallyStatus([...w.failed, ...w.done]);
 
 /** Why a run failed or was skipped, in plain words; the raw note stays one click away. */
@@ -840,5 +873,5 @@ export function scopeWaits(w: Waits, s: Scope, state: Pick<State, "agents" | "al
   const tickets = w.tickets.filter((t) => ticketInScope(s, t));
   const badWidgets = w.badWidgets.filter((b) => s.map === "" && (s.project === "" || folder(b.project) === s.project));
   const open = questions.filter(([, q]) => q.answer === null).length;
-  return { questions, failed, done, tickets, signedOut: [], badWidgets, count: open + failed.length + badWidgets.length };
+  return { questions, failed, done, tickets, signedOut: [], badWidgets, count: open + foldBehind(failed).length + badWidgets.length };
 }

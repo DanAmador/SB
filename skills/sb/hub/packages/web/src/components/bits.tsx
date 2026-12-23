@@ -287,7 +287,7 @@ export function tally(names: readonly string[]): [string, number][] {
 
 /**
  * A chip per project, and All: a click narrows the page to that project, as the sidebar does, so the filter is at hand
- * where the sidebar is folded away. Nothing when there is only one project and none is picked.
+ * where the sidebar is folded away. It keeps the view on screen, Home too. Nothing when there is only one project and none is picked.
  */
 export function ProjectChips({ counts, label }: { counts: readonly [string, number][]; label: string }): React.JSX.Element | null {
   const link = useLink();
@@ -300,7 +300,7 @@ export function ProjectChips({ counts, label }: { counts: readonly [string, numb
     );
   return (
     <ScrollRow label={label}>
-      <button type="button" aria-pressed={current === ""} className={chip(current === "")} onClick={() => { setLink({ project: "", map: "" }); }}>
+      <button type="button" aria-pressed={current === ""} className={chip(current === "")} onClick={() => { setLink({ project: "", map: "", view: link.view }); }}>
         All projects
       </button>
       {counts.map(([p, n]) => (
@@ -309,7 +309,7 @@ export function ProjectChips({ counts, label }: { counts: readonly [string, numb
           type="button"
           aria-pressed={current === p}
           className={chip(current === p)}
-          onClick={() => { setLink({ project: current === p ? "" : p, map: "" }); }}
+          onClick={() => { setLink({ project: current === p ? "" : p, map: "", view: link.view }); }}
         >
           {p}
           <span className="tabular-nums opacity-70">{n}</span>

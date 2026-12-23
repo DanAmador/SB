@@ -1,21 +1,13 @@
 /**
- * Home: the first thing the page shows. One sentence on how the run is going (or how the last one ended), what needs
- * the owner, what landed since they last looked, and finished work stuck on a branch. Pure: no React, no DOM; it reads
+ * Home: the first thing the page shows. One sentence on how the run is going (or how the last one ended), the one list
+ * of what waits for the owner, and finished work stuck on a branch. Pure: no React, no DOM; it reads
  * only what the page already fetches (state, nights, the cleared history, tickets).
  */
 import type { Night, QueueItem, State, TicketRow } from "@sb-hub/contract";
-import { ago, landedShort, plural, queueView, seenKey, type Waits } from "./board.ts";
+import { ago, EVERYTHING, foldBehind, isScoped, landedShort, plural, queueView, scopeItems, seenKey, tkey, type FailedRow, type Scope, type Waits } from "./board.ts";
 import { nightWords } from "./history.ts";
 import { liveItems } from "./night.ts";
-import { statusLine, tallyStatus } from "./status.ts";
-
-/** One line of "what needs you": the view draws its main button from the kind. */
-export type Need =
-  | { readonly kind: "question"; readonly id: string; readonly q: string; readonly options: readonly string[]; readonly fallback: string | null }
-  | { readonly kind: "landed" | "failed"; readonly item: QueueItem }
-  | { readonly kind: "signed-out"; readonly account: string }
-  | { readonly kind: "widget"; readonly project: string; readonly label: string; readonly value: string }
-  | { readonly kind: "decide"; readonly tickets: readonly TicketRow[] };
+import { itemStatus, statusLine, tallyStatus } from "./status.ts";
 
 export type Unlanded = NonNullable<State["unlanded"]>[number];
 
@@ -24,9 +16,19 @@ export interface Home {
   readonly sentence: string;
   /** "live", "paused", "stopping" or "none": the tone of the sentence. */
   readonly run: "live" | "paused" | "stopping" | "none";
-  readonly needs: readonly Need[];
-  /** Done runs not yet looked at, newest first: on the list or cleared from it, close-offs and hub jobs left out. */
-  readonly landed: readonly QueueItem[];
+  /** Finished but not landed: the commit is kept and not on main, so Land again is all it takes. */
+  readonly unlanded: readonly FailedRow[];
+  /** The other failed or stopped runs: they fell short, or someone stopped them. */
+  readonly short: readonly FailedRow[];
+  readonly questions: Waits["questions"];
+  /** Tickets only the owner can decide; one whose run is listed above is not repeated here. */
+  readonly decisions: readonly TicketRow[];
+  /** In the code: first the ones that need a look, then done runs not yet looked at, close-offs and hub jobs left out. */
+  readonly landed: readonly FailedRow[];
+  /** How many of `landed` need a look. */
+  readonly look: number;
+  /** Every run listed, once each: what Mark all seen marks. */
+  readonly runs: readonly QueueItem[];
   /** Hub branches whose work finished (failed, stopped, done) but never reached the session branch. */
   readonly stuck: readonly Unlanded[];
   /** Nothing runs and nothing waits (design tickets aside): Home says so and offers Start a run. */
@@ -81,21 +83,30 @@ export function landedOf(state: State, seen: ReadonlySet<string>): QueueItem[] {
   return out.sort((x, y) => (y.ended ?? 0) - (x.ended ?? 0));
 }
 
-/** Everything Home shows. `w` is waitsFor's answer for the same state, so Home and Waits for you never disagree. */
-export function homeOf(state: State, w: Waits, nights: readonly Night[] | null): Home {
+/** Everything Home shows. `w` is what waits (scopeWaits' answer when a project is picked), `scope` that pick. */
+export function homeOf(state: State, w: Waits, nights: readonly Night[] | null, scope: Scope = EVERYTHING): Home {
   const { sentence, run } = runSentence(state, nights);
-  const needs: Need[] = [
-    ...w.questions.filter(([, q]) => q.answer === null).map(([id, q]): Need => ({ kind: "question", id, q: q.q, options: q.options, fallback: q.default })),
-    ...w.failed.filter(landedShort).map((item): Need => ({ kind: "landed", item })),
-    ...w.failed.filter((i) => !landedShort(i)).map((item): Need => ({ kind: "failed", item })),
-    ...w.signedOut.map((account): Need => ({ kind: "signed-out", account })),
-    ...w.badWidgets.map((b): Need => ({ kind: "widget", project: b.project, label: b.label, value: b.value })),
-    ...(w.tickets.length > 0 ? [{ kind: "decide", tickets: w.tickets } as const] : []),
-  ];
-  const landed = landedOf(state, new Set(state.seen));
+  const rows = foldBehind(w.failed);
+  const look = rows.filter((r) => landedShort(r.item));
+  const failed = rows.filter((r) => !landedShort(r.item));
+  const kept = (r: FailedRow): boolean => itemStatus(r.item).action === "land again";
+  const done = scopeItems(scope, landedOf(state, new Set(state.seen)));
+  const listed = new Set(w.failed.map((i) => i.key));
   const stuck = (state.unlanded ?? []).filter((u) => !NOT_FINISHED.has(u.reason));
   const anyAtWork = run === "live" || run === "stopping" || queueView(state).running.length > 0;
-  // design tickets wait days, not minutes: as in the Waits tab's count, they do not make the page busy
-  const waiting = needs.filter((n) => n.kind !== "decide").length;
-  return { sentence, run, needs, landed, stuck, quiet: !anyAtWork && run !== "paused" && waiting === 0 };
+  return {
+    sentence,
+    run,
+    unlanded: failed.filter(kept),
+    short: failed.filter((r) => !kept(r)),
+    questions: w.questions,
+    decisions: w.tickets.filter((t) => !listed.has(tkey(t))),
+    landed: [...look, ...done.map((item) => ({ item, behind: [] }))],
+    look: look.length,
+    runs: [...w.failed, ...done],
+    stuck,
+    // design tickets wait days, not minutes: as in the tab's count, they do not make the page busy. With a project
+    // picked the page sees only a part, so it never says that nothing waits at all.
+    quiet: !anyAtWork && run !== "paused" && w.count === 0 && !isScoped(scope),
+  };
 }

@@ -18,7 +18,7 @@ import { Empty, ToneIcon } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { isClip, PictureViewer } from "./PictureViewer.tsx";
-import { GoodEnough } from "./WaitsView.tsx";
+import { GoodEnough } from "./EndedRuns.tsx";
 
 const ENDED_ICON: Readonly<Partial<Record<StatusKind | "unknown", typeof IconCircleCheck>>> = { done: IconCircleCheck, landed: IconGitCommit, short: IconX, stopped: IconBan };
 
@@ -26,7 +26,7 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
   const { ix, enqueue, down, writes, state } = useBoard();
   const link = useLink();
   const mark = run.outcome !== "done" || run.ended === null || state.seen.includes(seenKey(run)) ? null : seenKey(run);
-  // opening a done run is looking at it: it leaves Home and Waits for you; failed and stopped runs stay until dealt with
+  // opening a done run is looking at it: it leaves Home; failed and stopped runs stay until dealt with
   useEffect(() => {
     if (mark !== null) void writes.seen([mark]);
   }, [mark, writes]);

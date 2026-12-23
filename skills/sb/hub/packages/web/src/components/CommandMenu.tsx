@@ -1,5 +1,5 @@
 /** Cmd-K: jump to a project, map or ticket; New job, Message, the views, the projects' panels; and the two forms it opens. */
-import { IconActivity, IconFolder, IconHome, IconInbox, IconMail, IconMap2, IconMessage, IconTerminal2, IconTicket } from "@tabler/icons-react";
+import { IconActivity, IconFolder, IconHome, IconMail, IconMap2, IconMessage, IconTerminal2, IconTicket } from "@tabler/icons-react";
 import { useState } from "react";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
@@ -80,10 +80,6 @@ export function CommandMenu({ open, onClose, go, tree }: { open: boolean; onClos
               <CommandItem onSelect={() => { run(() => { setLink({ view: "run" }); }); }}>
                 <IconActivity aria-hidden />
                 Run
-              </CommandItem>
-              <CommandItem onSelect={() => { run(() => { setLink({ view: "waits" }); }); }}>
-                <IconInbox aria-hidden />
-                Waits for you
               </CommandItem>
             </CommandGroup>
             {Object.keys(state.providers).length > 0 && (

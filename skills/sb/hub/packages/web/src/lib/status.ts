@@ -1,6 +1,6 @@
 /**
  * One place decides how a queue item and a worker read: the words, the colour and the main button. The Run head, the
- * night list, History, the map head, Waits and the ticket sheet all draw what these return, so a night's numbers agree
+ * night list, History, the map head, Home and the ticket sheet all draw what these return, so a night's numbers agree
  * on every part of the page and a ticket whose work landed never offers to pay for running it again. Pure: no React.
  */
 import type { AgentRow, QueueItem, Run } from "@sb-hub/contract";

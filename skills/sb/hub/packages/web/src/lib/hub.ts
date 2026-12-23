@@ -189,7 +189,7 @@ export interface Writes {
   /** Start every waiting review at once; the maps it started (keys) come with the outcome. */
   reviewNow: (map?: string) => Promise<Outcome & { started: readonly string[] }>;
   scan: () => Promise<Outcome>;
-  /** Mark ended runs seen (`<key>@<ended>` each): they leave Waits for you at once and the hub keeps the mark. */
+  /** Mark ended runs seen (`<key>@<ended>` each): they leave Home at once and the hub keeps the mark. */
   seen: (keys: readonly string[]) => Promise<Outcome>;
 }
 

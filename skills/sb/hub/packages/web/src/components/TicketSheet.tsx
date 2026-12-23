@@ -24,7 +24,7 @@ import { LiveFeed } from "./LiveFeed.tsx";
 import { SteerBlock } from "./SteerBlock.tsx";
 import { AccountPicker } from "./AccountPicker.tsx";
 import { useBoard } from "./context.tsx";
-import { GoodEnough, LandAgain } from "./WaitsView.tsx";
+import { GoodEnough, LandAgain } from "./EndedRuns.tsx";
 
 /** The ticket's last queue item: on the line, else the cleared one that ended last. Exported for its test. */
 export const lastItem = (items: readonly QueueItem[], cleared: readonly QueueItem[] | undefined, key: string): QueueItem | null =>

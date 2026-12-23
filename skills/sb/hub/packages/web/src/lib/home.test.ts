@@ -7,11 +7,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { HistoryPage, NightsAnswer, State, addLinks, type QueueItem } from "@sb-hub/contract";
-import { ticketIndex, waitsFor, withCleared } from "./board.ts";
-import { homeOf, runSentence } from "./home.ts";
+import { foldBehind, ticketIndex, waitsFor, withCleared } from "./board.ts";
+import { homeOf, runSentence, type Home } from "./home.ts";
 
 const FIX = join(import.meta.dirname, "../../../contract/fixtures");
 const SCRIPTS = join(import.meta.dirname, "../../../../../scripts");
+const TESTS = join(import.meta.dirname, "../../../../../../../tests");
+const keys = (rows: Home["landed"]): string[] => rows.map((r) => r.item.key);
 const ctx = { exists: () => false, real: (p: string) => p, findTicket: () => null, runs: {} };
 const raw = (name: string): { route: string; body: unknown } => JSON.parse(readFileSync(join(FIX, name), "utf8")) as { route: string; body: unknown };
 const real = (name: string): unknown => {
@@ -43,7 +45,8 @@ describe("Home from the hub's recorded state", () => {
     expect(h.run).toBe("paused");
     expect(h.sentence).toBe(`${live?.name ?? ""} is paused, so nothing new starts: 6 next.`);
     // the open question needs you; the one answered a while ago does not
-    expect(h.needs).toEqual([{ kind: "question", id: "00000001", q: "Which port?", options: ["5173", "5174"], fallback: "5173" }]);
+    expect(h.questions.filter(([, q]) => q.answer === null).map(([id, q]) => [id, q.q])).toEqual([["00000001", "Which port?"]]);
+    expect([...h.unlanded, ...h.short]).toEqual([]);
     // the cleared close-off job is housekeeping, the skipped one did not land
     expect(h.landed).toEqual([]);
     expect(h.stuck).toEqual([]);
@@ -64,10 +67,11 @@ describe("Home from the hub's recorded state", () => {
     const two = end("repo/one#3", s.now - 10);
     const done = { ...s, queue: { ...s.queue, items: [...s.queue.items.filter((i) => i.key !== one.key && i.key !== two.key), one, two] } };
     const h = build(done);
-    expect(h.landed.map((i) => i.key)).toEqual(["repo/one#3", "repo/one#2"]);
-    expect(h.landed[0]?.media).toEqual(["after.png"]);
+    expect(keys(h.landed)).toEqual(["repo/one#3", "repo/one#2"]);
+    expect(h.look).toBe(0);
+    expect(h.landed[0]?.item.media).toEqual(["after.png"]);
     const after = build({ ...done, seen: [`repo/one#3@${String(s.now - 10)}`] });
-    expect(after.landed.map((i) => i.key)).toEqual(["repo/one#2"]);
+    expect(keys(after.landed)).toEqual(["repo/one#2"]);
   });
 
   it("counts the recorded night as the Run head does, and its landed ticket as landed, not as a run that fell short", () => {
@@ -76,7 +80,8 @@ describe("Home from the hub's recorded state", () => {
     const its = NightsAnswer.parse(night("nights.json")).nights;
     const h = homeOf(s, waitsFor(s, [], ticketIndex([], s), new Set()), its);
     expect(h.sentence).toBe(`${its[0]?.name ?? ""} is going: 1 done · 1 landed, need your look.`);
-    expect(h.needs.flatMap((n) => (n.kind === "landed" || n.kind === "failed" ? [[n.kind, n.item.key]] : []))).toEqual([["landed", "repo/one#1"]]);
+    expect(keys(h.landed).slice(0, h.look)).toEqual(["repo/one#1"]);
+    expect(keys([...h.unlanded, ...h.short])).toEqual([]);
   });
 
   it("counts finished work stuck on a branch from hub_git's own rows, not what still runs or waits", () => {
@@ -101,9 +106,37 @@ describe("Home from the hub's recorded state", () => {
     const last = nights.find((n) => n.state === "ended");
     expect(h.run).toBe("none");
     expect(h.sentence).toMatch(new RegExp(`^No run is live\\. The last one, ${(last?.name ?? "").replace(/[()]/g, "\\$&")}, ended .+ ago: 1 done\\.$`));
-    expect(h.needs).toEqual([]);
+    expect(h.runs).toEqual([]);
     expect(h.quiet).toBe(true);
+    // with a project picked the page sees only a part of it all, so it never claims that nothing waits
+    expect(homeOf(idle, waitsFor(idle, [], ticketIndex([], idle), new Set()), nights, { project: "repo", map: "" }).quiet).toBe(false);
     // the run records still loading: no claim about the last run
     expect(runSentence(idle, null).sentence).toBe("No run is live.");
+  });
+
+  it("folds the tickets the hub itself stopped behind a failed one under it, and counts them once", () => {
+    // the hub's own words: a queued map whose first ticket fails (tests/test_hub_queue.py, WholeMapsTest)
+    const code = [
+      "import json, test_hub_queue as q",
+      "t = q.WholeMapsTest('setUp'); t.setUp()",
+      "t.h.queue_map('r/a', t.v()); t.sup._start(); t.land('r/a#1', 'failed'); t.sup._start()",
+      "print(json.dumps(t.h.state()['queue']['items'])); t.doCleanups()",
+    ].join("\n");
+    const out = execFileSync("python3", ["-c", code], { cwd: TESTS, encoding: "utf8", env: { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH ?? ""}` } });
+    const items = JSON.parse(out.trim().split("\n").at(-1) ?? "[]") as QueueItem[];
+    expect(items.map((i) => [i.key, i.state])).toEqual([["r/a#1", "failed"], ["r/a#2", "skipped"], ["r/a#3", "skipped"]]);
+    const s = state();
+    const failed: State = { ...s, questions: {}, queue: { ...s.queue, items } };
+    const w = waitsFor(failed, [], ticketIndex([], failed), new Set());
+    const h = homeOf(failed, w, nights);
+    expect(h.short.map((r) => [r.item.key, r.behind.map((b) => b.key).sort()])).toEqual([["r/a#1", ["r/a#2", "r/a#3"]]]);
+    expect(w.count).toBe(1);
+    expect(h.runs).toHaveLength(3);
+    // its commit kept and not on main: finished but not landed, the fold with it
+    const kept: State = { ...failed, queue: { ...failed.queue, items: items.map((i) => (i.key === "r/a#1" ? { ...i, commit: "89abcdef01234567", tree: "/t" } : i)) } };
+    const k = homeOf(kept, waitsFor(kept, [], ticketIndex([], kept), new Set()), nights);
+    expect([keys(k.unlanded), keys(k.short)]).toEqual([["r/a#1"], []]);
+    // the failed one looked at and gone: the tickets behind it keep rows of their own
+    expect(foldBehind(items.filter((i) => i.key !== "r/a#1")).map((r) => r.item.key)).toEqual(["r/a#2", "r/a#3"]);
   });
 });
