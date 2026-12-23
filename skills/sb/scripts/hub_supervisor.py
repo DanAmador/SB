@@ -3253,7 +3253,7 @@ class Supervisor:
         out: dict[str | None, str] = {}
         for i in items:
             if (i["kind"] == "ticket" and i["state"] == "queued" and i.get("tries") and i["key"] in waited
-                    and not (by.get(i["key"]) or {}).get("blocked_by_open")):
+                    and not (by.get(str(i["key"])) or {}).get("blocked_by_open")):
                 out.setdefault((by.get(i["key"]) or {}).get("repo") or i.get("repo"), i["key"])  # pyright: ignore[reportArgumentType]  # pyright infers the `{}` fallback from setdefault; both are plain lookups
         return out
 

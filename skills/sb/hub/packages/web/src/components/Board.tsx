@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { sidebarTree } from "@/lib/sidebar.ts";
 import { itemInScope, itemProject, plural, projOf, queueView, scopeWaits, splitAgents, ticketIndex, waitsFor, withBlockers, withCleared } from "@/lib/board.ts";
 import { liveItems } from "@/lib/night.ts";
+import { resetAt } from "@/lib/pace.ts";
 import { READONLY } from "@/lib/api.ts";
 import { useCleared, useHubState, useTickets, useWrites, type Outcome } from "@/lib/hub.ts";
 import { setLink, useLink, VIEWS, type View } from "@/lib/link.ts";
@@ -251,6 +252,15 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
             <div role="alert" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
               <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
               This hub is read-only: {state.queue_lock.holder} holds the queue lock and runs the queue, not the server answering here.
+            </div>
+          )}
+          {typeof state.tickets_read?.failing_since === "number" && (
+            <div role="alert" data-testid="tickets-read" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
+              <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
+              <span className="min-w-0 break-words">
+                {state.tickets_read.at === null ? "No ticket list yet, trying again" : `Ticket list from ${resetAt(state.tickets_read.at, state.now)}, trying again`}
+                {state.tickets_read.why !== null && <span className="block text-xs">The read failed: {state.tickets_read.why}</span>}
+              </span>
             </div>
           )}
           <TabsContent value="home" className="outline-none">

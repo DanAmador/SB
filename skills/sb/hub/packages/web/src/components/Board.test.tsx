@@ -109,3 +109,32 @@ describe("a field the page does not expect", () => {
     expect(screen.queryByText(/this page does not know/)).toBeNull();
   });
 });
+
+describe("the age of the ticket list (ticket 356)", () => {
+  /** The hub's own recorded state, its `tickets_read` replaced: the page's clock is the state's `now`. */
+  const at = (h: number, m: number): number => new Date(2026, 11, 22, h, m).getTime() / 1000;
+  const show = async (read: object): Promise<void> => {
+    const s = real("state.json") as object;
+    vi.stubGlobal("fetch", vi.fn((input: string) => Promise.resolve(input.startsWith("/api/state") ? json({ ...s, now: at(21, 5), tickets_read: read }) : json({ ok: false }, 404))));
+    app();
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
+  };
+  const hm = (sec: number): string => new Date(sec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  it("while the reads fail, one line says from when the list is and why", async () => {
+    await show({ at: at(20, 50), failing_since: at(20, 51), why: "it took over 60 s" });
+    const line = screen.getByTestId("tickets-read");
+    expect(line.textContent).toBe(`Ticket list from ${hm(at(20, 50))}, trying again` + "The read failed: it took over 60 s");
+    expect(line.getAttribute("role")).toBe("alert");
+  });
+
+  it("a hub that has read no list yet says that", async () => {
+    await show({ at: null, failing_since: at(20, 51), why: "it took over 60 s" });
+    expect(screen.getByTestId("tickets-read").textContent).toContain("No ticket list yet, trying again");
+  });
+
+  it("after a good read the line is gone", async () => {
+    await show({ at: at(21, 4), failing_since: null, why: null });
+    expect(screen.queryByTestId("tickets-read")).toBeNull();
+  });
+});

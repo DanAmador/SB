@@ -14,6 +14,13 @@ The owner ticks tickets on the page; the hub orders them, runs each through a he
 the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CLI, page and
 `sb_queue` go through its API and refuse when it is down.
 
+- **The ticket list** comes from `sbmap tickets --json`, which opens only the notes that changed since its last
+  run: it keeps their text in `$SB_HUB_HOME/sbmap-notes-<vault>.json`, by path, size and change time. Delete that
+  file at will: the next read is a full one. When a read fails or takes over 60 s the hub keeps its last list, tries
+  again and says so: `/api/state` has `tickets_read {at, failing_since, why}` (the last good read; since when and why
+  reads fail, else null), the page shows "Ticket list from 20:50, trying again", `sbhub queue` prints the same and
+  the log gets one line when it starts and one when it ends. `queue add` looks a ticket the list lacks up by its
+  map alone (`sbmap tickets --json --map M --open`); when that fails too it says how old the list is.
 - **Ready** only when the ticket's type is `task`, `research` or `prototype`, it has a `Done when`,
   it has checks (its own or its map's), and every blocker is resolved or queued ahead of it. Else it
   shows on the page with its reason: `blocked`, `waits for you` (grilling, architecture),
@@ -370,7 +377,7 @@ Commands (`scripts/sbhub.py`):
 | command | does |
 |---|---|
 | `queue` | the queue in run order, each item with its state |
-| `queue add\|rm <map> <NNN>... [--by <agent id>]` | tick or untick tickets (running and finished items stay); `add --by` puts that session in charge of the map unless another live session is |
+| `queue add\|rm <map> <NNN>... [--by <agent id>]` | tick or untick tickets (running and finished items stay); `add --by` puts that session in charge of the map unless another live session is; `add` finds a ticket written since the hub's last read of the list |
 | `queue land [<map> <NNN>... \| <map#N>...]` | land finished work still on its branch, with no worker: these tickets', or every open ticket's that waits; prints the order and what it left out with why |
 | `queue pause\|resume` | hold or release the queue |
 | `queue agents <name>...` | the night's pool, in preference order |

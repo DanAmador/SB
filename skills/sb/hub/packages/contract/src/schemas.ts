@@ -889,6 +889,8 @@ export const State = z.strictObject({
     .optional(),
   /** Who holds ~/.sb-hub/queue.lock: `mine` is false on a hub that serves read-only beside another that runs the queue. */
   queue_lock: z.strictObject({ mine: z.boolean(), holder: z.string() }).optional(),
+  /** The open tickets' last good read (`at`; null: none since the hub started) and, while reads fail, since when and why the newest did. */
+  tickets_read: z.strictObject({ at: Seconds.nullable(), failing_since: Seconds.nullable(), why: z.string().nullable() }).optional(),
 });
 export type State = z.infer<typeof State>;
 

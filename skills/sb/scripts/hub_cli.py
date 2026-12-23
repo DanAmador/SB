@@ -569,8 +569,13 @@ def cmd_queue(a: argparse.Namespace) -> int:
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2
-    q = call(port, "/api/state")[1]["queue"]
+    state = call(port, "/api/state")[1]
+    q = state["queue"]
     if act == "show":
+        read = state.get("tickets_read") or {}
+        if read.get("failing_since"):  # the rows below are the last good read's (ticket 356)
+            print("{}, trying again: {}".format("ticket list from " + hub_usage._hm(read["at"]) if read.get("at")
+                                                else "no ticket list yet", read.get("why") or "sbmap failed"))
         titles = {sbqueue.key(t): t for t in rows if isinstance(rows, list) and isinstance(t, dict)}
         names = hub_usage.pool(q)
         print("{}{}".format("paused, " if q["paused"] else "", ("agents " if len(names) > 1 else "agent ")

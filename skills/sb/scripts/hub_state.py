@@ -61,6 +61,13 @@ AgentRow = dict[str, Any]
 TicketsReader = Callable[[], "str | bytes | list[dict[str, Any]]"]
 
 
+class TicketsRead(TypedDict):
+    """How old the hub's list of open tickets is (api/state's `tickets_read`, ticket 356)."""
+    at: float | None  # when it was last read in full; None: not once since the hub started
+    failing_since: float | None  # when the first of the failed reads since then failed; None: the last read was good
+    why: str | None  # the newest failure, in words
+
+
 class TalkQuestion(TypedDict):
     """One question a talk ticket's `## Question` lists, with its ➡️ default (talk_questions)."""
     q: str
@@ -598,6 +605,8 @@ class Hub:
         self._renamed = {}  # old queue key -> its key after sbmap move
         self._mcache = {}  # map -> (when, sbmap's answer or None when it had none), for /api/map
         self._tfailed = None  # when sbmap last failed
+        self._tfailing: tuple[float, str] | None = None  # (since when every read has failed, why the newest did)
+        self._tfail_why = ""  # why the newest failed read failed, as _fetch met it
         self.now = now
         self._lock = TimedLock()
         # holder -> (key, who held it, when) of its last refused lock try, until it takes that lock or frees it: a
@@ -1681,6 +1690,7 @@ class Hub:
                 out["timers"] = self.inbox.timers()
                 if isinstance(out.get("queue"), dict):
                     out["queue"]["stop_at"] = self.inbox.timer_due("stop", "queue") or out["queue"].get("stop_due")
+                out["tickets_read"] = self._tickets_read()
                 if self.queue_lock is not None:
                     out["queue_lock"] = dict(self.queue_lock)
                 self._last_state = out
@@ -1761,17 +1771,26 @@ class Hub:
     # ---- tonight's queue and the installed agents ----
 
     def _fetch(self, run: TicketsReader | None = None) -> list[dict[str, Any]] | None:
-        """Open tickets from sbmap (or `run`, which returns the list or its JSON); None when that failed."""
+        """Open tickets from sbmap (or `run`, which returns the list or its JSON); None when that failed, with why in
+        `_tfail_why` (ticket 356)."""
         try:
             if run is None:
                 run = self._run or (lambda: subprocess.run(
                     [sys.executable, str(hub_base.SBMAP), "tickets", "--json"], capture_output=True, text=True,
-                    timeout=60, check=True).stdout)
+                    timeout=hub_base.TICKETS_TIMEOUT, check=True, env=hub_base.sbmap_env(self.home)).stdout)
             rows = run()
             rows = json.loads(rows) if isinstance(rows, (str, bytes)) else rows
-            return rows if isinstance(rows, list) else None
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None
+            if isinstance(rows, list):
+                return rows
+            self._tfail_why = "sbmap did not answer with a list"
+        except subprocess.TimeoutExpired as e:
+            self._tfail_why = "it took over {:.0f} s".format(e.timeout)
+        except subprocess.CalledProcessError as e:
+            said = [ln.strip() for ln in str(e.stderr or "").splitlines() if ln.strip()]
+            self._tfail_why = said[-1][:200] if said else "sbmap ended with exit code {}".format(e.returncode)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            self._tfail_why = (hub_base.firstline(e) or type(e).__name__)[:200]
+        return None
 
     def _open_tickets(self, run: TicketsReader | None = None, fresh: bool = False) -> list[dict[str, Any]] | None:
         """The cached sbmap list (15 s), or None when sbmap failed and nothing is cached. An explicit
@@ -1791,14 +1810,65 @@ class Hub:
             return self._tcache[1]
 
     def _fresh_tickets(self, run: TicketsReader | None = None) -> list[dict[str, Any]] | None:
-        """The open tickets read now, which also refreshes the cache; None when sbmap failed (never the cache)."""
+        """The open tickets read now, which also refreshes the cache; None when sbmap failed (never the cache). A
+        failed read keeps the last list and says so (`tickets_read`, and one log line) until a read is good again."""
+        began, said = self.now(), None
         got = self._fetch(run)
         with self._lock:
+            now, was = self.now(), self._tfailing
             if got is not None:
-                self._tcache = (self.now(), got)
+                self._tcache = (now, got)
                 self._rekey(got)
-            self._tfailed = None if got is not None else self.now()
+                self._tfailed = self._tfailing = None
+                if was is not None:
+                    said = "the ticket list is read again, after failing since {}".format(hub_usage._hm(was[0]))
+            else:
+                self._tfailed = now
+                if self._tcache[1] is None or self._tcache[0] <= began:  # else a read begun beside it was good
+                    self._tfailing = (was[0] if was else now, self._tfail_why or "sbmap failed")
+                    if was is None:
+                        said = "the ticket list could not be read ({}); {}".format(self._tfailing[1], self._list_from())
+        if said:
+            print("sb hub: " + said, file=sys.stderr, flush=True)
         return got
+
+    def _tickets_read(self) -> TicketsRead:
+        """api/state's `tickets_read`. The caller holds the lock."""
+        since, why = self._tfailing or (None, None)
+        return {"at": self._tcache[0] if self._tcache[1] is not None else None, "failing_since": since, "why": why}
+
+    def _list_from(self) -> str:
+        """Which list the hub goes by, in words. The caller holds the lock."""
+        if self._tcache[1] is None:
+            return "the hub has no list yet"
+        return "the hub goes by its list from {}".format(hub_usage._hm(self._tcache[0]))
+
+    def _look_up(self, keys: Iterable[str]) -> dict[str, str]:
+        """Read the maps of `keys` alone (`sbmap tickets --json --map M --open`, a few notes) for tickets the kept
+        list lacks: one written since it was read (ticket 356). Their rows join the kept list, whose time stays
+        that of its last full read. Returns {map: why} for each map that could not be read; a map sbmap does not have
+        is no failure, it has no tickets. A hub with a reader of its own (`run`) has no other source to ask."""
+        failed: dict[str, str] = {}
+        if self._run is not None:
+            return failed
+        for name in sorted({sbqueue.map_of(k) for k in keys if "#" in k}):
+            if ".." in name or not self.MAP_NAME.fullmatch(name):
+                continue
+            rc, out, err = hub_base.sbmap_call("tickets", "--json", "--open", "--map", name, home=self.home)
+            try:
+                rows = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rows = None
+            if not isinstance(rows, list):
+                if not err.startswith("sbmap: no map "):
+                    failed[name] = "it took too long" if rc == hub_base.SBMAP_TIMED_OUT else \
+                        (err.splitlines() or ["sbmap did not answer with a list"])[-1][:200]
+                continue
+            with self._lock:
+                at, kept = self._tcache
+                if kept is not None:  # never a list of one map alone: every other ticket would read as closed
+                    self._tcache = (at, [t for t in kept if t["map"] != name] + rows)
+        return failed
 
     def _rekey(self, rows: Sequence[TicketRow]) -> None:
         """A ticket moved to another map (sbmap move) keeps its queue item: same project and number, the item's
@@ -1861,7 +1931,7 @@ class Hub:
         with self._lock:
             at, got = self._mcache.get(name, (0.0, None))
         if now - at >= hub_base.TICKETS_CACHED_FOR:
-            rc, out, _ = hub_base.sbmap_call("tickets", "--json", "--map", name)
+            rc, out, _ = hub_base.sbmap_call("tickets", "--json", "--map", name, home=self.home)
             try:
                 got = json.loads(out) if rc == 0 else None
             except ValueError:
@@ -2338,10 +2408,14 @@ class Hub:
     def queue_add(self, keys: Iterable[str], agent: str | None = None, account: str | None = None) -> QueueAddReply:
         """Queue these tickets beside what is queued (`sbhub queue add`, ticket 136). It takes no version: the inbox
         applies writes one at a time, each on the queue as the one before left it, so two adds at once both land.
-        `added`: the keys this queued that were not queued before."""
+        `added`: the keys this queued that were not queued before. A ticket the kept list lacks is looked up by its
+        map first (ticket 356); one still unknown because that failed too is in `left_out`, which says how old the
+        list is."""
         keys = sorted(dict.fromkeys(keys or []))
         if not keys:
             raise ValueError("name the tickets to queue")
+        known = {sbqueue.key(t) for t in self._open_tickets() or []}
+        unread = self._look_up(k for k in keys if k not in known)
         have: list[str] = []
 
         def want(queued: list[str]) -> list[str]:
@@ -2350,6 +2424,14 @@ class Hub:
         out = self._queue_select(want, None, agent, account)
         now = {k for i in out.get("queue", {}).get("items", []) if i["kind"] == "ticket" and i["state"] == "queued"
                for k in sbqueue.item_keys(i)}
+        with self._lock:
+            listed = {sbqueue.key(t) for t in self._tcache[1] or []}
+            old = self._list_from()
+        lost = [{"key": k, "reason": "not in the ticket list, and its map could not be read ({}): {}".format(
+            unread[sbqueue.map_of(k)], old)} for k in keys
+            if sbqueue.map_of(k) in unread and k not in listed and k not in now and k not in have]
+        if lost:
+            out = {**out, "left_out": [*out.get("left_out", []), *lost]}
         return cast(QueueAddReply, {**out, "added": [k for k in keys if k in now and k not in have]})
 
     def _queue_select(self, want: Callable[[list[str]], list[str]], version: int | None, agent: str | None,

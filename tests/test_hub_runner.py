@@ -378,7 +378,7 @@ class RunnerCase(unittest.TestCase):
             patches += [
                 mock.patch.object(sbmap_mod, "commit_stamp", lambda *a, **kw: (stamp if real() else commit_stamp_fast)(
                     *a, **kw)),
-                mock.patch.object(hub_base, "sbmap_call", lambda *a: call(*a) if real() else tuple(
+                mock.patch.object(hub_base, "sbmap_call", lambda *a, **kw: call(*a, **kw) if real() else tuple(
                     x.strip() if isinstance(x, str) else x for x in sbmap_in_process(*a))),
                 mock.patch.object(Supervisor, "sbmap", lambda sup, *a: sup_sbmap(sup, *a) if real()
                                   else hub_base.sbmap_call(*a)),
