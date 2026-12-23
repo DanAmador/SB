@@ -136,9 +136,10 @@ function RowTitle({ i, children }: { i: QueueItem; children: string }): React.JS
 /**
  * An ended run: its title with its one main button and its menu; its project, commit, age and reason on one line (the
  * full reason folds open under it); its checks and pictures; and the tickets that only wait on it, folded.
- * `brief` is Run's Needs you: the title, button, menu and reason only; the rest is Home's.
+ * `brief` is Run's Needs you: the title, button, menu and reason only; the rest is Home's. `land` is Home's Not landed
+ * list: its button is the row's main one, and its line says what sits on the branch.
  */
-export function RunLine({ row, project, brief }: { row: FailedRow; project: boolean; brief?: boolean }): React.JSX.Element {
+export function RunLine({ row, project, brief, land }: { row: FailedRow; project: boolean; brief?: boolean; land?: { facts: React.ReactNode; button: React.ReactNode } }): React.JSX.Element {
   const { state, ix, enqueue, down, busy, writes } = useBoard();
   const { item: i, behind } = row;
   const st = itemStatus(i);
@@ -148,7 +149,7 @@ export function RunLine({ row, project, brief }: { row: FailedRow; project: bool
   const open = canTickAgain(i, ix); // its ticket is still open and nothing works on it
   // never offers to pay for finished work: only a run that ended without landed work runs again
   const again = open && canQueueAgain(i);
-  const main = done ? "looks good" : open && st.action === "good enough" ? "good enough" : open && st.action === "land again" ? "land again" : again ? "run again" : "open";
+  const main = land !== undefined ? "land" : done ? "looks good" : open && st.action === "good enough" ? "good enough" : open && st.action === "land again" ? "land again" : again ? "run again" : "open";
   const reason = done ? "" : plainReason(i);
   const meta = (
     <span className="shrink-0 text-muted-foreground">
@@ -181,6 +182,7 @@ export function RunLine({ row, project, brief }: { row: FailedRow; project: bool
             <RowTitle i={i}>{title}</RowTitle>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {land?.button}
             {main === "good enough" && <GoodEnough i={i} size="xs" />}
             {main === "land again" && <LandAgain itemKey={i.key} size="xs" />}
             {main === "run again" && (
@@ -211,6 +213,7 @@ export function RunLine({ row, project, brief }: { row: FailedRow; project: bool
         ) : (
           <div className="text-xs">{line}</div>
         )}
+        {land?.facts}
         {!brief && <Checks checks={i.checks ?? []} />}
         {!brief && <Pictures item={i} compact />}
         {!brief && behind.length > 0 && (

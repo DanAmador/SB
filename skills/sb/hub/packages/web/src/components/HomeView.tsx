@@ -1,15 +1,15 @@
 /**
  * Home, the view a bare link opens (tickets 334, 347): one sentence on how the run is going, then the one list of what
- * waits for you, each thing once: finished but not landed, fell short, questions, accounts in trouble; then, folded with
- * their count, the tickets that need a decision and what landed. Above the list, the box for plain words. Last, finished work stuck on a branch.
+ * waits for you, each thing once: work not landed, fell short, questions, accounts in trouble; then, folded with
+ * their count, the tickets that need a decision and what landed. Above the list, the box for plain words.
  */
-import { IconAlertTriangle, IconArrowRight, IconChecks, IconGitBranch, IconLock, IconPlayerPlay } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowRight, IconChecks, IconLock, IconPlayerPlay } from "@tabler/icons-react";
 import { useEffect, useRef } from "react";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
-import { folder, isScoped, plural, projOf, seenKey, tkey, type Waits } from "@/lib/board.ts";
+import { folder, isScoped, projOf, seenKey, tkey, type Waits } from "@/lib/board.ts";
 import { READONLY } from "@/lib/api.ts";
-import { homeOf, type Unlanded } from "@/lib/home.ts";
+import { homeOf } from "@/lib/home.ts";
 import { useNights } from "@/lib/hub.ts";
 import { setLink, wantsList } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
@@ -18,6 +18,7 @@ import { Empty, Fold, ProjectChips, SectionTitle, ToneIcon } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { DecideLine } from "./DecideLine.tsx";
 import { groupBy, MarkSeen, RunList, RunSection } from "./EndedRuns.tsx";
+import { NotLandedSection } from "./NotLanded.tsx";
 import { QuestionCard, TakeDefaults } from "./QuestionCard.tsx";
 
 export function HomeView({ w, projects }: { w: Waits; projects: readonly [string, number][] }): React.JSX.Element {
@@ -31,7 +32,7 @@ export function HomeView({ w, projects }: { w: Waits; projects: readonly [string
     if (wantsList()) list.current?.scrollIntoView({ block: "start" });
   }, [loaded]);
   const trouble = w.signedOut.length + w.badWidgets.length;
-  const nothing = h.runs.length + h.questions.length + h.decisions.length + trouble === 0;
+  const nothing = h.runs.length + h.notLanded.length + h.questions.length + h.decisions.length + trouble === 0;
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 sm:gap-3" data-testid="home">
       <section aria-label="How the run is going" className="flex flex-col gap-1 rounded-xl border bg-card px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
@@ -76,8 +77,8 @@ export function HomeView({ w, projects }: { w: Waits; projects: readonly [string
           )}
         </div>
         {nothing && !h.quiet && <Empty>{isScoped(scope) ? "Nothing waits for you in this project." : "Nothing waits for you."}</Empty>}
-        <RunSection id="unlanded" title="Finished but not landed" rows={h.unlanded} />
-        <RunSection id="short" title={h.short.some((r) => r.item.state === "skipped") ? "Fell short or stopped" : "Fell short"} rows={h.short} />
+        <NotLandedSection rows={h.notLanded} />
+        <RunSection id="short" title={h.fellShort.some((r) => r.item.state === "skipped") ? "Fell short or stopped" : "Fell short"} rows={h.fellShort} />
         {h.questions.length > 0 && (
           <section aria-labelledby="questions-title" className="flex flex-col gap-2">
             <SectionTitle aside={<TakeDefaults />}>
@@ -116,8 +117,6 @@ export function HomeView({ w, projects }: { w: Waits; projects: readonly [string
           </Folded>
         )}
       </div>
-
-      {h.stuck.length > 0 && <Stuck rows={h.stuck} />}
     </div>
   );
 }
@@ -163,32 +162,6 @@ function Trouble({ w }: { w: Waits }): React.JSX.Element {
           </li>
         ))}
       </ul>
-    </section>
-  );
-}
-
-/** Finished work whose commits never reached the session branch: a count that opens the list. */
-function Stuck({ rows }: { rows: readonly Unlanded[] }): React.JSX.Element {
-  return (
-    <section aria-label="Finished work stuck on a branch" data-testid="home-stuck" className="rounded-xl border bg-card px-4 py-1.5">
-      <Fold
-        summary={
-          <>
-            <IconGitBranch className="size-4 shrink-0 text-warn" aria-hidden />
-            <span className="font-medium">{`${plural(rows.length, "finished branch", "finished branches")} not on the session branch`}</span>
-          </>
-        }
-      >
-        <ul className="flex flex-col divide-y border-t pb-1">
-          {rows.map((u) => (
-            <li key={`${u.repo}:${u.branch}`} className="flex flex-wrap items-baseline gap-x-2 py-2 text-sm">
-              <span className="font-medium">{u.ticket ?? u.branch}</span>
-              <code className="font-mono text-xs text-muted-foreground">{u.branch}</code>
-              <span className="text-xs text-muted-foreground">{`${folder(u.repo)} · ${plural(u.commits, "commit")} · ${u.reason}`}</span>
-            </li>
-          ))}
-        </ul>
-      </Fold>
     </section>
   );
 }

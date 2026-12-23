@@ -15,7 +15,7 @@ test.beforeEach(async ({ request }) => {
 const views = (page: Page) => page.getByRole("tablist", { name: "Views" });
 const shots = process.env.HOME_SHOTS ?? "";
 
-test("the bare link opens Home: the run's sentence, what needs you, what landed with its pictures, the stuck count", async ({ page }) => {
+test("the bare link opens Home: the run's sentence, what needs you, what landed with its pictures, what has not landed", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto("/next/");
@@ -35,12 +35,10 @@ test("the bare link opens Home: the run's sentence, what needs you, what landed 
   await landed.getByRole("heading", { name: "Landed", exact: true }).click();
   await expect(landed.getByText("Show who runs what")).toBeVisible();
   await expect(landed.getByRole("link", { name: "Open board-before.png and 1 more" })).toBeVisible();
-  // finished work stuck on a branch: the failed one counts, the running one does not; the count opens the list
-  const stuck = home.getByTestId("home-stuck");
-  await expect(stuck).toContainText("1 finished branch not on the session branch");
-  await expect(stuck.getByText("sb/demo-board-006")).toBeHidden();
-  await stuck.getByText("1 finished branch").click();
+  // work not landed: the failed branch is listed, the running one is not
+  const stuck = home.getByTestId("home-not-landed");
   await expect(stuck.getByText("sb/demo-board-006")).toBeVisible();
+  await expect(stuck.locator("li[data-key]")).toHaveCount(1);
   // Looks good moves a landed run off Home
   await landed.getByRole("button", { name: "Looks good" }).click();
   await expect(landed).toHaveCount(0);
@@ -55,7 +53,7 @@ test("three tabs; each waiting ticket once; tickets behind a failed one fold und
   await expect(views(page).getByRole("tab")).toHaveText([/^Home/, /^Run/, /^History/]);
   const home = page.getByTestId("home");
   const list = home.getByTestId("home-list");
-  await expect(list.locator("section h2")).toHaveText(["Finished but not landed", "Fell short", "Questions", "Tickets that need a decision", "Landed"]);
+  await expect(list.locator("section h2")).toHaveText(["Not landed", "Fell short", "Questions", "Tickets that need a decision", "Landed"]);
   // the count is on Home's tab: four rows and a question, not the two tickets that only wait
   await expect(views(page).getByRole("tab", { name: /^Home/ })).toContainText("5");
 
@@ -64,8 +62,8 @@ test("three tabs; each waiting ticket once; tickets behind a failed one fold und
     await expect(home.getByText(title, { exact: true }), title).toHaveCount(1);
   }
 
-  // the kept commit leads with Land again
-  await expect(list.getByRole("region", { name: "Finished but not landed" }).getByRole("button", { name: "Land again" })).toHaveCount(1);
+  // the kept commit leads with Land
+  await expect(list.getByRole("region", { name: "Not landed" }).getByRole("button", { name: "Land", exact: true }).first()).toBeVisible();
 
   const batch = list.locator("li[data-key='demo/batch#1']");
   await expect(batch.getByText("Batch B")).toBeHidden();
@@ -146,10 +144,12 @@ test("on a phone the sentence and what needs you are on the first screen", async
   await page.goto("/next/");
   const sentence = page.getByTestId("home-sentence");
   const needs = page.getByTestId("home-list");
-  await expect(needs.getByText("Ship the new board tonight?")).toBeVisible();
+  // work not landed is listed first, so it is what the first screen holds; the question follows it
+  const first = needs.getByTestId("home-not-landed").locator("li[data-key]").first();
+  await expect(first).toBeVisible();
   await expect(sentence).toHaveText(/^Night of /);
   const s = await sentence.boundingBox();
-  const q = await needs.getByText("Ship the new board tonight?").boundingBox();
+  const q = await first.boundingBox();
   expect(s).not.toBeNull();
   expect(q).not.toBeNull();
   expect((q?.y ?? 9999) + (q?.height ?? 0)).toBeLessThanOrEqual(812);

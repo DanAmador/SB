@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from test_hub_runner import TEMPLATES, git
+from test_hub_runner import TEMPLATES, git, settled_state, state_fixture
 from test_hub_worktrees import WorktreeCase, add_commit
 import hub_cli
 import hub_git
@@ -83,6 +83,15 @@ class LandCase(WorktreeCase):
         out = git(self.repo, "log", "--reverse", "--first-parent", "--format=%B")
         found = [l.split()[1] for l in out.splitlines() if l.startswith(("Ticket: ", "Conflict-of: "))]
         return list(dict.fromkeys(found))
+
+
+class BoardStateTest(LandCase):
+    def test_a_failed_and_a_waiting_branch_are_in_the_state_the_board_reads(self):
+        self.finished(1, 2, live=True)
+        self.hub.recheck_now(B)  # Land again on B: it waits for the next tick, its work still on its branch
+        state = settled_state(self.hub)
+        self.assertEqual({r["ticket"]: r["reason"] for r in state["unlanded"]}, {A: "failed", B: "waiting"})
+        state_fixture(self, state, "unlanded.json")  # Home's Not landed list is tested on it (web e2e/not-landed.spec)
 
 
 class LandAllTest(LandCase):

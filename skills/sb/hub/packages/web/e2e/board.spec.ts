@@ -507,14 +507,16 @@ test("the table's filters live in the page link; the panel opens as a sheet; one
 test("Home's list: the failed runs in plain words, the question, the decisions, then the done run with its checks", async ({ page }) => {
   await page.goto("/next/?view=waits");
   const parts = page.getByTestId("home-list").locator("section h2");
-  await expect(parts).toHaveText(["Fell short", "Questions", "Tickets that need a decision", "Landed"]);
+  await expect(parts).toHaveText(["Not landed", "Fell short", "Questions", "Tickets that need a decision", "Landed"]);
   await expect(page.getByRole("article", { name: /Question from Charting the board/ })).toBeVisible();
+  // the failed run whose branch holds commits leads with Land; Run again is in its menu
+  const kept = page.getByRole("region", { name: "Not landed" });
+  await expect(kept.getByText("ended without a commit")).toBeVisible();
+  await expect(kept.getByRole("button", { name: "Land", exact: true })).toHaveCount(1);
+  // one no longer on the open list opens its run
   const failed = page.getByRole("region", { name: "Fell short" });
-  await expect(failed.getByText("ended without a commit")).toBeVisible();
-  // a ticket still open runs again; one no longer on the open list opens its run
-  await expect(failed.getByRole("button", { name: "Run again" })).toHaveCount(1);
   await expect(failed.getByRole("button", { name: "Open the run" })).toHaveCount(1);
-  const done = page.getByRole("region", { name: "Landed" });
+  const done = page.getByRole("region", { name: "Landed", exact: true });
   await done.getByRole("heading", { name: "Landed", exact: true }).click();
   await expect(done.getByText("1 check passed")).toBeVisible();
   // a picture opens over the page, not in a new tab, and Esc returns to the list
@@ -524,7 +526,7 @@ test("Home's list: the failed runs in plain words, the question, the decisions, 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await done.getByRole("button", { name: "Looks good" }).click();
-  await expect(page.getByRole("region", { name: "Landed" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Landed", exact: true })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /^Home/ })).toContainText("3");
 
   // Open the run: shows the run panel, and a failed run stays on Home until dealt with
@@ -533,7 +535,7 @@ test("Home's list: the failed runs in plain words, the question, the decisions, 
   await expect(page.getByRole("region", { name: "Run", exact: true })).toBeVisible();
   await page.goBack(); // Back returns to Home's list
   await expect(page).toHaveURL(/view=waits/);
-  await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(2);
+  await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(1);
   await expect(page.getByRole("tab", { name: /^Home/ })).toContainText("3");
 });
 
@@ -588,7 +590,7 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
   await page.keyboard.press("1");
   await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(1);
   await expect(page.getByRole("region", { name: "Fell short" })).toContainText("pnpm test failed");
-  await expect(page.getByRole("region", { name: "Landed" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Landed", exact: true })).toHaveCount(0);
   await expect(page.getByRole("article", { name: /Question from/ })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /^Home/ })).toContainText("1");
 
@@ -597,7 +599,7 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
   await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toBeVisible();
   await page.getByRole("button", { name: "Clear the filter" }).click();
   await expect(page).not.toHaveURL(/project=/);
-  await expect(page.getByRole("region", { name: "Landed" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Landed", exact: true })).toBeVisible();
 
   // keys: 1 is Home, 2 is Run; j then Enter opens a row's panel; Esc closes it; / focuses the search
   // each key waits for the page to answer the one before: a loaded machine dropped the Enter on 2026-11-18
