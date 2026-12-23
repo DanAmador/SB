@@ -111,6 +111,9 @@ class UnityLineTest(unittest.TestCase):
         self.assertEqual(sbhub._failed_cmd(failed), "unity: sb_check")
 
     def test_a_command_that_threw_fails(self):
+        os.environ["FAKE_UNITY_WAIT"] = "threw"
+        self.assertIn("sb_check broke", self.check("unity: sb_check"))
+        self.assertNotIn(sbqueue.NOT_RUN, self.check("unity: sb_check"))
         os.environ["FAKE_UNITY_WAIT"] = "error"
         failed = self.check("unity: sb_check")
         self.assertTrue(failed.startswith("check failed: unity: sb_check"))
@@ -254,7 +257,7 @@ class UnityLandingTest(RunnerCase):
         [stage] = [json.loads(l) for l in self.calls_of.read_text().splitlines()]
         self.assertEqual(stage["locks"][self.lock]["by"], "sb-hub landing repo/one#1")  # the stage held it
         # the stage's own take of the lock asks Unity to drop unsaved scenes first (`command eval`, not a job)
-        send, wait, check, check_wait = [c for c in self.calls() if c["argv"][:2] != ["command", "eval"]]
+        send, wait, check, check_wait = [c for c in self.calls() if c["argv"][:3] != ["command", "script", "eval"]]
         self.assertEqual((send["argv"][1], check["argv"][1]), ("sb_compile", "sb_check"))
         self.assertGreaterEqual(send["at"], stage["end"])  # the lines ran once the integrator ended
         for c in (send, wait):  # the recompile under the landing's lock

@@ -64,27 +64,26 @@ UnityEditor.SceneManagement.EditorSceneManager.RestoreSceneManagerSetup(setup);
 return "restored " + setup.Length;
 """
 SCENES_EVAL = 120  # seconds one scene eval may take; a frozen Editor costs the write this much, never more
-# The eval's own main-thread budget defaults to 5000 ms (Pipeline's CodeEvalCommand) and the CLI's own wait to 30 s.
-# A restore runs AssetDatabase.Refresh() after a landing and then opens Playground, which takes far more than 5 s, so
-# the eval died half-run and the Editor stayed on the empty scene (68 of 105 restores on the 11-23 night). Both are
-# set here: the CLI's --timeout (seconds) before `--`, the command's own --timeout (milliseconds) after it.
+# `script eval` and the CLI both give up after 30 s by default. A restore runs AssetDatabase.Refresh() after a landing
+# and then opens Playground, which takes longer, so the one `--timeout` (seconds, for both) is set here.
 SCENES_RESTORE_TRIES = 3
 SCENES_RESTORE_WAIT = 5 * 60  # seconds a failed restore waits for the Editor to answer again before the next try
 SCENES_RESTORE_POLL = 10
 
 
 def unity_eval(repo: str | Path, code: str, run: RunFn = subprocess.run) -> str | None:
-    """The string `code` (C#) returned in the Editor that has `repo` open, through `unity command eval`; None when
+    """The string `code` (C#) returned in the Editor that has `repo` open, through `unity command script eval`; None when
     no Editor answered (none open, one held by a dialog, one that did not answer in SCENES_EVAL)."""
-    cmd = ["unity", "command", "eval", "--project-path", str(repo), "--format", "json",
-           "--timeout", str(SCENES_EVAL), "--", "--code", code, "--timeout", str(SCENES_EVAL * 1000)]
+    cmd = ["unity", "command", "script", "eval", "--project-path", str(repo), "--json",
+           "--timeout", str(SCENES_EVAL), "--code", code]
     try:
         r = run(cmd, capture_output=True, text=True, timeout=SCENES_EVAL + 30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    data = _unity_json(r.stdout) if r.returncode == 0 else None
-    result = ((data or {}).get("data") or {}).get("result")
-    result = result.get("result") if isinstance(result, dict) else None
+    try:
+        result = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        return None
     return result if isinstance(result, str) else None
 
 
@@ -108,7 +107,7 @@ def restore_scenes(repo: str | Path, setup: Sequence[SceneSetup], run: RunFn = s
     """After the write: the Editor refreshes its assets and opens the scene setup close_scenes kept again (scenes the
     write deleted are left out). True when the Editor said it did. An eval that gets no answer (the refresh started a
     compile and its reload dropped the reply, or the Editor was busy) is tried again, up to SCENES_RESTORE_TRIES
-    times, each once the Editor answers editor_status again (at most SCENES_RESTORE_WAIT): an Editor left on the
+    times, each once the Editor answers editor status again (at most SCENES_RESTORE_WAIT): an Editor left on the
     empty untitled scene is what raised 'Scene(s) Have Been Modified' on the next build of the 11-23 night."""
     def lit(path: str) -> str:
         return '@"{}"'.format(path.replace('"', '""'))
@@ -192,13 +191,16 @@ def unity_lock(repo: str | Path) -> str:
 # command at a time. `unity-session: <command> [args]` is the same, under the repo's Unity lock for that one command
 # (TicketRun.unity_line). Design: wayfinder/sb-workflow/research/unity-editor-queue.md
 UNITY_JOB_WAIT = 15 * 60  # seconds a `unity:` job may wait in the Editor's queue and run before it is not judged
+UNITY_JOB_FAILED = re.compile(r"Job \S+ failed: (.*)", re.S)  # `unity job wait`'s error for a command that threw
 UNITY_SEND = 120  # seconds for `unity command --detach` itself to answer
 UNITY_LOST = "Job Not Found"  # a domain reload (a recompile) drops every queued job
 UNITY_BUSY = re.compile(r"compil|domain ?reload|reloading|play ?mode|in play|not ready|is busy|importing", re.I)
 
 
 def _unity_json(out: str | None) -> dict[str, Any] | None:
-    """The first JSON object in a `unity --json` output, else None."""
+    """The first JSON object in a `unity --json` output, else None. `unity command <name> --json` prints the command's
+    bare result; `--detach`, `unity job` and a call that never reached a command print
+    {"success", "command", "data", "errors"}."""
     start = (out or "").find("{")
     try:
         data = json.JSONDecoder().raw_decode(out[start:])[0] if start >= 0 else None  # pyright: ignore[reportOptionalSubscript]  # start >= 0 guarantees out is a non-empty str
@@ -212,9 +214,17 @@ def _unity_errors(data: Mapping[str, Any] | None) -> str:
                      if isinstance(e, dict) or e)
 
 
+def _unity_why(r: subprocess.CompletedProcess[str]) -> str:
+    """Why a `unity command` that failed did: the errors of its JSON, else the last line it printed (a command that
+    ran and failed prints plain text), else ''."""
+    out = (r.stdout or "") + (r.stderr or "")
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    return _unity_errors(_unity_json(out)) or (lines[-1][:300] if lines and r.returncode else "")
+
+
 def unity_not_ready(result: object) -> str:
     """Why a Unity command's result says the Editor was not ready to judge (compiling, reloading, in Play), else ''.
-    The `editor` field of an sb check's answer (`ready`, `compiling`, `playing`), or editor_status's own fields."""
+    The `editor` field of an sb check's answer (`ready`, `compiling`, `playing`), or editor status's own fields."""
     if not isinstance(result, dict):
         return ""
     editor = result.get("editor")
@@ -271,6 +281,11 @@ def unity_check(line: str, cwd: str | Path, run: RunFn = subprocess.run, wait: f
                 continue  # a reload dropped it: once more
             return not_run("the job was lost twice ({}): a recompile's reload drops queued jobs".format(UNITY_LOST),
                            tail)
+        threw = UNITY_JOB_FAILED.match(_unity_errors(got))
+        if threw and not UNITY_BUSY.search(threw.group(1)):
+            return "check failed: {}\nthe command failed in the Editor: {}".format(line, threw.group(1).strip()[:1500])
+        if threw:
+            return not_run("the Editor was busy: " + threw.group(1).strip()[:300], tail)
         if not got.get("success"):
             return not_run("could not collect job {} ({})".format(job, _unity_errors(got) or "no answer"), tail)
         data = got.get("data") or {}
@@ -302,13 +317,13 @@ UNITY_WAIT = "waits for Unity"  # a recheck note: another ticket is in its Unity
 UNITY_POLL = 2 * 60
 STAGE_WAIT = "is in its Unity stage"  # ...the words of stage_wait: what Hub._wake_waiting looks for
 # ---- Unity not answering (ticket 189): an integrator that ended `no unity`, or a Unity check line that was not judged,
-# makes the hub ask editor_status itself. When the Editor does not answer, the repo is down (queue["unity_down"][repo]
+# makes the hub ask editor status itself. When the Editor does not answer, the repo is down (queue["unity_down"][repo]
 # = {since, at, why}): no landing and no integrator starts there, its tickets wait with no try spent, the owner gets
-# one message, and every UNITY_DOWN_POLL editor_status is asked again; the first answer frees them all.
+# one message, and every UNITY_DOWN_POLL editor status is asked again; the first answer frees them all.
 NO_UNITY = "the integrator could not reach the Unity Editor"
 UNITY_DOWN_POLL = 2 * 60
 UNITY_HANGS_MAX = 2  # a ticket whose own Unity stage left Unity not answering this many times fails for the owner
-UNITY_PROBE = 30  # seconds `unity command editor_status` may take before the Editor counts as not answering
+UNITY_PROBE = 30  # seconds `unity command editor status` may take before the Editor counts as not answering
 UNITY_WORKER = ("\n\n## Unity is the last stage, not yours\n\nThis is a Unity project, and you work in your own folder. "
                 "The one Unity Editor has the main folder open, so it never sees your code: any `unity` command is "
                 "refused for you, and so is starting a batch Editor or a clone. This overrides the repo's rule to "
@@ -324,8 +339,8 @@ DIALOG_HOLDS = "a Unity dialog holds the Editor"  # editor_answers' why for a di
 
 
 def status_dialog(result: object) -> str:
-    """The dialog an editor_status result says holds the Editor's main thread, as its title (else its message, else
-    "a dialog"), or '' when none does. The pipeline answers editor_status even while a modal is up, with
+    """The dialog an editor status result says holds the Editor's main thread, as its title (else its message, else
+    "a dialog"), or '' when none does. The pipeline answers editor status even while a modal is up, with
     {"status": "blocked_by_dialog", "dialog": {"id", "title", "message", "buttons", ...}}: a successful answer that
     means the Editor can do nothing (the 2026-11-23 night: "Scene(s) Have Been Modified" for 5.5 hours)."""
     if not isinstance(result, dict) or result.get("status") != BLOCKED_BY_DIALOG:
@@ -338,23 +353,23 @@ def status_dialog(result: object) -> str:
 
 
 def _editor_status(repo: str | Path, run: RunFn = subprocess.run) -> tuple[dict[str, Any] | None, str]:
-    """(editor_status's result, '') when the Editor that has `repo` open answers, else (None, why it did not)."""
-    cmd = ["unity", "command", "editor_status", "--json", "--timeout", str(max(1, UNITY_PROBE // 2)),
+    """(editor status's result, '') when the Editor that has `repo` open answers, else (None, why it did not)."""
+    cmd = ["unity", "command", "editor", "status", "--json", "--timeout", str(max(1, UNITY_PROBE // 2)),
            "--project-path", str(repo)]
     try:
         r = run(cmd, cwd=str(repo), capture_output=True, text=True, timeout=UNITY_PROBE)
     except subprocess.TimeoutExpired:
-        return None, "editor_status did not answer in {} s".format(UNITY_PROBE)
+        return None, "editor status did not answer in {} s".format(UNITY_PROBE)
     except OSError as e:
-        return None, "editor_status could not run: {}".format(e)
-    data = _unity_json((r.stdout or "") + (r.stderr or ""))
-    if data and data.get("success") and isinstance((data.get("data") or {}).get("result"), dict):
-        return data["data"]["result"], ""
-    return None, _unity_errors(data) or "editor_status gave no answer (exit {})".format(r.returncode)
+        return None, "editor status could not run: {}".format(e)
+    data = _unity_json(r.stdout) if r.returncode == 0 else None
+    if data and "status" in data:
+        return data, ""
+    return None, _unity_why(r) or "editor status gave no answer (exit {})".format(r.returncode)
 
 
 def editor_answers(repo: str | Path, run: RunFn = subprocess.run) -> str:
-    """'' when the Editor that has `repo` open answers `unity command editor_status` and can work (one compiling or
+    """'' when the Editor that has `repo` open answers `unity command editor status` and can work (one compiling or
     in Play answers too), else why not: its errors (EDITOR_NOT_RUNNING when no Editor has it open), no answer in
     UNITY_PROBE seconds, no JSON at all, or a dialog holding its main thread (status blocked_by_dialog), which is an
     answer but not a working Editor."""
@@ -369,7 +384,7 @@ def editor_answers(repo: str | Path, run: RunFn = subprocess.run) -> str:
 # exception four times a frame for nine hours; every command timed out and the hub read Unity as down, backing out
 # eight landings. A flooded Editor is alive: while its commands go unanswered, the Editor.log grows by one stack
 # repeated over and over. So the hub watches what Editor.log gains for FLOOD_WINDOW, and one stack more than
-# FLOOD_PER_MINUTE times a minute is a flood, not a dead Editor: the hub sends `recompile` (a domain reload drops
+# FLOOD_PER_MINUTE times a minute is a flood, not a dead Editor: the hub sends `script recompile` (a domain reload drops
 # every leftover update callback), once per repo per FLOOD_RELOAD_GAP. A flood still there after that reload, or a
 # quiet log, is down as before.
 EDITOR_LOG = Path.home() / "Library" / "Logs" / "Unity" / "Editor.log"  # macOS, before Unity 6000.7
@@ -442,9 +457,9 @@ def with_unhook(brief: str) -> str:
 
 
 def reload_scripts(repo: str | Path, run: RunFn = subprocess.run) -> str:
-    """Send `recompile` to the repo's Editor as a detached job (it waits behind the flood, not the hub); '' when it
+    """Send `script recompile` to the repo's Editor as a detached job (it waits behind the flood, not the hub); '' when it
     was taken, else why not."""
-    cmd = ["unity", "command", "recompile", "--detach", "--json", "--project-path", str(repo)]
+    cmd = ["unity", "command", "script", "recompile", "--detach", "--json", "--project-path", str(repo)]
     try:
         r = run(cmd, cwd=str(repo), capture_output=True, text=True, timeout=UNITY_PROBE)
     except subprocess.TimeoutExpired:
@@ -476,7 +491,7 @@ def flood_reload(repo: str | Path, now: float, run: RunFn = subprocess.run) -> s
 
 
 def editor_dialogs(repo: str | Path, run: RunFn = subprocess.run) -> list[str]:
-    """The dialog the Editor itself reports through editor_status, as [title], else []. Unlike the window list it
+    """The dialog the Editor itself reports through editor status, as [title], else []. Unlike the window list it
     works with the screen locked or asleep, which is when a night runs."""
     result, why = _editor_status(repo, run)
     shown = "" if why else status_dialog(result)
@@ -772,16 +787,16 @@ class UnityKind(hub_kinds.PlainKind):
         self.windows: Callable[[], list[UnityWindow]] = unity_windows  # the macOS window list; a test swaps it
         self.dialog_since: dict[str, tuple[float, float]] = {}  # repo -> (first, last) look that saw a dialog, in a row (the popup watchdog)
         self.unity_cmd: RunFn = subprocess.run  # what the popup watchdog runs `unity` and `ioreg` through; a test swaps it
-        # the dialog the Editor reports itself (editor_status), for when the window list sees nothing: a locked screen
+        # the dialog the Editor reports itself (editor status), for when the window list sees nothing: a locked screen
         self.editor_dialogs: Callable[[str], list[str]] = lambda repo: editor_dialogs(repo, self.unity_cmd)
-        # '' when the Editor answers editor_status with no dialog up (editor_answers): then a small window beside it is
+        # '' when the Editor answers editor status with no dialog up (editor_answers): then a small window beside it is
         # one of its own floating panels (an undocked Inspector, a picker), never a dialog waiting for a click
         self.editor_answers: Callable[[str], str] = lambda repo: editor_answers(repo, run=self.unity_cmd)
-        self.unity_asking: set[str] = set()  # repos whose Unity is asked editor_status again right now (watch)
+        self.unity_asking: set[str] = set()  # repos whose Unity is asked editor status again right now (watch)
 
     def dialogs_now(self, repo: str) -> list[str]:
         """The dialogs Unity shows now: the small windows the window list gives, unless the Editor answers (a modal
-        holds its main thread, so an Editor that answers has none up), else the one editor_status reports."""
+        holds its main thread, so an Editor that answers has none up), else the one editor status reports."""
         titles = unity_dialogs(self.windows())
         if titles and not self.editor_answers(repo):
             titles = []
@@ -842,7 +857,7 @@ class UnityKind(hub_kinds.PlainKind):
         return unity_check(line, cwd, run)
 
     def applied(self, sup: Supervisor, item: dict[str, Any], res: Mapping[str, Any], repo: str | None) -> bool:
-        """A result whose repo's Unity was not reached, or that waits for Unity: asks editor_status, holds it
+        """A result whose repo's Unity was not reached, or that waits for Unity: asks editor status, holds it
         while Unity does not answer, fails it for the owner after UNITY_HANGS_MAX hangs of its own stage, or waits
         while another ticket holds the Editor. True when it put the result on the queue (Supervisor._apply)."""
         key, state = item["key"], res["state"]
@@ -1442,7 +1457,7 @@ class UnityKind(hub_kinds.PlainKind):
         sup._fan_out(cur or item, worker_run, b, tickets, commits)
 
     def ask(self, sup: Supervisor, repo: str | Path) -> None:
-        """After Unity was not reached: ask editor_status now. No answer marks the repo down (queue["unity_down"]),
+        """After Unity was not reached: ask editor status now. No answer marks the repo down (queue["unity_down"]),
         and the owner is told once; a repo already down is only noted as asked again. A flooded Editor (one exception
         repeating in Editor.log, ticket 294) is not down: its scripts are reloaded once (flood_reload)."""
         now = sup.hub.now()
@@ -1492,7 +1507,7 @@ class UnityKind(hub_kinds.PlainKind):
         sup.hub.queue_kick.set()
 
     def watch(self, sup: Supervisor) -> None:
-        """Each repo whose Unity does not answer is asked editor_status again every UNITY_DOWN_POLL, in its own
+        """Each repo whose Unity does not answer is asked editor status again every UNITY_DOWN_POLL, in its own
         thread so the tick never waits on a frozen Editor; once a repo is no longer down, each ticket it held goes
         on at once (a recheck, its worker not run), with no try spent."""
         now = sup.hub.now()
@@ -1605,7 +1620,7 @@ class UnityKind(hub_kinds.PlainKind):
 
     def popup_watch(self, sup: Supervisor, repo: str, titles: Sequence[str]) -> None:
         """The popup watchdog, after each look: a dialog seen for POPUP_RESTART_AFTER in a row, with the Editor not
-        answering editor_status (a modal holds its main thread), gets its Editor restarted (restart_unity), at most POPUP_RESTARTS times a night per repo, then what waited on Unity is
+        answering editor status (a modal holds its main thread), gets its Editor restarted (restart_unity), at most POPUP_RESTARTS times a night per repo, then what waited on Unity is
         checked again at once. A restarted Editor that shows a dialog again asks the owner once (default: leave it),
         and the watchdog leaves that repo alone for the night unless the owner says restart it once more."""
         now = sup.hub.now()

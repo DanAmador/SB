@@ -60,7 +60,7 @@ class EditorAnswersTest(unittest.TestCase):
         why = sbhub.editor_answers(self.repo)
         self.assertIn("No Pipeline instance found for project", why)  # the real CLI's EDITOR_NOT_RUNNING words
         [call] = [json.loads(l) for l in (self.root / "unity.jsonl").read_text().splitlines()][-1:]
-        self.assertEqual(call["argv"][:2], ["command", "editor_status"])
+        self.assertEqual(call["argv"][:3], ["command", "editor", "status"])
         self.assertIn(str(self.repo), call["argv"])
         self.assertNotIn("--detach", call["argv"])
 
@@ -135,7 +135,7 @@ class FloodTest(unittest.TestCase):
         done = hub_unity.flood_reload(self.repo, 1000.0, run)
         self.assertIn("repeats one exception", done)
         self.assertIn("scripts were reloaded", done)
-        self.assertEqual(calls, [["unity", "command", "recompile", "--detach", "--json", "--project-path", str(self.repo)]])
+        self.assertEqual(calls, [["unity", "command", "script", "recompile", "--detach", "--json", "--project-path", str(self.repo)]])
         self.assertEqual(hub_unity.flood_reload(self.repo, 1000.0 + 60, run), "")  # still flooded: down, as today
         self.assertEqual(len(calls), 1)
         self.assertIn("repeats one exception", hub_unity.flood_reload(self.repo, 1000.0 + hub_unity.FLOOD_RELOAD_GAP, run))
@@ -245,7 +245,7 @@ class UnityDownTest(RunnerCase):
     def asked(self):
         """The hub's own editor_status calls (a Unity line's are sent --detach)."""
         rows = [json.loads(l) for l in self.ulog.read_text().splitlines()] if self.ulog.exists() else []
-        return [r for r in rows if r["argv"][:2] == ["command", "editor_status"] and "--detach" not in r["argv"]]
+        return [r for r in rows if r["argv"][:3] == ["command", "editor", "status"] and "--detach" not in r["argv"]]
 
     def unity_told(self):
         """The owner's alerts about Unity (others, such as an index.lock left in the checkout, are not this one's)."""
@@ -478,7 +478,7 @@ class ScenesClosedTest(unittest.TestCase):
 
     def evals(self):
         rows = [json.loads(l) for l in self.ulog.read_text().splitlines()] if self.ulog.exists() else []
-        return [(r["argv"][r["argv"].index("--code") + 1], r["head"]) for r in rows if r["argv"][:2] == ["command", "eval"]]
+        return [(r["argv"][r["argv"].index("--code") + 1], r["head"]) for r in rows if r["argv"][:3] == ["command", "script", "eval"]]
 
     def test_a_landing_closes_the_open_scenes_writes_then_refreshes_and_opens_them_again(self):
         os.environ["FAKE_UNITY_SCENES"] = "10Assets/Scenes/Persistent.unity\n11Assets/Scenes/Play\"ground.unity"
@@ -531,16 +531,14 @@ class ScenesClosedTest(unittest.TestCase):
         sbhub.revert_landing(self.repo, self.before, self.sha, "no unity")
         self.assertTrue(sbhub.main_backed_out(landing))
 
-    def test_a_scene_eval_gets_a_budget_past_the_five_seconds_eval_gives_by_default(self):
+    def test_a_scene_eval_gets_a_budget_past_the_thirty_seconds_eval_gives_by_default(self):
         sbhub.land(self.repo, self.sha)
         rows = [json.loads(l)["argv"] for l in self.ulog.read_text().splitlines()]
-        evals = [a for a in rows if a[:2] == ["command", "eval"]]
+        evals = [a for a in rows if a[:3] == ["command", "script", "eval"]]
         self.assertEqual(len(evals), 2)
         for argv in evals:
-            cli, own = argv[:argv.index("--")], argv[argv.index("--") + 1:]
-            self.assertGreaterEqual(int(cli[cli.index("--timeout") + 1]), 60)  # the CLI's wait, in seconds
-            self.assertGreaterEqual(int(own[own.index("--timeout") + 1]), 60000)  # eval's own budget, in ms
-            self.assertIn("--code", own)
+            self.assertGreaterEqual(int(argv[argv.index("--timeout") + 1]), 60)  # seconds, the CLI's wait and eval's own
+            self.assertIn("--code", argv)
 
     def test_a_restore_with_no_answer_is_tried_again_once_the_editor_answers(self):
         os.environ["FAKE_UNITY_RESTORE"] = "lost,ok"

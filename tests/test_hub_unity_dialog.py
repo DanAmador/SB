@@ -188,15 +188,15 @@ class PopupWatchdogTest(DialogWatchTest):
         elif argv[:2] == ["unity", "status"]:
             inst = [{"projectPath": str(self.repo), "editorVersion": "6000.5.5f1", "pid": 4242, "state": self.state}]
             out = json.dumps({"success": True, "data": {"instances": inst if self.editor else []}})
-        elif argv[:3] == ["unity", "command", "editor_status"]:  # a modal holds the main thread: no answer
+        elif argv[:4] == ["unity", "command", "editor", "status"]:  # a modal holds the main thread: no answer
             blocked = any(w is not MAIN for w in self.shown) and not self.answers
-            out = json.dumps({"success": not blocked, "data": {"result": {} if not blocked else None},
-                              "errors": [{"message": "EDITOR_BLOCKED_BY_DIALOG"}] if blocked else []})
+            out = json.dumps({"success": False, "data": None, "errors": [{"message": "EDITOR_BLOCKED_BY_DIALOG"}]}
+                             if blocked else {"status": "ready", "compiling": False, "playMode": "stopped"})
             rc = 1 if blocked else 0
             if blocked and self.real:
                 dialog = {"id": 7, "source": "NativeMessageBox", "title": "Scene(s) Have Been Modified",
                           "buttons": ["Save", "Cancel", "Don't Save"], "dismissedAt": None}
-                out = json.dumps({"success": True, "data": {"result": {"status": "blocked_by_dialog", "dialog": dialog}}})
+                out = json.dumps({"status": "blocked_by_dialog", "dialog": dialog})
                 rc = 0
         elif argv[:2] == ["unity", "close"]:
             if "--force" in argv or self.graceful:
@@ -331,7 +331,7 @@ class StatusDialogTest(unittest.TestCase):
     """editor_status answers while a modal is up, with status blocked_by_dialog: that answer is not a working Editor."""
 
     def answer(self, result, rc=0):
-        out = json.dumps({"success": True, "data": {"result": result}})
+        out = json.dumps(result)
         return lambda argv, **kw: subprocess.CompletedProcess(argv, rc, out, "")
 
     def test_blocked_by_dialog_is_named_and_is_not_an_answer(self):

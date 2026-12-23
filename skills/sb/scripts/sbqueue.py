@@ -933,7 +933,7 @@ files, judged on each ticket alone."""
 
 
 UNITY_RULES = """This is a Unity project (its repo has `ProjectSettings/ProjectVersion.txt`): never run Unity's Test Runner (`unity test`,
-`unity command run_tests`, or anything that calls `TestRunnerApi`): its save-scenes box holds the Editor until a
+`unity command test run`, or anything that calls `TestRunnerApi`): its save-scenes box holds the Editor until a
 person clicks it. Check EditMode tests with `unity command sb_tests --filter <name>` when the repo provides it. For
 PlayMode tests, or when `sb_tests` is absent, judge the test on its compiling, on reading its code, and on live Play
 or `eval` evidence, never `not met` only because the Test Runner did not run. An item that needs the live Editor and

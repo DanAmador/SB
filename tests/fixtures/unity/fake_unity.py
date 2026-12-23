@@ -4,7 +4,7 @@ the JSON files beside it, recorded from the live Editor (Pipeline 0.8.0-exp.1, s
 - detach.json: `unity command editor_status --detach --json`
 - job_wait.json: `unity job wait <id> --json` of that job
 - job_wait_unknown.json: `unity job wait nope000 --json` (exit 6), the same answer as job_status_unknown.json
-- editor_status.json: `unity command editor_status --json`
+- editor_status.json: `unity command editor status --json`, the bare result (Pipeline 1.0.1, 2026-12-23)
 - editor_not_running.json: `unity command editor_status --json` for a project no Editor has open (exit 12), recorded
   from the real CLI on 2026-11-22
 
@@ -16,15 +16,16 @@ per `job wait` call in turn (the last repeats):
   fail       job_wait.json with result.ok = false and one finding (a check that found something)
   compiling  job_wait.json with editor_status's result as a compiling Editor reports it
   error      job_wait.json with state failed and an error message (the command threw)
+  threw      exit 6 and "Job <id> failed: ...", as Pipeline 1.0.1 answers for a command that threw
 FAKE_UNITY_SLEEP: seconds each `job wait` takes. FAKE_UNITY_DETACH=down: `command` answers as an Editor that is not
 running does (no JSON), exit 1.
-`command editor_status` without --detach (the hub asking whether Unity answers, ticket 189) answers editor_status.json;
+`command editor status` without --detach (the hub asking whether Unity answers, ticket 189) answers editor_status.json;
 FAKE_UNITY_STATUS=down answers editor_not_running.json with exit 12 instead, as the real CLI does; =hang does not answer
 (it sleeps FAKE_UNITY_HANG seconds, default 60, then exits 1), as an Editor whose main thread is flooded or frozen,
-until a `command recompile` is in FAKE_UNITY_LOG: the reload cleared the flood, and it answers as a live Editor.
-`command recompile --detach` (the hub reloading a flooded Editor's scripts, ticket 294) answers as any --detach.
-`command eval` (the hub closing the open scenes around a git write) answers in the shape the live Editor gave on
-2026-11-22 (data.result.result is the code's returned string). The close answers FAKE_UNITY_SCENES (default: one
+until a `command script recompile` is in FAKE_UNITY_LOG: the reload cleared the flood, and it answers as a live Editor.
+`command script recompile --detach` (the hub reloading a flooded Editor's scripts, ticket 294) answers as any --detach.
+`command script eval` (the hub closing the open scenes around a git write) answers in the shape the live Editor gave on
+2026-12-23 (the code's returned string, as JSON). The close answers FAKE_UNITY_SCENES (default: one
 scene, Assets/Scenes/Main.unity, loaded and active; `playing` for an Editor in Play; `down` for no Editor, exit 12);
 the restore answers "restored 1". Each eval's log line carries `head`, the project's HEAD at that moment.
 FAKE_UNITY_RESTORE is a comma list, one word per restore eval in turn (the last repeats): `ok` (the default) answers
@@ -64,7 +65,7 @@ def log(argv):
     except (KeyError, OSError, ValueError):
         locks = {}
     row = {"argv": argv, "cwd": os.getcwd(), "at": time.time(), "locks": locks}
-    if argv[:2] == ["command", "eval"]:
+    if argv[:3] == ["command", "script", "eval"]:
         row["head"] = head(argv)
     with open(path, "a") as f:
         f.write(json.dumps(row) + "\n")
@@ -73,17 +74,17 @@ def log(argv):
 
 
 def reloaded():
-    """Whether a `command recompile` was sent (FAKE_UNITY_LOG)."""
+    """Whether a `command script recompile` was sent (FAKE_UNITY_LOG)."""
     try:
         with open(os.environ["FAKE_UNITY_LOG"]) as f:
-            return any(json.loads(line)["argv"][:2] == ["command", "recompile"] for line in f)
+            return any(json.loads(line)["argv"][:3] == ["command", "script", "recompile"] for line in f)
     except (KeyError, OSError):
         return False
 
 
 def main(argv):
     waits = log(argv)
-    if argv[:2] == ["command", "editor_status"] and "--detach" not in argv:
+    if argv[:3] == ["command", "editor", "status"] and "--detach" not in argv:
         if os.environ.get("FAKE_UNITY_STATUS") == "down":
             print(json.dumps(sample("editor_not_running.json"), indent=2))
             return 12
@@ -92,7 +93,7 @@ def main(argv):
             return 1
         print(json.dumps(sample("editor_status.json"), indent=2))
         return 0
-    if argv[:2] == ["command", "eval"] and "--detach" not in argv:
+    if argv[:3] == ["command", "script", "eval"] and "--detach" not in argv:
         code = argv[argv.index("--code") + 1] if "--code" in argv else ""
         scenes = os.environ.get("FAKE_UNITY_SCENES") or "11Assets/Scenes/Main.unity"
         if scenes == "down":
@@ -107,17 +108,14 @@ def main(argv):
                 return 1
         answer = ("playing" if scenes == "playing" else "closed\n" + scenes) if "close scenes" in code else \
             "restored 1" if "restore scenes" in code else ""
-        print(json.dumps({"success": True, "command": "command", "data": {
-            "command": "eval", "parameters": {"code": code}, "result": {
-                "output": None, "diagnostics": [], "success": True, "result": answer}}, "errors": [], "warnings": []}))
+        print(json.dumps(answer))
         return 0
     if argv[:1] == ["command"] and "--detach" in argv:
         if os.environ.get("FAKE_UNITY_DETACH") == "down":
             print("Error: no Unity Editor is running for this project")
             return 1
         out = sample("detach.json")
-        out["command"] = "command " + argv[1]
-        out["data"]["command"] = argv[1]
+        out["data"]["command"] = " ".join(argv[1:argv.index("--detach")])
         out["data"]["jobId"] = "{}{:04d}".format(out["data"]["jobId"][:-4], waits + 1)  # a new id per send
         print(json.dumps(out, indent=2))
         return 0
@@ -128,13 +126,18 @@ def main(argv):
         if mode == "lost":
             print(json.dumps(sample("job_wait_unknown.json"), indent=2))
             return 6
+        if mode == "threw":
+            out = sample("job_wait_unknown.json")
+            out["errors"][0]["message"] = "Job {} failed: Command Execution Failed. sb_check broke".format(argv[2])
+            print(json.dumps(out, indent=2))
+            return 6
         out = sample("job_wait.json")
         out["data"]["jobId"] = argv[2]
         if mode == "fail":
             out["data"]["result"] = {"ok": False, "editor": "ready",
                                      "findings": ["Assets/Scenes/Main.unity: missing script on Player"]}
         elif mode == "compiling":
-            result = copy.deepcopy(sample("editor_status.json")["data"]["result"])
+            result = copy.deepcopy(sample("editor_status.json"))
             result.update(status="compiling", compiling=True)
             out["data"]["result"] = result
         elif mode == "error":

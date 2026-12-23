@@ -184,7 +184,7 @@ class IntegratorPollTest(RefusedTest):
             self.deny(bash(c, env=INTEGRATOR), "unity command sb_check")
 
     def test_a_timeout_prefix_does_not_hide_a_poll(self):
-        for c in ("timeout 20 unity command recompile_status",
+        for c in ("timeout 20 unity command recompile_status", "unity command script recompile_status --json",
                   "timeout -k 5 30 unity command recompile_status --format json",
                   "for i in 1 2 3 4 5 6; do r=$(timeout 20 unity command editor_status --format json 2>&1); "
                   "[ -n \"$r\" ] && break; done"):  # the last is a real integrator loop from sk4te's logs
@@ -340,7 +340,8 @@ class UnityTestRunRefusalTest(RefusedTest):
     def test_run_tests_drops_the_unsaved_scenes_first_and_is_allowed(self):
         # the lines are copied from the 2026-11-20 review log and the 2026-11-22 integrator logs
         for c in (self.REAL, "unity command --timeout 600 run_tests --mode EditMode --filter ModuleGlyphTableTests 2>&1 | tail -40",
-                  "unity cmd --timeout 600 run_tests", "unity command run_tests"):
+                  "unity cmd --timeout 600 run_tests", "unity command run_tests",
+                  "unity command test run --mode EditMode"):
             for env in (INTEGRATOR, {"SB_HUB_AGENT": "review-1"}, {}):
                 calls = []
                 why = guard.refusal(c, "/nonexistent-dir", env=env, drop=lambda repo: calls.append(repo) or [])
@@ -383,6 +384,7 @@ class UnityTestRunRefusalTest(RefusedTest):
             runner.write_text("var api = UnityEngine.ScriptableObject.CreateInstance<UnityEditor.TestTools.TestRunner.Api.TestRunnerApi>();")
             probe.write_text("return UnityEngine.Application.isPlaying;")
             self.deny(bash("unity command eval_file --file run_tests.cs --format json", cwd=d, env=INTEGRATOR), "save the open scenes")
+            self.deny(bash("unity command script eval --file run_tests.cs --json", cwd=d, env=INTEGRATOR), "save the open scenes")
             self.assertIsNone(bash("unity command eval_file --file {} --format json".format(probe), env=INTEGRATOR))
 
     def test_reading_test_state_and_the_checks_stay_allowed(self):

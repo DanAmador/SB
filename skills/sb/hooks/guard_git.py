@@ -15,7 +15,7 @@ Reads one Claude Code (or Antigravity) hook event on stdin and denies:
         `curl` or `wget` to anything but localhost, and `security find-/dump-/export-/delete-` (the keychain).
         For every worker, integrator and review: a Test Runner start in the Unity Editor other than `unity command
         run_tests` (the CLI's test command, an eval or eval_file that calls the Test Runner), whose save-scenes box
-        freezes the night. A `unity command run_tests` is allowed, after the open scenes' unsaved changes are dropped
+        freezes the night. A `unity command test run` (run_tests before Pipeline 1.0) is allowed, after the open scenes' unsaved changes are dropped
         (sbhub.close_scenes), so that box never opens.
         A command is found behind `if`/`then`/`do`/`{`/`!`, a `VAR=value`, a wrapper (env, sudo -u, command, time,
         nohup, timeout, xargs, nice, exec, stdbuf, doas, caffeinate), `sh -c '...'`, `eval`, `$(...)` and
@@ -424,14 +424,14 @@ def _file_text(path, cwd):
 
 
 def unity_run_tests_project(command, cwd=None):
-    """The Unity project folder a `unity command run_tests` in the line targets (`--project-path`, else the git
+    """The Unity project folder a `unity command test run` in the line targets (`--project-path`, else the git
     top-level of cwd), or None when the line runs no run_tests."""
     for toks in segments(command):
         toks = _bare(toks)
         if not toks or toks[0].rsplit("/", 1)[-1] != "unity":
             continue
         words = [t for t in toks[1:] if not t.startswith("-") and not re.fullmatch(r"[\d.]+", t)]
-        if words[:2] in (["command", "run_tests"], ["cmd", "run_tests"]):
+        if words[:1] in (["command"], ["cmd"]) and (words[1:2] == ["run_tests"] or words[1:3] == ["test", "run"]):
             if "--project-path" in toks[:-1]:
                 return toks[toks.index("--project-path") + 1]
             return _toplevel(cwd or ".")
@@ -449,7 +449,7 @@ def drop_scenes(repo):
 
 
 def unity_test_drop(command, cwd=None, drop=drop_scenes):
-    """`unity command run_tests` in the line: the Editor's unsaved scene changes are dropped first, so Unity's Test
+    """`unity command test run` in the line: the Editor's unsaved scene changes are dropped first, so Unity's Test
     Runner has no 'Scene(s) Have Been Modified' box to open (it froze the 2026-11-20 and 2026-11-23 nights). Returns
     the project dropped for, or None when the line runs no run_tests or nothing could be dropped."""
     repo = unity_run_tests_project(command, cwd)
@@ -462,7 +462,7 @@ def unity_test_drop(command, cwd=None, drop=drop_scenes):
 
 
 def unity_test_refusal(command, cwd=None):
-    """Any hub session: a Test Runner start other than `unity command run_tests` is refused (the CLI's test command,
+    """Any hub session: a Test Runner start other than `unity command test run` is refused (the CLI's test command,
     and an eval or eval_file whose code calls the Test Runner); run_tests is allowed, after unity_test_drop.
     Unity's Test Runner asks to save modified scenes first, and that native box freezes the Editor's main thread."""
     for toks in segments(command):
@@ -475,10 +475,11 @@ def unity_test_refusal(command, cwd=None):
             words[0] = "command"
         if words[:1] == ["test"]:
             return "`{}` is refused. {}".format(" ".join(toks[:3]), UNITY_TEST_WAY_OUT)
-        if words[:1] == ["command"] and words[1:2] == ["eval_file"] and "--file" in toks[:-1]:
+        if words[:1] == ["command"] and words[1:2] in (["eval_file"], ["eval"], ["script"]) \
+                and "--file" in toks[:-1]:
             if "TestRunnerApi" in _file_text(toks[toks.index("--file") + 1], cwd):
                 return "An eval_file that starts the Test Runner is refused. " + UNITY_TEST_WAY_OUT
-    if re.search(r"\bunity\b[^\n]*\bcommand\s+eval\b", command) and "TestRunnerApi" in command:
+    if re.search(r"\bunity\b[^\n]*\bcommand\s+(script\s+)?eval\b", command) and "TestRunnerApi" in command:
         return "An eval that starts the Test Runner is refused. " + UNITY_TEST_WAY_OUT
     return None
 
@@ -486,8 +487,8 @@ def unity_test_refusal(command, cwd=None):
 def unity_poll_refusal(command, env=os.environ):
     """An integrator (SB_HUB_UNITY=integrator) checks Unity with one command: a hand-written poll is refused.
 
-    A poll is `unity command recompile_status` run directly, or `unity command` inside a while/until/for loop or
-    next to a `sleep`. `unity command recompile`, `editor_status`, `sb_check` and `tools/compile` stay allowed."""
+    A poll is `unity command script recompile_status` run directly, or `unity command` inside a while/until/for loop or
+    next to a `sleep`. `unity command script recompile`, `editor status`, `sb_check` and `tools/compile` stay allowed."""
     if env.get("SB_HUB_UNITY") != "integrator":
         return None
     unity, loop, sleep, status = None, False, False, False
@@ -503,10 +504,10 @@ def unity_poll_refusal(command, env=os.environ):
             continue
         if toks[0].rsplit("/", 1)[-1] == "unity" and toks[1:2] == ["command"]:
             unity = unity or toks
-            status = status or toks[2:3] == ["recompile_status"]
+            status = status or "recompile_status" in toks[2:4]
         sleep = sleep or toks[0] == "sleep"
     if unity and (status or loop or sleep):
-        what = "`unity command recompile_status`" if status else "A `unity command` in a loop or next to `sleep`"
+        what = "`unity command script recompile_status`" if status else "A `unity command` in a loop or next to `sleep`"
         return "{} is refused for the integrator: a hand-written poll. {}".format(what, UNITY_POLL_WAY_OUT)
     return None
 
@@ -591,7 +592,7 @@ def danger_refusal(command, cwd, env=os.environ):
 
 
 def refusal(command, cwd, main=in_main_checkout, env=os.environ, drop=drop_scenes):
-    """The reason to refuse this command line, or None. A line that runs `unity command run_tests` and is not refused
+    """The reason to refuse this command line, or None. A line that runs `unity command test run` and is not refused
     has the open scenes' unsaved changes dropped here, before it runs."""
     other = (other_refusal(command, cwd) or unity_refusal(command, env, cwd) or unity_test_refusal(command, cwd)
              or unity_poll_refusal(command, env) or danger_refusal(command, cwd, env))
