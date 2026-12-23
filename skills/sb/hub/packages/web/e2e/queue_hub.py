@@ -18,6 +18,7 @@ def sbmap(*a):
     subprocess.run([sys.executable, str(SCRIPTS / "sbmap.py"), *a], check=True, capture_output=True, text=True)
 
 
+os.environ["SEMANTRA"] = "false"  # `sbmap new` would search the vault for look-alikes with the real one, seconds a ticket
 vault = Path(os.environ["SB_VAULT"])
 (vault / "wayfinder").mkdir(parents=True, exist_ok=True)
 for name, (title, tickets) in MAPS.items():
