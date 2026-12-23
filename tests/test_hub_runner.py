@@ -60,6 +60,7 @@ def fake_program(f):
     f.chmod(0o755)
 
 
+GIT_CORE = ".git-core"  # a template's file naming git's own folder (`git --exec-path`), see RunnerCase.setUp
 BUILT_IN = ".built-in"  # a template's file naming the folder it was built in: its map.md files name their repos there
 
 
@@ -67,6 +68,8 @@ def build_template(t, maps):
     """The vault, repos and bin/ the tests of `maps` copy, built in `t`."""
     (t / "Vault" / "wayfinder").mkdir(parents=True)
     (t / BUILT_IN).write_text(str(t), encoding="utf-8")
+    (t / GIT_CORE).write_text(subprocess.run(["git", "--exec-path"], check=True, capture_output=True,
+                                             text=True).stdout.strip(), encoding="utf-8")
     (t / "bin").mkdir()
     for name in ("claude", "agy", "codex"):
         fake_program(t / "bin" / name)
@@ -143,7 +146,9 @@ def make_repo(repo):
     """A repo with one commit on main, its user and origin set: three git starts (ticket 312), the config written
     as `git config` and `git remote add` would write it."""
     repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
+    git(repo, "init", "-q", "-b", "main", "--template=")  # no sample hooks: every test copies and deletes the repo
+    for d in ("hooks", "info"):
+        (repo / ".git" / d).mkdir(exist_ok=True)
     with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
         f.write('[user]\n\temail = t@example.com\n\tname = T\n[remote "origin"]\n\turl = https://example.invalid/t/{}.git\n'
                 '\tfetch = +refs/heads/*:refs/remotes/origin/*\n'.format(repo.name))
@@ -207,6 +212,20 @@ def sbmap_proc(*args):
     """sbmap_in_process as subprocess.run's answer: a CompletedProcess, its output unstripped."""
     code, out, err = sbmap_in_process(*args)
     return subprocess.CompletedProcess([sys.executable, str(SBMAP), *args], code, out, err)
+
+
+class SbqueueSubprocess:
+    """`subprocess` as sbqueue sees it: the sbmap command each worker's brief asks (`wiki known`, _wiki) runs in this
+    process, anything else, or a test's own subprocess.run, as it is. test_wiki_bridge runs the real one."""
+
+    def __getattr__(self, attr):
+        return getattr(subprocess, attr)
+
+    @staticmethod
+    def run(cmd, *a, **kw):
+        if subprocess.run is REAL_RUN and isinstance(cmd, list) and cmd[:2] == [sys.executable, str(sbqueue.SBMAP)]:
+            return sbmap_proc(*cmd[2:])
+        return subprocess.run(cmd, *a, **kw)
 
 
 def open_tickets_json():
@@ -348,7 +367,13 @@ class RunnerCase(unittest.TestCase):
             m.write_text(m.read_text(encoding="utf-8").replace(built, str(self.root)), encoding="utf-8")
         self.vault = self.root / "Vault"
         (self.root / "home").mkdir()
-        env = {"SB_VAULT": str(self.vault), "PATH": "{}:/usr/bin:/bin".format(self.root / "bin"),
+        # git from its own folder: macOS's /usr/bin/git is a launcher that looks the real one up at each start (76 ms,
+        # the real one 21), and a hub test starts dozens. A folder gone since falls through to /usr/bin.
+        core = (self.root / GIT_CORE).read_text(encoding="utf-8")
+        hub_env = mock.patch.dict(hub_git.GIT_ENV, PATH="{}:{}".format(core, hub_git.GIT_ENV.get("PATH", "/usr/bin:/bin")))
+        hub_env.start()
+        self.addCleanup(hub_env.stop)
+        env = {"SB_VAULT": str(self.vault), "PATH": "{}:{}:/usr/bin:/bin".format(self.root / "bin", core),
                "HOME": str(self.root / "home"), "SB_HUB_NOTIFY": "0", "FAKE_WORKER_PIDS": str(self.root / "pids"),
                "SB_HUB_OWNER_WAIT": "0"}  # landings never wait on what is in front on this Mac
         patcher = mock.patch.dict(os.environ, env)
@@ -376,6 +401,7 @@ class RunnerCase(unittest.TestCase):
             def real():  # a test that patches subprocess.run (to time a close out, say) sees sbmap run as it does on main
                 return subprocess.run is not REAL_RUN
             patches += [
+                mock.patch.object(sbqueue, "subprocess", SbqueueSubprocess()),
                 mock.patch.object(sbmap_mod, "commit_stamp", lambda *a, **kw: (stamp if real() else commit_stamp_fast)(
                     *a, **kw)),
                 mock.patch.object(hub_base, "sbmap_call", lambda *a, **kw: call(*a, **kw) if real() else tuple(
