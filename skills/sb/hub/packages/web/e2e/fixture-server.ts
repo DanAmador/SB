@@ -85,6 +85,13 @@ const mapRoute = (): unknown => MapRoute.parse(addLinks("GET /api/map", {
 
 // a map with no checks, served by /api/map only: four tickets, the third after the first, the fourth waits for the owner
 let bareChecks: string[] = [];
+// POST /api/__bare: the bare map's tickets in /api/tickets too, as the hub lists every open ticket; __restore ends it
+let bareListed = false;
+const bareRows = (): unknown[] => {
+  const more = (num: number, title: string, extra: Partial<Raw<TicketRow>> = {}): Raw<TicketRow> =>
+    ticket(num, title, { map: "demo/bare", map_title: "The bare map", checks: bareChecks, file: `/vault/demo/bare/issues/${String(num)}.md`, ...extra });
+  return bareListed ? [more(1, "Bare one"), more(2, "Bare two"), more(3, "Bare three", { state: "blocked", reason: "after Bare one", blocked_by: [1], blocked_by_open: [1] }), more(4, "Bare four", { state: "waits for you", type: "grilling" })] : [];
+};
 const bareRoute = (): unknown => {
   const placeOf = (n: number): number | null => {
     const at = queue.items.filter((i) => i.state === "queued").findIndex((i) => i.key === `demo/bare#${String(n)}`);
@@ -451,7 +458,7 @@ createServer((req, res) => {
       res.end(svg(new URL(req.url ?? "", "http://x").searchParams.get("name") ?? ""));
       return;
     }
-    if (req.method === "GET" && path === "/api/tickets") { send(res, 200, Tickets.parse(addLinks("GET /api/tickets", [...tickets().filter((t) => !ruled.has(`${t.map}#${String(t.num)}`)), ...steerRows()], ctx)).map((t) => ({ ...t, queued: queue.items.some((i) => i.key === `${t.map}#${String(t.num)}`) }))); return; }
+    if (req.method === "GET" && path === "/api/tickets") { send(res, 200, Tickets.parse(addLinks("GET /api/tickets", [...tickets().filter((t) => !ruled.has(`${t.map}#${String(t.num)}`)), ...steerRows(), ...bareRows()], ctx)).map((t) => ({ ...t, queued: queue.items.some((i) => i.key === `${t.map}#${String(t.num)}`) }))); return; }
     if (req.method === "GET" && path === "/api/__vault") { send(res, 200, { vault }); return; }
     if (req.method === "GET" && path === "/api/map") {
       const which = new URL(req.url ?? "", "http://x").searchParams.get("map");
@@ -681,7 +688,8 @@ createServer((req, res) => {
       send(res, 200, { ok: true });
       return;
     }
-    if (req.method === "POST" && path === "/api/__restore") { idle = false; answered = null; ruled.clear(); phoneInfo = { ...DEFAULT_PHONE }; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__bare") { bareListed = true; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__restore") { bareListed = false; idle = false; answered = null; ruled.clear(); phoneInfo = { ...DEFAULT_PHONE }; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "GET" && path === "/api/__actions") { send(res, 200, actions); return; }
     if (req.method === "POST" && path?.startsWith("/api/ticket/") === true) {
       const b = TicketActionBody.parse(await body(req));

@@ -41,6 +41,8 @@ export const TONE: Readonly<Record<MapState, string>> = {
   stuck: "border-border bg-muted text-muted-foreground",
   decision: "border-warn bg-warn-soft",
   "no checks": "border-destructive/60 bg-destructive-soft",
+  "no done when": "border-destructive/60 bg-destructive-soft",
+  "not ready": "border-destructive/60 bg-destructive-soft",
   "out of scope": "border-dashed border-border bg-background text-muted-foreground",
 };
 const STATE_ICON: Readonly<Record<MapState, typeof IconTicket>> = {
@@ -51,6 +53,8 @@ const STATE_ICON: Readonly<Record<MapState, typeof IconTicket>> = {
   stuck: IconLock,
   decision: IconMessageQuestion,
   "no checks": IconAlertTriangle,
+  "no done when": IconAlertTriangle,
+  "not ready": IconAlertTriangle,
   "out of scope": IconBan,
 };
 const TYPE_ICON: Readonly<Record<string, typeof IconTicket>> = { grilling: IconMessageQuestion, task: IconSquareCheck, other: IconPlayerSkipForward };
@@ -89,6 +93,8 @@ const STAGE_FILL: Readonly<Record<MapState, string>> = {
   stuck: "bg-muted-foreground/40",
   decision: "bg-warn",
   "no checks": "bg-destructive",
+  "no done when": "bg-destructive",
+  "not ready": "bg-destructive",
   "out of scope": "bg-muted-foreground/40",
 };
 
@@ -267,7 +273,7 @@ const nodeTypes = { box: Box };
 function Legend({ counts, pick }: { counts: Readonly<Record<MapState, number>>; pick: MapState | null }): React.JSX.Element {
   return (
     <ul aria-label="Legend" className="flex flex-wrap items-center gap-1.5 text-xs">
-      {MAP_STATES.map((s) => (
+      {MAP_STATES.filter((s) => counts[s] > 0 || (s !== "no done when" && s !== "not ready")).map((s) => (
         <li key={s}>
           <button
             type="button"
@@ -369,7 +375,7 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
   const pick = pickedState(link.ms);
   const wide = useWide();
   const across = useGraphLayout() === "horizontal";
-  const { state } = useBoard();
+  const { state, ix } = useBoard();
   const keys = useSelection();
   const boxing = useRef(false);
   const box = useRef<HTMLDivElement>(null);
@@ -392,7 +398,7 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
       <Skeleton className="h-64 w-full" aria-label="Loading the map" />
     );
   }
-  const layout = layoutMap(route, across);
+  const layout = layoutMap(route, across, ix.byKey);
   const own = new Map(layout.nodes.filter((n) => n.ticket !== null).map((n) => [n.ticket?.num ?? 0, n]));
   const counts = stateCounts(layout.nodes);
   const minsOf = (n: MapNode): number | null => {

@@ -1,15 +1,15 @@
 /**
  * A map's head, above its graph and table: the title, the first sentence of its plain words, one line of counts, the
- * checks (folded, or one warning when there are none) and the button that queues the whole map.
+ * checks (folded, or one note when there are none) and the button that queues the whole map.
  */
 import { IconAlertTriangle, IconChevronRight, IconExternalLink, IconListNumbers, IconPencil, IconTerminal2 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type * as React from "react";
 import type { MapRoute } from "@sb-hub/contract";
-import { plural } from "@/lib/board.ts";
+import { mapTake, plural } from "@/lib/board.ts";
 import { say } from "@/lib/notice.ts";
-import { countsLine, landedAgain, queueable, ranToday, ranTodayWords, runChecks, type MapState } from "@/lib/map.ts";
+import { countsLine, landedAgain, ranToday, ranTodayWords, runChecks, type MapState } from "@/lib/map.ts";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { useBoard } from "./context.tsx";
@@ -64,14 +64,16 @@ function ChecksEditor({ map, route, onDone }: { map: string; route: MapRoute; on
 }
 
 export function MapHead({ map, route, counts }: { map: string; route: MapRoute; counts: Readonly<Record<MapState, number>> }): React.JSX.Element {
-  const { state, queueWrite, down, busy } = useBoard();
+  const { state, tickets, ix, queueWrite, down, busy } = useBoard();
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const checks = runChecks(route);
   const fromRepo = route.checks.length === 0 && checks.length > 0;
   const noChecks = checks.length === 0;
-  const can = queueable(counts);
+  const can = mapTake(map, tickets ?? [], ix).length;
+  // open tickets not in line or at work: with none, nothing is left; else the hub would skip each one
+  const waiting = counts["can run"] + counts.stuck + counts.decision + counts["no checks"] + counts["no done when"] + counts["not ready"];
   const again = landedAgain(route.tickets);
   const today = ranToday(route.tickets, state.now);
   const board = obsidian(route.tickets.find((t) => obsidian(t.links.board) !== null)?.links.board);
@@ -116,7 +118,7 @@ export function MapHead({ map, route, counts }: { map: string; route: MapRoute; 
       {noChecks && !editing ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md bg-warn-soft p-2.5 text-sm">
           <IconAlertTriangle className="size-4 shrink-0 text-warn" aria-hidden />
-          <span className="min-w-0 flex-1">No checks: nothing here can be queued</span>
+          <span className="min-w-0 flex-1">No checks: a ticket without its own is judged by the review of its Done when only</span>
           <Button size="xs" variant="outline" disabled={down} onClick={() => { setEditing(true); }}>Set them</Button>
         </div>
       ) : editing ? (
@@ -139,20 +141,20 @@ export function MapHead({ map, route, counts }: { map: string; route: MapRoute; 
           </Button>
         </details>
       )}
-      {!noChecks && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" disabled={down || busy || can === 0} onClick={queueThis}>
-            <IconListNumbers aria-hidden />
-            Queue this map
-          </Button>
-          {can === 0 && <span className="text-xs text-muted-foreground">Nothing is left to queue.</span>}
-          {can > 0 && again > 0 && (
-            <span data-testid="map-landed-again" className="text-xs text-warn">
-              {`This also runs ${plural(again, "ticket")} again whose work landed. If the work is good enough, close it first.`}
-            </span>
-          )}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={down || busy || can === 0} onClick={queueThis}>
+          <IconListNumbers aria-hidden />
+          Queue this map
+        </Button>
+        {can === 0 && tickets !== null && (
+          <span className="text-xs text-muted-foreground">{waiting === 0 ? "Nothing is left to queue." : "No ticket here can be queued now."}</span>
+        )}
+        {can > 0 && again > 0 && (
+          <span data-testid="map-landed-again" className="text-xs text-warn">
+            {`This also runs ${plural(again, "ticket")} again whose work landed. If the work is good enough, close it first.`}
+          </span>
+        )}
+      </div>
       <MapReview map={map} />
       {result !== null && <p role="status" data-testid="map-queued" className="text-xs text-muted-foreground">{result}</p>}
     </header>

@@ -38,6 +38,8 @@ const ROW_TONE: Readonly<Record<RowState, StatusTone>> = {
   running: "brand",
   "needs a decision": "brand",
   "no checks": "warn",
+  "no Done when": "warn",
+  "not ready": "warn",
   claimed: "muted",
   "stuck behind another": "warn",
   done: "ok",
@@ -162,7 +164,8 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
             <Pictures item={i} full />
           </Block>
         )}
-        {t?.checks.length === 0 && <p className="text-sm text-warn">It has no checks, so it cannot be queued until its map has some.</p>}
+        {t?.checks.length === 0 && t.state !== "not ready" && <p className="text-sm text-warn">It has no checks: the review of its Done when is its only check.</p>}
+        {t?.state === "not ready" && <p className="text-sm text-warn">{`It cannot be queued: ${t.reason}.`}</p>}
         <WhatHappened itemKey={itemKey} item={i} run={null} paths={t?.paths ?? []} />
         <QueueActions itemKey={itemKey} />
         {d !== undefined && d.asks.length > 0 && !isJob && <AsksBlock itemKey={itemKey} asks={d.asks} open={d.open} />}

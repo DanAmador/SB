@@ -166,6 +166,31 @@ export function addable(t: TicketRow, ix: TicketIndex, visited?: Set<string>): b
   });
 }
 
+/** What the hub's `not ready` means for a ticket, by its reason: its own missing Done when, a ticket in front of it
+ * that cannot run (stuck), or another reason of its own (sbqueue.classify, not_ready). */
+export function notReady(reason: string): "no Done when" | "stuck" | "not ready" {
+  if (reason === "no done-when" || reason.startsWith("it has no Done when")) return "no Done when";
+  return reason.startsWith("behind ") ? "stuck" : "not ready";
+}
+
+/**
+ * The tickets 'Queue this map' would take (sbqueue.map_queueable): each open ticket of the map that is not in line or
+ * at work and is ready, or waits only on tickets that are in line, at work or taken too. A ticket with no checks is
+ * taken; one the hub calls not ready is not, nor one behind a ticket of another map that is not in line.
+ */
+export function mapTake(map: string, tickets: readonly TicketRow[], ix: TicketIndex): string[] {
+  const rows = tickets.filter((t) => t.map === map && !ix.live.has(tkey(t)) && !ix.doneKeys.has(tkey(t)));
+  const take = new Set<string>();
+  for (let size = -1; size !== take.size;) {
+    size = take.size;
+    for (const t of rows) {
+      const waits = t.state === "blocked" && blockersOf(t).every((k) => k !== null && (ix.live.has(k) || take.has(k)));
+      if (t.state === "ready" || waits) take.add(tkey(t));
+    }
+  }
+  return [...take];
+}
+
 /** A ticket and the open tickets it waits on that are not queued yet, blockers first. */
 export function withBlockers(key: string, ix: TicketIndex, acc?: string[]): string[] {
   const out = acc ?? [];
@@ -231,7 +256,7 @@ export function filterOptions(tickets: readonly TicketRow[], f: Pick<Find, "p" |
 // ---- the ticket table ----
 
 /** The words a row's state shows, in the order the chips and the state sort use. */
-export const ROW_STATES = ["can run now", "can run after another", "queued", "running", "needs a decision", "no checks", "claimed", "stuck behind another", "done", "out of scope"] as const;
+export const ROW_STATES = ["can run now", "can run after another", "queued", "running", "needs a decision", "no checks", "no Done when", "not ready", "claimed", "stuck behind another", "done", "out of scope"] as const;
 export type RowState = (typeof ROW_STATES)[number];
 /** A page of the table holds this many rows; more are paged. */
 export const PAGE = 200;
@@ -271,6 +296,10 @@ export function openState(t: TicketRow, ix: TicketIndex, live: Live): { state: R
   if (ix.doneKeys.has(key)) return { state: "done", place: null };
   if (t.state === "waits for you") return { state: "needs a decision", place: null };
   if (t.status === "claimed" || t.state === "claimed") return { state: "claimed", place: null };
+  if (t.state === "not ready") {
+    const why = notReady(t.reason);
+    return { state: why === "stuck" ? "stuck behind another" : why, place: null };
+  }
   if (!addable(t, ix)) return { state: "stuck behind another", place: null };
   if (t.checks.length === 0) return { state: "no checks", place: null };
   return { state: t.state === "ready" ? "can run now" : "can run after another", place: null };
@@ -289,7 +318,7 @@ export function rowOfMapTicket(map: string, title: string, hasChecks: boolean, t
   if (t.status === "resolved" || t.state === "done") return { ...base, state: "done", place: null };
   if (t.status === "out-of-scope" || t.state === "out of scope") return { ...base, state: "out of scope", place: null };
   if (open) return { ...rowOfTicket(open, ix, live), links: t.links };
-  const state: RowState = t.status === "claimed" ? "claimed" : t.place !== null ? "queued" : t.state === "waits for you" ? "needs a decision" : t.state === "ready" ? (hasChecks ? "can run now" : "no checks") : "stuck behind another";
+  const state: RowState = t.status === "claimed" ? "claimed" : t.place !== null ? "queued" : t.state === "waits for you" ? "needs a decision" : t.state === "ready" ? (hasChecks ? "can run now" : "no checks") : t.state === "not ready" ? "not ready" : "stuck behind another";
   return { ...base, state, place: t.place };
 }
 

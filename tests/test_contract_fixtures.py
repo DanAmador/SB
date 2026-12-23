@@ -565,6 +565,33 @@ class ContractFixturesTest(unittest.TestCase):
 
         self.settle_fixtures()
 
+    def test_tickets_the_queue_cannot_take_come_as_the_page_reads_them(self):
+        """contract/fixtures/unready/: a map with no checks on any layer (ticket, map, repo .sb/checks), one ticket with
+        a Done when and one without (home-page 104). The page's tests read these rows as the hub sends them."""
+        self.subs.update({str(self.root): "/fixture", quote(str(self.root), safe=""): quote("/fixture", safe=""),
+                          date.today().isoformat(): DAY})
+        self.sb("init", "repo/bare", "--title", "Bare", "--why", "Why.", "--destination", "There.", "--repo", str(self.repo))
+        self.sb("new", "repo/bare", "--title", "No checks", "--why", "Because.", "--done-when", "1. Command: the test works.",
+                "--paths", "six/", "--no-sync")
+        self.sb("new", "repo/bare", "--title", "No Done when", "--why", "Because.", "--done-when", "1. Command: the test works.",
+                "--paths", "seven/", "--no-sync")
+        # sbmap files no new ticket without a Done when; an older or hand-edited note has none
+        note = next((self.vault / "wayfinder" / "repo" / "bare" / "issues").glob("* No Done when.md"))
+        text = note.read_text(encoding="utf-8")
+        cut = re.sub(r"## Done when\n.*?(?=\n## |\Z)", "", text, flags=re.S)
+        self.assertNotEqual(cut, text)
+        note.write_text(cut, encoding="utf-8")
+        rows = self.record("tickets", "/api/tickets")
+        rows = {t["title"]: t for t in rows if t["map"] == "repo/bare"}
+        self.assertEqual((rows["No checks"]["state"], rows["No checks"]["checks"]), ("ready", []))
+        self.assertEqual((rows["No Done when"]["state"], rows["No Done when"]["reason"]), ("not ready", "no done-when"))
+        self.record("map", "/api/map?map=repo/bare")
+        queued = self.record("queue-map", "/api/queue/map", {"map": "repo/bare", "version": self.hub.state()["queue"]["version"]})
+        self.assertEqual([x["key"] for x in queued["left_out"]], ["repo/bare#{}".format(rows["No Done when"]["num"])])
+        self.assertIn("repo/bare#{}".format(rows["No checks"]["num"]), [i["key"] for i in queued["queue"]["items"]])
+        recordings.settle(self, {FIXTURES / "unready" / n: text for n, text in self.recorded.items()},
+                          fields=recordings.SECS_ONLY)
+
     def settle_fixtures(self):
         """Compare each recording with its fixture on file, and find the fixtures no route writes any more; with
         SB_UPDATE_FIXTURES=1 save and delete them instead (recordings.py)."""

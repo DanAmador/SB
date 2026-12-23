@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MapRoute, MapTicket } from "@sb-hub/contract";
-import { countsLine, landedAgain, queueable, ranToday, MAP_STATES, type MapState, dimmed, layoutMap, reachKeys, mapState, minutesOf, pickedState, runChecks, stateCounts } from "./map.ts";
+import { countsLine, landedAgain, ranToday, MAP_STATES, type MapState, dimmed, layoutMap, reachKeys, mapState, minutesOf, pickedState, runChecks, stateCounts } from "./map.ts";
 
 const t = (num: number, after: number[] = [], more: Partial<MapTicket> = {}): MapTicket => ({
   num, title: `Ticket ${String(num)}`, type: "task", status: "open", state: "ready", why: "", priority: null, tier: "sonnet", place: null,
@@ -153,9 +153,6 @@ describe("the map head's counts", () => {
   it("the map's own checks win over the repo's", () => {
     expect(runChecks({ checks: ["a"], repo_checks: ["b"] })).toEqual(["a"]);
     expect(runChecks({ checks: [], repo_checks: [] })).toEqual([]);
-  });
-  it("queueable is what can run plus what waits on a ticket of the map", () => {
-    expect(queueable({ ...none, "can run": 2, stuck: 1, decision: 4 })).toBe(3);
   });
   it("ranToday counts the runs that ended today, done and fell short apart", () => {
     const now = Math.floor(new Date(2026, 10, 15, 12).getTime() / 1000);

@@ -1320,13 +1320,14 @@ test.describe("Map view", () => {
 
 test.describe("Map head", () => {
   const bare = "/next/?project=demo&map=demo%2Fbare";
-  test("a map without checks shows the warning and no Queue this map; setting checks removes the warning; Queue this map queues what can run", async ({ page }) => {
+  test("a map without checks says its tickets are judged by the review and can still be queued; setting checks removes the note", async ({ page }) => {
+    await page.request.post("/api/__bare");
     await page.goto(bare);
     const head = page.getByTestId("map-head");
     await expect(head.getByRole("heading", { name: "The bare map" })).toBeVisible();
     await expect(head.getByText("Four tickets and no checks yet.")).toBeVisible();
-    await expect(head.getByText("No checks: nothing here can be queued")).toBeVisible();
-    await expect(head.getByRole("button", { name: "Queue this map" })).toHaveCount(0);
+    await expect(head.getByText("No checks: a ticket without its own is judged by the review of its Done when only")).toBeVisible();
+    await expect(head.getByRole("button", { name: "Queue this map" })).toBeEnabled();
     await expect(page.getByTestId("map-counts")).toHaveText("1 stuck · 1 need a decision · 2 without checks");
     const dir = process.env.SB_SHOTS;
     if (dir !== undefined) {
@@ -1336,11 +1337,11 @@ test.describe("Map head", () => {
       await page.screenshot({ path: `${dir}/maphead-375-nochecks.png` });
       await page.setViewportSize({ width: 1440, height: 900 });
     }
-    // set the checks: the warning goes, the button comes
+    // set the checks: the note goes
     await head.getByRole("button", { name: "Set them" }).click();
     await head.getByLabel("Checks of this map, separated by ;").fill("pnpm test; pnpm lint");
     await head.getByRole("button", { name: "Save checks" }).click();
-    await expect(head.getByText("No checks: nothing here can be queued")).toHaveCount(0);
+    await expect(head.getByText("No checks: a ticket without its own is judged by the review of its Done when only")).toHaveCount(0);
     await expect(page.getByTestId("map-counts")).toHaveText("2 can run · 1 stuck · 1 need a decision");
     await expect(head.getByText("Checks (2)")).toBeVisible();
     // queue the whole map: the third, after the first, is in line too
@@ -1350,6 +1351,7 @@ test.describe("Map head", () => {
     await expect(page.getByTestId("map-counts")).toHaveText("3 queued · 1 need a decision");
     expect((await queuedKeys(page)).length).toBe(before + 3);
     expect(await queuedKeys(page)).toEqual(expect.arrayContaining(["demo/bare#1", "demo/bare#2", "demo/bare#3"]));
+    await page.request.post("/api/__restore");
     await expect(head.getByRole("button", { name: "Queue this map" })).toBeDisabled();
   });
 
@@ -1702,4 +1704,33 @@ test("Review this map now is off on a read-only page", async ({ page, request })
   await page.goto("/next/?project=demo&map=demo%2Fboard");
   await expect(page.getByTestId("map-head").getByRole("button", { name: "Review this map now" })).toBeDisabled();
   await request.post("/api/__restore");
+});
+
+/** The rows the real hub sent for a ticket with no checks and one with no Done when (contract/fixtures/unready/). */
+test("a map of recorded hub rows names the ticket with no Done when at 375 px, and Queue this map is off when all would be skipped", async ({ page }) => {
+  const body = (file: string): unknown => (JSON.parse(readFileSync(new URL(`../../contract/fixtures/unready/${file}`, import.meta.url), "utf8")) as { body: unknown }).body;
+  // the links the server in front of the hub adds
+  const links = (name: "GET /api/tickets" | "GET /api/map", file: string): unknown => addLinks(name, body(file), { exists: () => false, real: (p) => p, findTicket: () => null, runs: {} });
+  const rows = links("GET /api/tickets", "tickets.json") as { map: string; title: string }[];
+  const route = links("GET /api/map", "map.json") as { tickets: { title: string }[] };
+  let only = "";
+  const keep = (t: { title: string }): boolean => only === "" || t.title === only;
+  await page.route("**/api/tickets", (r) => r.fulfill({ json: rows.filter(keep) }));
+  await page.route("**/api/map?**", (r) => r.fulfill({ json: { ...route, tickets: route.tickets.filter(keep) } }));
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto("/next/?project=repo&map=repo%2Fbare");
+  const head = page.getByTestId("map-head");
+  await expect(page.getByTestId("map-counts")).toHaveText("1 without checks · 1 with no Done when");
+  await expect(head.getByRole("button", { name: "Queue this map" })).toBeEnabled();
+  const list = page.getByRole("list", { name: "Tickets of the map" });
+  await expect(list.getByRole("button", { name: /No Done when/ }).last()).toContainText("No Done when");
+  await expect(list).not.toContainText("Stuck behind another");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const dir = process.env.SB_SHOTS;
+  if (dir !== undefined) await page.screenshot({ path: `${dir}/unready-375.png`, fullPage: true });
+  only = "No Done when";
+  await page.reload();
+  await expect(head.getByRole("button", { name: "Queue this map" })).toBeDisabled();
+  await expect(head.getByText("No ticket here can be queued now.")).toBeVisible();
+  if (dir !== undefined) await head.screenshot({ path: `${dir}/unready-off-375.png` });
 });

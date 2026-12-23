@@ -1,10 +1,11 @@
 /** The Map view's data: a map's tickets as graph nodes and arrows, laid out in layers. Pure: no React, no DOM. */
 import dagre from "@dagrejs/dagre";
-import type { MapRoute, MapTicket } from "@sb-hub/contract";
+import type { MapRoute, MapTicket, TicketRow } from "@sb-hub/contract";
+import { notReady } from "./board.ts";
 import { ENDED_KINDS, statusKind, statusLine, tallyStatus, type StatusCounts } from "./status.ts";
 
 /** What a node's colour says. */
-export const MAP_STATES = ["done", "running", "queued", "can run", "stuck", "decision", "no checks", "out of scope"] as const;
+export const MAP_STATES = ["done", "running", "queued", "can run", "stuck", "decision", "no checks", "no done when", "not ready", "out of scope"] as const;
 export type MapState = (typeof MAP_STATES)[number];
 
 export const MAP_STATE_WORDS: Readonly<Record<MapState, string>> = {
@@ -15,22 +16,28 @@ export const MAP_STATE_WORDS: Readonly<Record<MapState, string>> = {
   stuck: "Stuck behind another",
   decision: "Needs a decision",
   "no checks": "No checks",
+  "no done when": "No Done when",
+  "not ready": "Not ready",
   "out of scope": "Out of scope",
 };
 
-/** The checks a map's tickets run: the map's own, else the repo's .sb/checks. [] means nothing here can be queued. */
+/** The checks a map's tickets run: the map's own, else the repo's .sb/checks. [] means a ticket without its own is judged by its Done when's review alone. */
 export function runChecks(route: Pick<MapRoute, "checks" | "repo_checks">): readonly string[] {
   return route.checks.length > 0 ? route.checks : (route.repo_checks ?? []);
 }
 
-/** The one state a ticket shows, from the hub's words and the checks it runs (its map's or its repo's). */
-export function mapState(t: Pick<MapTicket, "state" | "status" | "place">, hasChecks: boolean): MapState {
+/** The one state a ticket shows, from the hub's words and reason and whether it has checks to run. */
+export function mapState(t: Pick<MapTicket, "state" | "status" | "place">, hasChecks: boolean, reason = ""): MapState {
   if (t.state === "done" || t.status === "resolved") return "done";
   if (t.state === "out of scope" || t.status === "out-of-scope") return "out of scope";
   if (t.status === "claimed" || t.state === "claimed") return "running";
   if (t.place !== null) return "queued";
   if (t.state === "waits for you") return "decision";
-  if (t.state === "blocked" || t.state === "not ready") return "stuck";
+  if (t.state === "blocked") return "stuck";
+  if (t.state === "not ready") {
+    const why = notReady(reason);
+    return why === "no Done when" ? "no done when" : why;
+  }
   return hasChecks ? "can run" : "no checks";
 }
 
@@ -81,7 +88,7 @@ export interface MapLayout {
 }
 
 /** Nodes at their top-left corner, in layers from the first tickets down; one arrow per "after". */
-export function layoutMap(route: Pick<MapRoute, "map" | "checks" | "repo_checks" | "tickets">, across = false): MapLayout {
+export function layoutMap(route: Pick<MapRoute, "map" | "checks" | "repo_checks" | "tickets">, across = false, open?: ReadonlyMap<string, TicketRow>): MapLayout {
   const own = new Set(route.tickets.map((t) => t.num));
   const hasChecks = runChecks(route).length > 0;
   const nodes = new Map<string, MapNode>();
@@ -89,7 +96,11 @@ export function layoutMap(route: Pick<MapRoute, "map" | "checks" | "repo_checks"
   const put = (n: Omit<MapNode, "x" | "y" | "w" | "h">): void => {
     nodes.set(n.id, { ...n, x: 0, y: 0, w: NODE_W, h: NODE_H });
   };
-  for (const t of route.tickets) put({ id: String(t.num), ticket: t, title: t.title, state: mapState(t, hasChecks), other: "" });
+  // an open ticket's own row has its reason and its checks (its own, else its map's, else its repo's)
+  for (const t of route.tickets) {
+    const row = open?.get(`${route.map}#${String(t.num)}`);
+    put({ id: String(t.num), ticket: t, title: t.title, state: mapState(t, row === undefined ? hasChecks : row.checks.length > 0, row?.reason), other: "" });
+  }
   for (const t of route.tickets) {
     for (const b of t.blocked_by) {
       const inside = b.map === route.map && b.num !== null && own.has(b.num);
@@ -139,13 +150,10 @@ export function reachKeys(layout: Pick<MapLayout, "nodes" | "edges">, map: strin
 
 /** The head's one line of counts: '3 done · 1 running · 2 can run'. Zeros are left out; tickets without checks are named last. */
 export function countsLine(c: Readonly<Record<MapState, number>>): string {
-  const parts: [number, string][] = [[c.done, "done"], [c.running, "running"], [c.queued, "queued"], [c["can run"], "can run"], [c.stuck, "stuck"], [c.decision, "need a decision"], [c["no checks"], "without checks"]];
+  const parts: [number, string][] = [[c.done, "done"], [c.running, "running"], [c.queued, "queued"], [c["can run"], "can run"], [c.stuck, "stuck"], [c.decision, "need a decision"], [c["no checks"], "without checks"], [c["no done when"], "with no Done when"], [c["not ready"], "not ready"]];
   const out = parts.filter(([n]) => n > 0).map(([n, w]) => `${String(n)} ${w}`);
   return out.length === 0 ? "No tickets" : out.join(" · ");
 }
-
-/** What 'Queue this map' would take: tickets that can run now, and the ones that wait on an earlier ticket of the map. */
-export const queueable = (c: Readonly<Record<MapState, number>>): number => c["can run"] + c.stuck;
 
 /**
  * The open tickets 'Queue this map' would run again though their last run's work landed: the hub queues every ticket

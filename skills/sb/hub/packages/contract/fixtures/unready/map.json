@@ -1,0 +1,48 @@
+{
+  "body": {
+    "checks": [],
+    "map": "repo/bare",
+    "repo_checks": [],
+    "status": "open",
+    "tickets": [
+      {
+        "blocked_by": [],
+        "bundle": null,
+        "file": "/fixture/Vault/wayfinder/repo/bare/issues/008 No checks.md",
+        "last_run": null,
+        "num": 8,
+        "place": null,
+        "position": null,
+        "priority": "C",
+        "state": "ready",
+        "status": "open",
+        "tier": "sonnet",
+        "title": "No checks",
+        "type": "task",
+        "why": "Because."
+      },
+      {
+        "blocked_by": [],
+        "bundle": null,
+        "file": "/fixture/Vault/wayfinder/repo/bare/issues/009 No Done when.md",
+        "last_run": null,
+        "num": 9,
+        "place": null,
+        "position": null,
+        "priority": "C",
+        "state": "not ready",
+        "status": "open",
+        "tier": "sonnet",
+        "title": "No Done when",
+        "type": "task",
+        "why": "Because."
+      }
+    ],
+    "title": "Bare",
+    "uri": "obsidian://open?path=%2Ffixture%2FVault%2Fwayfinder%2Frepo%2Fbare%2Fmap.md",
+    "words": "Why."
+  },
+  "contentType": "application/json",
+  "route": "GET /api/map",
+  "status": 200
+}
