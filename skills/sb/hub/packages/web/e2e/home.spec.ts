@@ -207,22 +207,42 @@ test("Plan this opens a Claude chat with /sb, the words and the picked project's
   await expect(box.getByRole("textbox")).toHaveValue("a dark mode & a light one");
 });
 
-test("the search menu asks what matches nothing", async ({ page }) => {
+test("the search menu offers Ask under whatever matches, and alone when nothing does", async ({ page }) => {
+  // as on the owner's page (336's review): many real titles match "what landed" loosely, enough to scroll the list
+  await page.route("**/api/tickets", async (route) => {
+    const res = await route.fetch();
+    const rows = (await res.json()) as { num: number; title: string }[];
+    const more = Array.from({ length: 18 }, (_, n) => ({ ...rows[0], num: 100 + n, title: "The board shows work that has not landed, with why" }));
+    await route.fulfill({ response: res, json: [...rows, ...more] });
+  });
   await page.goto("/next/?view=run");
   await expect(page.getByTestId("run-head")).toBeVisible();
   await page.keyboard.press("Control+k");
   const search = page.getByPlaceholder("Type a command");
-  await search.fill("demo");
-  await expect(page.getByRole("option").first()).toBeVisible();
-  await expect(page.getByRole("option", { name: /^Ask:/ })).toHaveCount(0);
+  const options = page.getByRole("option");
+  // the page reads the tickets after it draws; words typed before they arrive leave Ask, the only row then, selected
+  await expect(options.filter({ hasText: "has not landed" })).toHaveCount(18);
   await search.fill("what landed");
-  await expect(page.getByRole("option")).toHaveText(["Ask: what landed"]);
+  const askRow = page.getByRole("option", { name: "Ask: what landed" });
+  await expect(options.last()).toHaveText("Ask: what landed");
+  await expect(askRow).toBeInViewport({ ratio: 1 });
+  // Enter still opens the best match; Up from it wraps to Ask
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  if (shots !== "") await page.screenshot({ path: join(shots, "search-ask-1440.png") });
+  await search.press("ArrowUp");
+  await expect(askRow).toHaveAttribute("aria-selected", "true");
   await search.press("Enter");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(views(page).getByRole("tab", { name: /^Home/ })).toHaveAttribute("aria-selected", "true");
   const box = page.getByTestId("ask");
   await expect(box.getByText("what landed", { exact: true })).toBeVisible();
   await expect(box.getByTestId("answer")).toHaveText("Two tickets landed today: A and B.");
+  // with no match at all it is the only row, and Enter sends it
+  await page.keyboard.press("Control+k");
+  await search.fill("zzqx vvkw");
+  await expect(options).toHaveText(["Ask: zzqx vvkw"]);
+  await search.press("Enter");
+  await expect(box.getByText("zzqx vvkw")).toBeVisible();
 });
 
 test("on a phone a question and its answer fit on Home", async ({ page }) => {

@@ -1,6 +1,6 @@
-/** Cmd-K: jump to a project, map or ticket, or ask what matches nothing; New job, Message, the views, the projects' panels; and the two forms it opens. */
+/** Cmd-K: jump to a project, map or ticket, or ask what was typed; New job, Message, the views, the projects' panels; and the two forms it opens. */
 import { IconActivity, IconHelpCircle, IconFolder, IconHome, IconMail, IconMap2, IconMessage, IconTerminal2, IconTicket } from "@tabler/icons-react";
-import { useCommandState } from "cmdk";
+import { defaultFilter } from "cmdk";
 import { useState } from "react";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,10 @@ import { say } from "@/lib/notice.ts";
 import { useBoard } from "./context.tsx";
 
 export type Dialogs = { kind: "none" } | { kind: "command" } | { kind: "job" } | { kind: "message"; to: string };
+
+/** The Ask row's value. It scores above zero and under every match, so cmdk always shows it and sorts it last. */
+const ASK = "sb-ask";
+const rank = (value: string, search: string, keywords?: string[]): number => (value === ASK ? Number.MIN_VALUE : defaultFilter(value, search, keywords));
 
 export function CommandMenu({ open, onClose, go, tree }: { open: boolean; onClose: () => void; go: (d: Dialogs) => void; tree: Sidebar }): React.JSX.Element {
   const { state, tickets, scope } = useBoard();
@@ -44,11 +48,10 @@ export function CommandMenu({ open, onClose, go, tree }: { open: boolean; onClos
     >
       <DialogContent className="overflow-hidden p-0" aria-describedby={undefined}>
         <DialogTitle className="sr-only">Commands</DialogTitle>
-        <Command loop>
+        <Command loop filter={rank}>
           <CommandInput placeholder="Type a command" value={search} onValueChange={setSearch} />
-          <CommandList>
+          <CommandList className="scroll-pb-12">
             <CommandEmpty>No command matches.</CommandEmpty>
-            {!READONLY && search.trim() !== "" && <AskItem words={search.trim()} onAsk={send} />}
             <CommandGroup heading="Actions">
               <CommandItem onSelect={() => { go({ kind: "job" }); }}>
                 <IconTerminal2 aria-hidden />
@@ -110,22 +113,19 @@ export function CommandMenu({ open, onClose, go, tree }: { open: boolean; onClos
                   ))}
               </CommandGroup>
             )}
+            {/* loose matches ("what landed" finds any ticket about landing) never hide it: it stays at the list's foot */}
+            {!READONLY && search.trim() !== "" && (
+              <CommandGroup className="sticky bottom-0 border-t bg-popover">
+                <CommandItem value={ASK} onSelect={() => { send(search.trim()); }}>
+                  <IconHelpCircle aria-hidden />
+                  <span className="truncate">{`Ask: ${search.trim()}`}</span>
+                </CommandItem>
+              </CommandGroup>
+            )}
           </CommandList>
         </Command>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** When nothing matches, the typed words can go to the hub as a question. forceMount keeps it out of the match count. */
-function AskItem({ words, onAsk }: { words: string; onAsk: (words: string) => void }): React.JSX.Element | null {
-  const matches = useCommandState((s) => s.filtered.count);
-  if (matches > 0) return null;
-  return (
-    <CommandItem forceMount value="ask" onSelect={() => { onAsk(words); }}>
-      <IconHelpCircle aria-hidden />
-      <span className="truncate">{`Ask: ${words}`}</span>
-    </CommandItem>
   );
 }
 
