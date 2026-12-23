@@ -15,6 +15,7 @@ import { liveLine, type Band, type Tip } from "@/lib/nightGraph.ts";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { setLink, useLink } from "@/lib/link.ts";
 import { dimmed, layoutMap, reachKeys, MAP_STATES, MAP_STATE_WORDS, minutesOf, NODE_H, pickedState, stateCounts, type MapNode, type MapState } from "@/lib/map.ts";
+import { useWheelZoom } from "@/lib/wheel.ts";
 import { cn } from "@/lib/utils";
 import { useGraphLayout } from "@/lib/layout.ts";
 import { useBoard } from "./context.tsx";
@@ -363,6 +364,7 @@ function Switch({ table }: { table: boolean }): React.JSX.Element {
 }
 
 export function MapView({ map }: { map: string }): React.JSX.Element {
+  const wheel = useWheelZoom();
   const q = useMapRoute(map);
   const link = useLink();
   const table = link.mv === "table";
@@ -439,6 +441,7 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
       ) : wide ? (
         <div ref={box} data-testid="map-graph" className="relative h-[calc(100dvh-8rem)] min-h-96 w-full rounded-lg border bg-card [&_.react-flow__nodesselection]:hidden">
           <ReactFlow
+            {...wheel}
             key={across ? "horizontal" : "vertical"}
             nodes={nodes}
             edges={edges}

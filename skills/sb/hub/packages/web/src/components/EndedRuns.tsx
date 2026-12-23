@@ -136,8 +136,9 @@ function RowTitle({ i, children }: { i: QueueItem; children: string }): React.JS
 /**
  * An ended run: its title with its one main button and its menu; its project, commit, age and reason on one line (the
  * full reason folds open under it); its checks and pictures; and the tickets that only wait on it, folded.
+ * `brief` is Run's Needs you: the title, button, menu and reason only; the rest is Home's.
  */
-function RunLine({ row, project }: { row: FailedRow; project: boolean }): React.JSX.Element {
+export function RunLine({ row, project, brief }: { row: FailedRow; project: boolean; brief?: boolean }): React.JSX.Element {
   const { state, ix, enqueue, down, busy, writes } = useBoard();
   const { item: i, behind } = row;
   const st = itemStatus(i);
@@ -203,16 +204,16 @@ function RunLine({ row, project }: { row: FailedRow; project: boolean }): React.
             <RowMenu row={row} title={title} again={again && main !== "run again"} opens={main !== "open"} />
           </div>
         </div>
-        {reason !== "" && i.note.trim() !== "" ? (
+        {!brief && reason !== "" && i.note.trim() !== "" ? (
           <Fold className="text-xs [&>summary]:min-h-5 [&>summary]:text-xs" summary={line}>
             <pre className="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">{i.note}</pre>
           </Fold>
         ) : (
           <div className="text-xs">{line}</div>
         )}
-        <Checks checks={i.checks ?? []} />
-        <Pictures item={i} compact />
-        {behind.length > 0 && (
+        {!brief && <Checks checks={i.checks ?? []} />}
+        {!brief && <Pictures item={i} compact />}
+        {!brief && behind.length > 0 && (
           <Fold className="text-xs [&>summary]:min-h-5 [&>summary]:text-xs" summary={<span className="text-muted-foreground">{`${plural(behind.length, "ticket")} ${behind.length === 1 ? "waits" : "wait"} on it`}</span>}>
             <p className="pl-5 text-muted-foreground">Nothing to do here: the queue takes them again once this one is closed.</p>
             <ul className="flex flex-col divide-y pl-5">

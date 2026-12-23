@@ -1,15 +1,16 @@
 /**
- * Run, the landing view, in three tabs under the run's head: Flow (the run's graph, or the picked map's), Maps (one line of counts, then a block per map, a checklist of its tickets in run
- * order) and Queue (the maps that can be queued and the search that finds one ticket to queue).
+ * Run: what needs you, then what runs, then the run's head and its graph in three tabs: Flow (the run's graph, or the
+ * picked map's), Maps (one line of counts, then a block per map, a checklist of its tickets in run order) and Queue (the
+ * search that finds one ticket to queue). Last, a More fold: limits, accounts, other chats and Queue a map (ticket 158).
  */
-import { IconAlertTriangle, IconMap, IconTopologyStar3, IconArrowBackUp, IconBan, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconCircleDashed, IconClock, IconGitCommit, IconGripVertical, IconHourglass, IconLoader2, IconMail, IconMessages, IconPlus, IconRobot, IconX, IconZzz } from "@tabler/icons-react";
+import { IconAlertTriangle, IconMap, IconTopologyStar3, IconArrowBackUp, IconBan, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconCircleDashed, IconClock, IconDots, IconGitCommit, IconGripVertical, IconHourglass, IconLoader2, IconMail, IconMessages, IconPlus, IconRobot, IconX, IconZzz } from "@tabler/icons-react";
 import { useState } from "react";
 import type * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ago, sessionOf, brokenBuilds, hubLines, type HubFields, dur, endsAt, firstLine, hm, itemTitle, mapTitle, plainReason, plural, projOf, tryOf, showOf, ticketInScope } from "@/lib/board.ts";
+import { ago, sessionOf, brokenBuilds, hubLines, type HubFields, dur, endsAt, firstLine, hm, itemTitle, mapTitle, plainReason, plural, projOf, tryOf, showOf, ticketInScope, type Waits } from "@/lib/board.ts";
 import { HEALTH_TONE, HEALTH_WORDS, STATUS_TONE, type StatusTone } from "@/lib/status.ts";
-import { healthOf, liveState, MARK_WORDS, nightBlocks, nightLine, pairNight, type MapPair, type Mark, type NightBlock, type NightRow, type Pairing } from "@/lib/night.ts";
+import { healthOf, liveRecord, liveState, MARK_WORDS, nightBlocks, nightLine, pairNight, type MapPair, type Mark, type NightBlock, type NightRow, type Pairing } from "@/lib/night.ts";
 import { helperCards, sessionCards, type SessionCard } from "@/lib/sessions.ts";
 import { RUN_TABS, setLink, useLink } from "@/lib/link.ts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -17,7 +18,12 @@ import { cn } from "@/lib/utils";
 import { Empty, FileLinks, Fold, SectionTitle, ToneIcon } from "./bits.tsx";
 import { RowTitle } from "./BundleTitle.tsx";
 import { bundleOf } from "@/lib/bundle.ts";
-import { ReviewNow, RowMenu, TickBar, TickBox, WaitReason } from "./RunControls.tsx";
+import { Limits, ReviewNow, RowMenu, TickBar, TickBox, WaitReason } from "./RunControls.tsx";
+import { NeedsYou } from "./NeedsYou.tsx";
+import { NowPanel } from "./NowPanel.tsx";
+import { JoinedChats, RunningNow } from "./NowRunning.tsx";
+import { RunHead } from "./RunHead.tsx";
+import { useNights } from "@/lib/hub.ts";
 import { MapView } from "./MapView.tsx";
 import { NightGraph } from "./NightGraph.tsx";
 import { holdWords } from "@/lib/nightGraph.ts";
@@ -50,27 +56,20 @@ function DueNext(): React.JSX.Element | null {
   );
 }
 
-export function RunView(): React.JSX.Element {
+export function RunView({ w }: { w: Waits }): React.JSX.Element {
   const { state, ix, scope, agents } = useBoard();
+  const nights = useNights();
   const link = useLink();
   // the live run only: nothing from an ended one
   const night = nightBlocks(liveState(state), ix, scope, true);
   const pairing = pairNight(state, night, sessionCards(state, ix, agents), helperCards(state, ix, agents));
-  const stop = endsAt(state, ix);
+  const stop = endsAt(state, ix, liveRecord(nights.data?.nights ?? [], state.queue.night)?.state === "stopping");
   const live = state.queue.night !== null;
   const table = !(scope.map !== "" && link.mv === "table");
   const narrow = "mx-auto flex w-full max-w-4xl flex-col gap-6";
   return (
-    <Tabs
-      value={link.rt}
-      onValueChange={(v) => {
-        const rt = RUN_TABS.find((x) => x === v);
-        if (rt) setLink({ rt });
-      }}
-      className="flex flex-col gap-4"
-    >
+    <div className="flex flex-col gap-4">
       <h2 className="sr-only">Run</h2>
-      <DueNext />
       {brokenBuilds(state.queue.builds, (k) => ix.byKey.get(k)?.title ?? k).map((line) => (
         <p key={line} role="alert" data-testid="build-broken" className="flex items-center gap-2 rounded-xl bg-destructive-soft px-3 py-2 text-sm text-destructive">
           <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
@@ -83,7 +82,26 @@ export function RunView(): React.JSX.Element {
           {l.text}
         </p>
       ))}
+      <NeedsYou w={w} />
+      <section aria-labelledby="running-title" data-testid="run-running" className="mx-auto flex w-full max-w-4xl flex-col gap-1">
+        <SectionTitle>
+          <span id="running-title">Running now</span>
+        </SectionTitle>
+        <div className="rounded-xl border bg-card px-4 py-1.5">
+          <RunningNow />
+        </div>
+      </section>
+      <DueNext />
       {live && <ReviewNow />}
+      <RunHead />
+      <Tabs
+        value={link.rt}
+        onValueChange={(v) => {
+          const rt = RUN_TABS.find((x) => x === v);
+          if (rt) setLink({ rt });
+        }}
+        className="flex flex-col gap-4"
+      >
       <TabsList aria-label="Run" className="w-full max-w-full justify-start overflow-x-auto sm:w-auto sm:self-start">
         <TabsTrigger value="flow">
           <IconTopologyStar3 aria-hidden className="size-4" />
@@ -124,10 +142,34 @@ export function RunView(): React.JSX.Element {
         )}
       </TabsContent>
       <TabsContent value="queue" className={cn(narrow, "outline-none")}>
-        <QueueAMap />
-        {table && <TicketTable />}
+        {table ? <TicketTable /> : <Empty>This map&rsquo;s tickets are in the table on the Flow tab.</Empty>}
       </TabsContent>
-    </Tabs>
+      </Tabs>
+      {/* a phone's queue and today; a wide screen has them in the panel beside the page */}
+      <NowPanel at="top" />
+      <More />
+    </div>
+  );
+}
+
+/** What you set or look up now and then. Its content is drawn only while open: the toolbar's Status has the limits too. */
+function More(): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  return (
+    <details data-testid="run-more" open={open} onToggle={(ev) => { setOpen(ev.currentTarget.open); }} className="group mx-auto w-full max-w-4xl rounded-xl border bg-card">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 text-sm [&::-webkit-details-marker]:hidden">
+        <IconDots className="size-4 shrink-0" aria-hidden />
+        <span className="font-semibold">More</span>
+        <span className="min-w-0 text-muted-foreground">limits, accounts, other chats, queue a map</span>
+      </summary>
+      {open && (
+        <div className="flex flex-col gap-4 border-t px-3 py-3">
+          <Limits />
+          <JoinedChats />
+          <QueueAMap />
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -350,7 +392,7 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
       <ToneIcon icon={Ic} tone={tone} label={over ? HEALTH_WORDS.finished : MARK_WORDS[r.mark]} spin={r.mark === "running" && !over} />
       <div className={cn("min-w-0 flex-1", bundleOf(i) === null ? "basis-48" : "basis-[calc(100%-4rem)] sm:basis-64")}>
         <RowTitle item={i} title={title} className="line-clamp-2" />
-        {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p className={cn("truncate text-xs", r.mark === "short" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
+        {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p data-testid="row-reason" className={cn("line-clamp-2 text-xs break-words", r.mark === "short" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
         {r.mark === "next" && <WaitReason item={i} />}
         {holdWords(i) !== null && <p className="truncate text-xs text-muted-foreground">{`Review waits: ${holdWords(i) ?? ""}`}</p>}
         {r.mark === "running" && worker === undefined && (
@@ -397,6 +439,7 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
           </>
         )}
         {r.mark === "checking" && <Badge>{i.state === "review" ? "second pass" : i.state === "landed" ? "waits for review" : "in checks"}</Badge>}
+        {r.mark === "checking" && i.state === "landed" && (i.landed_at ?? i.ended) != null && <span className="tabular-nums">{ago(state.now, i.landed_at ?? i.ended)}</span>}
         {r.mark === "next" && account !== "" && <span className="sr-only">{`on ${account}`}</span>}
       </div>
     </li>

@@ -18,6 +18,7 @@ import { NODE_H, NODE_W, type MapNode } from "@/lib/map.ts";
 import { atOnceOf, CLOCK_W, DONE_ID, focusOf, frozenInfo, HEAD, infoOf, nightGraph, spanOf, stageTip, type NightBox, type NightDone, type NightFold, type NightFoldable, type NightFrame, type NightMemo } from "@/lib/nightGraph.ts";
 import * as A from "@/lib/nightGraphAcross.ts";
 import { useGraphLayout } from "@/lib/layout.ts";
+import { useWheelZoom } from "@/lib/wheel.ts";
 import { cn } from "@/lib/utils";
 import { itemProject } from "@/lib/board.ts";
 import { ProjectChips, ScrollRow, tally } from "./bits.tsx";
@@ -289,6 +290,7 @@ const TICK_W = 88;
  * Either narrows to the sidebar's pick.
  */
 export function NightGraphDown({ items: given, title, frozen }: { items?: readonly QueueItem[]; title?: string; frozen?: Pick<Night, "maps" | "repos" | "ended"> }): React.JSX.Element | null {
+  const wheel = useWheelZoom();
   const { state, tickets, scope, ix } = useBoard();
   const wide = useWide();
   const live = liveItems(state.queue, state);
@@ -421,6 +423,7 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
         <div ref={frame} data-testid="night-graph" className="flex h-[calc(100dvh-17rem)] min-h-96 w-full flex-col overflow-hidden rounded-lg border bg-card">
           <div className="min-h-0 flex-1">
           <ReactFlow
+            {...wheel}
             key={across ? "horizontal" : "vertical"}
             nodes={nodes}
             edges={edges}

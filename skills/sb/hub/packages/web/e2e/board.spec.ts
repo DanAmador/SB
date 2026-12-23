@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 import { addLinks } from "@sb-hub/contract";
 
 // Tests share one fixture hub; they run one after another, in this order (the config has one worker). Not "serial": there
 // one failure runs the whole file again from the top, so on a loaded machine one slow test cost 24 others their run and
 // the check its 20 minutes (2026-12-23). Here only the test that failed runs again.
+/** Limits, accounts, other chats and Queue a map are folded at the end of Run. */
+const openMore = (page: Page): Promise<void> => page.getByTestId("run-more").locator(":scope > summary").click();
+
 test.describe.configure({ mode: "default" });
 
 const queuedKeys = async (page: Page): Promise<string[]> => {
@@ -95,16 +98,15 @@ test("Run shows one row per worker run, the silent one amber, never a chat sessi
   expect(errors).toEqual([]);
 });
 
-test("a stuck worker's run row and Now card show the amber dot and the reason; a click opens its Live block", async ({ page }) => {
+test("a stuck worker's run row shows the amber dot and the reason; a click opens its Live block", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto("/next/?view=run");
   const row = page.getByRole("list", { name: "Running now" }).getByRole("listitem").filter({ hasText: "writing the copy" });
   await expect(row.getByRole("img", { name: "looks stuck" })).toBeVisible();
   await expect(row.getByTestId("stuck")).toHaveText("Stuck: ran the same command 3 times in a row: pnpm build");
-  const card = page.getByRole("complementary", { name: "Now and next" }).getByRole("region", { name: "Running" });
-  await expect(card.getByTestId("stuck")).toHaveCount(1);
-  await expect(card.getByTestId("stuck")).toContainText("ran the same command 3 times in a row");
+  // Run's own list is the one place it shows: the Now panel does not repeat it here
+  await expect(page.getByRole("complementary", { name: "Now and next" }).getByRole("region", { name: "Running" })).toHaveCount(0);
   await row.getByTestId("stuck").click();
   await expect(page).toHaveURL(/[?&]t=other%2Fsite%233/);
   await expect(page.getByRole("dialog").getByRole("region", { name: "Live" })).toBeVisible();
@@ -455,6 +457,7 @@ test.describe("Run tab", () => {
 
   test("Queue on a map's row calls the route once, its block appears and the row leaves Queue a map", async ({ page }) => {
     await page.goto("/next/?rt=queue");
+    await openMore(page);
     const offer = page.getByRole("region", { name: "Queue a map" });
     const row = offer.locator("li[data-map='demo/batch']");
     await expect(row).toContainText("The batch map");
@@ -753,7 +756,7 @@ test.describe("The live run and its history", () => {
     await expect(page.getByTestId("last-run")).toContainText("Finished");
     await runTab(page, "Maps");
     await expect(page.getByTestId("blocks")).toHaveCount(0);
-    await runTab(page, "Queue");
+    await openMore(page);
     const offer = page.getByRole("region", { name: "Queue a map" });
     await offer.locator("li[data-map='demo/batch']").getByRole("button", { name: "Queue The batch map" }).click();
     // queueing never starts a run: the work waits for Start
@@ -953,6 +956,7 @@ test.describe("Run tab: who is on each ticket", () => {
     await helpers.getByRole("button", { name: /Scout the tests/ }).click();
     await expect(page.getByRole("dialog")).toContainText("Scout the tests");
     await page.keyboard.press("Escape");
+    await openMore(page);
     const other = page.getByTestId("other-chats");
     await expect(other).toContainText("1 live");
     await expect(other).toContainText("Reading the old notes");
@@ -989,6 +993,7 @@ test.describe("Run tab: who is on each ticket", () => {
   test("at 375 px nothing scrolls sideways", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto("/next/?view=run");
+    await openMore(page);
     await expect(page.getByTestId("other-chats")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   });
@@ -1173,6 +1178,8 @@ test.describe("Map view", () => {
     await page.goto("/next/?project=demo&map=demo%2Fbatch");
     const graph = page.getByTestId("map-graph");
     await expect(graph.locator(".react-flow__node")).toHaveCount(5);
+    // the graph is under what needs the owner and what runs: bring it on screen for the pointer
+    await graph.evaluate((e) => { e.scrollIntoView({ block: "center" }); });
     await page.waitForTimeout(500);
     const rect = async (name: string) => {
       const b = await graph.getByRole("button", { name: new RegExp(`^${name} `) }).boundingBox();
@@ -1702,4 +1709,97 @@ test("Review this map now is off on a read-only page", async ({ page, request })
   await page.goto("/next/?project=demo&map=demo%2Fboard");
   await expect(page.getByTestId("map-head").getByRole("button", { name: "Review this map now" })).toBeDisabled();
   await request.post("/api/__restore");
+});
+
+/** What the Run view puts first, and what it says when a read fails (ticket 158). */
+test.describe("Run: what needs you first", () => {
+  test.beforeEach(async ({ request }) => { await request.post("/api/__restore"); });
+  test.afterEach(async ({ request }) => { await request.post("/api/__restore"); });
+
+  const top = async (l: Locator): Promise<number> => (await l.boundingBox())?.y ?? Number.NaN;
+
+  test("at 375 px, Needs you and Running now start on the first screen, above the graph; the rest is in More", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto("/next/?view=run");
+    const running = page.getByTestId("run-running");
+    const graph = page.getByTestId("night-list");
+    await expect(graph).toBeVisible();
+    await expect(running.getByRole("listitem").first()).toBeVisible();
+    const [needs, run, map] = [await top(page.getByTestId("run-needs")), await top(running), await top(graph)];
+    expect(needs).toBeLessThan(run);
+    expect(run).toBeLessThan(800);
+    expect(run).toBeLessThan(map);
+    await expect(page.getByTestId("other-chats")).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Queue a map" })).toHaveCount(0);
+    expect(map).toBeLessThan(await top(page.getByTestId("run-more")));
+    await openMore(page);
+    await expect(page.getByTestId("other-chats")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Queue a map" })).toBeVisible();
+  });
+
+  for (const view of ["home", "run"]) {
+    test(`no row that waits shows more than 2 buttons outside its menu, on ${view}`, async ({ page }) => {
+      await page.goto(`/next/?view=${view}`);
+      const rows = page.getByTestId(view === "home" ? "home" : "run-needs").locator("li[data-status]");
+      await expect(rows.first()).toBeVisible();
+      const buttons = await rows.evaluateAll((all) => all.map((r) => [...r.querySelectorAll("button")].filter((b) => b.checkVisibility()).length));
+      expect(Math.max(...buttons)).toBeLessThanOrEqual(2);
+    });
+  }
+
+  test("a ticket list that cannot be read is said, with when it was last read", async ({ page }) => {
+    let fail = false;
+    await page.route("**/api/tickets*", (route) => (fail ? route.fulfill({ status: 500, body: "no" }) : route.continue()));
+    await page.goto("/next/?view=run");
+    await expect(page.getByTestId("run-needs")).toBeVisible();
+    await expect(page.getByTestId("tickets-read")).toHaveCount(0);
+    fail = true;
+    // the next change on the hub makes the page read the list again
+    await page.request.post("/api/__advance");
+    await expect(page.getByTestId("tickets-read")).toContainText(/could not be read, trying again\. Last read .*\d:\d\d/, { timeout: 30_000 });
+  });
+
+  test("a ticket list that never could be read is said too", async ({ page }) => {
+    await page.route("**/api/tickets*", (route) => route.fulfill({ status: 500, body: "no" }));
+    await page.goto("/next/?view=run");
+    await expect(page.getByTestId("tickets-read")).toContainText("The ticket list could not be read yet", { timeout: 30_000 });
+  });
+
+  test("a stopping run shows no end time", async ({ page }) => {
+    await page.goto("/next/?rt=maps");
+    const line = page.getByTestId("night-line");
+    await expect(line).toContainText("the queue ends about");
+    await page.request.post("/api/night/stop", { data: { mode: "after" } });
+    await expect(page.getByTestId("run-head")).toHaveAttribute("data-stopping", "true");
+    await expect(line).not.toContainText("ends about");
+    const chip = page.getByTestId("status-button");
+    await expect(chip).not.toContainText("Done ~");
+    await chip.click();
+    await expect(page.getByTestId("status")).not.toContainText("should be done about");
+  });
+
+  test("the graph zooms only with Ctrl or Cmd held; another view starts at the top", async ({ page }) => {
+    await page.goto("/next/?project=demo&map=demo%2Fbatch");
+    const graph = page.getByTestId("map-graph");
+    await expect(graph.locator(".react-flow__node")).toHaveCount(5);
+    await graph.evaluate((e) => { e.scrollIntoView({ block: "center" }); });
+    await page.waitForTimeout(500);
+    const zoom = (): Promise<string> => graph.locator(".react-flow__viewport").evaluate((e) => (e as HTMLElement).style.transform);
+    const before = await zoom();
+    await graph.hover();
+    await page.mouse.wheel(0, 120);
+    await page.waitForTimeout(300);
+    expect(await zoom()).toBe(before);
+    for (const key of ["Control", "Meta"] as const) {
+      const was = await zoom();
+      await page.keyboard.down(key);
+      await page.mouse.wheel(0, -120);
+      await expect.poll(zoom).not.toBe(was);
+      await page.keyboard.up(key);
+    }
+    await page.evaluate(() => { window.scrollTo(0, document.body.scrollHeight); });
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await page.getByRole("tablist", { name: "Views" }).getByRole("tab", { name: /^History/ }).click();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  });
 });

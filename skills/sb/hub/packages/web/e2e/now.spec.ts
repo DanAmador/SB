@@ -59,7 +59,7 @@ test("with no run live, the Now panel still shows the queued job and today's run
   // the waiting close-off is nearly always there: the run head does not name it
   await expect(page.getByTestId("outside-run")).toHaveCount(0);
   const panel = page.getByRole("complementary", { name: "Now and next" });
-  await expect(panel.getByRole("region", { name: "Running" })).toContainText("No worker is running.");
+  await expect(page.getByTestId("run-running")).toContainText("No worker is running.");
   const queued = panel.getByRole("region", { name: "Queued" });
   // the close-off is one quiet line under the queue, not an item in it
   await expect(queued.getByRole("listitem")).toHaveCount(1);
@@ -87,13 +87,15 @@ test("with no run live, the Now panel still shows the queued job and today's run
   await expect(panel.getByRole("region", { name: "Queued" })).toContainText("Morning note at");
 });
 
-test("on a phone the Now panel is a fold above the view", async ({ page }) => {
+test("on a phone the Now panel is a fold under what runs", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await between(page);
   await page.goto("/next/?view=run");
   await expect(page.getByRole("complementary", { name: "Now and next" })).toHaveCount(0);
   const fold = page.getByTestId("now-panel");
   await expect(fold.locator(":scope > summary")).toContainText("Now1 queued");
+  const [run, now] = await Promise.all([page.getByTestId("run-running").boundingBox(), fold.boundingBox()]);
+  expect(run && now && run.y < now.y).toBe(true);
   await expect(fold.getByRole("region", { name: "Queued" })).toContainText("Morning note at");
   await fold.locator(":scope > summary").click();
   await expect(fold.getByRole("region", { name: "Queued" })).toBeHidden();
