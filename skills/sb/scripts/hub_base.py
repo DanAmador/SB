@@ -205,11 +205,17 @@ def done_when_note(change: DoneWhenChange, landed: bool = False) -> str:
 SBMAP_TIMED_OUT = 124  # sbmap_call's exit code for a command that outlasted its time: slow, not refused
 
 
-def sbmap_call(*args: str) -> tuple[int, str, str]:
-    """(exit code, stdout, stderr) of one sbmap command, run as the agents run it."""
+def sbmap_env(home: str | os.PathLike[str]) -> dict[str, str]:
+    """The environment sbmap reads the tickets in: its cache of the notes sits in this hub's own home (ticket 356)."""
+    return {**os.environ, "SB_HUB_HOME": str(home)}
+
+
+def sbmap_call(*args: str, home: str | os.PathLike[str] | None = None) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of one sbmap command, run as the agents run it; `home`: the hub home it runs with
+    (sbmap_env), else this process's own."""
     try:
         r = subprocess.run([sys.executable, str(SBMAP), *args], capture_output=True, text=True, errors="replace",
-                           timeout=120)
+                           timeout=120, env=None if home is None else sbmap_env(home))
     except subprocess.TimeoutExpired as e:
         return SBMAP_TIMED_OUT, "", str(e)
     except (OSError, subprocess.SubprocessError) as e:
@@ -243,6 +249,7 @@ def firstline(text: object) -> str:
     return next((l.strip() for l in str(text or "").splitlines() if l.strip()), "")
 REFRESH_EVERY = 15
 TICKETS_CACHED_FOR = 15
+TICKETS_TIMEOUT = 60  # seconds one read of the open tickets may take
 TICKETS_FAILED_FOR = 5  # after a failed sbmap, no new try for this long
 
 # ---- the runner: the hub starts a headless worker per queued ticket and checks it in code ----

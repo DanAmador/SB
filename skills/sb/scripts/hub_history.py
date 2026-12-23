@@ -180,8 +180,8 @@ class History:
         return bool(self._read("SELECT 1 FROM nights WHERE id = ?", (nid,)))
 
     def items(self, key: str | None = None, map_: str | None = None, nights_only: bool = False) -> list[Record]:
-        """Items of `key` or of map `map_`, newest first: the nights' items by their night's end (newest night
-        first, each in its list's order), then the cleared ones by their own end."""
+        """Items of `key` or of map `map_`, newest first: a night's items by their night's end (each night in its
+        list's order), a cleared one by its own end, so a landing after the night is newer than the night's try."""
         where, args = [], []
         if key is not None:
             where.append("key = ?")
@@ -191,7 +191,7 @@ class History:
             args.append(map_)
         if nights_only:
             where.append("night IS NOT NULL")
-        sql = "SELECT json FROM items{} ORDER BY night IS NULL, night_ended DESC, pos, ended DESC, rowid DESC".format(
+        sql = "SELECT json FROM items{} ORDER BY COALESCE(night_ended, ended, 0) DESC, night IS NULL, pos, rowid DESC".format(
             " WHERE " + " AND ".join(where) if where else "")
         return [json.loads(b) for (b,) in self._read(sql, args)]
 

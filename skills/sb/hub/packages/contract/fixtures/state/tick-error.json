@@ -38,6 +38,11 @@
   "version": 4
  },
  "seen": [],
+ "tickets_read": {
+  "at": null,
+  "failing_since": null,
+  "why": null
+ },
  "timers": [],
  "unlanded": []
 }

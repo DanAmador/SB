@@ -56,6 +56,7 @@ export const ROUTES = {
   "POST /api/queue/options": post(s.QueueOptionsBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/job": post(s.QueueJobBody, { 200: s.QueueJobAnswer }),
   "POST /api/queue/integrate": post(s.QueueIntegrateBody, { 200: s.QueueIntegrateAnswer }),
+  "POST /api/queue/land": post(s.QueueLandBody, { 200: s.QueueLandAnswer }),
   "POST /api/queue/remove_job": post(s.QueueRemoveJobBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/stop": post(s.QueueStopBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/add": post(s.QueueAddBody, { 200: s.QueueAddAnswer }),

@@ -178,7 +178,8 @@ def put_back(repo: str | Path, tree: str | Path | None, branch: str | None, reve
              commits: Sequence[str]) -> str | None:
     """After a back-out (rule 4: by name, never a range): the ticket's branch cut afresh at `revert` in `tree`, then
     `commits` (its landed ones, oldest first) picked onto it by id, so the next try and landing carry the work again.
-    None, or why not. A branch that already holds the revert is left as it is."""
+    A landing that settled a conflict (hub_git.main_merge) cannot be picked commit by commit: its own change goes back
+    as one commit. None, or why not. A branch that already holds the revert is left as it is."""
     if not tree or not branch or not commits:
         return None
     tip = hub_git.layer_tip(repo, branch)
@@ -186,14 +187,38 @@ def put_back(repo: str | Path, tree: str | Path | None, branch: str | None, reve
         return None  # put back already
     if tip and hub_git._git_run(repo, "merge-base", "--is-ancestor", tip, revert)[0] != 0:
         return "its branch {} has commits the session branch lacks; it is kept as it is".format(branch)
-    why = hub_git.make_tree(repo, tree, branch, revert)
+    at, merged = revert, any(hub_git.main_merge(repo, c) for c in commits)
+    if merged:
+        why, at = _again_on(repo, revert, commits)
+        if why:
+            return why
+    why = hub_git.make_tree(repo, tree, branch, at)
     if why:
         return "could not cut its branch at the revert: " + hub_base.firstline(why)
+    if merged:
+        return None
     rc, out, err = hub_git._git_run(tree, "cherry-pick", *commits, timeout=300)
     if rc == 0:
         return None
     hub_git._git_run(tree, "cherry-pick", "--abort")
     return "git cherry-pick of its commits onto the revert failed: " + hub_base.firstline(err or out)
+
+
+def _again_on(repo: str | Path, revert: str, commits: Sequence[str]) -> tuple[str | None, str]:
+    """(None, a commit on top of `revert`) with all the backed-out landing changed on main, the settled conflict
+    included, under its newest `Ticket:` commit's message; or (why not, "")."""
+    mark = re.search(r"^Undoes-landing: (\w+)\.\.(\w+)$", hub_git._git(repo, "log", "-1", "--format=%B", revert), re.M)
+    own = [hub_git._git(repo, "log", "-1", "--format=%B", c) for c in reversed(commits)
+           if len(hub_git._git(repo, "log", "-1", "--format=%P", c).split()) < 2]
+    if not mark or not own:
+        return "the revert {} does not name the landing it undid".format(revert[:9]), ""
+    before, sha = mark.groups()
+    rc, out, err = hub_git._git_run(repo, "merge-tree", "--write-tree", "--merge-base", before, revert, sha)
+    if rc != 0:
+        return "its change does not apply onto the revert: " + hub_base.firstline(err or out), ""
+    rc, new, err = hub_git._git_run(repo, "commit-tree", out.split()[0], "-p", revert, "-m",
+                                    next((m for m in own if re.search(r"^Ticket: ", m, re.M)), own[0]))
+    return (None, new.strip()) if rc == 0 else ("git commit-tree failed: " + hub_base.firstline(err), "")
 
 
 def undo_landing(landing: Mapping[str, Any], why: str) -> str | None:

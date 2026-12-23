@@ -19,10 +19,12 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type * as React from "react";
 import type { CheckRun, Links, QueueItem } from "@sb-hub/contract";
+import { Badge } from "@/components/ui/badge";
 import { mediaUrl } from "@/lib/api.ts";
 import { plural, projOf } from "@/lib/board.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { cn } from "@/lib/utils";
+import type { ProgramKind, Who } from "@/lib/who.ts";
 import { isClip, PictureViewer } from "./PictureViewer.tsx";
 
 type Tone = "brand" | "ok" | "warn" | "bad" | "muted";
@@ -258,6 +260,33 @@ export function MapName({ links, name, title }: { links: Links | undefined; name
     <a href={href} title={title === undefined ? "Open the map in Obsidian" : `${title} · open the map in Obsidian`} className="relative z-10 underline-offset-2 hover:underline">
       {name}
     </a>
+  );
+}
+
+/** A colour per program, clear of the status tones; the words carry the meaning. */
+const PROGRAM_COLOUR: Readonly<Record<ProgramKind, string>> = {
+  claude: "border-transparent bg-pink-100 text-pink-800 dark:bg-pink-950 dark:text-pink-200",
+  codex: "border-transparent bg-cyan-100 text-cyan-800 dark:bg-cyan-950 dark:text-cyan-200",
+  agy: "border-transparent bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
+};
+
+/** The labels that say who runs a ticket: its model, then its program; each left out while unknown. */
+export function WhoLabels({ who }: { who: Who }): React.JSX.Element {
+  // a long model name wraps in its label; it is never cut
+  const whole = "whitespace-normal break-all";
+  return (
+    <>
+      {who.model !== null && (
+        <Badge data-testid="who-model" className={cn(whole, "text-foreground")}>
+          {who.model}
+        </Badge>
+      )}
+      {who.program !== null && who.kind !== null && (
+        <Badge data-testid="who-program" className={cn(whole, PROGRAM_COLOUR[who.kind])}>
+          {who.program}
+        </Badge>
+      )}
+    </>
   );
 }
 

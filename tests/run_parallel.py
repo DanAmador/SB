@@ -8,8 +8,13 @@ about 8 minutes to about 2. A class that fails in the pool runs once more, alone
 failed only under load (its first output is printed as a flake); one that fails again is a failure. Exit 0 only when
 every class passed, at once or alone; a failing class's output is printed whole. --times writes each class's time to
 a TSV, slowest first, and prints the ten costliest test files.
+
+A test run changes no tracked fixture file: they are noted before the run and after it, and one that changed is named
+and makes the exit 1, whatever the tests said. Only a run asked to save its recordings (SB_UPDATE_FIXTURES=1,
+tests/recordings.py) may change them; it names them too.
 """
 import argparse
+import hashlib
 import os
 import re
 import subprocess
@@ -52,6 +57,17 @@ def run(group):
     return group, r.returncode, ran, skipped, time.time() - start, r.stderr + r.stdout
 
 
+def fixture_files():
+    """{path: hash} of each file git tracks under a folder named `fixtures` in this checkout (None: it is not there);
+    empty outside a git checkout."""
+    def git(*a):
+        r = subprocess.run(["git", "-C", str(TESTS), *a], capture_output=True, text=True, errors="surrogateescape")
+        return r.stdout if r.returncode == 0 else ""
+    top = Path(git("rev-parse", "--show-toplevel").rstrip("\n") or TESTS)
+    names = [n for n in git("ls-files", "-z", "--full-name", ":/").split("\0") if "fixtures" in n.split("/")[:-1]]
+    return {n: hashlib.sha256((top / n).read_bytes()).hexdigest() if (top / n).is_file() else None for n in names}
+
+
 def write_times(path, results):
     """One TSV row per class, slowest first, and the ten costliest test files on stderr."""
     rows = sorted(results, key=lambda r: -r[4])
@@ -72,7 +88,7 @@ def main():
     ap.add_argument("--times", metavar="FILE", help="write each class's time to this TSV, print the costliest files")
     ap.add_argument("pattern", nargs="*", default=["test*.py"], help="file patterns; several are added together")
     a = ap.parse_args()
-    start = time.time()
+    start, before = time.time(), fixture_files()
     todo = groups(a.pattern)
     if not todo:
         print("No tests found for " + " ".join(a.pattern), file=sys.stderr)
@@ -94,6 +110,9 @@ def main():
         print("=" * 70, "\nFLAKE (failed at once, passed alone): " + group, "\n" + out, file=sys.stderr)
     for group, _, _, _, _, out in failed:
         print("=" * 70, "\nFAILED: " + group, "\n" + out, file=sys.stderr)
+    after = fixture_files()
+    changed = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
+    saving = os.environ.get("SB_UPDATE_FIXTURES") == "1"
     if a.times:
         write_times(a.times, timed)
     ran, skipped = sum(r[2] for r in results), sum(r[3] for r in results)
@@ -104,6 +123,12 @@ def main():
     if flaky:
         print("Passed alone after failing at once ({}): {}".format(len(flaky), ", ".join(r[0] for r in flaky)),
               file=sys.stderr)
+    if changed:
+        print(("Saved recordings ({}): {}" if saving else "FAILED: the run changed tracked fixture files ({}): {}\nA test "
+               "compares a recording and saves it only when asked: tests/recordings.py").format(
+                   len(changed), ", ".join(changed)), file=sys.stderr)
+        if not saving and not failed:
+            return 1
     print("FAILED ({} classes: {})".format(len(failed), ", ".join(r[0] for r in failed)) if failed else
           "OK" + (" (skipped={})".format(skipped) if skipped else ""), file=sys.stderr)
     return 1 if failed else 0

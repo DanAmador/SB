@@ -3,11 +3,11 @@
  * against the contract before it leaves. Run with `node e2e/fixture-server.ts` (Node strips the types).
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { AnswerBody, PhoneAnswer, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { AnswerBody, PhoneAnswer, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -334,6 +334,22 @@ async function body(req: IncomingMessage): Promise<unknown> {
   return raw ? JSON.parse(raw) : {};
 }
 
+// ---- quick questions: the shapes the real hub answered (contract/fixtures, recorded by test_contract_fixtures) ----
+const recorded = (name: string): object => (JSON.parse(readFileSync(new URL(`../../contract/fixtures/${name}.json`, import.meta.url), "utf8")) as { body: object }).body;
+const asks = new Map<string, { words: string; on: Quick["on"]; reads: number }>();
+const quickAsk = (b: ReturnType<typeof QuickBody.parse>): unknown => {
+  const id = `q${String(asks.size + 1)}`;
+  asks.set(id, { words: b.words, on: b.on ?? {}, reads: 0 });
+  return QuickAsked.parse({ ...recorded("quick-ask"), id });
+};
+/** The first read still works on it, the next has the recorded answer. */
+const quickGet = (id: string): unknown => {
+  const q = asks.get(id);
+  if (q === undefined) return undefined;
+  const done = q.reads++ > 0;
+  return Quick.parse({ ...recorded("quick"), id, words: q.words, on: q.on, ...(done ? {} : { state: "working", answer: null, ended: null }) });
+};
+
 // ---- Sessions: a trail per live agent, newest action last ----
 const act = (tool: string, label: string, ago: number, ok: boolean | null = true, sub = false): Record<string, unknown> => ({
   tool, label, start: now() - ago, end: ok === null ? null : now() - ago + 1, ok, sub,
@@ -352,6 +368,18 @@ let phoneInfo = { ...DEFAULT_PHONE };
 createServer((req, res) => {
   void (async () => {
     const path = (req.url ?? "").split("?")[0];
+    if (req.method === "POST" && path === "/api/quick") {
+      // as the hub: only the page's own box, which sends its Origin
+      if (req.headers.origin === undefined) send(res, 403, recorded("quick-not-the-page"));
+      else send(res, 200, quickAsk(QuickBody.parse(await body(req))));
+      return;
+    }
+    if (req.method === "GET" && path?.startsWith("/api/quick/") === true) {
+      const q = quickGet(path.slice("/api/quick/".length));
+      if (q === undefined) send(res, 404, recorded("quick-unknown"));
+      else send(res, 200, q);
+      return;
+    }
     if (req.method === "GET" && path === "/api/state") { send(res, 200, state()); return; }
     if (req.method === "GET" && path === "/api/phone") { send(res, 200, PhoneAnswer.parse(phoneInfo)); return; }
     if (req.method === "POST" && path === "/api/__phone") {

@@ -542,12 +542,40 @@ def cmd_queue(a: argparse.Namespace) -> int:
         for k in out.get("reopened") or []:
             print("{}: its claim is let go, the ticket is open again".format(k))
         return 0
+    if act == "land":  # as rm: its row alone answers, the hub reads the tickets (ticket 345)
+        if all("#" in k for k in rest):  # none named: every branch that waits
+            keys = list(dict.fromkeys(rest))
+        elif len(rest) >= 2 and all(n.isdigit() for n in rest[1:]):
+            keys = list(dict.fromkeys("{}#{}".format(rest[0], int(n)) for n in rest[1:]))
+        else:
+            print("usage: queue land [<map> <NNN>... | <map#N>...]", file=sys.stderr)
+            return 1
+        code, out = cli_event(port, "queue/land", {"keys": keys} if keys else {})
+        if code == 0:
+            print("sbhub: not running", file=sys.stderr)
+            return 2
+        if not out.get("ok"):
+            print(out.get("error") or "not done (hub answered {})".format(code), file=sys.stderr)
+            return 1
+        queued, left = out.get("queued") or [], out.get("left_out") or []
+        print("queued to land, in this order:" if queued else "nothing to land")
+        for x in queued:
+            print("  {} from {}{}".format(x["key"], x["branch"], "; older branches kept: " + ", ".join(x["others"])
+                                          if x["others"] else ""))
+        for x in left:
+            print("left out: {} ({})".format(x["key"], x["reason"]))
+        return 1 if keys and left else 0  # a ticket you named does not land
     code, rows = call(port, "/api/tickets", timeout=70)  # first: it also seeds the queue
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2
-    q = call(port, "/api/state")[1]["queue"]
+    state = call(port, "/api/state")[1]
+    q = state["queue"]
     if act == "show":
+        read = state.get("tickets_read") or {}
+        if read.get("failing_since"):  # the rows below are the last good read's (ticket 356)
+            print("{}, trying again: {}".format("ticket list from " + hub_usage._hm(read["at"]) if read.get("at")
+                                                else "no ticket list yet", read.get("why") or "sbmap failed"))
         titles = {sbqueue.key(t): t for t in rows if isinstance(rows, list) and isinstance(t, dict)}
         names = hub_usage.pool(q)
         print("{}{}".format("paused, " if q["paused"] else "", ("agents " if len(names) > 1 else "agent ")
@@ -619,7 +647,7 @@ def cmd_queue(a: argparse.Namespace) -> int:
     elif act == "agents" and rest:
         code, out = cli_event(port, "queue/agents", {"names": rest, "version": None})
     else:
-        print("usage: queue [add|rm <map> <NNN>...|stop <map> <NNN> <why...>|pause|resume|agent <name>|agents <name>...|"
+        print("usage: queue [add|rm <map> <NNN>...|land [<ticket>...]|stop <map> <NNN> <why...>|pause|resume|agent <name>|agents <name>...|"
               "event <id>]",
               file=sys.stderr)
         return 1

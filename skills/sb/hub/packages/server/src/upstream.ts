@@ -29,6 +29,8 @@ export function upstream(port: () => number | undefined): Upstream {
         return;
       }
       const headers: Record<string, string> = { ...f.headers, host: `127.0.0.1:${String(p)}` };
+      // an Origin names the port the caller reached; the hub knows only its own
+      if (headers.origin !== undefined) headers.origin = `http://127.0.0.1:${String(p)}`;
       if (f.body !== undefined) headers["content-length"] = String(f.body.length);
       const req = request({ host: "127.0.0.1", port: p, method: f.method, path: f.path, headers }, (res) => {
         const chunks: Buffer[] = [];

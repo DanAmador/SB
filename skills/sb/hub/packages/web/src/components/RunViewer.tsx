@@ -14,7 +14,8 @@ import { useRun } from "@/lib/hub.ts";
 import { canQueueAgain, runStatus, type StatusKind } from "@/lib/status.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { cn } from "@/lib/utils";
-import { Empty, ToneIcon } from "./bits.tsx";
+import { who } from "@/lib/who.ts";
+import { Empty, ToneIcon, WhoLabels } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { isClip, PictureViewer } from "./PictureViewer.tsx";
@@ -33,6 +34,8 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
   const q = useRun(run.key);
   const detail: RunDetail | undefined = q.data;
   const shown = detail?.run ?? run;
+  // the queue item of this very run, when the hub still has it: its stages name the exact model
+  const item = [...state.queue.items, ...(state.queue.cleared ?? [])].find((i) => i.key === shown.key && i.started === shown.started);
   const st = runStatus(shown);
   const landed = st.kind === "landed";
   const mins = minutesOf(shown);
@@ -55,13 +58,13 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
           <ToneIcon icon={ENDED_ICON[st.kind] ?? IconHelpCircle} tone={st.tone} label={st.words} />
           {st.words}
         </Badge>
+        <WhoLabels who={who(state.installed, { runner: shown.account, model: shown.model, stages: item?.stages })} />
         {shown.reason !== "" && <span className={st.tone === "bad" ? "text-destructive" : "text-warn"}>{shown.reason}</span>}
       </div>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
         {(
           [
             ["Account", shown.account ?? "—"],
-            ["Model", shown.model ?? "—"],
             ["Minutes", mins === null ? "—" : String(mins)],
             ["Tries", String(shown.tries)],
             ["Commit", shown.commit === null ? "—" : shown.commit.slice(0, 9)],

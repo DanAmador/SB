@@ -77,7 +77,6 @@ test("Run shows one row per worker run, the silent one amber, never a chat sessi
   await expect(busy).toContainText("opus");
   await expect(busy).toContainText("try 3 of 5"); // its third try, after two failed ones
   await expect(busy.getByRole("link", { name: "Run the board against the real hub" })).toHaveAttribute("href", "obsidian://open?path=%2Fvault%2Fdemo%2Fboard%2Fissues%2F5.md");
-  await expect(busy.getByRole("link", { name: "Log" })).toHaveAttribute("href", /^obsidian:\/\/open\?path=%2Fvault%2Fruns%2F2026-11-13-board%2F5\.log$/);
   // your chat session is not a run
   await expect(page.getByRole("list", { name: "Running now" }).getByText("Charting the board")).toHaveCount(0);
   // Home's count is the page's alarm: a question, a failed run, an account
@@ -87,6 +86,8 @@ test("Run shows one row per worker run, the silent one amber, never a chat sessi
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByRole("link", { name: "Open in Obsidian" }).first()).toHaveAttribute("href", /^obsidian:/);
   await expect(sheet.getByRole("link", { name: "Map" })).toHaveAttribute("href", /^obsidian:/);
+  // the worker's log is here, not on its row
+  await expect(sheet.getByRole("link", { name: "Log" })).toHaveAttribute("href", /^obsidian:\/\/open\?path=%2Fvault%2Fruns%2F2026-11-13-board%2F5\.log$/);
   await expect(sheet.getByRole("button", { name: "Message" })).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Stop" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -409,7 +410,7 @@ test.describe("Run tab", () => {
     const now = page.getByRole("list", { name: "Running now" });
     await expect(now.getByRole("listitem")).toHaveCount(5);
     await expect(now.locator("li[data-key='other/site#5']")).toContainText("in checks");
-    await expect(now.locator("li[data-key='demo/board#4']")).toContainText("second pass");
+    await expect(now.locator("li[data-key='demo/board#4']")).toContainText("in checks");
     await expect(now).not.toContainText("Drag a ticket into the queue");
     await runTab(page, "Maps");
     await expect(page.getByTestId("blocks")).not.toContainText("Drag a ticket into the queue");

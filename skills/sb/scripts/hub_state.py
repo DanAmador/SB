@@ -83,6 +83,13 @@ AgentRow = dict[str, Any]
 TicketsReader = Callable[[], "str | bytes | list[dict[str, Any]]"]
 
 
+class TicketsRead(TypedDict):
+    """How old the hub's list of open tickets is (api/state's `tickets_read`, ticket 356)."""
+    at: float | None  # when it was last read in full; None: not once since the hub started
+    failing_since: float | None  # when the first of the failed reads since then failed; None: the last read was good
+    why: str | None  # the newest failure, in words
+
+
 class TalkQuestion(TypedDict):
     """One question a talk ticket's `## Question` lists, with its ➡️ default (talk_questions)."""
     q: str
@@ -259,6 +266,20 @@ class JobReply(QueueReply):
 class IntegrateReply(TypedDict):
     ok: bool
     queued: list[str]
+
+
+class LandQueued(TypedDict):
+    """A ticket queue_land queued: the branch that lands and the older ones it kept, which do not."""
+    key: str
+    branch: str
+    others: list[str]
+
+
+class LandReply(TypedDict):
+    """Hub.queue_land's answer, `queued` in landing order."""
+    ok: bool
+    queued: list[LandQueued]
+    left_out: list[LeftOut]
 
 
 class ReportReply(TypedDict):
@@ -607,6 +628,8 @@ class Hub:
         self._renamed = {}  # old queue key -> its key after sbmap move
         self._mcache = {}  # map -> (when, sbmap's answer or None when it had none), for /api/map
         self._tfailed = None  # when sbmap last failed
+        self._tfailing: tuple[float, str] | None = None  # (since when every read has failed, why the newest did)
+        self._tfail_why = ""  # why the newest failed read failed, as _fetch met it
         self.now = now
         self._lock = TimedLock()
         # holder -> (key, who held it, when) of its last refused lock try, until it takes that lock or frees it: a
@@ -686,7 +709,10 @@ class Hub:
             if isinstance(i, dict):
                 i.setdefault("started", None)
                 if i.get("kind") == "ticket" and i.get("state") == "failed" and i.get("tree") and not i.get("commit"):
-                    sha = hub_git.worktree_commit(i["tree"])
+                    repo = i.get("repo") or hub_git.project_root(i["tree"])
+                    layer = i.get("layer")
+                    onto = hub_git.layer_tip(repo, layer) if layer else "HEAD"
+                    sha = hub_git.worktree_commit(i["tree"], repo, onto) if onto else None
                     if sha:
                         i["commit"] = sha
         self._sync_maps(self._data["queue"])  # a queue saved before maps: its maps in their first tickets' order
@@ -848,11 +874,12 @@ class Hub:
             return True
 
     def _past_live(self) -> list[QueueItem]:
-        """(the lock is held) Finished items still in the live state, their write to history.db not done yet: the
-        ended nights' newest first, then the cleared ones."""
-        past = [i for n in reversed(self._data.get("nights") or []) if n.get("state") == "ended"
+        """(the lock is held) Finished items still in the live state, their write to history.db not done yet,
+        newest first as History.items gives them: a night's by its night's end, a cleared one by its own."""
+        past = [(n.get("ended") or 0, i) for n in reversed(self._data.get("nights") or []) if n.get("state") == "ended"
                 for i in n.get("items") or []]
-        return past + list(self._data["queue"].get("cleared") or [])
+        past += [(i.get("ended") or 0, i) for i in reversed(self._data["queue"].get("cleared") or [])]
+        return [i for _, i in sorted(past, key=lambda p: -p[0])]
 
     def history_page(self, since: float = 0, offset: int = 0, limit: int = 100) -> HistoryPage:
         """GET /api/history: the items cleared off the queue's list (no night's), newest first, one page."""
@@ -1686,6 +1713,7 @@ class Hub:
                 out["timers"] = self.inbox.timers()
                 if isinstance(out.get("queue"), dict):
                     out["queue"]["stop_at"] = self.inbox.timer_due("stop", "queue") or out["queue"].get("stop_due")
+                out["tickets_read"] = self._tickets_read()
                 if self.queue_lock is not None:
                     out["queue_lock"] = dict(self.queue_lock)
                 self._last_state = out
@@ -1766,17 +1794,26 @@ class Hub:
     # ---- tonight's queue and the installed agents ----
 
     def _fetch(self, run: TicketsReader | None = None) -> list[dict[str, Any]] | None:
-        """Open tickets from sbmap (or `run`, which returns the list or its JSON); None when that failed."""
+        """Open tickets from sbmap (or `run`, which returns the list or its JSON); None when that failed, with why in
+        `_tfail_why` (ticket 356)."""
         try:
             if run is None:
                 run = self._run or (lambda: subprocess.run(
                     [sys.executable, str(hub_base.SBMAP), "tickets", "--json"], capture_output=True, text=True,
-                    timeout=60, check=True).stdout)
+                    timeout=hub_base.TICKETS_TIMEOUT, check=True, env=hub_base.sbmap_env(self.home)).stdout)
             rows = run()
             rows = json.loads(rows) if isinstance(rows, (str, bytes)) else rows
-            return rows if isinstance(rows, list) else None
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None
+            if isinstance(rows, list):
+                return rows
+            self._tfail_why = "sbmap did not answer with a list"
+        except subprocess.TimeoutExpired as e:
+            self._tfail_why = "it took over {:.0f} s".format(e.timeout)
+        except subprocess.CalledProcessError as e:
+            said = [ln.strip() for ln in str(e.stderr or "").splitlines() if ln.strip()]
+            self._tfail_why = said[-1][:200] if said else "sbmap ended with exit code {}".format(e.returncode)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            self._tfail_why = (hub_base.firstline(e) or type(e).__name__)[:200]
+        return None
 
     def _open_tickets(self, run: TicketsReader | None = None, fresh: bool = False) -> list[dict[str, Any]] | None:
         """The cached sbmap list (15 s), or None when sbmap failed and nothing is cached. An explicit
@@ -1796,14 +1833,65 @@ class Hub:
             return self._tcache[1]
 
     def _fresh_tickets(self, run: TicketsReader | None = None) -> list[dict[str, Any]] | None:
-        """The open tickets read now, which also refreshes the cache; None when sbmap failed (never the cache)."""
+        """The open tickets read now, which also refreshes the cache; None when sbmap failed (never the cache). A
+        failed read keeps the last list and says so (`tickets_read`, and one log line) until a read is good again."""
+        began, said = self.now(), None
         got = self._fetch(run)
         with self._lock:
+            now, was = self.now(), self._tfailing
             if got is not None:
-                self._tcache = (self.now(), got)
+                self._tcache = (now, got)
                 self._rekey(got)
-            self._tfailed = None if got is not None else self.now()
+                self._tfailed = self._tfailing = None
+                if was is not None:
+                    said = "the ticket list is read again, after failing since {}".format(hub_usage._hm(was[0]))
+            else:
+                self._tfailed = now
+                if self._tcache[1] is None or self._tcache[0] <= began:  # else a read begun beside it was good
+                    self._tfailing = (was[0] if was else now, self._tfail_why or "sbmap failed")
+                    if was is None:
+                        said = "the ticket list could not be read ({}); {}".format(self._tfailing[1], self._list_from())
+        if said:
+            print("sb hub: " + said, file=sys.stderr, flush=True)
         return got
+
+    def _tickets_read(self) -> TicketsRead:
+        """api/state's `tickets_read`. The caller holds the lock."""
+        since, why = self._tfailing or (None, None)
+        return {"at": self._tcache[0] if self._tcache[1] is not None else None, "failing_since": since, "why": why}
+
+    def _list_from(self) -> str:
+        """Which list the hub goes by, in words. The caller holds the lock."""
+        if self._tcache[1] is None:
+            return "the hub has no list yet"
+        return "the hub goes by its list from {}".format(hub_usage._hm(self._tcache[0]))
+
+    def _look_up(self, keys: Iterable[str]) -> dict[str, str]:
+        """Read the maps of `keys` alone (`sbmap tickets --json --map M --open`, a few notes) for tickets the kept
+        list lacks: one written since it was read (ticket 356). Their rows join the kept list, whose time stays
+        that of its last full read. Returns {map: why} for each map that could not be read; a map sbmap does not have
+        is no failure, it has no tickets. A hub with a reader of its own (`run`) has no other source to ask."""
+        failed: dict[str, str] = {}
+        if self._run is not None:
+            return failed
+        for name in sorted({sbqueue.map_of(k) for k in keys if "#" in k}):
+            if ".." in name or not self.MAP_NAME.fullmatch(name):
+                continue
+            rc, out, err = hub_base.sbmap_call("tickets", "--json", "--open", "--map", name, home=self.home)
+            try:
+                rows = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rows = None
+            if not isinstance(rows, list):
+                if not err.startswith("sbmap: no map "):
+                    failed[name] = "it took too long" if rc == hub_base.SBMAP_TIMED_OUT else \
+                        (err.splitlines() or ["sbmap did not answer with a list"])[-1][:200]
+                continue
+            with self._lock:
+                at, kept = self._tcache
+                if kept is not None:  # never a list of one map alone: every other ticket would read as closed
+                    self._tcache = (at, [t for t in kept if t["map"] != name] + rows)
+        return failed
 
     def _rekey(self, rows: Sequence[TicketRow]) -> None:
         """A ticket moved to another map (sbmap move) keeps its queue item: same project and number, the item's
@@ -1866,7 +1954,7 @@ class Hub:
         with self._lock:
             at, got = self._mcache.get(name, (0.0, None))
         if now - at >= hub_base.TICKETS_CACHED_FOR:
-            rc, out, _ = hub_base.sbmap_call("tickets", "--json", "--map", name)
+            rc, out, _ = hub_base.sbmap_call("tickets", "--json", "--map", name, home=self.home)
             try:
                 got = json.loads(out) if rc == 0 else None
             except ValueError:
@@ -1877,7 +1965,7 @@ class Hub:
         if got is None:
             raise KeyError(name)
         rows = {t["num"]: t for t in self.tickets() if t["map"] == got["map"]}
-        # history.db's, oldest first: the cleared ones, then the nights' by their nights' ends
+        # history.db's, oldest first
         old = [i for i in reversed(self.history.items(map_=got["map"])) if i["kind"] == "ticket"]
         with self._lock:
             q = self._data["queue"]
@@ -2035,7 +2123,7 @@ class Hub:
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
                   "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed",
-                  "done_when_lock", "done_when_changed", "review_hold"):
+                  "done_when_lock", "done_when_changed", "review_hold", "land_n"):
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -2078,8 +2166,7 @@ class Hub:
     NIGHT_ENDED = ("done", "failed", "skipped")
 
     def _ever_find(self, key: str) -> QueueItem | None:
-        """The item of `key` the hub knows, a copy: the live line's, else the newest finished one (an ended night's
-        before a cleared one), in the live state or in history.db. The hub's lock is held only to read the live state."""
+        """The item of `key` the hub knows, a copy: the live line's, else the newest finished one, in the live state or in history.db. The hub's lock is held only to read the live state."""
         with self._lock:
             q = self._data["queue"]
             item = next((i for i in q["items"] + self._past_live() if i["key"] == key), None)
@@ -2344,10 +2431,14 @@ class Hub:
     def queue_add(self, keys: Iterable[str], agent: str | None = None, account: str | None = None) -> QueueAddReply:
         """Queue these tickets beside what is queued (`sbhub queue add`, ticket 136). It takes no version: the inbox
         applies writes one at a time, each on the queue as the one before left it, so two adds at once both land.
-        `added`: the keys this queued that were not queued before."""
+        `added`: the keys this queued that were not queued before. A ticket the kept list lacks is looked up by its
+        map first (ticket 356); one still unknown because that failed too is in `left_out`, which says how old the
+        list is."""
         keys = sorted(dict.fromkeys(keys or []))
         if not keys:
             raise ValueError("name the tickets to queue")
+        known = {sbqueue.key(t) for t in self._open_tickets() or []}
+        unread = self._look_up(k for k in keys if k not in known)
         have: list[str] = []
 
         def want(queued: list[str]) -> list[str]:
@@ -2356,6 +2447,14 @@ class Hub:
         out = self._queue_select(want, None, agent, account)
         now = {k for i in out.get("queue", {}).get("items", []) if i["kind"] == "ticket" and i["state"] == "queued"
                for k in sbqueue.item_keys(i)}
+        with self._lock:
+            listed = {sbqueue.key(t) for t in self._tcache[1] or []}
+            old = self._list_from()
+        lost = [{"key": k, "reason": "not in the ticket list, and its map could not be read ({}): {}".format(
+            unread[sbqueue.map_of(k)], old)} for k in keys
+            if sbqueue.map_of(k) in unread and k not in listed and k not in now and k not in have]
+        if lost:
+            out = {**out, "left_out": [*out.get("left_out", []), *lost]}
         return cast(QueueAddReply, {**out, "added": [k for k in keys if k in now and k not in have]})
 
     def _queue_select(self, want: Callable[[list[str]], list[str]], version: int | None, agent: str | None,
@@ -3220,6 +3319,175 @@ class Hub:
         out = self._queue_write(None, change)
         return {"ok": out["ok"], "queued": keys}
 
+    # what a try, a night or a chat left on an item that says nothing about its landing: gone once it is queued to land
+    LAND_DROPS = ("retry", "digested", "pid", "pid_start", "result", "resume", "stop_asked", "unreviewed", "look",
+                  "done_when_changed", "review_hold", "integrate", "integrate_only", "integrate_ask", "done_ask", "unplayed",
+                  "unclosed", "bundle", "handed", "held", "waits", "check", "asks", "by")
+
+    def queue_land(self, keys: Iterable[str] | None = None) -> LandReply:
+        """Land finished work that is still on its hub branch (ticket 345): the named tickets', or with none named
+        every open ticket's whose branch holds work its checkout's branch (a layer ticket: its layer) lacks. Each
+        becomes a `recheck` item with a `land_n`, the order they land in: no worker runs for it, one repo's land one
+        after the other (Supervisor._rechecks), and its worktree is made again when it is gone. A ticket's newest
+        branch lands; its older ones are named and stay. What is left out is named with why; a branch of a ticket
+        that is no longer open is neither landed nor deleted."""
+        if keys is not None:
+            if isinstance(keys, str) or not all(isinstance(k, str) for k in keys):
+                raise ValueError("keys must be a list of ticket keys (map#N)")
+            keys = list(keys)
+            if not keys:
+                raise ValueError("name the tickets, or leave keys out for every branch that waits")
+        rows = self._fresh_tickets()
+        if rows is None:
+            raise ValueError("tickets unavailable")
+        with self._lock:
+            live = self._night_live()
+            if live and live["state"] == "stopping":
+                raise ValueError("the night is stopping: queue again once it has ended")
+            asked = None if keys is None else list(dict.fromkeys(self._renamed.get(k, k) for k in keys))
+            busy = self._land_busy()
+            self._mcache = {}  # the maps as fresh as `rows`: a ticket resolved a moment ago reads `resolved`
+            repos = {i.get("repo") for i in self._data["queue"]["items"]}
+        by = {sbqueue.key(t): t for t in rows}
+        left: list[LeftOut] = []
+        if asked is None:
+            scan = hub_git.unlanded_scan(repos | {t.get("repo") for t in rows}, self.home)
+        else:
+            scan = hub_git.unlanded_scan({by[k].get("repo") for k in asked if k in by})
+        found: dict[str, list[hub_git.UnlandedBranch]] = {}
+        for r in scan:
+            t = self._branch_ticket(r, rows)
+            if t is not None:
+                found.setdefault(sbqueue.key(t), []).append(r)
+            elif asked is None:
+                left.append(self._land_closed(r))
+        plan: list[dict[str, Any]] = []
+        for k in asked if asked is not None else sorted(found):
+            got = self._land_plan(k, by.get(k), found.get(k) or [], busy)
+            if isinstance(got, str):
+                left.append({"key": k, "reason": got})
+            elif got is not None:
+                plan.append(got)
+            elif asked is not None:
+                left.append({"key": k, "reason": "no hub branch of it holds work that is not landed"})
+        if asked is None:  # oldest work first: what a ticket was built on lands before it
+            plan.sort(key=lambda p: (p["at"], p["row"]["map"], int(p["row"]["num"])))
+        held: list[dict[str, Any]] = []
+        for p in plan:  # a failed run let go of its ticket: the hub holds it again, so its review can close it
+            rc, out, err = hub_base.sbmap_call("claim", p["row"]["map"], "{:03d}".format(int(p["row"]["num"])), "--by",
+                                               "hub " + str(p["last"].get("runner") or "land-again"))
+            if rc == 0:
+                held.append(p)
+            else:
+                left.append({"key": p["key"], "reason": "could not take the ticket: " + hub_base.firstline(err or out)})
+        if not held:
+            return {"ok": True, "queued": [], "left_out": left}
+
+        def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            now_busy = self._land_busy()
+            n = max([i.get("land_n") or 0 for i in q["items"]], default=0)
+            for p in held:
+                if p["key"] in now_busy:
+                    raise ValueError("{} was queued meanwhile: try again".format(p["key"]))
+            for n, p in enumerate(held, n + 1):
+                item = next((i for i in q["items"] if i["key"] == p["key"]), None)
+                q["items"] = [i for i in q["items"] if i["key"] != p["key"]]
+                if item is None:  # of a night that ended, or never the queue's: it joins the live line as a copy
+                    item = {**p["last"], "night": None} if p["last"] else self._item(p["key"])
+                for f in self.LAND_DROPS:
+                    item.pop(f, None)
+                hub_base._STOP_ASKED.discard(p["key"])
+                item.update(p["fields"], state="recheck", land_n=n, started=None, ended=None, checked=None, review=None,
+                            verdict=None, rechecks=0, note="queued to land from its branch {}; no worker runs".format(p["branch"]))
+                self.timer_recheck(item, None)
+                item["recheck_due"] = True  # due at once, all of them in this one write: their order holds from the start
+                q["items"].append(item)
+        try:
+            self._queue_write(None, change)
+        except Exception:
+            self._reopen_held([p["key"] for p in held])
+            raise
+        self.tickets(fresh=True)  # the claims just taken
+        return {"ok": True, "queued": [{"key": p["key"], "branch": p["branch"], "others": p["others"]} for p in held],
+                "left_out": left}
+
+    def _land_busy(self) -> dict[str, str]:
+        """(the lock is held) Each ticket the queue holds or has yet to run -> its item's state."""
+        return {k: i["state"] for i in self._data["queue"]["items"] if i["kind"] == "ticket"
+                and i["state"] not in self.NIGHT_ENDED for k in sbqueue.item_keys(i)}
+
+    def _branch_ticket(self, r: hub_git.UnlandedBranch, rows: Sequence[TicketRow]) -> TicketRow | None:
+        """The open ticket whose work a hub branch holds: the one it is named after (tree_of, with the -2 or -bundle
+        a later try adds), or, once that ticket moved to another map, the one with its project and number."""
+        m = re.fullmatch(r"(sb/.+-(\d{3,}))(?:-(?:\d{1,2}|bundle))?", r["branch"])
+        if not m:
+            return None
+        real = os.path.realpath(r["repo"])
+        same = [t for t in rows if int(t["num"]) == int(m.group(2)) and t.get("repo")
+                and os.path.realpath(str(t["repo"])) == real]
+        named = [t for t in same if hub_git.tree_of(self.home, r["repo"], t["map"], t["num"])[1] == m.group(1)]
+        trailer = r["trailer"] or ""
+        if len(named) == 1:
+            return named[0]
+        told = [t for t in named if trailer == "{}/{:03d}".format(t["map"], int(t["num"]))]
+        moved = [t for t in same if trailer.split("/")[0] == t["map"].split("/")[0]
+                 and trailer.rsplit("/", 1)[-1] == "{:03d}".format(int(t["num"]))]
+        return next(iter(told or ([] if named else moved)), None)
+
+    def _land_closed(self, r: hub_git.UnlandedBranch) -> LeftOut:
+        """Why a hub branch with no open ticket does not land, under its ticket's key when its newest commit names it."""
+        name, _, num = (r["trailer"] or "").rpartition("/")
+        if not name or not num.isdigit() or not re.search(r"-{:03d}(-(\d{{1,2}}|bundle))?$".format(int(num)), r["branch"]):
+            return {"key": r["branch"], "reason": "no open ticket is known for this branch; it stays"}
+        return {"key": "{}#{}".format(name, int(num)), "reason": "{}; its branch {} is not landed and stays".format(
+            self._land_status(name, int(num)), r["branch"])}
+
+    def _land_status(self, name: str, num: int) -> str:
+        """Where a ticket that is not in the open list stands: `resolved`, `out-of-scope`, or that it is unknown."""
+        try:
+            t = next((t for t in self.map_tickets(name)["tickets"] if int(t["num"]) == num), None)
+        except KeyError:
+            t = None
+        return str(t["status"]) if t else "no such ticket"
+
+    def _land_plan(self, key: str, t: TicketRow | None, found: Sequence[hub_git.UnlandedBranch],
+                   busy: Mapping[str, str]) -> dict[str, Any] | str | None:
+        """What queue_land needs to queue ticket `key`, why it is left out, or None: it has no branch to land. Runs git,
+        so outside the lock."""
+        if t is None:
+            name, _, num = key.rpartition("#")
+            return self._land_status(name, int(num)) if num.isdigit() else "not a ticket key (map#N)"
+        repo, layer = str(t.get("repo") or ""), sbqueue.layer_of(t)
+        ahead = [r for r in found if not layer or hub_git.commits_ahead(repo, r["branch"], layer) != 0]
+        if key in busy:
+            return "already in the queue: " + busy[key]
+        if t["status"] != "open":  # a hub claim with no item is a run outside the queue (run-ticket): not ours to take
+            return hub_run._ticket_now(t)
+        if not ahead:
+            return None
+        at = {r["branch"]: int(hub_git._git(repo, "log", "-1", "--format=%ct", r["branch"]) or 0) for r in ahead}
+        ahead = sorted(ahead, key=lambda r: (at[r["branch"]], r["branch"]), reverse=True)
+        r, branch = ahead[0], ahead[0]["branch"]
+        others = [o["branch"] for o in ahead[1:]]
+        if branch.endswith("-bundle"):
+            return "its newest branch {} holds a bundle's work, other tickets' too: land it by hand".format(branch)
+        if r["tree"] and not Path(os.path.realpath(r["tree"])).is_relative_to(os.path.realpath(Path(self.home) / "worktrees")):
+            return "its branch {} is checked out in {}, which is not the hub's folder".format(branch, r["tree"])
+        last = self._ever_find(key) or {}
+        fork = hub_git._git(repo, "merge-base", branch, layer or "HEAD")
+
+        def base(f: str) -> str | None:  # what its run recorded, while it is still under this very branch
+            sha = last.get(f) if last.get("branch") == branch else None
+            return sha if sha and hub_git._git_run(repo, "merge-base", "--is-ancestor", sha, branch)[0] == 0 else None
+        sha = base("base_sha") or fork
+        if not sha:
+            return "its branch {} shares no commit with {}".format(branch, layer or "the checkout")
+        fields = {"repo": repo, "map": t["map"], "title": t["title"], "paths": list(t.get("paths") or []), "layer": layer,
+                  "branch": branch, "tree": r["tree"] or hub_git.tree_of(self.home, repo, t["map"], t["num"])[0],
+                  "commit": hub_git._git(repo, "rev-parse", branch), "base_sha": sha, "first_base": base("first_base") or sha,
+                  **hub_run.frozen_of(t)}
+        return {"key": key, "row": t, "branch": branch, "others": others, "at": at[branch], "last": last, "fields": fields}
+
     @staticmethod
     def _recheck_spent(item: Mapping[str, Any]) -> bool:
         """A ticket that failed because its rechecks ran out (Supervisor._apply): Recheck takes it up again."""
@@ -3529,6 +3797,7 @@ EVENT_KINDS: dict[str, Callable[[Hub, dict[str, Any]], Mapping[str, Any]]] = {
     "queue/job": lambda h, d: h.queue_job(d["project"], d["prompt"], d.get("agent"), d.get("model"), d.get("name"),
                                           d.get("at") or None),
     "queue/integrate": lambda h, d: h.queue_integrate(d["keys"]),
+    "queue/land": lambda h, d: h.queue_land(d.get("keys")),
     "queue/remove_job": lambda h, d: h.queue_remove_job(d["key"], d["version"]),
     "queue/stop": lambda h, d: h.queue_stop(d["key"], d["reason"], d["version"]),
     "queue/item_agent": lambda h, d: h.queue_item_agent(d["key"], d["name"] if "name" in d else _KEEP,

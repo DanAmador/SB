@@ -139,7 +139,7 @@ def codex_offered(home: str | os.PathLike[str] | None) -> list[str]:
         return []
     shown = sorted((m for m in models if isinstance(m, dict) and isinstance(m.get("slug"), str)
                     and m.get("visibility") == "list" and not m.get("upgrade")),
-                   key=lambda m: m.get("priority") if isinstance(m.get("priority"), (int, float)) else math.inf)
+                   key=lambda m: m["priority"] if isinstance(m.get("priority"), (int, float)) else math.inf)
     out = [m["slug"] for m in shown]
     _CODEX_LISTS[str(f)] = (mtime, out)
     return list(out)

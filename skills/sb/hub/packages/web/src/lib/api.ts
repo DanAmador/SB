@@ -59,10 +59,10 @@ async function errorOf(r: Response): Promise<HubError> {
   return new HubError(said ?? `the hub said ${String(r.status)}`, r.status);
 }
 
-/** A JSON GET, with its query string. */
-export async function get<K extends JsonGet>(route: K, query?: Record<string, string>): Promise<RouteAnswer<K>> {
+/** A JSON GET, with its query string; `path` for a route with a name in it (/api/quick/:id). */
+export async function get<K extends JsonGet>(route: K, query?: Record<string, string>, path?: string): Promise<RouteAnswer<K>> {
   const qs = query ? `?${new URLSearchParams(query).toString()}` : "";
-  const r = await fetch(`${BASE}${pathOf(route)}${qs}`, { cache: "no-store" });
+  const r = await fetch(`${BASE}${path ?? pathOf(route)}${qs}`, { cache: "no-store" });
   if (!r.ok) throw await errorOf(r);
   const body: unknown = await r.json();
   const problem = r.headers.get(PROBLEM_HEADER);

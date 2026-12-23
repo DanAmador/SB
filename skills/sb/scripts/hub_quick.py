@@ -111,10 +111,11 @@ class Quick:
                 saved = json.loads(self.path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 saved = {}
-            self._recs = {k: v for k, v in saved.items() if isinstance(v, dict)} if isinstance(saved, dict) else {}
-            for r in self._recs.values():
+            recs: dict[str, Any] = {k: v for k, v in saved.items() if isinstance(v, dict)} if isinstance(saved, dict) else {}
+            for r in recs.values():
                 if r.get("state") in OPEN and r.get("boot") != self.boot:
                     r.update(state="stopped", answer=STOPPED, ended=r.get("ended") or self.hub.now())
+            self._recs = recs
         return self._recs
 
     def _save(self) -> None:
@@ -170,7 +171,7 @@ class Quick:
         """The record once it ended, or as it is after `timeout` real seconds (tests, the fixtures)."""
         end = time.monotonic() + timeout
         with self._lock:
-            while self._load()[qid]["state"] in OPEN and time.monotonic() < end:
+            while self._load()[qid].get("state") in OPEN and time.monotonic() < end:
                 self._done.wait(0.05)
             return self.view(self._load()[qid])
 
