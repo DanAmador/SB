@@ -9,6 +9,7 @@ data: LandingDecisionTest, PlaceTreeTest, RekeyTest, HeldBuildsTest, BlameEarlie
 import json
 import os
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -24,6 +25,7 @@ import hub_undo
 import hub_unity
 import hub_usage
 import sbhub
+import sbqueue
 from sbhub import Hub, Supervisor
 
 
@@ -471,6 +473,165 @@ class ConflictLandingTest(WorktreeCase):
         self.assertIn("work for repo/one/001", text)
         self.assertIn("the owner's line", text)
         self.assertIn("Ticket: repo/one/001", git(tree, "log", "-1", "--format=%B"))
+
+    def merged_by_hand(self):
+        """The fixer gave up, and the owner did what the note says: main merged into the ticket's branch in its
+        worktree, with git alone. The item, and that merge."""
+        os.environ["FAKE_MERGE"] = "stuck"
+        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        self.hub.night_start(drain=False)
+        self.until(lambda: self.state_of("repo/one#1") == "failed")
+        item = self.items()["repo/one#1"]
+        self.assertIn("Merge main into it there and commit, then press Recheck", item["note"])
+        return item, merge_by_hand(item["tree"], "main", "one/done.txt", "the owner's line\nwork for repo/one/001\n")
+
+    def test_a_merge_made_by_hand_after_the_fixer_gave_up_is_reviewed_and_backed_out_as_the_tickets_own_change(self):
+        item, hand = self.merged_by_hand()
+        self.hub.recheck_now("repo/one#1")
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.both_sides()
+        sha = self.items()["repo/one#1"]["commit"]
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), sha)
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%P", sha).split(), [self.owner[0], hand])  # main first
+        self.assertEqual((len(self.workers()), len(self.fixers())), (1, 1))
+        [review] = self.reviewed
+        self.assertIn("+work for repo/one/001", review["brief"])
+        self.assertNotIn("+the owner's line", review["brief"])
+        self.assertNotIn("owner's change", self.shown_by(review["brief"]))
+        got = hub_run.landing_of(self.repo, ["one/done.txt"], "HEAD")
+        self.assertEqual((got["key"], got["before"], got["sha"]), ("repo/one#1", self.owner[0], sha))
+        self.backed_out_and_put_back(got)
+
+    def test_a_merge_made_by_hand_still_lands_once_main_moved_on(self):
+        # merged with main again, on top of what was settled by hand: the fixer, which would give up, never runs
+        self.merged_by_hand()
+        later = add_commit(self.repo, "two/later.txt", "later\n", "a later change")
+        self.hub.recheck_now("repo/one#1")
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.both_sides()
+        self.assertTrue((self.repo / "two" / "later.txt").exists())
+        sha = self.items()["repo/one#1"]["commit"]
+        self.assertEqual(git(self.repo, "rev-parse", sha + "^1"), later)
+        self.assertEqual(git(self.repo, "diff", "--name-only", sha + "^1", sha), "one/done.txt")
+        self.assertEqual((len(self.workers()), len(self.fixers())), (1, 1))
+
+    def shown_by(self, brief):
+        """What the review's own command, as its brief gives it, prints."""
+        cmds = re.findall(r"`git (-C [^`]*(?:show|diff) [^`]*)`", brief)
+        self.assertTrue(cmds, brief)
+        return "\n".join(git(self.repo, *c.split()) for c in cmds)
+
+    def backed_out_and_put_back(self, landing):
+        tree, branch = self.root / "again", "sb/again"
+        self.assertIsNone(hub_undo.undo_landing({**landing, "repo": str(self.repo), "tree": str(tree),
+                                                 "branch": branch}, "it broke"))
+        self.assertEqual(git(self.repo, "diff", landing["before"], "HEAD"), "")  # main's side stays, nothing else
+        self.assertEqual(git(tree, "rev-parse", "HEAD^"), git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual((tree / "one" / "done.txt").read_text(), "the owner's line\nwork for repo/one/001\n")
+        self.assertIn("Ticket: repo/one/001", git(tree, "log", "-1", "--format=%B"))
+
+
+class HandMergeTest(unittest.TestCase):
+    """Ticket 344: a merge of main someone made by hand on a ticket's branch, its line the merge's first parent."""
+
+    def setUp(self):
+        self.repo = temp_repo(self)
+        add_commit(self.repo, "a.txt", "one\n", "start")
+        git(self.repo, "checkout", "-q", "-b", "sb/t")
+        self.own = add_commit(self.repo, "a.txt", "ticket\n", "work\n\nTicket: r/m/001")
+        git(self.repo, "checkout", "-q", "main")
+        self.main = add_commit(self.repo, "a.txt", "main\n", "main's change")
+        add_commit(self.repo, "b.txt", "main's own\n", "main's other")
+        self.main = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "sb/t")
+
+    def test_one_that_landed_as_it_was_shows_and_puts_back_the_tickets_change_alone(self):
+        # as #104 and #350 landed: main was fast-forwarded to the hand-made merge itself
+        hand = merge_by_hand(self.repo, "main", "a.txt", "main\nticket\n")
+        git(self.repo, "checkout", "-q", "main")
+        git(self.repo, "merge", "-q", "--ff-only", hand)
+        cmd = sbqueue._diff_cmd(self.repo, [self.own, hand])
+        self.assertEqual(cmd, "`git -C {0} show --first-parent {1}` and `git -C {0} diff {2}^2 {2}`".format(
+            self.repo, self.own, hand))
+        shown = git(self.repo, *sbqueue.own_change(self.repo, hand))
+        self.assertIn("+ticket", shown)
+        self.assertNotIn("b.txt", shown)
+        self.assertNotIn("+main", shown)
+        tree = self.repo.parent / "again"
+        self.assertIsNone(hub_undo.undo_landing({"repo": str(self.repo), "before": self.main, "sha": hand,
+                                                 "tree": str(tree), "branch": "sb/again"}, "it broke"))
+        self.assertEqual(git(self.repo, "diff", self.main, "HEAD"), "")
+        self.assertEqual((tree / "a.txt").read_text(), "main\nticket\n")
+        self.assertEqual(git(tree, "diff", "--name-only", "HEAD^", "HEAD"), "a.txt")
+        self.assertIn("Ticket: r/m/001", git(tree, "log", "-1", "--format=%B"))
+
+    def test_work_on_top_of_one_lands_whole_as_one_merge_with_main_first(self):
+        hand = merge_by_hand(self.repo, "main", "a.txt", "main\nticket\n")
+        tip = add_commit(self.repo, "c.txt", "more\n", "more work\n\nTicket: r/m/001")
+        (self.repo / "a.txt").write_text("unsaved\n")
+        self.assertIsNone(hub_git.own_hand_merge(self.repo, self.main, "sb/t", "r/m/001"))
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%P").split(), [self.main, tip])
+        self.assertEqual(git(self.repo, "symbolic-ref", "--short", "HEAD"), "sb/t")
+        self.assertEqual(git(self.repo, "diff", "--name-only", "HEAD"), "a.txt")  # what is unsaved stays so
+        self.assertEqual(git(self.repo, "diff", "--name-only", "HEAD^", "HEAD").split(), ["a.txt", "c.txt"])
+        self.assertEqual(hub_git.main_merge(self.repo), {"ticket": "r/m/001", "files": "a.txt", "report": ""})
+        self.assertEqual(sbqueue._merged_top(self.repo, tip, subprocess.run), git(self.repo, "rev-parse", "HEAD"))
+        top = git(self.repo, "rev-parse", "HEAD")
+        self.assertIsNone(hub_git.own_hand_merge(self.repo, self.main, "sb/t", "r/m/001"))
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), top)  # written once
+        self.assertNotEqual(hand, top)
+
+    def test_only_a_merge_that_settled_something_is_kept_from_a_rebase(self):
+        base = git(self.repo, "rev-parse", "main~2")
+        git(self.repo, "checkout", "-q", "-b", "sb/clean", base)
+        add_commit(self.repo, "c.txt", "c\n", "other work")
+        git(self.repo, "merge", "-q", "--no-edit", "main")
+        self.assertIsNone(hub_git.merged_since(self.repo, base))  # git makes the same merge by itself
+        (self.repo / "c.txt").write_text("mended for main\n")
+        git(self.repo, "commit", "-q", "-a", "--amend", "--no-edit")
+        self.assertEqual(hub_git.merged_since(self.repo, base)["files"], "c.txt")  # mended in the merge: kept
+
+    def test_what_was_mended_in_one_survives_the_next_landing_after_main_moved_on(self):
+        # a rebase goes through here, and would leave out what only the merge holds
+        git(self.repo, "checkout", "-q", "main")
+        tree = self.repo.parent / "tree"
+        git(self.repo, "worktree", "add", "-q", "-b", "sb/mended", str(tree), "main~2")
+        add_commit(tree, "c.txt", "c\n", "other work\n\nTicket: r/m/002")
+        git(tree, "merge", "-q", "--no-edit", "main")
+        (tree / "c.txt").write_text("mended for main\n")
+        git(tree, "commit", "-q", "-a", "--amend", "--no-edit")
+        later = add_commit(self.repo, "later.txt", "later\n", "main moves on")
+        on = types.SimpleNamespace(hub=types.SimpleNamespace(home=self.repo.parent / "home"))
+        on._settle = lambda *a: hub_run.TicketRun._settle(on, *a)  # the real one; a clean merge asks for no fixer
+        run = {"branch": "sb/mended"}
+        self.assertIsNone(hub_run.TicketRun._on_main(on, {"repo": str(self.repo), "map": "r/m", "num": 2}, run,
+                                                     str(tree)))
+        self.assertEqual((tree / "c.txt").read_text(), "mended for main\n")
+        self.assertEqual(git(tree, "rev-parse", "HEAD^1"), later)
+        self.assertEqual(git(tree, "diff", "--name-only", "HEAD^1", "HEAD"), "c.txt")
+
+    def test_a_check_that_fails_on_one_is_any_tickets_failure(self):
+        merge_by_hand(self.repo, "main", "a.txt", "main\nticket\n")
+        hub_git.own_hand_merge(self.repo, self.main, "sb/t", "r/m/001")
+        run = {}
+        got = hub_run.TicketRun._as_merged(types.SimpleNamespace(), {"repo": "elsewhere"}, run, str(self.repo),
+                                           False, "a check failed", self.own)
+        self.assertEqual(got, (False, "a check failed", git(self.repo, "rev-parse", "HEAD")))
+        self.assertEqual(run, {})
+
+
+def merge_by_hand(tree, main, path, text):
+    """`git merge` as a person runs it: it stops on the conflict in `path`, which is written as `text`, then
+    committed. The merge's sha; its first parent is the branch it was made on."""
+    before = git(tree, "rev-parse", "HEAD")
+    if not subprocess.run(["git", "-C", str(tree), "merge", "-q", main], capture_output=True).returncode:
+        raise AssertionError("the merge did not conflict")
+    (Path(tree) / path).write_text(text)
+    git(tree, "commit", "-q", "-a", "--no-edit")
+    if git(tree, "rev-parse", "HEAD^1") != before:
+        raise AssertionError("not a merge made on the branch")
+    return git(tree, "rev-parse", "HEAD")
+
 
 
 def temp_repo(case, name="r"):

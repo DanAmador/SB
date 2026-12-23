@@ -1241,13 +1241,47 @@ def main_merge(repo: str | Path, rev: str = "HEAD") -> dict[str, str] | None:
 
 
 def merged_since(tree: str | Path, head: str) -> dict[str, str] | None:
-    """main_merge of the newest such merge among the worktree's commits after `head`: a rebase would drop it, and the
-    conflict it settled would come back, so a branch that holds one is merged with main again instead."""
-    for sha in _git(tree, "rev-list", "--merges", "{}..HEAD".format(head)).split():
-        got = main_merge(tree, sha)
+    """The newest merge among the worktree's commits after `head` that settled something: one the hub wrote
+    (main_merge), or one made by hand (hand_merge). A rebase would drop it, and the conflict it settled would come
+    back, so a branch that holds one is merged with main again instead."""
+    for sha in _git(tree, "rev-list", "--topo-order", "--merges", "{}..HEAD".format(head)).split():
+        got = main_merge(tree, sha) or hand_merge(tree, sha)
         if got:
             return got
     return None
+
+
+def hand_merge(repo: str | Path, sha: str) -> dict[str, str] | None:
+    """{ticket, files, report} as main_merge gives them, ticket and report '', of a merge someone else made (the owner,
+    a chat, a worker) that git alone would not have made the same: `files` conflicted, or were edited in it. None for
+    a merge git makes by itself: a rebase that drops it loses nothing."""
+    one, two = (_git(repo, "log", "-1", "--format=%P", sha).split() + ["", ""])[:2]
+    if not two:
+        return None
+    rc, out, _ = _git_run(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", one, two)
+    tree, *files = out.splitlines() or [""]
+    if rc == 0:
+        files = _git(repo, "diff", "--name-only", tree, sha).splitlines()
+        if not files:
+            return None
+    return {"ticket": "", "files": ", ".join(f for f in files if f), "report": ""}
+
+
+def own_hand_merge(tree: str | Path, head: str, branch: str, ticket: str) -> str | None:
+    """A branch on top of main's commit `head` through a merge made by hand has the ticket's line as that merge's
+    first parent, so main's side would show as the ticket's change. The hub then writes one merge of its own on top,
+    the same files, `head` first (landing_merge_msg, no report): nothing of the branch is rewritten. None when that
+    is done or not needed, else why not."""
+    merges = _git(tree, "rev-list", "--topo-order", "--merges", "{}..HEAD".format(head)).split()
+    if not merges or main_merge(tree, merges[0]):
+        return None
+    tip = _git(tree, "rev-parse", "HEAD")
+    files = [f for m in merges for f in (hand_merge(tree, m) or {}).get("files", "").split(", ") if f]
+    rc, new, err = _git_run(tree, "commit-tree", tip + "^{tree}", "-p", head, "-p", tip, "-m",
+                            landing_merge_msg(branch, ticket, list(dict.fromkeys(files)), None))
+    if rc == 0:
+        rc, _, err = _git_run(tree, "update-ref", "-m", "sb hub: main first", "HEAD", new.strip(), tip)
+    return None if rc == 0 else "the hub could not write its merge over the one made by hand: " + hub_base.firstline(err)
 
 
 def merge_fixed(repo: str | Path, low: str, up: str, lt: str, ut: str, files: list[str], tree: str | Path,

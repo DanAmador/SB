@@ -450,8 +450,13 @@ A ticket whose commits conflict with the session branch costs no try and no new 
 6. **When it is not settled**, the ticket fails for the owner and no worker runs again. That is when the fixer says
    `VERDICT: stuck`, runs past its 30 minutes, or leaves anything but that merge, and when a check or the Unity
    stage fails on the settled merge, before or after it landed. The note names the files, the fixer's report and the
-   branch that keeps the work. Merge the session branch into it there, or clear what clashes, then press Recheck or
-   Land again.
+   branch that keeps the work. Merge the session branch into it there and commit, or clear what clashes, then press
+   Recheck or Land again.
+7. **A merge made by hand lands the same way.** Before it lands, the hub writes one merge of its own on top of the
+   branch, same files, with the session branch as its first parent. So the review, the stamp and a back-out see the
+   ticket's own change only, and a back-out puts its work back on its branch. If the session branch moved on since,
+   the hub merges it in again and keeps what was settled by hand. Its checks count as any ticket's: a failure costs a
+   try. The review of a merge by hand that landed without this compares it with its second parent.
 
 A ticket a chat builds itself goes back to that chat, which merges the session branch in: no fixer runs. One that
 waits for its chat's review is settled by the fixer, then waits for that chat again.

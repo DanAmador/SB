@@ -178,8 +178,8 @@ def put_back(repo: str | Path, tree: str | Path | None, branch: str | None, reve
              commits: Sequence[str]) -> str | None:
     """After a back-out (rule 4: by name, never a range): the ticket's branch cut afresh at `revert` in `tree`, then
     `commits` (its landed ones, oldest first) picked onto it by id, so the next try and landing carry the work again.
-    A landing that settled a conflict (hub_git.main_merge) cannot be picked commit by commit: its own change goes back
-    as one commit. None, or why not. A branch that already holds the revert is left as it is."""
+    A landing that holds a merge, the hub's or one made by hand, cannot be picked commit by commit: its own change goes
+    back as one commit. None, or why not. A branch that already holds the revert is left as it is."""
     if not tree or not branch or not commits:
         return None
     tip = hub_git.layer_tip(repo, branch)
@@ -187,7 +187,8 @@ def put_back(repo: str | Path, tree: str | Path | None, branch: str | None, reve
         return None  # put back already
     if tip and hub_git._git_run(repo, "merge-base", "--is-ancestor", tip, revert)[0] != 0:
         return "its branch {} has commits the session branch lacks; it is kept as it is".format(branch)
-    at, merged = revert, any(hub_git.main_merge(repo, c) for c in commits)
+    at, merged = revert, any(
+        len(hub_git._git(repo, "log", "-1", "--format=%P", c).split()) > 1 for c in commits)
     if merged:
         why, at = _again_on(repo, revert, commits)
         if why:

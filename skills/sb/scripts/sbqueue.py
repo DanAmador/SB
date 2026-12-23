@@ -866,13 +866,32 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
                        f"earlier review ({redo.get('review') or 'not kept'}) and the second built on it: judge both "
                        f"tries' commits together, as one piece of work, against the Done when.") if redo else "",
         "commit_line": commit_line,
-        "diff_cmd": "`git -C {} show --first-parent {}`".format(repo, " ".join(shas)) if shas else "",
+        "diff_cmd": _diff_cmd(repo, shas),
         "diff": diff.strip() or "(no change)", "report_path": str(report_path),
         "report": report_text.strip() or "(the worker wrote no report)", "review_file": str(review_file),
         "play": "### Its In Play lines\n\n{}\n\nIts screenshots go in: {}\n".format(
             "\n".join("- " + p for p in play), media or "the ticket's media folder") if play else "",
     }
     return _fill(REVIEW_TICKET_TEMPLATE, values).rstrip("\n")
+
+
+def own_change(repo, sha, run=subprocess.run):
+    """The git arguments that show what the ticket's landed commit `sha` changed, never main's side (ticket 344). A
+    plain commit, and a merge the hub wrote (`Conflict-of:`, main its first parent), against the first parent. Any
+    other merge was made by hand on the ticket's branch, so main is its second parent."""
+    r = run(["git", "-C", str(repo), "log", "-1", "--format=%P%x1f%B", sha], capture_output=True, text=True)
+    parents, _, body = (r.stdout or "").partition("\x1f")
+    if r.returncode == 0 and len(parents.split()) > 1 and not re.search(r"^Conflict-of: ", body, re.M):
+        return ["diff", f"{sha}^2", sha]
+    return ["show", "--first-parent", sha]
+
+
+def _diff_cmd(repo, shas):
+    """The command or commands, in backticks, that print the ticket's whole diff; '' with no commit."""
+    ways = [own_change(repo, c) for c in shas]
+    shown = [w[-1] for w in ways if w[0] == "show"]
+    cmds = ([["show", "--first-parent", *shown]] if shown else []) + [w for w in ways if w[0] == "diff"]
+    return " and ".join("`git -C {} {}`".format(repo, " ".join(c)) for c in cmds)
 
 
 PLAY_HELD = """## The In Play lines: you play them on main

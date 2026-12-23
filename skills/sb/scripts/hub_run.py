@@ -1463,7 +1463,8 @@ class TicketRun:
 
     def _on_main(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> tuple[bool | None, str, str | None] | None:
         """The ticket's worktree brought on top of the checkout's newest commit: rebased, or, when that conflicts or its
-        branch holds an earlier settled conflict, main merged into its branch (_settle), again while main moves on.
+        branch holds an earlier settled conflict, the hub's or one merged by hand, main merged into its branch
+        (_settle), again while main moves on. It ends with main as the first parent either way (own_hand_merge).
         None once it is, else (passed, why, sha): None waits with no try spent, False with run["merge_failed"] is the
         owner's to settle, any other False is a failed try."""
         repo = t["repo"]
@@ -1472,7 +1473,9 @@ class TicketRun:
             if not head:
                 return False, "the checkout has no commit", None
             if hub_git._git_run(tree, "merge-base", "--is-ancestor", head, "HEAD")[0] == 0:
-                return None
+                why = hub_git.own_hand_merge(tree, head, run.get("branch") or "its branch",
+                                             "{}/{:03d}".format(t["map"], int(t["num"])))
+                return (False, why, hub_git.worktree_commit(tree, repo, head)) if why else None
             if not hub_git.merged_since(tree, head):
                 why = hub_git.rebase_tree(tree, head)
                 if not why:
@@ -1525,8 +1528,8 @@ class TicketRun:
                 if state.get("waits"):
                     return None, state["waits"]
                 run["merge_failed"] = True
-                return False, "{}. No worker runs again for it: its work stays on branch {} in {}. Merge main into it " \
-                              "there, then press Recheck.".format(why, branch, tree)
+                return False, "{}. No worker runs again for it: its work stays on branch {} in {}. Merge {} into it " \
+                              "there and commit, then press Recheck.".format(why, branch, tree, main)
             return None, "{}: every account it was given stopped".format(hub_git.MERGE_WAITS)
         finally:
             if patch and hub_git._git_run(tree, "apply", "--index", str(patch))[0] == 0:
@@ -1536,11 +1539,14 @@ class TicketRun:
                    sha: str | None) -> tuple[bool | None, str, str | None]:
         """A verdict on a branch that ends in a settled conflict: the merge is the commit that lands, its reason names
         the files and the fixer's report, and a check that fails on it is the owner's, never a worker's
-        (run["merge_failed"]). Any other verdict is given back as it is. After a landing `tree` is the checkout."""
+        (run["merge_failed"]). A merge made by hand has no fixer's report: it is the commit that lands too, and its
+        checks count as any ticket's. Any other verdict is given back as it is. After a landing `tree` is the checkout."""
         tip = sha if tree == t["repo"] else hub_git._git(tree, "rev-parse", "HEAD")
         got = hub_git.main_merge(tree, tip) if sha and tip else None
         if not got:
             return passed, reason, sha
+        if not got["report"]:
+            return passed, reason, tip
         folder = Path(run["log"]).parent if run.get("log") else Path(self.hub.home)
         said = "its conflict with main in {} was settled by the merge fixer ({})".format(
             got["files"], folder / got["report"])
@@ -2066,12 +2072,14 @@ class TicketRun:
             shas = [c for c in dict.fromkeys((*hub_usage.redo_commits(redo), sha)) if c]
             diff = ""
             for c in shas:
-                # --first-parent: a merge that settled a conflict shows the ticket's own change, not main's (ticket 344)
-                rc2, one, err2 = hub_git._git_run(t["repo"], "show", "--first-parent", "--stat", "--patch",
-                                                  "--format=fuller", c)
-                if rc2 != 0:
-                    raise ValueError("git show {} failed: {}".format(c[:9], hub_base.firstline(err2)))
-                diff += one
+                # a merge that settled a conflict shows the ticket's own change, not main's (ticket 344)
+                how, *of = sbqueue.own_change(t["repo"], c)
+                for args in ([[how, *of, "--stat", "--patch", "--format=fuller"]] if how == "show" else
+                             [["log", "-1", "--format=fuller", c], [how, "--stat", "--patch", *of]]):
+                    rc2, one, err2 = hub_git._git_run(t["repo"], *args)
+                    if rc2 != 0:
+                        raise ValueError("git {} {} failed: {}".format(args[0], c[:9], hub_base.firstline(err2)))
+                    diff += one + "\n"
             folder = Path(run["folder"])
             report = folder / "{}.md".format(int(t["num"]))
             try:
