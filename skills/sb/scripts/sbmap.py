@@ -1826,8 +1826,7 @@ def guess_paths(m, texts):
     if not paths and not names:
         return [], "no backticked name or file path to look up"
     if names:
-        # sem find exits 1, with its JSON, when two or more names all miss
-        found = sem_json(sem, repo, "find", "--json", "--", *names, ok=(0, 1))
+        found = sem_json(sem, repo, "find", "--json", "--", *names)
         if found is None:
             return [], "sem could not look the names up"
         # one name answers with its matches, several with one {query, matches} each
@@ -4143,10 +4142,10 @@ def area_of(repo, path):
     return path if big else (str(Path(path).parent) if "/" in path else ".")
 
 
-def sem_json(sem, repo, *argv, ok=(0,)):
+def sem_json(sem, repo, *argv):
     try:
         p = subprocess.run([sem, *argv], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-        return json.loads(p.stdout) if p.returncode in ok else None
+        return json.loads(p.stdout) if p.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
