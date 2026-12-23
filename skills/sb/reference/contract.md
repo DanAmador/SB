@@ -30,7 +30,7 @@ Each is a ruling the owner has repeated, with its reason.
   touched); the *slow* suite once at the end, or never where the repo says so. The repo names which
   is which; when silent, ask in the proposal. While lanes share a machine, per ticket runs only the
   ticket's own test files plus the touched packages' typecheck: two full suites at once fail on
-  timeouts, not on the code.
+  timeouts, not on the code. In a hub run the full suite is an `after-landing:` line that only the hub runs.
 - **Models by tier** ([models.md](models.md)): `fast` builds; `smart` charts, orchestrates, reviews
   and builds the complex tickets; `small` sweeps. Dispatch the `implementer` (`fast`) and `scout`
   (`small`) agents; any other dispatch names its `model:`. Running the `smart` tier for everything

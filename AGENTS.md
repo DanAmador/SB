@@ -25,8 +25,9 @@ Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a
 ## Checks (`.sb/checks`, run in this order)
 - `pnpm --dir skills/sb/hub install --frozen-lockfile`: after any change to a package.json or the lockfile.
 - `pnpm --dir skills/sb/hub typecheck`, `lint`, `test`, `build`: after any change under `skills/sb/hub/`.
-- `python3 tests/run_parallel.py [pattern]`: the whole Python suite (~2 min); run one file with `python3 tests/test_agents_page.py`.
-- Python-only change: run the one test file, then `run_parallel.py` once before you commit.
+- `python3 tests/run_parallel.py [pattern]`: the whole Python suite, or the files named; run one file with `python3 tests/test_agents_page.py`.
+- **Before you commit**: `python3 .sb/check.py`. It runs only the tests your change reaches (types, lint and quick tests for the hub's pages; the test files `REACHES` in `.sb/check.py` names for a script). A new script needs its line there, else it runs the whole suite.
+- **Never run a whole suite in a ticket** (`check.py --all`, `run_parallel.py` with no file, all of Playwright): the hub runs it once, after your work lands. Only one runs at a time on this Mac; a second waits up to 10 minutes.
 
 ## Traps
 - A test run changes no tracked file: a recording that differs fails and names the command that saves it, `SB_UPDATE_FIXTURES=1 python3 tests/<file>.py <Class>.<test>` (`tests/recordings.py`; refused inside a hub check). Look at the diff, then stage by name (`git add path`).

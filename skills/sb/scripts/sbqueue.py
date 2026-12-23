@@ -15,7 +15,7 @@ from pathlib import Path
 
 PRIORITY = "SABCDEF"
 SBMAP = Path(__file__).resolve().parent / "sbmap.py"
-CHECK_TIMEOUT = 20 * 60
+CHECK_TIMEOUT = 30 * 60  # a full run may first wait 10 minutes for another (tests/heavy_slot.py) and takes 10 to 20
 CHECK_SLOW_FACTOR = 2  # a check that ran past CHECK_TIMEOUT runs once more with this many times the limit
 TIMED_OUT = "timed out"  # in a check's NOT_RUN line when it ran out of time both times
 EX_TEMPFAIL = 75  # a check exits it when the tool it needs did not answer: it could not run, it did not fail
@@ -446,6 +446,19 @@ BRIEF_TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "session
 NO_CHECKS_BRIEF = ("- none: this ticket has no check commands. After you finish, an Opus reviewer reads your change "
                    "and judges each Done when item met or not met, and only that decides if it is done: check every "
                    "item yourself before you commit (run it, look at the result) and say how under ## Self-checks.")
+# after the worker's own lines, when the ticket has lines the hub runs once its work landed: named so the worker knows
+# they exist, and told not to run them (each worker ran the full set about twice, and the hub ran it again: 2026-12-23)
+HUB_RUNS_BRIEF = ("The hub runs these itself once your work landed, one full run for everyone: never run them, or a whole "
+                  "test suite, yourself. If one fails, your work comes back to you with what failed: ")
+
+
+def checks_brief(checks):
+    """The checks part of a worker's brief: the lines it must see pass, then the ones only the hub runs."""
+    mine, hubs = before_landing(checks), after_landing(checks)
+    if not checks:
+        return NO_CHECKS_BRIEF
+    out = [f"- {c}" for c in mine] or ["- none of your own: run the tests that cover your change."]
+    return "\n".join(out + ([HUB_RUNS_BRIEF + "; ".join(f"`{c}`" for c in hubs)] if hubs else []))
 
 
 WHERE_SECONDS = 5  # all of one brief's sem lookups; past it the line is dropped
@@ -511,7 +524,7 @@ def _ticket_values(t, run_folder, repo=None, deadline=0.0):
         "where": _where(t, repo, deadline),
         "rulings": "".join("\n- " + r.replace("\n", "\n  ") for r in t.get("rulings") or []),
         "question": t["question"], "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
-        "done_when": t["done_when"], "checks": "\n".join(f"- {c}" for c in t["checks"]) or NO_CHECKS_BRIEF,
+        "done_when": t["done_when"], "checks": checks_brief(t["checks"]),
         "run_folder": str(run_folder),
         "contracts": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("contracts") or []),
         "after": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("after") or [] if c.get("text")),

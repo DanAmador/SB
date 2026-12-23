@@ -67,7 +67,7 @@ class ChangedPathsChooseChecksTest(VaultCase):
 
     def kinds(self, changed):
         cmds = self.check.choose(changed)
-        return (any("run_parallel" in c for c in cmds), any(c.endswith((" test", " lint", " build")) for c in cmds))
+        return (any("run_parallel" in c for c in cmds), any(c.endswith((" vitest run", " test", " lint", " build")) for c in cmds))
 
     def test_web_path_runs_no_python(self):
         self.assertEqual(self.kinds("skills/sb/hub/packages/web/src/a.tsx\n"), (False, True))
@@ -87,9 +87,56 @@ class ChangedPathsChooseChecksTest(VaultCase):
                   "skills/sb/hub/packages/web/package.json", "package.json"):
             python = [c for c in self.check.choose(p + "\n") if "run_parallel" in c]
             self.assertEqual(python, ["SB_TEST_INSTALLS=1 python3 tests/run_parallel.py"], p)
-        for p in ("skills/sb/scripts/sbmap.py", ".sb/check.py"):
-            python = [c for c in self.check.choose(p) if "run_parallel" in c]
-            self.assertEqual(python, ["python3 tests/run_parallel.py"], p)
+        self.assertIn("python3 tests/run_parallel.py", self.check.choose(".sb/check.py"))
+
+    def test_before_landing_runs_no_whole_suite_and_after_landing_runs_both(self):
+        web = self.check.choose("skills/sb/hub/packages/web/src/a.tsx")
+        self.assertNotIn("pnpm --dir skills/sb/hub test", web)  # it runs every browser test
+        self.assertFalse([c for c in web if "playwright" in c])
+        script = self.check.choose("skills/sb/scripts/hub_undo.py")
+        self.assertEqual(len(script), 1)
+        self.assertIn("test_hub_undo.py", script[0])
+        self.assertFalse(self.check.heavy(web + script))
+        for whole in (self.check.commands(["--all"], {}), self.check.choose(""), self.check.choose("tests/helpers.py")):
+            self.assertTrue(self.check.heavy(whole))
+
+    def test_a_changed_test_runs_itself_and_a_changed_spec_too(self):
+        self.assertEqual(self.check.choose("tests/test_uri.py"),
+                         ["python3 tests/run_parallel.py test_agents_page.py test_typed.py test_uri.py"])
+        self.assertNotIn("gone", self.check.choose("tests/test_gone_since.py")[0])  # deleted: only ALWAYS runs
+        e2e = "skills/sb/hub/packages/web/e2e/"
+        self.assertTrue(self.check.choose(e2e + "home.spec.ts")[-1].endswith("playwright test home.spec.ts"))
+        self.assertFalse([c for c in self.check.choose(e2e + "board.spec.ts") if "playwright" in c])
+
+    def test_an_unmapped_script_runs_the_whole_suite_and_every_mapped_name_is_there(self):
+        self.assertEqual(self.check.choose("skills/sb/scripts/brand_new.py"), self.check.PYTHON)
+        self.assertEqual(self.check.choose("skills/sb/scripts/hub_undo.py\ntests/helpers.py"), self.check.PYTHON)
+        root = Path(__file__).resolve().parents[1]
+        for path, names in self.check.REACHES.items():
+            self.assertTrue((root / path).exists(), path)
+            for n in names.split():
+                self.assertTrue((root / "tests" / f"test_{n}.py").is_file(), n)
+
+    def test_with_no_list_handed_it_reads_the_branch(self):
+        import subprocess
+        repo = Path(self._tmp.name) / "r"
+
+        def git(*a):
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                           capture_output=True)
+        (repo / ".sb").mkdir(parents=True)
+        self.assertEqual(self.check.branch_changed(repo), "")  # git cannot say: everything
+        (repo / ".sb" / "branch").write_text("main\n")
+        git("init", "-b", "main")
+        git("add", ".")
+        git("commit", "-m", "one")
+        self.assertEqual(self.check.choose(self.check.branch_changed(repo)), [])  # nothing changed: nothing to run
+        git("checkout", "-b", "work")
+        (repo / "a.py").write_text("1")
+        git("add", ".")
+        git("commit", "-m", "two")
+        (repo / "b.py").write_text("1")
+        self.assertEqual(self.check.branch_changed(repo).split(), ["a.py", "b.py"])
 
     def test_unrelated_path_runs_nothing(self):
         self.assertEqual(self.check.choose("README.md\n"), [])
@@ -117,7 +164,7 @@ class ChangedPathsChooseChecksTest(VaultCase):
         self.assertEqual(pnpm, self.check.PNPM)  # the pnpm lines keep their order
 
     def test_the_python_suite_runs_beside_the_pnpm_lines_not_after_them(self):
-        # the hub gives `check.py --all` 20 minutes as one line; one after the other overran it under load
+        # the hub gives `check.py --all` one time limit as one line; one after the other overran it under load
         import io
         import threading
         started = threading.Event()
@@ -164,4 +211,4 @@ class ChangedPathsChooseChecksTest(VaultCase):
             return r
 
         self.assertIsNone(sbqueue._run_checks([line], root, run, changed="skills/sb/scripts/sbmap.py\n"))
-        self.assertEqual(seen[0].strip(), "python3 tests/run_parallel.py")
+        self.assertRegex(seen[0].strip(), r"^python3 tests/run_parallel\.py test_agents_page\.py .*test_tracker\.py")

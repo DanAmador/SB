@@ -232,6 +232,16 @@ class BriefTest(unittest.TestCase):
         self.assertIn("Leave alone: Other things.", b)
         self.assertEqual(b.splitlines()[0], "Background: bg")
 
+    def test_the_brief_leaves_the_after_landing_lines_to_the_hub(self):
+        said = sbqueue.checks_brief(["python3 .sb/check.py", "after-landing: python3 .sb/check.py --all", "unity: sb_check"])
+        mine, hubs = said.split("\n")
+        self.assertEqual(mine, "- python3 .sb/check.py")
+        self.assertIn("never run them", hubs)
+        self.assertIn("`python3 .sb/check.py --all`; `unity: sb_check`", hubs)
+        self.assertEqual(sbqueue.checks_brief(["a", "b"]), "- a\n- b")
+        self.assertEqual(sbqueue.checks_brief([]), sbqueue.NO_CHECKS_BRIEF)
+        self.assertTrue(sbqueue.checks_brief(["after-landing: x"]).startswith("- none of your own"))
+
     def test_the_brief_names_the_code_index_only_where_the_repo_has_one(self):
         from unittest import mock
         with tempfile.TemporaryDirectory() as d:

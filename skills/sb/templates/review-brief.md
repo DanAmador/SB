@@ -9,8 +9,8 @@ commits; a later ticket may build on an earlier one.
 {programs}
 
 Change no code, commit nothing, resolve, claim or comment on no ticket, and run nothing that writes to the
-repo. You may read any file, run `git show`, `git log` and `git diff`, and run the ticket's checks or tests to
-see for yourself. Read a change by function first: `sem diff <commit>~1..<commit>` lists what it added and changed,
+repo. You may read any file, run `git show`, `git log` and `git diff`, and run a single test or
+test file to see for yourself; never a whole suite, which the hub already ran. Read a change by function first: `sem diff <commit>~1..<commit>` lists what it added and changed,
 `sem find <name> --context` shows one of them with its callers, and `sem find <name> --callers` finds the real
 code that uses it. Open a whole file only when those leave a question. The only files you write are the review files named below, one per ticket, and the map's digest when one is named below.
 

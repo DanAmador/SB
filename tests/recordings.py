@@ -90,6 +90,7 @@ def stable(obj, root, fields=None, subs=None):
     text = re.sub(r"\b[0-9a-f]{9}\b", "0" * 9, text)
     text = re.sub(r"\d{4}-\d{2}-\d{2}-", "2026-11-13-", text)
     text = re.sub(r"worktrees/[^/\"]+-[0-9a-f]{6}/", "worktrees/repoA-000000/", text)
+    text = re.sub(r"(review-trees/[^\"]+)-\d{10}\b", r"\1-1794528000", text)  # the second it was made: a busy machine's is later
     text = re.sub(r"(passes in a row since) \d\d:\d\d", r"\1 00:00", text)
     if fields is RUN_TICKET:  # names and notes by the real clock and the command's own pid
         text = re.sub(r"-\d{8}-\d{6}-\d{6}\.", "-20261113-010000-000000.", text)

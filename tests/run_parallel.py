@@ -9,11 +9,14 @@ failed only under load (its first output is printed as a flake); one that fails 
 every class passed, at once or alone; a failing class's output is printed whole. --times writes each class's time to
 a TSV, slowest first, and prints the ten costliest test files.
 
+The whole suite waits for any other full run on this machine first (heavy_slot.py); named files do not.
+
 A test run changes no tracked fixture file: they are noted before the run and after it, and one that changed is named
 and makes the exit 1, whatever the tests said. Only a run asked to save its recordings (SB_UPDATE_FIXTURES=1,
 tests/recordings.py) may change them; it names them too.
 """
 import argparse
+import contextlib
 import hashlib
 import os
 import re
@@ -26,6 +29,20 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
+ALL = ["test*.py"]
+CPUS = os.cpu_count() or 4
+# the one whole run has every core (its tests mostly wait; at half it took 28 minutes on a busy machine, 2026-12-23);
+# a few named files, which nothing keeps from running beside others, or a whole run beside another, half
+FEW = max(2, CPUS // 2)
+
+
+def slot(needed):
+    """The machine's one full run (heavy_slot.py), or nothing where that file is not beside this one."""
+    try:
+        import heavy_slot
+    except ImportError:
+        return contextlib.nullcontext()
+    return heavy_slot.slot(needed)
 
 
 def groups(patterns):
@@ -84,10 +101,17 @@ def write_times(path, results):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("-j", type=int, default=os.cpu_count() or 4, help="classes at once (default: CPU count)")
+    ap.add_argument("-j", type=int, help="classes at once (default: the CPU count for the whole suite, half for named files)")
     ap.add_argument("--times", metavar="FILE", help="write each class's time to this TSV, print the costliest files")
-    ap.add_argument("pattern", nargs="*", default=["test*.py"], help="file patterns; several are added together")
+    ap.add_argument("pattern", nargs="*", default=ALL, help="file patterns; several are added together")
     a = ap.parse_args()
+    whole = a.pattern == ALL
+    with slot(whole) as held:
+        a.j = a.j or (CPUS if whole and held is not False else FEW)
+        return suite(a)
+
+
+def suite(a):
     start, before = time.time(), fixture_files()
     todo = groups(a.pattern)
     if not todo:
