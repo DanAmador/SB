@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { endsAt, mapEtas, mapTitle, plural, tickErrorLine, timeLeft } from "@/lib/board.ts";
 import { accountLines, liveRecord } from "@/lib/night.ts";
 import { say } from "@/lib/notice.ts";
-import { nowNext } from "@/lib/now.ts";
+import { countWords, nowNext } from "@/lib/now.ts";
 import { poolPace } from "@/lib/pace.ts";
 import { cn } from "@/lib/utils";
 import { useNights } from "@/lib/hub.ts";
@@ -30,7 +30,7 @@ export function Status(): React.JSX.Element {
   const pace = poolPace(state);
   const low = accountLines(state).some((a) => a.inPool && ((a.five ?? 0) >= 85 || (a.week ?? 0) >= 85 || a.limitedUntil !== null));
   const warn = pace.tight || low;
-  const counts = [`${String(n.running.length)} running`, n.queued.length > 0 ? `${String(n.queued.length)} queued` : ""].filter(Boolean).join(" · ");
+  const counts = countWords(n);
   const failing = tickErrorLine(state.queue.tick_error);
   const label = end > 0 ? `~${timeLeft(end - state.now)} left` : counts;
   return (

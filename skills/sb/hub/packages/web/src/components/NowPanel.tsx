@@ -13,7 +13,7 @@ import { dayStart, hm, itemTitle, mapTitle, openBlockers } from "@/lib/board.ts"
 import { useRuns } from "@/lib/hub.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
-import { dayBlocks, keysOf, nowNext, queuedTickets, runNextWords, waitingOn } from "@/lib/now.ts";
+import { countWords, dayBlocks, keysOf, nowNext, queuedTickets, runNextWords, waitingOn } from "@/lib/now.ts";
 import { JoinedChats, RunningNow, runningOf } from "./NowRunning.tsx";
 import { waitWords } from "@/lib/night.ts";
 import { Store } from "@/lib/store.ts";
@@ -51,16 +51,13 @@ const onWide = (fn: () => void): (() => void) => {
   };
 };
 
-/** The panel's one-line count: "2 running · 3 queued". */
-const countWords = (running: number, queued: number): string => (running + queued === 0 ? "nothing running or queued" : [running > 0 ? `${String(running)} running` : "", queued > 0 ? `${String(queued)} queued` : ""].filter(Boolean).join(" · "));
-
 /** `side` renders on wide screens only, `top` on narrow ones only: the board places both. */
 export function NowPanel({ at }: { at: "side" | "top" }): React.JSX.Element | null {
   const { state } = useBoard();
   const open = useSyncExternalStore(openStore.subscribe, openStore.get, () => true);
   const wide = useSyncExternalStore(onWide, wideNow, () => true);
   const n = nowNext(state.queue.items);
-  const count = countWords(n.running.length, n.queued.length);
+  const count = countWords(n);
   if (wide !== (at === "side")) return null;
   if (!wide) {
     return (
@@ -185,7 +182,7 @@ function Body(): React.JSX.Element {
     <div className="flex flex-col gap-4">
       {!onRun && (
         <section aria-label="Running" className="flex flex-col gap-1">
-          <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Running (${String(busy.rows.length + busy.between.length)})`}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Running (${String(busy.rows.length)})${busy.between.length > 0 ? ` · in checks (${String(busy.between.length)})` : ""}`}</h3>
           <RunningNow />
         </section>
       )}
@@ -228,7 +225,7 @@ function Body(): React.JSX.Element {
         )}
       </section>
       {!onRun && <JoinedChats />}
-      <Today running={n.running} titleOf={titleOf} />
+      <Today running={[...n.running, ...n.checks]} titleOf={titleOf} />
     </div>
   );
 }

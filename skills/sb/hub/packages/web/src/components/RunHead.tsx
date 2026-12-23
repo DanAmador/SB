@@ -43,7 +43,7 @@ function NoRun({ last }: { last: Night | null }): React.JSX.Element {
   // what runs or waits outside any run, a hub job say, which the count above leaves out: it still runs. The waiting
   // morning close-off is not named: it is nearly always queued, and the Now panel gives it its own line
   const n = nowNext(state.queue.items);
-  const outside = [...n.running, ...n.queued.filter((i) => i.kind === "job" && (i.close_off === true || i.hub === true))];
+  const outside = [...n.running, ...n.checks, ...n.queued.filter((i) => i.kind === "job" && (i.close_off === true || i.hub === true))];
   return (
     <section aria-label="The live run" data-testid="run-head" data-live="false" className="flex flex-col gap-1 rounded-xl border bg-card px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

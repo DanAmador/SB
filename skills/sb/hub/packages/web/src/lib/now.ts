@@ -5,11 +5,13 @@
 import type { QueueItem, Run } from "@sb-hub/contract";
 import { runStatus, STATUS_WORDS, type StatusKind, type StatusTone } from "./status.ts";
 
-/** A worker has it or the hub is checking what it landed. */
-const BUSY: readonly string[] = ["running", "checking", "landing", "landed", "review", "recheck"];
+/** No worker has it: the hub checks it, lands it, or it landed and waits for its review. */
+const IN_CHECKS: readonly string[] = ["checking", "landing", "landed", "review", "recheck"];
 
 export interface NowNext {
+  /** A worker has it now. */
   readonly running: readonly QueueItem[];
+  readonly checks: readonly QueueItem[];
   /** In the order they start, without the waiting close-off job. */
   readonly queued: readonly QueueItem[];
   /**
@@ -23,10 +25,17 @@ type JobItem = Extract<QueueItem, { kind: "job" }>;
 const waitingCloseOff = (i: QueueItem): i is JobItem => i.state === "queued" && i.kind === "job" && i.close_off === true;
 
 export const nowNext = (items: readonly QueueItem[]): NowNext => ({
-  running: items.filter((i) => BUSY.includes(i.state)),
+  running: items.filter((i) => i.state === "running"),
+  checks: items.filter((i) => IN_CHECKS.includes(i.state)),
   queued: items.filter((i) => i.state === "queued" && !waitingCloseOff(i)),
   closeOff: items.find(waitingCloseOff) ?? null,
 });
+
+/** The queue in one line: "2 running · 1 in checks · 3 queued". */
+export function countWords(n: NowNext): string {
+  const parts = ([[n.running, "running"], [n.checks, "in checks"], [n.queued, "queued"]] as const).filter(([l]) => l.length > 0).map(([l, w]) => `${String(l.length)} ${w}`);
+  return parts.length === 0 ? "nothing running or queued" : parts.join(" · ");
+}
 
 type TicketItem = Extract<QueueItem, { kind: "ticket" }>;
 /** The queued tickets in the order they start: a queue move's place counts these alone, never the jobs. */
