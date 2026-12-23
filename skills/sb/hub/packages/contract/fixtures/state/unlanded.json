@@ -1,0 +1,417 @@
+{
+ "agents": {},
+ "aliases": {},
+ "charge": {},
+ "installed": {
+  "main": {
+   "dir": "/tmp/sb/.claude-main",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null,
+   "probed": 1794528000.0
+  },
+  "spare": {
+   "dir": "/tmp/sb/.claude-spare",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null
+  },
+  "third": {
+   "dir": "/tmp/sb/.claude-third",
+   "kind": "claude",
+   "limited_until": null,
+   "model": null
+  }
+ },
+ "locks": {},
+ "messages": {},
+ "now": 0,
+ "providers": {},
+ "questions": {},
+ "queue": {
+  "agent": "main",
+  "bases": {},
+  "items": [
+   {
+    "after": [],
+    "agent": null,
+    "base_sha": "0000000000000000000000000000000000000000",
+    "branch": "sb/repo-one-001",
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "000000000000",
+     "over": false,
+     "recheck": false
+    },
+    "checks": [
+     {
+      "cmd": "test -e /tmp/sb/gate",
+      "code": 1,
+      "secs": 0,
+      "tail": ""
+     }
+    ],
+    "commit": "0000000000000000000000000000000000000000",
+    "digested": true,
+    "done_when_lock": {
+     "hash": "a332a8eb2feec9df5d2163bc12ac2a3b67bd8f9844fd91b1257eae6a2f0b9937",
+     "text": "1. Command: the test works."
+    },
+    "ended": 1794528000.0,
+    "fails": [
+     {
+      "commit": "0000000000000000000000000000000000000000",
+      "model": "sonnet",
+      "why": "check failed: test -e /tmp/sb/gate"
+     },
+     {
+      "commit": "0000000000000000000000000000000000000000",
+      "model": "sonnet",
+      "why": "check failed: test -e /tmp/sb/gate"
+     },
+     {
+      "commit": "0000000000000000000000000000000000000000",
+      "model": "opus",
+      "why": "check failed: test -e /tmp/sb/gate"
+     }
+    ],
+    "first_base": "0000000000000000000000000000000000000000",
+    "key": "repo/one#1",
+    "kind": "ticket",
+    "layer": null,
+    "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1.log",
+    "log_start": 0,
+    "map": "repo/one",
+    "map_title": "repo/one",
+    "media": [],
+    "model": "opus",
+    "night": "night-20261113-010000",
+    "note": "check failed: test -e /tmp/sb/gate\n\nIts work stays on branch sb/repo-one-001 in /tmp/sb/hub/worktrees/repoA-000000/repo-one-001.\nIt waits for you after 3 tries, the most it gets. Every try:\ntry 1 (sonnet): check failed: test -e /tmp/sb/gate, commit 000000000\ntry 2 (sonnet): check failed: test -e /tmp/sb/gate, commit 000000000\ntry 3 (opus): check failed: test -e /tmp/sb/gate, commit 000000000",
+    "paths": [
+     "one/"
+    ],
+    "pid": null,
+    "pid_start": null,
+    "rechecks": null,
+    "repo": "/tmp/sb/repoA",
+    "retry": "check failed: test -e /tmp/sb/gate\n\nIts work stays on branch sb/repo-one-001 in /tmp/sb/hub/worktrees/repoA-000000/repo-one-001.",
+    "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+    "runner": "main",
+    "session": "00000000-0000-0000-0000-000000000000",
+    "session_dir": "/tmp/sb/.claude-main",
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "log": "1.log",
+      "log_from": 0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "try 1 of 3 failed, try 2 on sonnet: check failed: test -e /tmp/sb/gate",
+      "state": "queued",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "log": "1.log",
+      "log_from": 0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "try 2 of 3 failed, try 3 on opus: check failed: test -e /tmp/sb/gate",
+      "state": "queued",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "log": "1.log",
+      "log_from": 0,
+      "model": "opus",
+      "note": "starting",
+      "state": "running",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "check failed: test -e /tmp/sb/gate\n\nIts work stays on branch sb/repo-one-001 in /tmp/sb/hub/worktrees/repoA-000000/repo-one-001.\nIt waits for you after 3 tries, the most it gets. Every try:\ntry 1 (sonnet): check failed: test -e /tmp/sb/gate, commit 000000000\ntry 2 (sonnet): check failed: test -e /tmp/sb/gate, commit 000000000\ntry 3 (opus): check failed: test -e /tmp/sb/gate, commit 000000000",
+      "state": "failed",
+      "try": 3
+     }
+    ],
+    "started": 1794528000.0,
+    "state": "failed",
+    "title": "A",
+    "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001",
+    "tries": 3
+   },
+   {
+    "after": [],
+    "agent": null,
+    "base_sha": "0000000000000000000000000000000000000000",
+    "branch": "sb/repo-one-002",
+    "check": {
+     "at": 1794528000.0,
+     "from": "running",
+     "id": "000000000000",
+     "over": false,
+     "recheck": false
+    },
+    "checked": null,
+    "checks": [
+     {
+      "cmd": "test -e /tmp/sb/gate",
+      "code": 1,
+      "secs": 0,
+      "tail": ""
+     }
+    ],
+    "commit": "0000000000000000000000000000000000000000",
+    "digested": true,
+    "done_when_lock": {
+     "hash": "a332a8eb2feec9df5d2163bc12ac2a3b67bd8f9844fd91b1257eae6a2f0b9937",
+     "text": "1. Command: the test works."
+    },
+    "ended": null,
+    "fails": [
+     {
+      "commit": "0000000000000000000000000000000000000000",
+      "model": "sonnet",
+      "why": "check failed: test -e /tmp/sb/gate"
+     },
+     {
+      "commit": "0000000000000000000000000000000000000000",
+      "model": "sonnet",
+      "why": "check failed: test -e /tmp/sb/gate"
+     },
+     {
+      "commit": "0000000000000000000000000000000000000000",
+      "model": "opus",
+      "why": "check failed: test -e /tmp/sb/gate"
+     }
+    ],
+    "first_base": "0000000000000000000000000000000000000000",
+    "key": "repo/one#2",
+    "kind": "ticket",
+    "layer": null,
+    "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/2.log",
+    "log_start": 0,
+    "map": "repo/one",
+    "map_title": "repo/one",
+    "media": [],
+    "model": "opus",
+    "night": "night-20261113-010000",
+    "note": "lands again: its checks run on the commit it kept",
+    "paths": [
+     "two/"
+    ],
+    "pid": null,
+    "pid_start": null,
+    "rechecks": 0,
+    "repo": "/tmp/sb/repoA",
+    "retry": "check failed: test -e /tmp/sb/gate\n\nIts work stays on branch sb/repo-one-002 in /tmp/sb/hub/worktrees/repoA-000000/repo-one-002.",
+    "review": null,
+    "run": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
+    "runner": "main",
+    "session": "00000000-0000-0000-0000-000000000000",
+    "session_dir": "/tmp/sb/.claude-main",
+    "stages": [
+     {
+      "agent": null,
+      "at": 1794528000.0,
+      "model": null,
+      "note": "",
+      "state": "queued",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "log": "2.log",
+      "log_from": 0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 1
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "try 1 of 3 failed, try 2 on sonnet: check failed: test -e /tmp/sb/gate",
+      "state": "queued",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "log": "2.log",
+      "log_from": 0,
+      "model": "sonnet",
+      "note": "starting",
+      "state": "running",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "sonnet",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 2
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "try 2 of 3 failed, try 3 on opus: check failed: test -e /tmp/sb/gate",
+      "state": "queued",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "log": "2.log",
+      "log_from": 0,
+      "model": "opus",
+      "note": "starting",
+      "state": "running",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "its worker ended; its checks run",
+      "state": "checking",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528000.0,
+      "model": "opus",
+      "note": "check failed: test -e /tmp/sb/gate\n\nIts work stays on branch sb/repo-one-002 in /tmp/sb/hub/worktrees/repoA-000000/repo-one-002.\nIt waits for you after 3 tries, the most it gets. Every try:\ntry 1 (sonnet): check failed: test -e /tmp/sb/gate, commit 000000000\ntry 2 (sonnet): check failed: test -e /tmp/sb/gate, commit 000000000\ntry 3 (opus): check failed: test -e /tmp/sb/gate, commit 000000000",
+      "state": "failed",
+      "try": 3
+     },
+     {
+      "agent": "main",
+      "at": 1794528060.0,
+      "model": "opus",
+      "note": "lands again: its checks run on the commit it kept",
+      "state": "recheck",
+      "try": 3
+     }
+    ],
+    "started": 1794528000.0,
+    "state": "recheck",
+    "title": "B",
+    "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-002",
+    "tries": 3,
+    "verdict": null
+   }
+  ],
+  "maps": [
+   "repo/one"
+  ],
+  "night": "night-20261113-010000",
+  "paused": false,
+  "repos": {},
+  "runs": {},
+  "seeded": true,
+  "stop_at": null,
+  "version": 43
+ },
+ "seen": [],
+ "tickets_read": {
+  "at": 1794528060.0,
+  "failing_since": null,
+  "why": null
+ },
+ "timers": [
+  {
+   "due": 0.0,
+   "gen": 0,
+   "id": 1,
+   "kind": "recheck",
+   "repeat": null,
+   "status": "pending",
+   "target": "repo/one#2"
+  }
+ ],
+ "unlanded": [
+  {
+   "branch": "sb/repo-one-001",
+   "commits": 3,
+   "reason": "failed",
+   "repo": "/tmp/sb/repoA",
+   "ticket": "repo/one#1",
+   "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001"
+  },
+  {
+   "branch": "sb/repo-one-002",
+   "commits": 3,
+   "reason": "waiting",
+   "repo": "/tmp/sb/repoA",
+   "ticket": "repo/one#2",
+   "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-002"
+  }
+ ]
+}

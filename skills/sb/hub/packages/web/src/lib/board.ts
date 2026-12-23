@@ -556,10 +556,13 @@ const slotsOf = (state: State): number =>
     .filter((e): e is Installed => e !== undefined && e.login !== "expired")
     .reduce((n, e) => n + (e.costs && Object.keys(e.costs).length > 0 ? 2 : 1), 0);
 
-/** When the queue should end, 0 with nothing queued or running: the later map's end, but not before the accounts' slots could work through it all. */
-export function endsAt(state: State, ix: TicketIndex | null): number {
+/**
+ * When the queue should end: the later map's end, but not before the accounts' slots could work through it all. 0, so
+ * no time is shown, with nothing queued or once the run is stopping: nothing new starts, and the time would only creep.
+ */
+export function endsAt(state: State, ix: TicketIndex | null, stopping = false): number {
   const etas = mapEtas(state, ix);
-  if (etas.length === 0) return 0;
+  if (stopping || !etas.some((e) => e.queued > 0)) return 0;
   const end = Math.max(state.now, ...etas.map((e) => e.end));
   const slots = slotsOf(state);
   if (slots === 0) return end;

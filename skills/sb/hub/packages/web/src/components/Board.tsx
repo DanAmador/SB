@@ -1,6 +1,6 @@
 /** The board: the header with the views and the toolbar, what needs you, one view at a time, the panel and the dialogs. */
 import { IconAlertTriangle, IconCircleCheck, IconCircleX, IconWifiOff } from "@tabler/icons-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as React from "react";
 import type { RouteBody, State } from "@sb-hub/contract";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,7 +24,6 @@ import { HistoryView } from "./HistoryView.tsx";
 import { HomeView } from "./HomeView.tsx";
 import { NowPanel } from "./NowPanel.tsx";
 import { SessionSheet } from "./SessionPanel.tsx";
-import { RunHead } from "./RunHead.tsx";
 import { RunView } from "./RunView.tsx";
 import { DetailSheet } from "./TicketSheet.tsx";
 import { Toolbar } from "./Toolbar.tsx";
@@ -75,10 +74,11 @@ export function Board(): React.JSX.Element {
   if (state === undefined) {
     return down ? <Offline first why={why} /> : <BoardSkeleton />;
   }
-  return <Loaded state={state} tickets={ticketsQ.data ?? null} down={down} why={why} lastOk={stateQ.dataUpdatedAt} />;
+  const unread = ticketsQ.isError ? { at: ticketsQ.dataUpdatedAt / 1000 } : null;
+  return <Loaded state={state} tickets={ticketsQ.data ?? null} unread={unread} down={down} why={why} lastOk={stateQ.dataUpdatedAt} />;
 }
 
-function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: BoardData["tickets"]; down: boolean; why?: string | undefined; lastOk: number }): React.JSX.Element {
+function Loaded({ state, tickets, unread, down, why, lastOk }: { state: State; tickets: BoardData["tickets"]; unread: { at: number } | null; down: boolean; why?: string | undefined; lastOk: number }): React.JSX.Element {
   const link = useLink();
   const writes = useWrites();
   const [busy, setBusy] = useState(false);
@@ -149,6 +149,15 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
       setDialog({ kind: "message", to });
     },
   };
+
+  // a new view starts at its top, not where the last one was scrolled to; a view's own jump (an old link to Home's
+  // list) runs after this and still wins
+  const shown = useRef(link.view);
+  useLayoutEffect(() => {
+    if (shown.current === link.view) return;
+    shown.current = link.view;
+    window.scrollTo(0, 0);
+  }, [link.view]);
 
   useEffect(() => {
     document.title = allWaits.count > 0 ? `(${String(allWaits.count)}) sb hub` : "sb hub";
@@ -247,28 +256,20 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
           <Breadcrumb scope={scope} items={state.queue.items} />
           {down && <Offline lastOk={lastOk} why={why} />}
           {/* Home says how the run goes in its own first line: the phone's Now panel there would push what needs you off the first screen */}
-          {link.view !== "home" && <NowPanel at="top" />}
+          {/* Run has it under its graph: what needs you and what runs come first there */}
+          {link.view === "history" && <NowPanel at="top" />}
           {state.queue_lock?.mine === false && (
             <div role="alert" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
               <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
               This hub is read-only: {state.queue_lock.holder} holds the queue lock and runs the queue, not the server answering here.
             </div>
           )}
-          {typeof state.tickets_read?.failing_since === "number" && (
-            <div role="alert" data-testid="tickets-read" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
-              <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
-              <span className="min-w-0 break-words">
-                {state.tickets_read.at === null ? "No ticket list yet, trying again" : `Ticket list from ${resetAt(state.tickets_read.at, state.now)}, trying again`}
-                {state.tickets_read.why !== null && <span className="block text-xs">The read failed: {state.tickets_read.why}</span>}
-              </span>
-            </div>
-          )}
+          <TicketsUnread read={state.tickets_read} unread={down ? null : unread} now={state.now} />
           <TabsContent value="home" className="outline-none">
             <HomeView w={waits} projects={waitProjects} />
           </TabsContent>
           <TabsContent value="run" className="flex flex-col gap-6 outline-none">
-            <RunHead />
-            <RunView />
+            <RunView w={waits} />
           </TabsContent>
           <TabsContent value="history" className="outline-none">
             <HistoryView />
@@ -285,6 +286,22 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
       {dialog.kind === "message" && <MessageDialog key={dialog.to} to={dialog.to} onClose={close} />}
       <Notices />
     </BoardContext>
+  );
+}
+
+/** One line while the ticket list cannot be read, by the hub or by this page, with when it was last read: without it the rows show keys for titles and no word why. */
+function TicketsUnread({ read, unread, now }: { read: State["tickets_read"]; unread: { at: number } | null; now: number }): React.JSX.Element | null {
+  const hub = typeof read?.failing_since === "number" ? read : null;
+  if (hub === null && unread === null) return null;
+  const at = hub !== null ? hub.at : unread !== null && unread.at > 0 ? unread.at : null;
+  return (
+    <div role="alert" data-testid="tickets-read" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
+      <IconAlertTriangle className="size-4 shrink-0" aria-hidden />
+      <span className="min-w-0 break-words">
+        {at === null ? "The ticket list could not be read yet, trying again." : `The ticket list could not be read, trying again. Last read ${resetAt(at, now)}.`}
+        {typeof hub?.why === "string" && <span className="block text-xs">The read failed: {hub.why}</span>}
+      </span>
+    </div>
   );
 }
 

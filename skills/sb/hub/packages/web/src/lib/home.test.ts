@@ -49,7 +49,7 @@ describe("Home from the hub's recorded state", () => {
     expect([...h.unlanded, ...h.short]).toEqual([]);
     // the cleared close-off job is housekeeping, the skipped one did not land
     expect(h.landed).toEqual([]);
-    expect(h.stuck).toEqual([]);
+    expect(h.notLanded).toEqual([]);
     expect(h.quiet).toBe(false);
   });
 
@@ -84,19 +84,45 @@ describe("Home from the hub's recorded state", () => {
     expect(keys([...h.unlanded, ...h.short])).toEqual([]);
   });
 
-  it("counts finished work stuck on a branch from hub_git's own rows, not what still runs or waits", () => {
+  it("lists each ticket with work on a branch once, from hub_git's own rows, newest first, not what a worker is on", () => {
     const s = state();
     const scan = [
       { repo: "/fixture/repo", branch: "sb/one-2", tree: null, commits: 2, trailer: null },
       { repo: "/fixture/repo", branch: "sb/one-3", tree: "/t", commits: 1, trailer: null },
-      { repo: "/fixture/repo", branch: "sb/old", tree: null, commits: 4, trailer: "repo/old#9" },
+      { repo: "/fixture/repo", branch: "sb/old", tree: null, commits: 4, trailer: "repo/old/009" },
+      { repo: "/fixture/repo", branch: "sb/old-2", tree: null, commits: 1, trailer: "repo/old/009" },
+      { repo: "/fixture/repo", branch: "sb/nobody", tree: null, commits: 1, trailer: null },
+      { repo: "/fixture/repo", branch: "sb/one-4", tree: "/t", commits: 1, trailer: null },
     ];
     const rows = unlandedRows(scan, [
       { branch: "sb/one-2", state: "done", key: "repo/one#2" },
       { branch: "sb/one-3", state: "running", key: "repo/one#3" },
+      { branch: "sb/one-4", state: "recheck", key: "repo/one#4" },
     ]);
     const h = build({ ...s, unlanded: rows });
-    expect(h.stuck.map((u) => u.branch)).toEqual(["sb/one-2", "sb/old"]);
+    expect(h.notLanded.map((r) => [r.key, r.reason, r.commits, r.canLand])).toEqual([
+      // no run of these is known here: the higher number is the newer ticket
+      ["repo/old#9", "no queue item", 5, true],
+      ["repo/one#4", "waiting", 1, false],
+      ["repo/one#2", "done, but not on the session branch", 2, true],
+      [null, "no queue item", 1, false],
+    ]);
+    // a project picked lists its own alone
+    const one = homeOf({ ...s, unlanded: rows }, waitsFor(s, [], ticketIndex([], s), new Set()), nights, { project: "other", map: "" });
+    expect(one.notLanded).toEqual([]);
+  });
+
+  it("puts the ticket whose run moved last first, in the hub's recorded state of a failed and a waiting one", () => {
+    const s = State.parse(addLinks("GET /api/state", JSON.parse(readFileSync(join(FIX, "state/unlanded.json"), "utf8")), ctx));
+    const h = build(s);
+    expect(h.notLanded.map((r) => [r.key, r.reason, r.commits, r.canLand, r.run?.item.key ?? null])).toEqual([
+      ["repo/one#2", "waiting", 3, false, null],
+      ["repo/one#1", "failed", 3, true, "repo/one#1"],
+    ]);
+    expect(h.fellShort).toEqual([]);
+    expect(h.quiet).toBe(false);
+    const later: State = { ...s, queue: { ...s.queue, items: s.queue.items.map((i) => (i.key === "repo/one#1" ? { ...i, ended: (i.ended ?? 0) + 60 } : i)) } };
+    expect(build(later).notLanded.map((r) => r.key)).toEqual(["repo/one#1", "repo/one#2"]);
   });
 
   it("with no run live and nothing waiting says how the last run ended and is quiet", () => {

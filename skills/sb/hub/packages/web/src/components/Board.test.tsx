@@ -124,13 +124,13 @@ describe("the age of the ticket list (ticket 356)", () => {
   it("while the reads fail, one line says from when the list is and why", async () => {
     await show({ at: at(20, 50), failing_since: at(20, 51), why: "it took over 60 s" });
     const line = screen.getByTestId("tickets-read");
-    expect(line.textContent).toBe(`Ticket list from ${hm(at(20, 50))}, trying again` + "The read failed: it took over 60 s");
+    expect(line.textContent).toBe(`The ticket list could not be read, trying again. Last read ${hm(at(20, 50))}.` + "The read failed: it took over 60 s");
     expect(line.getAttribute("role")).toBe("alert");
   });
 
   it("a hub that has read no list yet says that", async () => {
     await show({ at: null, failing_since: at(20, 51), why: "it took over 60 s" });
-    expect(screen.getByTestId("tickets-read").textContent).toContain("No ticket list yet, trying again");
+    expect(screen.getByTestId("tickets-read").textContent).toContain("The ticket list could not be read yet, trying again.");
   });
 
   it("after a good read the line is gone", async () => {

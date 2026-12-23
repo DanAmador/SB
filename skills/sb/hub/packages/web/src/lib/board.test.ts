@@ -320,6 +320,10 @@ describe("the queue", () => {
     expect(endsAt(s, null)).toBeGreaterThan(NOW);
     expect(endsAt(state(), null)).toBe(0);
   });
+
+  it("shows no end once the run is stopping: the same state that had one", () => {
+    expect(endsAt(s, null, true)).toBe(0);
+  });
 });
 
 describe("endsAt: from how long each map's tickets took", () => {

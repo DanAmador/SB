@@ -480,6 +480,7 @@ TURN_ENDED = ("done", "your turn")
 CHAT_SILENT = 2 * 3600  # a chat row with no hook event this long leaves at the next clear, unless it holds a lock or asks
 DECIDED_KEPT = 50  # answered questions the live state keeps at most; older ones move to history.db
 ANSWER_KEPT_FOR = 86400  # an answered question moves to history.db once it is this old (ticket 243)
+AGED_AFTER = 86400  # s after its end an item of the live run leaves state.json for history.db (ticket 156)
 HISTORY_RETRY = 30  # s after a failed write to history.db before it is tried again
 SENT_KEPT = 30  # finished messages kept for the page's log
 MESSAGE_MAX = 4000
@@ -696,6 +697,11 @@ class Hub:
         self.history = hub_history.History(self.home / "history.db")
         self._history_retry_at = 0.0  # a failed write to history.db is tried again from then on
         self._history_backup = isinstance(saved, dict) and self._history_due(force=True) != ([], [], {})
+        self._aged_kept: dict[tuple[str, str], str] = {}  # (night, key) -> the JSON history.db holds of an aged item
+        self._aged_lost: set[tuple[str, str]] = set()  # stubs whose item could not be read: written as stubs again
+        self._load_aged()
+        if isinstance(saved, dict) and self._aged_due():  # items that leave the file at the first save
+            self._history_backup = True
         self._migrate_nights()
         for b in (self._data["queue"].get("builds") or {}).values():  # a flag an older hub set on a failed undo:
             if isinstance(b, dict) and b.get("broken") and not b.get("errors") and not b.get("held"):  # no file to name
@@ -764,7 +770,7 @@ class Hub:
         eid = getattr(self._ev, "id", None)
         if eid is not None:  # saved with the change it made: a restart never applies this row again (sbinbox)
             self._data["inbox_applied"] = max(eid, self._data.get("inbox_applied") or 0)
-        text = json.dumps(self._data)
+        text = json.dumps(self._slim())
         if self.save_async and self.sole_writer:
             with self._save_cv:
                 self._save_text = text
@@ -807,6 +813,71 @@ class Hub:
 
     # ---- finished history: history.db (ticket 243) ----
 
+    # A live run stays open until it is stopped, so its ended items pile up in state.json, rewritten on every change.
+    # One ended over AGED_AFTER ago is written to history.db under its run's id and state.json keeps a stub in its
+    # place (ticket 156). Only the file shrinks: the hub holds the whole item in memory, so no reader changes.
+
+    def _aged(self) -> dict[tuple[str, str], QueueItem]:
+        """(night, key) -> each item of the line that state.json only needs a stub of."""
+        before = self.now() - AGED_AFTER
+        return {(n, i["key"]): i for i in self._data.get("queue", {}).get("items") or []
+                if (n := i.get("night")) and i.get("state") in self.NIGHT_ENDED
+                and (ended := i.get("ended")) and ended < before}
+
+    def _aged_due(self) -> set[tuple[str, str]]:
+        """The aged items history.db does not hold yet."""
+        return self._aged().keys() - self._aged_kept.keys() - self._aged_lost
+
+    @staticmethod
+    def _stub(item: Mapping[str, Any]) -> dict[str, Any]:
+        """What state.json keeps of an aged item: its place and key, and what the close-off note reads of it when
+        the hub is down."""
+        out = {k: item[k] for k in ("key", "kind", "state", "night", "ended", "started", "agent", "title", "commit",
+                                    "bundle") if k in item}
+        note = str(item.get("note") or "").strip().splitlines()
+        checks = [{"code": c.get("code")} for c in item.get("checks") or [] if isinstance(c, dict)]
+        return {**out, "note": note[0] if note else "", "checks": checks, "aged": True}
+
+    def _slim(self) -> Mapping[str, Any]:
+        """(the lock is held) The state as state.json holds it. An item history.db does not hold as it is now (a
+        copy that is not the queue's own, a write that failed) stays in the file whole."""
+        aged = {k: (i, json.dumps(i)) for k, i in self._aged().items()}
+        new = {k: text for k, (_, text) in aged.items() if k not in self._aged_lost and self._aged_kept.get(k) != text}
+        if new and self.sole_writer and self.now() >= self._history_retry_at:
+            try:
+                if self._history_backup:
+                    self._backup_state()
+                self.history.put_aged(new)
+                self._aged_kept.update(new)
+            except (sqlite3.Error, OSError) as e:
+                self._history_retry_at = self.now() + HISTORY_RETRY
+                print("sb hub: could not write {} ({}): {} ended items stay in state.json, tried again in {} s".format(
+                    self.history.path, e, len(new), HISTORY_RETRY), file=sys.stderr, flush=True)
+        stubbed = {k for k, (_, text) in aged.items() if k in self._aged_lost or self._aged_kept.get(k) == text}
+        if not stubbed:
+            return self._data
+        q = self._data["queue"]
+        return {**self._data, "queue": {**q, "items": [
+            self._stub(i) if (i.get("night"), i.get("key")) in stubbed else i for i in q["items"]]}}
+
+    def _load_aged(self) -> None:
+        """Put each stub of the loaded file back as the whole item history.db holds."""
+        items = self._data["queue"].get("items") or []
+        kept: dict[tuple[str, str], str] = {}
+        for night in {i["night"] for i in items if isinstance(i, dict) and i.get("aged")}:
+            kept.update(self.history.aged(night))
+        for n, i in enumerate(items):
+            if not (isinstance(i, dict) and i.get("aged")):
+                continue
+            ref = (i["night"], i["key"])
+            if ref in kept:
+                items[n], self._aged_kept[ref] = json.loads(kept[ref]), kept[ref]
+            else:
+                del i["aged"]
+                self._aged_lost.add(ref)
+                print("sb hub: {} holds no {} of {}: only what state.json kept of it is shown".format(
+                    self.history.path, i["key"], i["night"]), file=sys.stderr, flush=True)
+
     def _history_due(self, force: bool = False) -> tuple[list[QueueItem], list[Night], dict[str, Question]]:
         """(the lock is held) What the live state holds that is finished history: the items cleared off the list,
         the ended nights, and the answered questions older than ANSWER_KEPT_FOR or past the DECIDED_KEPT newest.
@@ -833,7 +904,7 @@ class Hub:
         try:
             if self._history_backup:
                 self._backup_state()
-            self.history.add(cleared, nights, questions)
+            self.history.add(cleared, nights, questions, keep_aged=self._aged_lost)
         except (sqlite3.Error, OSError) as e:
             self._history_retry_at = self.now() + HISTORY_RETRY
             print("sb hub: could not write {} ({}): {} finished records stay in state.json, tried again in {} s".format(
@@ -868,7 +939,7 @@ class Hub:
         """Move what the live state holds of finished history to history.db now (serve calls it once at start, for
         an old state.json); True when anything moved."""
         with self._lock:
-            if not self.sole_writer or not self._to_history():
+            if not self.sole_writer or not (self._to_history() or self._aged_due()):
                 return False
             self._save()
             return True

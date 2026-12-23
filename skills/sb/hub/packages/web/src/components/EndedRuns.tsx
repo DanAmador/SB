@@ -136,8 +136,10 @@ function RowTitle({ i, children }: { i: QueueItem; children: string }): React.JS
 /**
  * An ended run: its title with its one main button and its menu; its project, commit, age and reason on one line (the
  * full reason folds open under it); its checks and pictures; and the tickets that only wait on it, folded.
+ * `brief` is Run's Needs you: the title, button, menu and reason only; the rest is Home's. `land` is Home's Not landed
+ * list: its button is the row's main one, and its line says what sits on the branch.
  */
-function RunLine({ row, project }: { row: FailedRow; project: boolean }): React.JSX.Element {
+export function RunLine({ row, project, brief, land }: { row: FailedRow; project: boolean; brief?: boolean; land?: { facts: React.ReactNode; button: React.ReactNode } }): React.JSX.Element {
   const { state, ix, enqueue, down, busy, writes } = useBoard();
   const { item: i, behind } = row;
   const st = itemStatus(i);
@@ -147,7 +149,7 @@ function RunLine({ row, project }: { row: FailedRow; project: boolean }): React.
   const open = canTickAgain(i, ix); // its ticket is still open and nothing works on it
   // never offers to pay for finished work: only a run that ended without landed work runs again
   const again = open && canQueueAgain(i);
-  const main = done ? "looks good" : open && st.action === "good enough" ? "good enough" : open && st.action === "land again" ? "land again" : again ? "run again" : "open";
+  const main = land !== undefined ? "land" : done ? "looks good" : open && st.action === "good enough" ? "good enough" : open && st.action === "land again" ? "land again" : again ? "run again" : "open";
   const reason = done ? "" : plainReason(i);
   const meta = (
     <span className="shrink-0 text-muted-foreground">
@@ -180,6 +182,7 @@ function RunLine({ row, project }: { row: FailedRow; project: boolean }): React.
             <RowTitle i={i}>{title}</RowTitle>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {land?.button}
             {main === "good enough" && <GoodEnough i={i} size="xs" />}
             {main === "land again" && <LandAgain itemKey={i.key} size="xs" />}
             {main === "run again" && (
@@ -203,16 +206,17 @@ function RunLine({ row, project }: { row: FailedRow; project: boolean }): React.
             <RowMenu row={row} title={title} again={again && main !== "run again"} opens={main !== "open"} />
           </div>
         </div>
-        {reason !== "" && i.note.trim() !== "" ? (
+        {!brief && reason !== "" && i.note.trim() !== "" ? (
           <Fold className="text-xs [&>summary]:min-h-5 [&>summary]:text-xs" summary={line}>
             <pre className="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">{i.note}</pre>
           </Fold>
         ) : (
           <div className="text-xs">{line}</div>
         )}
-        <Checks checks={i.checks ?? []} />
-        <Pictures item={i} compact />
-        {behind.length > 0 && (
+        {land?.facts}
+        {!brief && <Checks checks={i.checks ?? []} />}
+        {!brief && <Pictures item={i} compact />}
+        {!brief && behind.length > 0 && (
           <Fold className="text-xs [&>summary]:min-h-5 [&>summary]:text-xs" summary={<span className="text-muted-foreground">{`${plural(behind.length, "ticket")} ${behind.length === 1 ? "waits" : "wait"} on it`}</span>}>
             <p className="pl-5 text-muted-foreground">Nothing to do here: the queue takes them again once this one is closed.</p>
             <ul className="flex flex-col divide-y pl-5">
