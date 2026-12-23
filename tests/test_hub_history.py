@@ -315,5 +315,145 @@ class OldStateTest(unittest.TestCase):
                 self.assertLessEqual(size, real)
 
 
+class AgedItemsTest(unittest.TestCase):
+    """A run that stays open: an item ended over a day ago leaves state.json for history.db (ticket 156), and every
+    answer of the hub stays as it was."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.clock = Clock()
+        self.h = Hub(self.home, now=self.clock, run=lambda: "[]")
+        self.h.sole_writer = True
+        self.nid = self.h.night_start()["night"]["id"]
+        self.put("repo/one#1", state="done", ended=T0, commit="c0ffee", note="resolved\nmore",
+                 checks=[{"cmd": "true", "code": 0, "out": "x" * 2000}])
+        self.put("repo/one#2", state="queued")
+
+    def put(self, key, **more):
+        self.h._queue_write(None, lambda q, rows: q["items"].append(
+            {**Hub._item(key), "night": self.nid, "started": T0, **more}))
+
+    def later(self, seconds=hub_state.AGED_AFTER + 1):
+        self.clock.t += seconds
+        with self.h._lock:
+            self.h._save()
+
+    def items(self):
+        return {i["key"]: i for i in disk(self.home)["queue"]["items"]}
+
+    def restart(self):
+        h = Hub(self.home, now=self.clock, run=lambda: "[]")
+        h.sole_writer = True
+        return h
+
+    def test_a_day_after_its_end_state_json_keeps_only_a_stub(self):
+        before = self.h.night(self.nid)
+        self.later(hub_state.AGED_AFTER - 60)
+        self.assertNotIn("aged", self.items()["repo/one#1"])
+        size = (self.home / "state.json").stat().st_size
+        self.later(120)
+        stub = self.items()["repo/one#1"]
+        self.assertEqual((stub["aged"], stub["state"], stub["note"], stub["checks"]),
+                         (True, "done", "resolved", [{"code": 0}]))
+        self.assertLess((self.home / "state.json").stat().st_size, size - 1500)
+        self.assertEqual([i for i in self.items()], ["repo/one#1", "repo/one#2"])
+        self.assertEqual(self.h.night(self.nid), before)
+
+    def test_a_restart_reads_it_back_and_the_ended_run_holds_it_whole(self):
+        self.later()
+        h = self.restart()
+        self.assertEqual(h.night(self.nid), self.h.night(self.nid))
+        self.assertEqual(h.state()["queue"]["items"][0]["checks"][0]["out"], "x" * 2000)
+        h._queue_write(None, lambda q, rows: q["items"][1].update(state="done", ended=self.clock.t))
+        h.night_stop("after")
+        self.assertEqual(disk(self.home)["queue"]["items"], [])
+        got = h.night(self.nid)["night"]["items"]
+        self.assertEqual([i["key"] for i in got], ["repo/one#1", "repo/one#2"])
+        self.assertEqual(got[0]["checks"][0]["out"], "x" * 2000)
+        self.assertEqual(h.history.aged(self.nid), {})
+
+    def test_queued_again_it_is_whole_in_state_json(self):
+        self.later()
+        self.h._queue_write(None, lambda q, rows: q["items"][0].update(state="queued", ended=None))
+        self.assertNotIn("aged", self.items()["repo/one#1"])
+        self.assertEqual(self.restart().state()["queue"]["items"][0]["state"], "queued")
+
+    def test_history_db_down_keeps_it_whole(self):
+        self.h.history.close()
+        for f in self.home.glob("history.db*"):
+            f.unlink()
+        block_history(self.home)
+        self.later()
+        self.assertEqual(self.items()["repo/one#1"]["checks"][0]["out"], "x" * 2000)
+
+    def test_a_lost_row_leaves_the_stub_and_never_overwrites_it(self):
+        self.later()
+        for f in self.home.glob("history.db*"):
+            f.unlink()
+        h = self.restart()
+        self.assertNotIn("aged", h.state()["queue"]["items"][0])
+        with h._lock:
+            h._save()
+        self.assertTrue(self.items()["repo/one#1"]["aged"])
+        self.assertEqual(h.history.aged(self.nid), {})
+
+
+class RecordedNightTest(unittest.TestCase):
+    """A night the hub really recorded (fixtures/night-20261117-014410.json) in an old state.json, and in a live
+    run: its answers stay the same through the move and a restart."""
+
+    NIGHT = json.loads((Path(__file__).parent / "fixtures" / "night-20261117-014410.json").read_text(encoding="utf-8"))
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def hub(self):
+        h = Hub(self.home, run=lambda: "[]")
+        h.sole_writer = True
+        return h
+
+    def write(self, night, items):
+        (self.home / "state.json").write_text(json.dumps(
+            {"nights": [night], "queue": {"night": night["id"] if night["state"] == "live" else None,
+                                          "items": items, "paused": True, "version": 1}}), encoding="utf-8")
+
+    def test_an_ended_night_moves_once_and_reads_the_same(self):
+        self.write(self.NIGHT, [])
+        block_history(self.home)  # the hub before the move answers from state.json
+        h = self.hub()
+        before = (h.nights(), h.night(self.NIGHT["id"]))
+        h.history.close()
+        unblock_history(self.home)
+        h = self.hub()
+        self.assertTrue(h.move_history())
+        self.assertEqual(disk(self.home)["nights"], [])
+        h = self.hub()
+        self.assertFalse(h.move_history())
+        self.assertEqual((h.nights(), h.night(self.NIGHT["id"])), before)
+
+    def test_its_items_in_a_live_run_move_once_and_read_the_same(self):
+        night = {k: v for k, v in self.NIGHT.items() if k != "items"}
+        night.update(state="live", ended=None, how=None, drain=False)
+        items = [{**i, "night": night["id"]} for i in self.NIGHT["items"] if i["state"] in Hub.NIGHT_ENDED]
+        self.write(night, items)
+        block_history(self.home)  # the hub before the move: it saves once (which notes each item's stage)
+        h = self.hub()
+        with h._lock:
+            h._save()
+        before, old = h.night(night["id"]), (self.home / "state.json").stat().st_size
+        h.history.close()
+        unblock_history(self.home)
+        self.assertTrue(self.hub().move_history())
+        self.assertLess((self.home / "state.json").stat().st_size, old / 2)
+        self.assertEqual(len(list((self.home / "backups").iterdir())), 1)
+        h = self.hub()
+        self.assertFalse(h.move_history())
+        self.assertEqual(h.night(night["id"]), before)
+
+
 if __name__ == "__main__":
     unittest.main()
