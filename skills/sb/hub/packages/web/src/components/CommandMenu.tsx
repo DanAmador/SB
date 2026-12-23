@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { tkey, agentLabel, agentOf, folder, poolOf, projOf, whenDelivered } from "@/lib/board.ts";
+import { tkey, agentLabel, agentOf, folder, poolOf, projOf, whenDelivered, shownAccounts } from "@/lib/board.ts";
 import { READONLY } from "@/lib/api.ts";
 import { ask } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
@@ -189,7 +189,7 @@ export function JobDialog({ open, onClose }: { open: boolean; onClose: () => voi
             Account
             <Select name="agent" defaultValue="">
               <option value="">{`The run's (${poolOf(state).join(", ")})`}</option>
-              {Object.keys(state.installed).map((n) => (
+              {shownAccounts(state).map(([n]) => (
                 <option key={n} value={n}>
                   {n}
                 </option>

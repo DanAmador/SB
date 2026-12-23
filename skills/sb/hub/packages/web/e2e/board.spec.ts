@@ -6,7 +6,7 @@ import { addLinks } from "@sb-hub/contract";
 // Tests share one fixture hub; they run one after another, in this order (the config has one worker). Not "serial": there
 // one failure runs the whole file again from the top, so on a loaded machine one slow test cost 24 others their run and
 // the check its 20 minutes (2026-12-23). Here only the test that failed runs again.
-/** Limits, accounts, other chats and Queue a map are folded at the end of Run. */
+/** Other chats and Queue a map are folded at the end of Run. */
 const openMore = (page: Page): Promise<void> => page.getByTestId("run-more").locator(":scope > summary").click();
 
 test.describe.configure({ mode: "default" });
@@ -1523,32 +1523,38 @@ test.describe("Ticket table", () => {
 });
 
 test.describe("Run tab: why it waits, how many at once, which account and model", () => {
-  interface Calls { parallel: { repo: string; n: number }[]; agents: string[][]; itemAgent: Record<string, unknown>[]; options: Record<string, unknown>[] }
+  interface Calls { parallel: { repo: string; n: number | "auto" }[]; agentMax: { name: string; n: number | null }[]; agents: string[][]; itemAgent: Record<string, unknown>[]; options: Record<string, unknown>[] }
   const calls = async (page: Page): Promise<Calls> => (await page.request.get("/api/__calls")).json() as Promise<Calls>;
   const noSideways = (page: Page): Promise<boolean> => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
-  test("a waiting row says what it waits for; plus calls the parallel route and the line changes", async ({ page }) => {
+  test("a waiting row says what it waits for; a project runs automatically or up to a number, on the Models tab", async ({ page }) => {
     await page.goto("/next/?rt=maps");
     const row = page.locator("li[data-key='demo/board#3']");
     await expect(row.getByTestId("wait-reason")).toHaveText("waits for Run the board against the real hub: both change src/");
     await page.getByTestId("status-button").click();
+    await expect(page.getByTestId("eta-fold")).toBeVisible();
+    await expect(page.getByTestId("repo-line")).toHaveCount(0); // Run holds no limits
+    await page.getByRole("tab", { name: "Models" }).click();
     const line = page.getByTestId("repo-line").first();
-    await expect(line.getByTestId("repo-words")).toHaveText("2 running of 2 at once · 0 more could run side by side");
-    await line.getByRole("button", { name: /one more at once/ }).click();
-    await expect(line.getByTestId("repo-words")).toHaveText("2 running of 3 at once · 1 more could run side by side");
-    expect((await calls(page)).parallel).toEqual([{ repo: "/demo", n: 3 }]);
-    await line.getByRole("button", { name: /one fewer at once/ }).click();
-    await expect(line.getByTestId("repo-words")).toContainText("of 2 at once");
+    await expect(line.getByTestId("repo-words")).toContainText("2 running · 1 shares files with other work");
+    const most = line.getByRole("combobox", { name: "Agents at once in demo" });
+    await expect(most).toHaveValue("2");
+    await most.selectOption({ label: "Automatic" });
+    await expect.poll(async () => (await calls(page)).parallel).toEqual([{ repo: "/demo", n: "auto" }]);
+    await expect(most).toHaveValue("");
+    await most.selectOption({ label: "Up to 2" });
+    await expect.poll(async () => (await calls(page)).parallel.at(-1)).toEqual({ repo: "/demo", n: 2 });
+    await expect(most).toHaveValue("2");
   });
 
-  test("the toolbar shows the time the run has left, with no time input; final review lives in the Run settings", async ({ page }) => {
+  test("the toolbar shows the time the run has left, with no time input; final review lives on the Models tab", async ({ page }) => {
     await page.goto("/next/?view=run");
     await expect(page.locator("input[type=time]")).toHaveCount(0);
     const chip = page.getByTestId("status-button");
     await expect(chip).toContainText(/^~.+ left$/);
     await chip.click();
     await expect(page.locator("input[type=time]")).toHaveCount(0);
-    // the Status fold-out: what runs, then at once, then each map's time left folded away
+    // the Status fold-out: what runs, then each map's time left folded away
     await expect(page.getByTestId("status").getByRole("list", { name: "Running now" })).toBeVisible();
     await page.getByTestId("eta-fold").locator(":scope > summary").click();
     // earlier tests may have queued more; the demo board's queued ticket is always listed
@@ -1556,6 +1562,7 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
     await expect(page.getByTestId("eta-maps")).toContainText("The demo board");
     await expect(page.getByTestId("eta-maps")).toContainText("queued at 90 min each");
     await page.screenshot({ path: "/Users/danamador/Documents/Second Brain/wayfinder/sb-workflow/runs/2026-11-19-hub-typed/183-media/eta-popover.png" });
+    await page.getByRole("tab", { name: "Models" }).click();
     const box = page.getByRole("checkbox", { name: "Final review after the last ticket" });
     await expect(box).not.toBeChecked();
     await box.click();
@@ -1578,6 +1585,19 @@ test.describe("Run tab: why it waits, how many at once, which account and model"
     await expect.poll(async () => (await calls(page)).agents.at(-1)).toEqual(["main", "spare"]);
     await spare.getByRole("switch").click();
     await expect(spare.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+    // its own limit; Auto gives it back to the hub
+    const most = spare.getByRole("combobox", { name: "The most agents at once on spare" });
+    await expect(most).toHaveValue("");
+    await most.selectOption({ label: "Up to 6" });
+    await expect(most).toHaveValue("6");
+    await most.selectOption({ label: "Auto, up to 4" });
+    await expect(most).toHaveValue("");
+    expect((await calls(page)).agentMax).toEqual([{ name: "spare", n: 6 }, { name: "spare", n: null }]);
+    // hidden, it leaves the list and can be brought back
+    await spare.getByRole("button", { name: "Hide spare" }).click();
+    await expect(spare).toHaveCount(0);
+    await page.getByTestId("hidden-accounts").getByRole("button", { name: "Show spare again" }).click();
+    await expect(spare).toBeVisible();
     // the last account cannot be switched off
     await expect(page.locator("[data-testid=account-line][data-account='main']").getByRole("switch")).toBeDisabled();
   });

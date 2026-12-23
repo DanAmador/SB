@@ -1,0 +1,132 @@
+{
+  "body": {
+    "ok": true,
+    "queue": {
+      "agent": "main",
+      "agents": [
+        "main",
+        "spare"
+      ],
+      "bases": {},
+      "final_review": true,
+      "items": [
+        {
+          "agent": null,
+          "commit": null,
+          "ended": null,
+          "key": "repo/two#5",
+          "kind": "ticket",
+          "night": "night-20261113-010100",
+          "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
+          "started": null,
+          "state": "queued",
+          "title": "E",
+          "tries": 0
+        },
+        {
+          "agent": null,
+          "commit": null,
+          "ended": null,
+          "key": "repo/two#6",
+          "kind": "ticket",
+          "night": "night-20261113-010100",
+          "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
+          "started": null,
+          "state": "queued",
+          "title": "F",
+          "tries": 0
+        },
+        {
+          "agent": null,
+          "commit": null,
+          "ended": null,
+          "key": "repo/one#3",
+          "kind": "ticket",
+          "night": "night-20261113-010100",
+          "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
+          "started": null,
+          "state": "queued",
+          "title": "C",
+          "tries": 0
+        },
+        {
+          "agent": "spare",
+          "commit": null,
+          "ended": null,
+          "key": "repo/one#2",
+          "kind": "ticket",
+          "night": "night-20261113-010100",
+          "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
+          "started": null,
+          "state": "queued",
+          "title": "B",
+          "tries": 0
+        }
+      ],
+      "maps": [
+        "repo/two",
+        "repo/one"
+      ],
+      "night": "night-20261113-010100",
+      "paused": true,
+      "repos": {
+        "/fixture/repo": {
+          "at_once": 2,
+          "running": 0,
+          "side_by_side": 0
+        }
+      },
+      "runs": {},
+      "seeded": true,
+      "version": 28
+    }
+  },
+  "contentType": "application/json",
+  "request": {
+    "n": 6,
+    "name": "spare",
+    "version": null
+  },
+  "route": "POST /api/queue/agent_max",
+  "status": 200
+}

@@ -54,6 +54,7 @@ def _git(repo: str | Path, *args: str | Path) -> str:
 
 QUEUE_TRIES = 4  # `queue add` / `queue rm` write this often while the queue keeps changing under them
 PARALLEL_MAX = 8  # tickets at once in one repo, whatever its git config says
+PARALLEL_AUTO = "auto"  # sb.parallel: no number of its own; files, ticket order and the accounts' room decide
 LAND_TRIES = 3  # rebase, check and fast-forward again this often when the checkout gained commits meanwhile
 LAND_QUICK = 10  # landings on top with no recheck (main gained none of its files) before a full check runs again
 LAND_LOCK_WAIT = 600  # a landing with after-landing checks waits this long for the repo's Unity lock, then rechecks later
@@ -189,12 +190,21 @@ def project_root(path: str | Path) -> str | Path:
 
 
 def parallel_of(repo: str | Path) -> int:
-    """How many tickets may run at once in `repo`, each in its own worktree: `git config sb.parallel`, else 1."""
+    """How many tickets may run at once in `repo`, each in its own worktree: `git config sb.parallel` (PARALLEL_MAX
+    when it is "auto"), else 1."""
+    said = _git(repo, "config", "--get", "sb.parallel")
+    if said == PARALLEL_AUTO:
+        return PARALLEL_MAX
     try:
-        n = int(_git(repo, "config", "--get", "sb.parallel") or 1)
+        n = int(said or 1)
     except ValueError:
         return 1
     return max(1, min(n, PARALLEL_MAX))
+
+
+def parallel_auto(repo: str | Path) -> bool:
+    """Whether `repo` sets no number of its own: it runs all that does not block each other, up to PARALLEL_MAX."""
+    return _git(repo, "config", "--get", "sb.parallel") == PARALLEL_AUTO
 
 
 def paths_overlap(a: Iterable[str] | None, b: Iterable[str] | None) -> bool:

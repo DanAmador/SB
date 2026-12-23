@@ -1,6 +1,6 @@
 {
   "body": {
-    "error": "n must be a whole number from 1 to 8",
+    "error": "n must be a whole number from 1 to 8, or auto",
     "ok": false
   },
   "contentType": "application/json",

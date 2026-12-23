@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 import { Empty, FileLinks, Fold, SectionTitle, ToneIcon } from "./bits.tsx";
 import { RowTitle } from "./BundleTitle.tsx";
 import { bundleOf } from "@/lib/bundle.ts";
-import { Limits, ReviewNow, RowMenu, TickBar, TickBox, WaitReason } from "./RunControls.tsx";
+import { ReviewNow, RowMenu, TickBar, TickBox, WaitReason } from "./RunControls.tsx";
 import { NeedsYou } from "./NeedsYou.tsx";
 import { NowPanel } from "./NowPanel.tsx";
 import { JoinedChats, RunningNow } from "./NowRunning.tsx";
@@ -152,7 +152,7 @@ export function RunView({ w }: { w: Waits }): React.JSX.Element {
   );
 }
 
-/** What you set or look up now and then. Its content is drawn only while open: the toolbar's Status has the limits too. */
+/** What you set or look up now and then. Its content is drawn only while open; the limits are in the toolbar's Status. */
 function More(): React.JSX.Element {
   const [open, setOpen] = useState(false);
   return (
@@ -160,11 +160,10 @@ function More(): React.JSX.Element {
       <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 text-sm [&::-webkit-details-marker]:hidden">
         <IconDots className="size-4 shrink-0" aria-hidden />
         <span className="font-semibold">More</span>
-        <span className="min-w-0 text-muted-foreground">limits, accounts, other chats, queue a map</span>
+        <span className="min-w-0 text-muted-foreground">other chats, queue a map</span>
       </summary>
       {open && (
         <div className="flex flex-col gap-4 border-t px-3 py-3">
-          <Limits />
           <JoinedChats />
           <QueueAMap />
         </div>

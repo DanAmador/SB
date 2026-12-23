@@ -98,7 +98,9 @@ Waits = TypedDict("Waits", {"kind": str, "with": str | None, "text": str})
 
 
 class RepoRoom(TypedDict):
-    """queue["repos"][repo] (_set_waits): how many run at once there, run now, and could run side by side."""
+    """queue["repos"][repo] (_set_waits): how many run at once there, run now, and could run side by side. `auto`: the
+    repo sets no number (hub_git.PARALLEL_AUTO), and `at_once` is what its tickets' files let run at once now."""
+    auto: NotRequired[bool]
     at_once: int
     running: int
     side_by_side: int
@@ -1058,7 +1060,7 @@ class Supervisor:
             inst = self.hub._data["installed"].get(name)
             if inst is None or inst.get("login") == "expired":
                 return
-            inst["login"] = "expired"
+            inst["login"], inst["login_at"] = "expired", self.hub.now()
             if inst.get("kind") == "codex":  # signed in again once this changes
                 inst["login_seen"] = hub_usage._codex_auth_mtime(inst)
             self.hub._save()
@@ -1073,6 +1075,7 @@ class Supervisor:
             if inst is None or inst.get("login") != "expired":
                 return
             inst["login"] = None
+            inst.pop("login_at", None)
             self.hub._remove("sign-in:" + name)
             self.hub._save()
 
@@ -3567,6 +3570,7 @@ class Supervisor:
         queued tickets that could run side by side. Read from the cached ticket list; never starts anything."""
         now = self.hub.now()
         known = self._parallel_now([t.get("repo") for t in self.hub._tcache[1] or []])
+        autos = {r for r, n in known.items() if n == hub_git.PARALLEL_MAX and hub_git.parallel_auto(r)}
         holds = self._holds()
         with self.hub._lock:
             q = self.hub._data["queue"]
@@ -3660,9 +3664,12 @@ class Supervisor:
                 repos.setdefault(repo, 0)
             out: dict[str, RepoRoom] = {}
             for repo in repos:
-                out[repo] = {"at_once": at_once(repo),
-                             "running": sum(1 for r in held if r.get("repo") == repo),
+                here = [r for r in held if r.get("repo") == repo]
+                out[repo] = {"at_once": at_once(repo), "running": len(here),
                              "side_by_side": hub_git.side_by_side(queued_paths.get(repo, []))}
+                if repo in autos:  # the page's time left and lanes go by at_once: the ceiling would promise too much
+                    fits = hub_git.side_by_side([list(r.get("paths") or []) for r in here] + queued_paths.get(repo, []))
+                    out[repo].update(auto=True, at_once=max(1, len(here), min(fits, at_once(repo))))
             if q.get("repos") != out:
                 q["repos"], changed = out, True
             if changed:

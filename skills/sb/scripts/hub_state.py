@@ -3612,10 +3612,12 @@ class Hub:
                 q.pop("note", None)  # the reason it was paused no longer holds
         return self._queue_write(None, change)
 
-    def queue_parallel(self, repo: str, n: int, version: int | None) -> QueueReply:
-        """Set how many tickets run at once in `repo` (git config sb.parallel, 1 to 8); the queue looks again."""
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= hub_git.PARALLEL_MAX:
-            raise ValueError("n must be a whole number from 1 to {}".format(hub_git.PARALLEL_MAX))
+    def queue_parallel(self, repo: str, n: int | str, version: int | None) -> QueueReply:
+        """Set how many tickets run at once in `repo` (git config sb.parallel, 1 to 8, or "auto"); the queue looks
+        again."""
+        auto = n == hub_git.PARALLEL_AUTO
+        if not auto and (isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= hub_git.PARALLEL_MAX):
+            raise ValueError("n must be a whole number from 1 to {}, or auto".format(hub_git.PARALLEL_MAX))
         if not hub_providers.usable_project(repo):
             raise ValueError("repo is not a folder here: {}".format(repo))
 
@@ -3623,7 +3625,28 @@ class Hub:
             rc, _, err = hub_git._git_run(repo, "config", "sb.parallel", str(n), timeout=10)
             if rc != 0:
                 raise ValueError("could not write git config sb.parallel: {}".format(err))
-            q.setdefault("repos", {}).setdefault(repo, {"running": 0, "side_by_side": 0})["at_once"] = n
+            room = q.setdefault("repos", {}).setdefault(repo, {"running": 0, "side_by_side": 0, "at_once": 1})
+            if auto:  # at_once stays as it was until _set_waits works it out from the files
+                room["auto"] = True
+            else:
+                room.pop("auto", None)
+                room["at_once"] = n
+        return self._queue_write(version, change)
+
+    def queue_agent_max(self, name: str, n: int | None, version: int | None) -> QueueReply:
+        """The most workers at once on one account (1 to 8; None: the hub's own, MAX_PER_AGENT). Its usage may still
+        hold it lower."""
+        if n is not None and (isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= hub_usage.AGENT_MAX):
+            raise ValueError("n must be a whole number from 1 to {}, or null".format(hub_usage.AGENT_MAX))
+
+        def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            inst = self._data["installed"].get(name)
+            if inst is None:
+                raise ValueError("unknown agent: {}".format(name))
+            if n is None:
+                inst.pop("max", None)
+            else:
+                inst["max"] = n
         return self._queue_write(version, change)
 
     def queue_agent(self, name: str) -> QueueReply:
@@ -3643,8 +3666,35 @@ class Hub:
             unknown = [n for n in names if n not in self._data["installed"]]
             if unknown:
                 raise ValueError("unknown agent: {}".format(", ".join(unknown)))
+            hidden = [n for n in names if self._data["installed"][n].get("hidden")]
+            if hidden:
+                raise ValueError("hidden: {}; show it on the Models tab first".format(", ".join(hidden)))
             q["agents"] = list(dict.fromkeys(names))
             q["agent"] = q["agents"][0]
+        return self._queue_write(version, change)
+
+    def queue_agent_hide(self, name: str, hidden: bool, version: int | None) -> QueueReply:
+        """Hide an account the owner does not use (a config folder that is no account of its own), or show it again.
+        Hidden, it leaves the pool and every queued pin and is asked for no sign-in; its entry stays, so a scan does
+        not bring it back and old runs still name it. Its folder is never touched."""
+        def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            inst = self._data["installed"].get(name)
+            if inst is None:
+                raise ValueError("unknown agent: {}".format(name))
+            if not hidden:
+                inst.pop("hidden", None)
+                return
+            if any(i["state"] in hub_base.BUSY and i.get("runner") == name for i in q["items"]):
+                raise ValueError("{} runs a ticket now: hide it once that ends".format(name))
+            left = [n for n in hub_usage.pool(q) if n != name]
+            if not left:
+                raise ValueError("{} is the run's only account: switch another one on first".format(name))
+            q["agents"], q["agent"] = left, left[0]
+            for i in q["items"]:
+                if i["state"] == "queued" and i.get("agent") == name:
+                    i["agent"] = None
+            inst["hidden"] = True
+            self._remove("sign-in:" + name)
         return self._queue_write(version, change)
 
     def queue_item_agent(self, key: str, name: object = _KEEP, model: object = _KEEP) -> QueueReply:  # str, None or _KEEP
@@ -3755,7 +3805,7 @@ class Hub:
                 if entry["kind"] != "codex":  # a Codex account follows its own model list (hub_usage.codex_picks)
                     e.setdefault("models", dict(hub_usage.MODELS.get(entry["kind"], hub_usage.MODELS["claude"])))
             q = self._data["queue"]
-            claudes = sorted(n for n, e in inst.items() if e.get("kind") == "claude")
+            claudes = sorted(n for n, e in inst.items() if e.get("kind") == "claude" and not e.get("hidden"))
             if q["agent"] is None and claudes:
                 q["agent"] = "main" if "main" in claudes else claudes[0]
                 q["version"] += 1
@@ -3862,6 +3912,8 @@ EVENT_KINDS: dict[str, Callable[[Hub, dict[str, Any]], Mapping[str, Any]]] = {
     "queue/move_map": lambda h, d: h.queue_move_map(d["map"], d["to"], d["version"]),
     "queue/pause": lambda h, d: h.queue_pause(d["paused"]),
     "queue/parallel": lambda h, d: h.queue_parallel(d["repo"], d["n"], d["version"]),
+    "queue/agent_max": lambda h, d: h.queue_agent_max(d["name"], d["n"], d["version"]),
+    "queue/agent_hide": lambda h, d: h.queue_agent_hide(d["name"], d["hidden"], d["version"]),
     "queue/agent": lambda h, d: h.queue_agent(d["name"]),
     "queue/agents": lambda h, d: h.queue_agents(d["names"], d["version"]),
     "queue/options": lambda h, d: h.queue_options(d.get("stop_at"), d.get("final_review", False), d["version"]),

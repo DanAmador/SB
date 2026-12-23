@@ -4,7 +4,7 @@ import { useState } from "react";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { accountState, poolOf } from "@/lib/board.ts";
+import { accountState, poolOf, shownAccounts } from "@/lib/board.ts";
 import { cn } from "@/lib/utils";
 import { useBoard } from "./context.tsx";
 
@@ -13,7 +13,7 @@ export function AccountList({ chosen, onPick }: { chosen: string | null; onPick:
   const pool = poolOf(state);
   const options: [string | null, string, string][] = [
     [null, "The run's accounts", pool.join(", ") || "none chosen"],
-    ...Object.entries(state.installed).map(([n, e]): [string, string, string] => [n, n, accountState(n, e, state).words]),
+    ...shownAccounts(state).map(([n, e]): [string, string, string] => [n, n, accountState(n, e, state).words]),
   ];
   return (
     <ul role="listbox" aria-label="Account" className="flex flex-col gap-0.5">

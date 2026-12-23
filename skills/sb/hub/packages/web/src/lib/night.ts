@@ -326,21 +326,39 @@ export function waitWords(w: Waits, name: (keyOrMap: string) => string): string 
   }
 }
 
-/** One repo with work: its limit, what runs, and how many more could run beside them. */
+/** One repo with work: its limit, what runs, and what holds the rest of its queued tickets. */
 export interface RepoLine {
   readonly repo: string;
   readonly name: string;
-  readonly running: number;
-  readonly atOnce: number;
-  readonly more: number;
+  /** The number set for it; null when the hub decides. */
+  readonly limit: number | null;
   readonly words: string;
 }
 
-export function repoLines(queue: Pick<Queue, "repos">): RepoLine[] {
+/** What queued tickets wait for, by the hub's own kinds, as people say it; `n` is how many. */
+const HOLDS: Record<NonNullable<QueueItem["waits"]>["kind"], (n: number) => string> = {
+  files: (n) => `${String(n)} share${n === 1 ? "s" : ""} files with other work`,
+  after: (n) => `${String(n)} come${n === 1 ? "s" : ""} after another ticket`,
+  limit: (n) => `${String(n)} wait${n === 1 ? "s" : ""} for a free place`,
+  account: (n) => `${String(n)} wait${n === 1 ? "s" : ""} for an account with room`,
+  time: (n) => `${String(n)} start${n === 1 ? "s" : ""} later`,
+  start: (n) => `${String(n)} wait${n === 1 ? "s" : ""} for Start`,
+  paused: (n) => `${String(n)} paused`,
+  build: (n) => `${String(n)} wait${n === 1 ? "s" : ""} for a working build`,
+  unity: (n) => `${String(n)} wait${n === 1 ? "s" : ""} for Unity`,
+  hub: (n) => `${String(n)} held by an error`,
+};
+
+/** `repoOf` names a queued item's repo: the hub sets `repo` on it only once it has started. */
+export function repoLines(queue: Pick<Queue, "repos" | "items">, repoOf: (i: QueueItem) => string | null | undefined): RepoLine[] {
   return Object.entries(queue.repos ?? {})
     .map(([repo, l]) => {
-      const more = Math.max(0, Math.min(l.side_by_side, l.at_once - l.running));
-      return { repo, name: repo.split("/").filter(Boolean).pop() ?? repo, running: l.running, atOnce: l.at_once, more, words: `${String(l.running)} running of ${String(l.at_once)} at once · ${String(more)} more could run side by side` };
+      const held = new Map<keyof typeof HOLDS, number>();
+      for (const i of queue.items) {
+        if (i.state === "queued" && i.waits !== undefined && repoOf(i) === repo) held.set(i.waits.kind, (held.get(i.waits.kind) ?? 0) + 1);
+      }
+      const why = [...held].sort((a, b) => b[1] - a[1]).map(([k, n]) => HOLDS[k](n));
+      return { repo, name: repo.split("/").filter(Boolean).pop() ?? repo, limit: l.auto === true ? null : l.at_once, words: [`${String(l.running)} running`, ...why].join(" · ") };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-/** The Usage panel shows an Antigravity agent's tokens: agy prints no quota share, so it is shown, never paced. */
-test("the Usage panel shows the agy agent's tokens of today and per ticket", async ({ page }) => {
+/** The Models tab shows an Antigravity agent's tokens: agy prints no quota share, so it is shown, never paced. */
+test("an account that shows no quota has its tokens of today in place of the bars", async ({ page }) => {
   await page.goto("/next/?view=run");
   await page.getByTestId("status-button").click();
   await expect(page.getByTestId("status")).toBeVisible();
@@ -11,19 +11,9 @@ test("the Usage panel shows the agy agent's tokens of today and per ticket", asy
   await expect(row.getByTestId("agy-tokens")).toBeVisible();
   await expect(row.getByTestId("agy-tokens")).toHaveText(/^Today 1\.3M tokens over 3 runs · no quota share, not paced$/);
   if (process.env.SB_E2E_SHOTS) await page.screenshot({ path: `${process.env.SB_E2E_SHOTS}/accounts-agy.png` });
-  const panel = page.getByTestId("usage");
-  await expect(panel.getByText("Today: 1.3M tokens")).toBeVisible();
-  await expect(panel.getByText(/over 3 runs \(1\.3M in, 41k out\)/)).toBeVisible();
-  await expect(panel.getByText(/About 442k tokens a ticket\./)).toBeVisible();
-  await expect(panel.getByText(/Antigravity shows no quota share, so it is not paced/)).toBeVisible();
-  const shots = process.env.SB_E2E_SHOTS;
-  if (shots) {
-    await panel.getByText("Today: 1.3M tokens").scrollIntoViewIfNeeded();
-    await page.screenshot({ path: `${shots}/usage-panel-agy.png` });
-  }
 });
 
-test("shows the agy quota limit and reset time in the account row and Usage panel when limited_until is active", async ({ page }) => {
+test("shows the agy quota limit and reset time on the account when limited_until is active", async ({ page }) => {
   await page.route("**/api/state", async (route) => {
     const res = await route.fetch();
     const body = (await res.json()) as { now: number; installed: Record<string, Record<string, unknown>> };
@@ -37,12 +27,8 @@ test("shows the agy quota limit and reset time in the account row and Usage pane
   await expect(page.getByTestId("status")).toBeVisible();
   await page.getByRole("tab", { name: "Models" }).click();
   const row = page.getByTestId("status").locator('[data-account="agy"]');
-  await expect(row.getByTestId("agy-limit")).toBeVisible();
-  await expect(row.getByText("Quota limit")).toBeVisible();
-  await expect(row.getByTestId("agy-tokens")).toHaveText(/^resets .+ · Today 1\.3M tokens$/);
-  await expect(row.getByRole("progressbar", { name: "Antigravity quota limit" })).toHaveAttribute("aria-valuenow", "100");
-  const panel = page.getByTestId("usage");
-  await expect(panel.getByTestId("agy-usage-limit")).toHaveText(/^At its quota limit: nothing starts here until .+\.$/);
+  await expect(row.getByTestId("account-now")).toHaveText(/^At its limit until \S+ .+$/);
+  await expect(row.getByTestId("agy-tokens")).toHaveText(/^Today 1\.3M tokens over 3 runs/);
 });
 
 test("shows agy's 5-hour and weekly quota bars when agy usage readings are present", async ({ page }) => {
@@ -68,7 +54,27 @@ test("shows agy's 5-hour and weekly quota bars when agy usage readings are prese
   const row = page.getByTestId("status").locator('[data-account="agy"]');
   await expect(row.getByTestId("bar-5 hours")).toContainText("8%");
   await expect(row.getByTestId("bar-week")).toContainText("3%");
-  const panel = page.getByTestId("usage");
-  await expect(panel.getByText("8% used")).toBeVisible();
-  await expect(panel.getByText("Today: 1.3M tokens")).toBeVisible();
+  await expect(row.getByTestId("agy-tokens")).toHaveText("Today 1.3M tokens over 3 runs");
+});
+
+test("a signed-out account says since when and how to sign in, in place of its old usage", async ({ page }) => {
+  await page.route("**/api/state", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as { now: number; installed: Record<string, Record<string, unknown>> };
+    Object.assign(body.installed.main ?? {}, { login: "expired", login_at: body.now - 600, dir: "/home/me/.claude" });
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.goto("/next/?view=run");
+  await expect(page.getByTestId("status-button")).toHaveAccessibleName(/main signed out$/);
+  await page.getByTestId("status-button").click();
+  await page.getByRole("tab", { name: "Models" }).click();
+  const row = page.getByTestId("status").locator('[data-account="main"]');
+  await expect(row.getByTestId("account-now")).toHaveText(/^Signed out since /);
+  await expect(row.getByTestId("sign-in")).toContainText("CLAUDE_CONFIG_DIR=/home/me/.claude claude");
+  await expect(row.getByTestId("sign-in")).toContainText("then type /login");
+  await expect(row.getByTestId("bar-5 hours")).toHaveCount(0);
+  if (process.env.SB_E2E_SHOTS) await page.screenshot({ path: `${process.env.SB_E2E_SHOTS}/models.png` });
+  await page.setViewportSize({ width: 375, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  if (process.env.SB_E2E_SHOTS) await page.screenshot({ path: `${process.env.SB_E2E_SHOTS}/models-phone.png` });
 });

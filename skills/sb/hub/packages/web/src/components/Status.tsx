@@ -1,7 +1,7 @@
 /**
  * The run's status, one toolbar button: the time the run has left (or what runs), and a fold-out with two tabs.
- * Run: every worker running and every ticket in its checks, how many run at once, the time each map has left.
- * Models: which accounts take work, and each one's usage. It replaced three toolbar chips (accounts, usage, done) and the run head's settings button.
+ * Run: every worker running, every ticket in its checks, and the time each map has left.
+ * Models: each account's sign-in, usage and limit, and how many run at once. It replaced three toolbar chips (accounts, usage, done) and the run head's settings button.
  */
 import { IconActivity, IconChevronRight, IconClock } from "@tabler/icons-react";
 import type * as React from "react";
@@ -10,26 +10,25 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { endsAt, mapEtas, mapTitle, plural, tickErrorLine, timeLeft } from "@/lib/board.ts";
 import { accountLines, liveRecord } from "@/lib/night.ts";
-import { say } from "@/lib/notice.ts";
 import { countWords, nowNext } from "@/lib/now.ts";
-import { poolPace } from "@/lib/pace.ts";
+import { poolPace, signedOutOf } from "@/lib/pace.ts";
 import { cn } from "@/lib/utils";
 import { useNights } from "@/lib/hub.ts";
-import { SectionTitle } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { RunningNow } from "./NowRunning.tsx";
-import { poolWords, UsageDetail } from "./Pace.tsx";
-import { Accounts, Limits } from "./RunControls.tsx";
+import { Models } from "./Models.tsx";
 
 export function Status(): React.JSX.Element {
-  const { state, ix, writes, down, busy } = useBoard();
+  const { state, ix } = useBoard();
   const nights = useNights();
   const stopping = liveRecord(nights.data?.nights ?? [], state.queue.night)?.state === "stopping";
   const end = state.queue.night === null ? 0 : endsAt(state, ix, stopping);
   const n = nowNext(state.queue.items);
   const pace = poolPace(state);
   const low = accountLines(state).some((a) => a.inPool && ((a.five ?? 0) >= 85 || (a.week ?? 0) >= 85 || a.limitedUntil !== null));
-  const warn = pace.tight || low;
+  const out = signedOutOf(state);
+  const warn = pace.tight || low || out.length > 0;
+  const why = out.length > 0 ? `${out.join(", ")} signed out` : "an account runs low";
   const counts = countWords(n);
   const failing = tickErrorLine(state.queue.tick_error);
   const label = end > 0 ? `~${timeLeft(end - state.now)} left` : counts;
@@ -40,7 +39,7 @@ export function Status(): React.JSX.Element {
           variant="outline"
           size="sm"
           data-testid="status-button"
-          aria-label={`Status: ${label}${warn ? " · an account runs low" : ""}`}
+          aria-label={`Status: ${label}${warn ? ` · ${why}` : ""}`}
           title="The run's status: what runs, time left, how many at once, models and usage"
           className={cn(warn && "border-warn/60")}
         >
@@ -62,7 +61,7 @@ export function Status(): React.JSX.Element {
               {warn && (
                 <>
                   <span className="size-2 rounded-full bg-warn" aria-hidden />
-                  <span className="sr-only">, an account runs low</span>
+                  <span className="sr-only">{`, ${why}`}</span>
                 </>
               )}
             </TabsTrigger>
@@ -72,7 +71,6 @@ export function Status(): React.JSX.Element {
               <h3 className="text-xs font-medium text-muted-foreground uppercase">Running</h3>
               <RunningNow all />
             </section>
-            <Limits />
             {failing !== null && (
               <Fold title="Queue loop" line={failing.title} testid="tick-error-fold" open>
                 <p className="text-sm text-destructive">{failing.detail}</p>
@@ -83,25 +81,9 @@ export function Status(): React.JSX.Element {
                 <EtaList />
               </Fold>
             )}
-            <Button
-              variant="ghost"
-              size="xs"
-              className="self-start"
-              disabled={down || busy}
-              onClick={() => {
-                void writes.scan().then(say);
-              }}
-            >
-              Scan for agents
-            </Button>
           </TabsContent>
           <TabsContent value="models" className="flex flex-col gap-4">
-            <Accounts />
-            <section aria-label="Usage" data-testid="usage" className="flex flex-col gap-2">
-              <SectionTitle>Usage</SectionTitle>
-              <p className="text-xs text-muted-foreground">{poolWords(pace)}</p>
-              <UsageDetail />
-            </section>
+            <Models />
           </TabsContent>
         </Tabs>
       </PopoverContent>

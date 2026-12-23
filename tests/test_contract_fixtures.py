@@ -353,6 +353,10 @@ class ContractFixturesTest(unittest.TestCase):
         r("queue_item_agent", {"key": "repo/one#2", "name": "spare"})
         v = self.hub.state()["queue"]["version"]
         r("queue_parallel", {"repo": str(self.repo), "n": 2, "version": v})
+        self.record("queue-agent-max", "/api/queue/agent_max", {"name": "spare", "n": 6, "version": None})
+        self.record("queue-agent-max-off", "/api/queue/agent_max", {"name": "spare", "n": None, "version": None})
+        # shown again, so the recordings after it keep both accounts; test_hub_queue hides one
+        self.record("queue-agent-hide", "/api/queue/agent_hide", {"name": "spare", "hidden": False, "version": None})
         self.record("queue-parallel-refused", "/api/queue/parallel", {"repo": str(self.repo), "n": 9, "version": v + 1}, 400)
         self.record("queue-integrate-refused", "/api/queue/integrate", {"keys": []}, 400)  # a Unity pass names tickets
         self.sup._set_waits()  # each queued item says what it waits for (the queue is paused)

@@ -159,6 +159,10 @@ export const Installed = z.strictObject({
   /** The model this agent runs for each tier a ticket asks for (Antigravity: Hydrogen, Neon, Opus; Codex: GPT). */
   models: z.strictObject({ haiku: z.string().optional(), sonnet: z.string(), opus: z.string() }).optional(),
   limited_until: Seconds.nullable(),
+  /** The most workers at once on it, set by the owner; absent: the hub's own limit (hub_usage.MAX_PER_AGENT). */
+  max: z.number().int().min(1).max(8).optional(),
+  /** The owner hid it: in no pool, on no list of accounts; its entry stays so old runs can name it. */
+  hidden: z.boolean().optional(),
   usage: Usage.optional(),
   /** An Antigravity agent's token totals (no window to pace by: shown, not paced). */
   tokens: AgyTokens.optional(),
@@ -166,6 +170,8 @@ export const Installed = z.strictObject({
   pending: z.strictObject({ tier: z.string(), u0: UsageReading }).optional(),
   probed: Seconds.optional(),
   login: z.literal("expired").nullable().optional(),
+  /** When the hub found it signed out; gone once it is signed in. */
+  login_at: Seconds.optional(),
   /** A Codex account signed out: its auth.json's mtime then; a change means `codex login` ran. */
   login_seen: Seconds.nullable().optional(),
   /** A Codex account whose sandbox does not start (`codex sandbox -- true`): why; null once it does. */
@@ -540,8 +546,10 @@ export type QueueItem = z.infer<typeof QueueItem>;
 
 /** One repo with something queued or running. */
 export const RepoLoad = z.strictObject({
-  /** `git config sb.parallel`, 1 to 8. */
+  /** `git config sb.parallel`, 1 to 8; with `auto`, how many its tickets' files let run at once now. */
   at_once: z.number().int(),
+  /** `sb.parallel` is "auto": the repo sets no number, so files, ticket order and the accounts' room decide. */
+  auto: z.boolean().optional(),
   running: z.number().int(),
   /** The most of its queued tickets that could run side by side given their files. */
   side_by_side: z.number().int(),
@@ -1152,9 +1160,12 @@ export const QueueMoveMapBody = z.strictObject({ map: z.string().min(1), to: z.n
 export const QueuePauseBody = z.strictObject({ paused: z.boolean() });
 export const QueueParallelBody = z.strictObject({
   repo: z.string(),
-  n: z.number().int().min(1).max(8),
+  n: z.union([z.number().int().min(1).max(8), z.literal("auto")]),
   version: z.number().int().nullable(),
 });
+/** The most workers at once on one account; null goes back to the hub's own limit. */
+export const QueueAgentMaxBody = z.strictObject({ name: z.string(), n: z.number().int().min(1).max(8).nullable(), version: z.number().int().nullable() });
+export const QueueAgentHideBody = z.strictObject({ name: z.string(), hidden: z.boolean(), version: z.number().int().nullable() });
 export const QueueAgentBody = z.strictObject({ name: z.string() });
 export const QueueAgentsBody = z.strictObject({ names: z.array(z.string()).min(1), version: z.number().int().nullable() });
 export const QueueOptionsBody = z.strictObject({
@@ -1291,7 +1302,7 @@ export const EventRow = z.strictObject({
 export type EventRow = z.infer<typeof EventRow>;
 const EVENT_KINDS: readonly string[] = [
   "timer/fire", "queue/set", "queue/add", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
-  "queue/agent", "queue/agents", "queue/options", "queue/job", "queue/integrate", "queue/land", "queue/remove_job", "queue/stop",
+  "queue/agent", "queue/agents", "queue/agent_max", "queue/agent_hide", "queue/options", "queue/job", "queue/integrate", "queue/land", "queue/remove_job", "queue/stop",
   "queue/item_agent", "night/start", "night/stop", "night/rename", "night/fresh", "run/integrate", "run/take", "run/done",
   ...TicketAction.options.map((a) => `ticket/${a}`),
 ];

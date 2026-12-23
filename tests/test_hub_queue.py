@@ -18,6 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SBMAP, HubCase, VaultCase, free_port  # noqa: E402
 import hub_base  # noqa: E402
+import hub_git  # noqa: E402
 import hub_history  # noqa: E402
 import hub_usage  # noqa: E402
 import sbhub  # noqa: E402
@@ -1073,6 +1074,52 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual(self.started, ["r/a#1", "r/a#2", "r/a#3"])
         self.assertTrue(self.h.queue_parallel(str(self.repo), 1, 0)["stale"])  # an old version writes nothing
         self.assertEqual(sbhub.parallel_of(str(self.repo)), 3)
+
+    def test_auto_runs_all_that_do_not_share_files_and_shows_what_the_files_allow(self):
+        self.parallel(1)
+        self.queue(1, 2, 3)
+        out = self.h.queue_parallel(str(self.repo), "auto", None)
+        self.assertTrue(out["queue"]["repos"][str(self.repo)]["auto"])
+        self.assertEqual(sbhub.parallel_of(str(self.repo)), hub_git.PARALLEL_MAX)
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1", "r/a#3"])  # #2 shares a path with #1
+        self.assertEqual(self.waits()["r/a#2"]["kind"], "files")
+        self.assertEqual(self.h.state()["queue"]["repos"],
+                         {str(self.repo): {"at_once": 2, "running": 2, "side_by_side": 1, "auto": True}})
+        out = self.h.queue_parallel(str(self.repo), 3, None)
+        self.assertNotIn("auto", out["queue"]["repos"][str(self.repo)])
+
+    def test_an_accounts_own_limit_is_kept_and_null_gives_it_back(self):
+        name = next(iter(self.h._data["installed"]))
+        self.h.queue_agent_max(name, 6, None)
+        self.assertEqual(hub_usage.max_of(self.h.state()["installed"][name]), 6)
+        for n, who in ((0, name), (9, name), (True, name), (2, "nobody")):
+            with self.assertRaises(ValueError):
+                self.h.queue_agent_max(who, n, None)
+        self.h.queue_agent_max(name, None, None)
+        self.assertNotIn("max", self.h.state()["installed"][name])
+
+    def test_a_hidden_account_leaves_the_pool_and_the_pins_and_a_scan_does_not_bring_it_back(self):
+        names = ["main", "spare"]
+        with self.h._lock:
+            self.h._data["installed"] = {n: {"kind": "claude", "dir": None, "model": None, "limited_until": None} for n in names}
+        self.h.queue_agents(names, None)
+        self.queue(1)
+        self.h.queue_item_agent("r/a#1", "main")
+        self.h.report({"agent": "sign-in:main", "name": "Sign in to main", "state": "needs you"})
+        out = self.h.queue_agent_hide("main", True, None)["queue"]
+        self.assertEqual((out["agents"], out["agent"], out["items"][0]["agent"]), (["spare"], "spare", None))
+        self.assertNotIn("sign-in:main", self.h.state()["agents"])
+        home = Path(tempfile.mkdtemp())
+        (home / ".claude").mkdir()
+        (home / ".claude" / ".credentials.json").write_text("{}", encoding="utf-8")
+        self.assertTrue(self.h.agents_scan(home, lambda _: None)["main"]["hidden"])
+        with self.assertRaises(ValueError):  # the run's only account
+            self.h.queue_agent_hide("spare", True, None)
+        with self.assertRaises(ValueError):  # hidden: a pool cannot take it until it is shown
+            self.h.queue_agents(["main", "spare"], None)
+        self.h.queue_agent_hide("main", False, None)
+        self.assertNotIn("hidden", self.h.state()["installed"]["main"])
 
     def test_queue_add_is_one_event_sent_again_with_its_id_and_answered_from_the_rows_status(self):
         sent, polls = [], []

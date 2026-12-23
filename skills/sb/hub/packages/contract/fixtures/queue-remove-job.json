@@ -174,13 +174,13 @@
       },
       "runs": {},
       "seeded": true,
-      "version": 32
+      "version": 35
     }
   },
   "contentType": "application/json",
   "request": {
     "key": "job:tttttttttttt:1",
-    "version": 31
+    "version": 34
   },
   "route": "POST /api/queue/remove_job",
   "status": 200

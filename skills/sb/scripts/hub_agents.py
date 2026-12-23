@@ -244,12 +244,13 @@ class AgentDriver:
 
     def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
             now: float) -> tuple[tuple[float, ...] | None, float, str]:
-        """(score, need, why) for an unmetered driver (agy, codex): participates in the pool up to MAX_PER_AGENT
+        """(score, need, why) for an unmetered driver (agy, codex): participates in the pool up to max_of
         concurrent workers, ranked by free concurrency slots alongside metered accounts."""
         n, _ = load.get(name, (0, 0.0))
-        if n >= hub_usage.MAX_PER_AGENT:
+        most = hub_usage.max_of(inst)
+        if n >= most:
             return None, 0.0, ""
-        remaining = hub_usage.GATE_5H * (1.0 - n / hub_usage.MAX_PER_AGENT)
+        remaining = hub_usage.GATE_5H * (1.0 - n / most)
         room = remaining - hub_usage.DEFAULT_COST[tier]
         order = (1, round(remaining, 6), round(room, 6), float("-inf"), float("-inf"))
         return order, 0.0, ""
@@ -373,7 +374,7 @@ class ClaudeDriver(AgentDriver):
             return None, 0.0, hub_usage._Hard("{} used {} of its week; resets {}".format(
                 name, hub_usage._pct(week), hub_usage._hm(week_resets, "%a %H:%M")))
         cost, learned = hub_usage._cost(inst, tier)
-        if n >= (hub_usage.MAX_PER_AGENT if learned else 1):
+        if n >= (hub_usage.max_of(inst) if learned else 1):
             return None, 0.0, ""
         resets = u.get("five_hour_resets") or 0
         five, left = (u["five_hour"], resets - now) if resets > now else (0.0, hub_usage.WINDOW)  # a reset window is empty
@@ -412,11 +413,11 @@ class AgyDriver(AgentDriver):
 
     def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
             now: float) -> tuple[tuple[float, ...] | None, float, str]:
-        """agy has no usage reading, so it takes up to MAX_PER_AGENT workers. Sonnet/haiku rank above every measured
+        """agy has no usage reading, so it takes up to max_of workers. Sonnet/haiku rank above every measured
         Claude account (score 2 beats their 1), so Neon is used first and Claude quota is kept for opus and overflow;
         opus ranks below them (score 0), so Claude takes opus first."""
         n, _ = load.get(name, (0, 0.0))
-        if n >= hub_usage.MAX_PER_AGENT:
+        if n >= hub_usage.max_of(inst):
             return None, 0.0, ""
         return ((0 if tier == "opus" else 2), -n, 0.0), 0.0, ""
 

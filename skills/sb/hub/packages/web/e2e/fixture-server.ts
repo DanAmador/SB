@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { AnswerBody, PhoneAnswer, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { AnswerBody, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -140,7 +140,7 @@ const queue = {
     { ...item("other/site#4", "failed"), title: "Check the shop's checkout", ended: start - 800, note: "check failed: pnpm test", run: RUN, log: `${RUN}/s4.log` },
     { ...item("demo/board#3", "queued"), tries: 1, waits: { kind: "files", with: "demo/board#5", text: "shares src/ with demo/board#5, which is running" } },
   ] as Raw<QueueItem>[],
-  repos: { "/demo": { at_once: 2, running: 2, side_by_side: 1 } } as Record<string, { at_once: number; running: number; side_by_side: number }>,
+  repos: { "/demo": { at_once: 2, running: 2, side_by_side: 1 } } as Record<string, { at_once: number; running: number; side_by_side: number; auto?: boolean }>,
   // the hub's own code waiting to switch on, or a switch that went back (ticket 135): POST /api/__hub sets them
   hub_update: undefined as { changes: number; waits: string | null; since: number } | undefined,
   hub_pinned: undefined as { sha: string; to: string | null; why: string; at: number } | undefined,
@@ -235,7 +235,10 @@ const advance = (): void => {
   queue.version += 1;
 };
 
-const calls = { moveMap: 0, map: 0, parallel: [] as { repo: string; n: number }[], agents: [] as string[][], itemAgent: [] as Record<string, unknown>[], options: [] as Record<string, unknown>[] };
+/** Each account's own limit, set on the page. */
+const maxes = new Map<string, number>();
+const hiddenOnes = new Set<string>();
+const calls = { moveMap: 0, map: 0, parallel: [] as { repo: string; n: number | "auto" }[], agentMax: [] as { name: string; n: number | null }[], agents: [] as string[][], itemAgent: [] as Record<string, unknown>[], options: [] as Record<string, unknown>[] };
 /** Every Stop run the page posted. */
 const stopCalls: string[] = [];
 /** Every Stop the page posted, for the test to read. */
@@ -314,7 +317,7 @@ function state(): State {
     questions: idle ? {} : { q1: { agent: "s-1", q: "Ship the new board tonight?", options: ["Yes", "Not yet"], default: "Yes", asked: now() - 10, deadline: now() + 600, answer: answered?.answer ?? null, by: answered === null ? null : "web", ...(answered === null ? {} : { answered: answered.at }) } },
     installed: {
       main: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.42, five_hour_resets: now() + 7200, seven_day: 0.3, seven_day_resets: now() + 3 * 86400, at: now() } },
-      spare: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.9, five_hour_resets: now() + 3600, seven_day: 0.7, seven_day_resets: now() + 2 * 86400, at: now() } },
+      spare: { kind: "claude", ...(hiddenOnes.has("spare") ? { hidden: true } : {}), ...(maxes.has("spare") ? { max: maxes.get("spare") } : {}), dir: null, model: null, limited_until: null, usage: { five_hour: 0.9, five_hour_resets: now() + 3600, seven_day: 0.7, seven_day_resets: now() + 2 * 86400, at: now() } },
       // an Antigravity agent: tokens only (sbhub.py _agy_tokens), today's local day
       agy: { kind: "agy", dir: null, model: null, limited_until: null, tokens: { day: localDay(), tokens_in: 1_284_300, tokens_out: 41_200, cache_read: 0, runs: 3, last: { tokens_in: 25157, tokens_out: 20, cache_read: 0 }, at: now() - 300, per_ticket: { avg: 441_800, n: 3 } } },
     },
@@ -523,7 +526,13 @@ createServer((req, res) => {
     if (req.method === "POST" && path === "/api/queue/parallel") {
       const b = QueueParallelBody.parse(await body(req));
       const r = queue.repos[b.repo];
-      if (r !== undefined) r.at_once = b.n;
+      if (r !== undefined) {
+        if (b.n === "auto") r.auto = true;
+        else {
+          delete r.auto;
+          r.at_once = b.n;
+        }
+      }
       calls.parallel.push({ repo: b.repo, n: b.n });
       queue.version += 1;
       send(res, 200, addLinks("POST /api/queue/set", { ok: true, queue }, ctx));
@@ -533,6 +542,23 @@ createServer((req, res) => {
       const b = QueueOptionsBody.parse(await body(req));
       (queue as Record<string, unknown>).final_review = b.final_review === true;
       calls.options.push({ stop_at: b.stop_at, final_review: b.final_review === true });
+      queue.version += 1;
+      send(res, 200, addLinks("POST /api/queue/set", { ok: true, queue }, ctx));
+      return;
+    }
+    if (req.method === "POST" && path === "/api/queue/agent_hide") {
+      const b = QueueAgentHideBody.parse(await body(req));
+      if (b.hidden) hiddenOnes.add(b.name);
+      else hiddenOnes.delete(b.name);
+      queue.version += 1;
+      send(res, 200, addLinks("POST /api/queue/set", { ok: true, queue }, ctx));
+      return;
+    }
+    if (req.method === "POST" && path === "/api/queue/agent_max") {
+      const b = QueueAgentMaxBody.parse(await body(req));
+      if (b.n === null) maxes.delete(b.name);
+      else maxes.set(b.name, b.n);
+      calls.agentMax.push({ name: b.name, n: b.n });
       queue.version += 1;
       send(res, 200, addLinks("POST /api/queue/set", { ok: true, queue }, ctx));
       return;

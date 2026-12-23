@@ -4,7 +4,7 @@
  * (GATE_5H, GATE_7D, DEFAULT_COST, _cost), which stays the one place that decides what starts.
  */
 import type { Installed, State } from "@sb-hub/contract";
-import { hm, poolOf } from "./board.ts";
+import { hm, poolOf, shownAccounts } from "./board.ts";
 
 /** Nothing starts that would take an account's 5-hour window past this. */
 export const GATE_5H = 0.9;
@@ -172,6 +172,31 @@ export function weekPace(used: number | null, resets: number | null, now: number
   return { used, resets, gone, even: gone * GATE_7D, stopsAt, stopped };
 }
 
+/** The run's accounts that are signed out: they take no work until the owner signs in. */
+export const signedOutOf = (state: State): string[] => poolOf(state).filter((n) => state.installed[n]?.login === "expired");
+
+/** The command that signs an account in again (hub_agents.py sign_in_hint), and what to type once it runs. */
+export function signIn(e: Installed): { command: string; then: string } {
+  if (e.kind === "agy") return { command: "agy", then: "then sign in" };
+  if (e.kind === "codex") return { command: `CODEX_HOME=${e.dir ?? "~/.codex"} codex login`, then: "then follow the sign-in page" };
+  return { command: `CLAUDE_CONFIG_DIR=${e.dir ?? "~/.claude"} claude`, then: "then type /login" };
+}
+
+export type AccountTone = "bad" | "warn" | "run" | "ok" | "off";
+
+/** The one thing to know about an account now, worst first: signed out, broken, at a limit, off, busy or ready. */
+export function accountNow(a: AccountPace, e: Installed, now: number): { tone: AccountTone; words: string } {
+  if (e.login === "expired") return { tone: "bad", words: e.login_at === undefined ? "Signed out" : `Signed out since ${resetAt(e.login_at, now)}` };
+  if (e.no_sandbox != null) return { tone: "bad", words: `Cannot start its sandbox: ${e.no_sandbox}` };
+  if ((e.limited_until ?? 0) > now) return { tone: "warn", words: `At its limit until ${resetAt(e.limited_until ?? now, now)}` };
+  if (a.week?.stopped === true) return { tone: "warn", words: `Week used up until ${resetAt(a.week.resets, now)}` };
+  const runs = a.running > 0 ? `${String(a.running)} running` : "";
+  if (!a.inPool) return { tone: runs === "" ? "off" : "run", words: runs === "" ? "Off" : `${runs}, then off` };
+  if (runs !== "") return { tone: "run", words: runs };
+  if (a.five !== null && !a.five.old && a.five.free < 0.01) return { tone: "warn", words: a.five.resets === null ? "No room now" : `No room until ${resetAt(a.five.resets, now)}` };
+  return { tone: "ok", words: "Ready" };
+}
+
 export interface PoolPace {
   accounts: AccountPace[];
   /** Items in line, and about what they need of a 5-hour window. */
@@ -192,9 +217,9 @@ export interface PoolPace {
 }
 
 export function poolPace(state: State): PoolPace {
-  const accounts = Object.entries(state.installed).map(([n, e]) => accountPace(n, e, state));
+  const accounts = shownAccounts(state).map(([n, e]) => accountPace(n, e, state));
   // tonight's accounts, and any other one that is running work now (an item pinned to it, or a changed pool)
-  const pool = accounts.filter((a) => (a.inPool || a.running > 0) && a.five !== null && !a.codex && a.tokens === null);
+  const pool = accounts.filter((a) => (a.inPool || a.running > 0) && a.five !== null && !a.codex && a.tokens === null && state.installed[a.name]?.login !== "expired");
   const busiest = [...pool].sort((x, y) => y.running - x.running)[0];
   const first = busiest ? state.installed[busiest.name] : poolOf(state).map((n) => state.installed[n]).find((e) => e !== undefined);
   const line = state.queue.items.filter((i) => i.state === "queued");

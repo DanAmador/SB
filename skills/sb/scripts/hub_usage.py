@@ -90,7 +90,8 @@ GATE_7D = 0.97  # nothing starts on an account whose week is used past this...
 GATE_7D_LAST = 0.98  # ...or past this in its week's last WEEK_LAST seconds: what is left would expire unused
 WEEK_LAST = 48 * 3600
 BRAKE_5H = 0.95  # a running worker whose account passes this is told, once, to wrap up
-MAX_PER_AGENT = 4  # workers at once on one account (one while it has no learned cost)
+MAX_PER_AGENT = 4  # workers at once on one account (one while it has no learned cost), unless its entry's `max` says
+AGENT_MAX = 8  # the most `max` may be set to
 TICKET_SECONDS = 4500  # about how long a ticket runs: a window resetting sooner refills before it needs it all
 DEFAULT_COST = {"haiku": 0.05, "sonnet": 0.15, "opus": 0.30}  # share of a 5-hour window per ticket until one is learned
 WINDOW = 5 * 3600
@@ -581,6 +582,11 @@ def agy_quota_reading(text: str, model: str | None = None) -> tuple[UsageReading
     elif seven is not None and seven >= 1.0 and seven_resets:
         rejected = seven_resets
     return reading, rejected
+
+
+def max_of(inst: Mapping[str, Any]) -> int:
+    """The most workers at once on this account: the owner's `max`, else MAX_PER_AGENT."""
+    return inst.get("max") or MAX_PER_AGENT
 
 
 def logged_out(said: str) -> bool:

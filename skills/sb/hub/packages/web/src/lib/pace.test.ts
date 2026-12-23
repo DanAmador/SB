@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { State, type Installed, type QueueItem } from "@sb-hub/contract";
-import { GATE_7D, WEEK_SECONDS, accountPace, agyLine, agyPace, costOf, poolPace, weekPace } from "./pace.ts";
+import { GATE_7D, WEEK_SECONDS, accountNow, accountPace, agyLine, agyPace, costOf, poolPace, signIn, weekPace } from "./pace.ts";
 
 const NOW = 1_800_000_000;
 const NO_LINKS = { ticket: null, map: null, board: null, report: null, log: null };
@@ -190,5 +190,22 @@ describe("tonight's accounts together", () => {
     expect(p.top).toBeNull();
     expect(p.free).toBe(0);
     expect(p.resets).toBeNull();
+  });
+});
+
+describe("accountNow, signIn", () => {
+  const pace = (more: Partial<ReturnType<typeof accountPace>> = {}) => ({ name: "a", inPool: true, running: 0, codex: false, five: null, week: null, tokens: null, ...more });
+  it("says the worst thing first: signed out, then a limit, then what runs", () => {
+    const limited = { limited_until: NOW + HOUR };
+    expect(accountNow(pace({ running: 2 }), account({ ...limited, login: "expired", login_at: NOW - 60 }), NOW)).toMatchObject({ tone: "bad", words: expect.stringMatching(/^Signed out since /) as string });
+    expect(accountNow(pace({ running: 2 }), account(limited), NOW).words).toMatch(/^At its limit until /);
+    expect(accountNow(pace({ running: 2 }), account(), NOW)).toEqual({ tone: "run", words: "2 running" });
+    expect(accountNow(pace({ inPool: false }), account(), NOW)).toEqual({ tone: "off", words: "Off" });
+    expect(accountNow(pace(), account({ login: null }), NOW)).toEqual({ tone: "ok", words: "Ready" });
+  });
+  it("names each program's own sign-in command", () => {
+    expect(signIn(account({ dir: "/h/.claude-x" })).command).toBe("CLAUDE_CONFIG_DIR=/h/.claude-x claude");
+    expect(signIn(account({ kind: "codex", dir: "/h/.codex" })).command).toBe("CODEX_HOME=/h/.codex codex login");
+    expect(signIn(account({ kind: "agy" })).command).toBe("agy");
   });
 });

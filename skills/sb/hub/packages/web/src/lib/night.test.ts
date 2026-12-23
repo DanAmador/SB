@@ -200,9 +200,11 @@ describe("waitWords", () => {
 });
 
 describe("repoLines, accountLines, poolWith", () => {
-  it("counts what could still run beside the running, never past the limit", () => {
-    const l = repoLines({ repos: { "/x/demo": { at_once: 3, running: 1, side_by_side: 5 }, "/x/api": { at_once: 2, running: 2, side_by_side: 1 } } });
-    expect(l.map((r) => r.words)).toEqual(["2 running of 2 at once · 0 more could run side by side", "1 running of 3 at once · 2 more could run side by side"]);
+  it("says what runs, what holds the rest, and whether the hub picks the limit", () => {
+    const q = (key: string, kind: string) => ({ key, state: "queued", waits: { kind, with: null, text: "" } });
+    const items = [q("demo#1", "after"), q("demo#2", "files"), q("demo#3", "files"), q("api#1", "account"), { key: "demo#4", state: "queued" }] as never;
+    const l = repoLines({ items, repos: { "/x/demo": { at_once: 3, running: 1, side_by_side: 5, auto: true }, "/x/api": { at_once: 2, running: 2, side_by_side: 1 } } }, (i) => `/x/${i.key.split("#")[0] ?? ""}`);
+    expect(l.map((r) => [r.limit, r.words])).toEqual([[2, "2 running · 1 waits for an account with room"], [null, "1 running · 2 share files with other work · 1 comes after another ticket"]]);
   });
   it("reads each account's two windows only while they last, and who is in the pool", () => {
     const st = { now: NOW, queue: { agent: "main", agents: ["main"] }, installed: { main: { usage: { five_hour: 0.4, five_hour_resets: NOW + 60, seven_day: 0.2, seven_day_resets: NOW - 1, at: NOW } }, spare: {} } } as never;

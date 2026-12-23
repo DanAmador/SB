@@ -549,12 +549,12 @@ export function mapEtas(state: State, ix: TicketIndex | null): MapEta[] {
   return out.map((e) => ({ ...e, end: ends.get(e.map) ?? 0, queued: queuedBy.get(e.map) ?? 0 })).sort((a, b) => a.end - b.end);
 }
 
-/** The accounts' worker slots (2 for an account with a learned cost, else 1). */
+/** The accounts' worker slots (2 for an account with a learned cost, else 1; never more than its own limit). */
 const slotsOf = (state: State): number =>
   poolOf(state)
     .map((n) => state.installed[n])
     .filter((e): e is Installed => e !== undefined && e.login !== "expired")
-    .reduce((n, e) => n + (e.costs && Object.keys(e.costs).length > 0 ? 2 : 1), 0);
+    .reduce((n, e) => n + Math.min(e.max ?? 2, e.costs && Object.keys(e.costs).length > 0 ? 2 : 1), 0);
 
 /**
  * When the queue should end: the later map's end, but not before the accounts' slots could work through it all. 0, so
@@ -569,6 +569,9 @@ export function endsAt(state: State, ix: TicketIndex | null, stopping = false): 
   const work = etas.reduce((n, e) => n + e.queued * e.minutes * 60, 0);
   return Math.max(end, state.now + work / slots);
 }
+
+/** The installed accounts the owner has not hidden. */
+export const shownAccounts = (state: Pick<State, "installed">): [string, Installed][] => Object.entries(state.installed).filter(([, e]) => e.hidden !== true);
 
 /** An account's state in words, for the toolbar. */
 export function accountState(name: string, e: Installed, state: State): { tone: "out" | "run" | "lim" | "ok"; words: string } {
@@ -765,7 +768,7 @@ export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix:
       }
     }
   }
-  const signedOut = Object.entries(state.installed).filter(([, e]) => e.login === "expired").map(([n]) => n);
+  const signedOut = shownAccounts(state).filter(([, e]) => e.login === "expired").map(([n]) => n);
   const open = questions.filter(([, q]) => q.answer === null).length;
   return {
     questions,

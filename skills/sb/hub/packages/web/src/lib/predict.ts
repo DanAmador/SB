@@ -13,6 +13,8 @@ export type QueueRoute =
   | "POST /api/queue/move_map"
   | "POST /api/queue/pause"
   | "POST /api/queue/agents"
+  | "POST /api/queue/agent_max"
+  | "POST /api/queue/agent_hide"
   | "POST /api/queue/parallel"
   | "POST /api/queue/options"
   | "POST /api/queue/job"
@@ -152,14 +154,18 @@ export function predictQueue<K extends QueueRoute>(q: Queue, route: K, body: Rou
     case "POST /api/queue/parallel": {
       const b = raw as Body<typeof r>;
       const repos = q.repos ?? {};
-      const load = repos[b.repo] ?? { running: 0, side_by_side: 0, at_once: b.n };
-      return { ...q, repos: { ...repos, [b.repo]: { ...load, at_once: b.n } } };
+      const load = repos[b.repo] ?? { running: 0, side_by_side: 0, at_once: b.n === "auto" ? 1 : b.n };
+      const { running, side_by_side } = load;
+      return { ...q, repos: { ...repos, [b.repo]: b.n === "auto" ? { ...load, auto: true } : { running, side_by_side, at_once: b.n } } };
     }
     case "POST /api/queue/options": {
       const b = raw as Body<typeof r>;
       return { ...q, stop_at: b.stop_at ?? null, final_review: b.final_review ?? false };
     }
     // which of a map's tickets can run, where an added one lands and a new job's whole row are the hub's to say
+    // an account's own limit, and whether it is hidden, are not in the queue
+    case "POST /api/queue/agent_max":
+    case "POST /api/queue/agent_hide":
     case "POST /api/queue/map":
     case "POST /api/queue/add":
     case "POST /api/queue/job":

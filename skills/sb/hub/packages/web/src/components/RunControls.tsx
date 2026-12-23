@@ -1,21 +1,19 @@
 /**
- * What the Run tab and the toolbar's Status let you set: how many tickets each repo runs at once, which accounts are in the run's pool, the
- * account and model of a waiting ticket (one, or every ticked one), and the words for why a ticket waits.
+ * What the Run tab lets you set: the account and model of a waiting ticket (one, or every ticked one), a review now,
+ * and the words for why a ticket waits. The accounts and how many run at once are Models.tsx's.
  */
-import { IconCheck, IconChecklist, IconChevronDown, IconMinus, IconPlus, IconRobot, IconX } from "@tabler/icons-react";
+import { IconCheck, IconChecklist, IconChevronDown, IconRobot, IconX } from "@tabler/icons-react";
 import { useState, useSyncExternalStore } from "react";
 import type * as React from "react";
-import type { QueueItem, State } from "@sb-hub/contract";
+import type { QueueItem } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { say } from "@/lib/notice.ts";
-import { hm, itemTitle, mapTitle, plural, poolOf } from "@/lib/board.ts";
-import { accountLines, poolWith, repoLines, waitWords, type AccountLine } from "@/lib/night.ts";
-import { agyLine, agyPace, count, resetAt } from "@/lib/pace.ts";
+import { itemTitle, mapTitle, plural } from "@/lib/board.ts";
+import { waitWords } from "@/lib/night.ts";
 import { holdWords, type NightFrame } from "@/lib/nightGraph.ts";
 import { Store } from "@/lib/store.ts";
 import { cn } from "@/lib/utils";
-import { SectionTitle } from "./bits.tsx";
 import { AccountList } from "./AccountPicker.tsx";
 import { useBoard } from "./context.tsx";
 
@@ -173,170 +171,6 @@ export function TickBar({ items }: { items: readonly QueueItem[] }): React.JSX.E
         <IconX aria-hidden />
         Clear
       </Button>
-    </div>
-  );
-}
-
-// ---- how many run at once, and who is in the pool ----
-
-/** How many tickets each repo runs at once, and the final review; the Run tab of the toolbar's Status holds it. */
-export function Limits(): React.JSX.Element {
-  const { state, queueWrite, down, busy } = useBoard();
-  const repos = repoLines(state.queue);
-  const can = !down && !busy;
-  return (
-    <section aria-label="At once" className="flex flex-col gap-2">
-      <SectionTitle>At once</SectionTitle>
-      {repos.length > 0 && (
-        <div className="flex flex-col divide-y rounded-xl border bg-card">
-          {repos.map((r) => (
-            <div key={r.repo} data-testid="repo-line" data-repo={r.name} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm">
-              <div className="min-w-0 flex-[1_1_14rem]">
-                <p className="truncate font-medium">{r.name}</p>
-                <p data-testid="repo-words" className="text-xs text-muted-foreground">{r.words}</p>
-              </div>
-              <div className="ml-auto flex shrink-0 items-center gap-1">
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  disabled={!can || r.atOnce <= 1}
-                  aria-label={`Run one fewer at once in ${r.name}`}
-                  onClick={() => {
-                    void queueWrite("POST /api/queue/parallel", { repo: r.repo, n: r.atOnce - 1, version: state.queue.version }, `${r.name} runs ${String(r.atOnce - 1)} at once.`);
-                  }}
-                >
-                  <IconMinus aria-hidden />
-                </Button>
-                <span className="w-5 text-center tabular-nums" aria-hidden>{r.atOnce}</span>
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  disabled={!can || r.atOnce >= 8}
-                  aria-label={`Run one more at once in ${r.name}`}
-                  onClick={() => {
-                    void queueWrite("POST /api/queue/parallel", { repo: r.repo, n: r.atOnce + 1, version: state.queue.version }, `${r.name} runs ${String(r.atOnce + 1)} at once.`);
-                  }}
-                >
-                  <IconPlus aria-hidden />
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-      <label className="flex items-center gap-2 px-1 text-sm">
-        <input
-          type="checkbox"
-          className="size-4 accent-[var(--brand)]"
-          checked={state.queue.final_review === true}
-          disabled={!can}
-          onChange={(ev) => {
-            const on = ev.currentTarget.checked;
-            void queueWrite(
-              "POST /api/queue/options",
-              { stop_at: state.queue.stop_at ?? null, final_review: on, version: state.queue.version },
-              on ? "A final review follows the last ticket." : "No final review.",
-            );
-          }}
-        />
-        Final review after the last ticket
-      </label>
-    </section>
-  );
-}
-
-/** Which accounts take work, each with its two usage bars; the Models tab of the toolbar's Status holds it. */
-export function Accounts(): React.JSX.Element | null {
-  const { state, queueWrite, down, busy } = useBoard();
-  const accounts = accountLines(state);
-  if (accounts.length === 0) return null;
-  const can = !down && !busy;
-  const pool = poolOf(state);
-  return (
-    <section aria-label="Accounts" className="flex flex-col gap-2">
-      <SectionTitle>Accounts in the run</SectionTitle>
-      <div className="flex flex-col divide-y rounded-xl border bg-card">
-        {accounts.map((a) => (
-          <AccountRow
-            key={a.name}
-            a={a}
-            entry={state.installed[a.name]}
-            kind={state.installed[a.name]?.kind}
-            models={state.installed[a.name]?.models}
-            now={state.now}
-            disabled={!can || (a.inPool && pool.length <= 1)}
-            onSwitch={() => {
-              const next = poolWith(pool, a.name, !a.inPool);
-              if (next !== null) void queueWrite("POST /api/queue/agents", { names: next, version: state.queue.version }, a.inPool ? `${a.name} is out of the run's accounts.` : `${a.name} is in the run's accounts.`);
-            }}
-          />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function Bar({ label, pct, resets, now }: { label: string; pct: number | null; resets: number | null; now: number }): React.JSX.Element {
-  return (
-    <div className="min-w-0 flex-1 basis-28" data-testid={`bar-${label}`}>
-      <div className="flex items-baseline justify-between gap-1 text-xs text-muted-foreground">
-        <span>{label}</span>
-        <span className="tabular-nums">{pct === null ? "no reading" : `${String(pct)}%${resets !== null ? ` · resets ${resets - now > 86400 ? `${new Date(resets * 1000).toLocaleDateString(undefined, { weekday: "short" })} ` : ""}${hm(resets)}` : ""}`}</span>
-      </div>
-      <div role="progressbar" aria-label={`${label} use`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? 0} className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
-        <div className={cn("h-full rounded-full", (pct ?? 0) >= 85 ? "bg-warn" : "bg-brand")} style={{ width: `${String(Math.min(100, pct ?? 0))}%` }} />
-      </div>
-    </div>
-  );
-}
-
-type Entry = State["installed"][string];
-
-function AccountRow({ a, entry, kind, models, now, disabled, onSwitch }: { a: AccountLine; entry: Entry | undefined; kind: Entry["kind"] | undefined; models: Entry["models"] | undefined; now: number; disabled: boolean; onSwitch: () => void }): React.JSX.Element {
-  const tiers = models ? `${models.haiku ? `Haiku-tier tickets: ${models.haiku}\n` : ""}Sonnet-tier tickets: ${models.sonnet}\nOpus-tier tickets and retries: ${models.opus}` : undefined;
-  const agy = kind === "agy" && entry !== undefined ? (agyPace(entry, now) ?? { tokensIn: 0, tokensOut: 0, runs: 0, perTicket: null, at: null, limitedUntil: null }) : null;
-  return (
-    <div data-testid="account-line" data-account={a.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-sm">
-      <span className="inline-flex min-w-0 flex-[0_0_6rem] flex-col" title={tiers}>
-        <span className="inline-flex min-w-0 items-center gap-1 font-medium">
-          <IconRobot className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="truncate">{a.name}</span>
-        </span>
-        {(kind === "agy" || kind === "codex") && <span className="text-xs text-muted-foreground">{kind === "agy" ? "Antigravity" : "Codex"}</span>}
-      </span>
-      {agy !== null && agy.limitedUntil !== null ? (
-        <div className="min-w-0 flex-[1_1_14rem]" data-testid="agy-limit">
-          <div className="flex items-baseline justify-between gap-2 text-xs">
-            <span className="font-medium text-warn">Quota limit</span>
-            <span data-testid="agy-tokens" className="tabular-nums text-warn">
-              {`resets ${resetAt(agy.limitedUntil, now)}`}
-              {agy.runs > 0 ? ` · Today ${count(agy.tokensIn + agy.tokensOut)} tokens` : ""}
-            </span>
-          </div>
-          <div role="progressbar" aria-label="Antigravity quota limit" aria-valuemin={0} aria-valuemax={100} aria-valuenow={100} className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
-            <div className="h-full w-full rounded-full bg-warn" />
-          </div>
-        </div>
-      ) : agy !== null && a.five === null && a.week === null ? (
-        <p data-testid="agy-tokens" className="min-w-0 flex-[1_1_14rem] text-xs text-muted-foreground">{agyLine(agy, now)}</p>
-      ) : (
-        <div className="flex min-w-0 flex-[1_1_14rem] flex-wrap gap-x-4 gap-y-1.5">
-          <Bar label="5 hours" pct={a.five} resets={a.fiveResets} now={now} />
-          <Bar label="week" pct={a.week} resets={a.weekResets} now={now} />
-        </div>
-      )}
-      <button
-        type="button"
-        role="switch"
-        aria-checked={a.inPool}
-        aria-label={`${a.name} takes work in the run`}
-        title={a.inPool ? "In the run's accounts" : "Out of the run's accounts"}
-        disabled={disabled}
-        onClick={onSwitch}
-        className={cn("relative ml-auto inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50", a.inPool ? "bg-brand" : "bg-muted")}
-      >
-        <span className={cn("block size-3.5 rounded-full bg-background shadow transition-transform", a.inPool ? "translate-x-4.5" : "translate-x-0.5")} />
-      </button>
     </div>
   );
 }

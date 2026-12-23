@@ -15,7 +15,7 @@ const json = <A extends Answers>(answers: A) => ({ kind: "json" as const, answer
 const text = <A extends Answers>(answers: A) => ({ kind: "text" as const, answers });
 const post = <B extends z.ZodType, A extends Answers>(body: B, answers: A) => ({ kind: "json" as const, body, answers });
 
-export const ROUTES = {
+const OTHER_ROUTES = {
   "GET /api/state": json({ 200: s.State }),
   "GET /api/phone": json({ 200: s.PhoneAnswer }),
   "GET /api/trail": json({ 200: s.Trail, 404: s.ApiError }),
@@ -45,22 +45,6 @@ export const ROUTES = {
   "POST /api/send": post(s.SendBody, { 200: s.IdAnswer }),
   "POST /api/unsend": post(s.UnsendBody, { 200: s.Ok, 404: s.ApiError }),
   "POST /api/take": post(s.TakeBody, { 200: s.TakeAnswer }),
-  "POST /api/queue/set": post(s.QueueSetBody, { 200: s.QueueSetAnswer, 409: s.QueueStale }),
-  "POST /api/queue/move": post(s.QueueMoveBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
-  "POST /api/queue/map": post(s.QueueMapBody, { 200: s.QueueMapAnswer, 409: s.QueueStale }),
-  "POST /api/queue/move_map": post(s.QueueMoveMapBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
-  "POST /api/queue/pause": post(s.QueuePauseBody, { 200: s.QueueAnswer }),
-  "POST /api/queue/parallel": post(s.QueueParallelBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
-  "POST /api/queue/agent": post(s.QueueAgentBody, { 200: s.QueueAnswer }),
-  "POST /api/queue/agents": post(s.QueueAgentsBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
-  "POST /api/queue/options": post(s.QueueOptionsBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
-  "POST /api/queue/job": post(s.QueueJobBody, { 200: s.QueueJobAnswer }),
-  "POST /api/queue/integrate": post(s.QueueIntegrateBody, { 200: s.QueueIntegrateAnswer }),
-  "POST /api/queue/land": post(s.QueueLandBody, { 200: s.QueueLandAnswer }),
-  "POST /api/queue/remove_job": post(s.QueueRemoveJobBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
-  "POST /api/queue/stop": post(s.QueueStopBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
-  "POST /api/queue/add": post(s.QueueAddBody, { 200: s.QueueAddAnswer }),
-  "POST /api/queue/remove": post(s.QueueRemoveBody, { 200: s.QueueRemoveAnswer }),
   "POST /api/events": post(s.EventBody, { 200: s.EventAnswer }),
   "POST /api/night/start": post(s.NightStartBody, { 200: s.NightAnswer }),
   "POST /api/night/stop": post(s.NightStopBody, { 200: s.NightAnswer }),
@@ -71,7 +55,6 @@ export const ROUTES = {
   "POST /api/run/integrate": post(s.RunIntegrateBody, { 200: s.QueueAnswer }),
   "POST /api/run/take": post(s.RunTakeBody, { 200: s.RunTakeAnswer }),
   "POST /api/run/done": post(s.RunDoneBody, { 200: s.QueueAnswer }),
-  "POST /api/queue/item_agent": post(s.QueueItemAgentBody, { 200: s.QueueAnswer }),
   "POST /api/run/seen": post(s.RunSeenBody, { 200: s.Ok }),
   "POST /api/agents/dismiss": post(s.AgentsDismissBody, { 200: s.Ok }),
   "POST /api/agents/clear-quiet": post(s.EmptyBody, { 200: s.ClearQuietAnswer }),
@@ -81,6 +64,31 @@ export const ROUTES = {
   "POST /api/restart": post(s.RestartBody, { 200: s.RestartAnswer, 409: s.RestartLanding }),
   "POST /api/ticket/:action": post(s.TicketActionBody, { 200: s.TicketActionOut }),
 } as const satisfies Record<string, RouteSpec>;
+
+const QUEUE_ROUTES = {
+  "POST /api/queue/set": post(s.QueueSetBody, { 200: s.QueueSetAnswer, 409: s.QueueStale }),
+  "POST /api/queue/move": post(s.QueueMoveBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/map": post(s.QueueMapBody, { 200: s.QueueMapAnswer, 409: s.QueueStale }),
+  "POST /api/queue/move_map": post(s.QueueMoveMapBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/pause": post(s.QueuePauseBody, { 200: s.QueueAnswer }),
+  "POST /api/queue/parallel": post(s.QueueParallelBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/agent": post(s.QueueAgentBody, { 200: s.QueueAnswer }),
+  "POST /api/queue/agents": post(s.QueueAgentsBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/agent_max": post(s.QueueAgentMaxBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/agent_hide": post(s.QueueAgentHideBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/options": post(s.QueueOptionsBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/job": post(s.QueueJobBody, { 200: s.QueueJobAnswer }),
+  "POST /api/queue/integrate": post(s.QueueIntegrateBody, { 200: s.QueueIntegrateAnswer }),
+  "POST /api/queue/land": post(s.QueueLandBody, { 200: s.QueueLandAnswer }),
+  "POST /api/queue/remove_job": post(s.QueueRemoveJobBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/stop": post(s.QueueStopBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/add": post(s.QueueAddBody, { 200: s.QueueAddAnswer }),
+  "POST /api/queue/remove": post(s.QueueRemoveBody, { 200: s.QueueRemoveAnswer }),
+  "POST /api/queue/item_agent": post(s.QueueItemAgentBody, { 200: s.QueueAnswer }),
+} as const satisfies Record<string, RouteSpec>;
+
+/** Two lists joined by name: written out as one, the type is longer than TypeScript will put in a declaration (TS7056). */
+export const ROUTES: typeof OTHER_ROUTES & typeof QUEUE_ROUTES = { ...OTHER_ROUTES, ...QUEUE_ROUTES };
 
 export type RouteName = keyof typeof ROUTES;
 

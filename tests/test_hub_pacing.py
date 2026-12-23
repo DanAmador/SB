@@ -211,6 +211,9 @@ class FitUnits:
         fit = lambda n: self.sup._fit("main", self.inst("main"), "sonnet", {"main": [n, 0.05 * n]}, self.clock.t)
         self.assertIsNotNone(fit(sbhub.MAX_PER_AGENT - 1)[0])
         self.assertEqual(fit(sbhub.MAX_PER_AGENT)[::2], (None, ""))  # busy only: no note
+        self.edit("main", max=2)  # the owner's own limit
+        self.assertIsNotNone(fit(1)[0])
+        self.assertIsNone(fit(2)[0])
 
     def test_more_five_hour_usage_remaining_wins_even_if_other_resets_sooner(self):
         got = self.first(ev(0.20, week_resets=R + 5 * 86400), ev(0.50, week_resets=R + 2 * 86400))
@@ -288,6 +291,7 @@ class StopUnits:
         self.probe_out = {"main": '{"type":"assistant","error":"authentication_failed"}\n'}
         self.sup._probe()
         self.assertEqual(self.inst("main")["login"], "expired")
+        self.assertEqual(self.inst("main")["login_at"], self.clock.t)  # the page says since when
         self.assertEqual(self.pick(self.item(agent="main"))[0], None)  # a signed-out agent takes nothing
         self.assertIn("main is signed out", self.pick(self.item())[1])
         row = self.hub.state()["agents"]["sign-in:main"]
@@ -303,6 +307,7 @@ class StopUnits:
         self.clock.t += sbhub.IDLE_USAGE
         self.sup._probe()  # the probe signs it back in
         self.assertIsNone(self.inst("main")["login"])
+        self.assertNotIn("login_at", self.inst("main"))
         self.assertNotIn("sign-in:main", self.hub.state()["agents"])
         self.assertEqual(self.pick(self.item())[0], "main")
 

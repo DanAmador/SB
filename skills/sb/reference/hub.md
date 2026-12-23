@@ -166,10 +166,10 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   error naming it, never dropped. A pin survives a stop, a queue again and a hub restart. The `sb_queue` MCP
   tool's `agent` is not an account: it is the session in charge of the map (like the CLI's `--by`). Each Claude worker streams its account's usage (5-hour and
   weekly window, reset times); with nothing running the hub reads it with a one-line Haiku call, every
-  10 minutes while items wait, else every 30 minutes for each pool account so the board's Usage panel has
+  10 minutes while items wait, else every 30 minutes for each pool account so the board's Models tab has
   a reading (`SB_HUB_IDLE_USAGE=0` in the hub's environment turns the idle reads off). A Codex
   account's use is read every 10 minutes from its session files (`$CODEX_HOME/sessions`), for the board's
-  Usage panel only: Codex is not paced (`SB_HUB_CODEX_USAGE=0` turns the reads off). Each finished Codex
+  Models tab only: Codex is not paced (`SB_HUB_CODEX_USAGE=0` turns the reads off). Each finished Codex
   ticket's own session file gives its cost (the rise in 5-hour use), averaged per account apart from Claude's,
   so the panel can say how many more Codex tickets fit; before the first it says there is no estimate yet.
   Every hour the hub tries each Codex account's sandbox (`codex sandbox -- true`, no model call); one that
@@ -184,10 +184,11 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `cache_read_tokens` and `total_tokens`; `agy models` lists models only; its quota is fetched inside the CLI
   (`retrieveUserQuotaSummary`) and never written to `~/.gemini`. So agy is shown, not paced: as its workers
   run, the hub adds each run's tokens to the agent's `tokens` (today's totals, second passes run on agy
-  included; the last run's; and the average per finished ticket, its worker alone), the Usage panel shows
+  included; the last run's; and the average per finished ticket, its worker alone), the Models tab shows
   them, and each ticket's tokens go on its note with the rest of its spend (agy names no dollar cost).
   `SB_HUB_AGY_USAGE=0` turns the token totals off. With no reading to pace by, an agy agent takes up to
-  `MAX_PER_AGENT` workers at once and is ranked as `AgyDriver.fit` says. Its quota stop, `RESOURCE_EXHAUSTED (code
+  `MAX_PER_AGENT` workers at once (as does any account, unless its limit on the Models tab says 1 to 8:
+  `/api/queue/agent_max`, kept as `max` on its entry) and is ranked as `AgyDriver.fit` says. Its quota stop, `RESOURCE_EXHAUSTED (code
   429): Individual quota reached ... Resets in 95h53m12s`, parks it until now plus that time (an hour when
   none is named) and the ticket goes back to the front for another pool account; `You are not logged into
   Antigravity` signs it out, Home asks the owner to run `agy` and sign in, and the usage probe runs
@@ -338,7 +339,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   - **The main folder never changes**: a layer or a branch above it checked out in the main folder stops the
     landing with that said.
   - **Order**: tickets of one layer run side by side, each in its own worktree (up to `git config sb.parallel`
-    when the repo sets it, else 4; two whose named paths meet wait for each other, a ticket naming no path
+    when the repo sets it (1 to 8, or `auto`: all that share no files, up to 8; the Models tab sets it), else 4; two whose named paths meet wait for each other, a ticket naming no path
     meets none), and land one at a time. A ticket of a higher layer starts only once no ticket of a lower layer
     of its stack, in its repo, is queued or at work (running, recheck, handed); its card says
     `comes after <key> on the lower layer <branch>`. While layer tickets run, no other ticket of the repo
