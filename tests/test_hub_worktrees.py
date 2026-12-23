@@ -114,9 +114,18 @@ class WorktreeTest(RunnerCase):
         night = self.hub.night_start(drain=False)["night"]["id"]
         tree_work = self.root / "kept-work"
         tree_empty = self.root / "kept-empty"
+        tree_layer_seed = self.root / "layer-seed"
+        tree_layer_empty = self.root / "kept-layer-empty"
+        tree_layer_work = self.root / "kept-layer-work"
         git(self.repo, "worktree", "add", "-q", "-b", "sb/kept-work", str(tree_work))
         git(self.repo, "worktree", "add", "-q", "-b", "sb/kept-empty", str(tree_empty))
+        git(self.repo, "worktree", "add", "-q", "-b", "stack/a", str(tree_layer_seed))
+        add_commit(tree_layer_seed, "one/layer.txt", "another ticket on stack/a\n", "layer seed")
+        git(self.repo, "worktree", "remove", "--force", str(tree_layer_seed))
+        git(self.repo, "worktree", "add", "-q", "-b", "sb/kept-layer-empty", str(tree_layer_empty), "stack/a")
+        git(self.repo, "worktree", "add", "-q", "-b", "sb/kept-layer-work", str(tree_layer_work), "stack/a")
         work_sha = add_commit(tree_work, "one/done.txt", "work for repo/one/001\n", "Ticket: repo/one/001")
+        layer_work_sha = add_commit(tree_layer_work, "one/layer-work.txt", "work for repo/one/004\n", "Ticket: repo/one/004")
         add_commit(self.repo, "one/done.txt", "the owner's line\n", "owner conflict")
 
         state_path = self.hub.home / "state.json"
@@ -128,6 +137,18 @@ class WorktreeTest(RunnerCase):
             {"key": "repo/one#2", "kind": "ticket", "state": "failed", "night": night, "tree": str(tree_empty),
              "branch": "sb/kept-empty", "commit": None, "base_sha": git(self.repo, "rev-parse", "HEAD^"),
              "log": str(self.root / "2.log"), "note": "could not land: nothing"},
+            {"key": "repo/one#3", "kind": "ticket", "state": "failed", "night": night, "repo": str(self.repo),
+             "layer": "stack/a", "tree": str(tree_layer_work), "branch": "sb/kept-layer-work", "commit": None,
+             "base_sha": git(self.repo, "rev-parse", "stack/a"), "log": str(self.root / "3.log"),
+             "note": "could not land: its commits conflict"},
+            {"key": "repo/one#4", "kind": "ticket", "state": "failed", "night": night, "repo": str(self.repo),
+             "layer": "stack/a", "tree": str(tree_layer_empty), "branch": "sb/kept-layer-empty", "commit": None,
+             "base_sha": git(self.repo, "rev-parse", "stack/a"), "log": str(self.root / "4.log"),
+             "note": "could not land: nothing"},
+            {"key": "repo/one#5", "kind": "ticket", "state": "failed", "night": night, "repo": str(self.repo),
+             "layer": "stack/gone", "tree": str(tree_layer_work), "branch": "sb/kept-layer-work", "commit": None,
+             "base_sha": git(self.repo, "rev-parse", "stack/a"), "log": str(self.root / "5.log"),
+             "note": "could not land: its layer branch stack/gone is gone"},
         ]
         state_path.write_text(json.dumps(saved), encoding="utf-8")
 
@@ -137,11 +158,20 @@ class WorktreeTest(RunnerCase):
         self.assertTrue(hub_git.landing_failed(by_key["repo/one#1"]))
         self.assertIsNone(by_key["repo/one#2"].get("commit"))
         self.assertFalse(hub_git.landing_failed(by_key["repo/one#2"]))
-        # Land again (recheck_now) takes the backfilled item and refuses the empty one.
+        self.assertEqual(by_key["repo/one#3"]["commit"], layer_work_sha)
+        self.assertTrue(hub_git.landing_failed(by_key["repo/one#3"]))
+        self.assertIsNone(by_key["repo/one#4"].get("commit"))
+        self.assertFalse(hub_git.landing_failed(by_key["repo/one#4"]))
+        self.assertIsNone(by_key["repo/one#5"].get("commit"))
+        self.assertFalse(hub_git.landing_failed(by_key["repo/one#5"]))
+        # Land again (recheck_now) takes the backfilled items and refuses the empty ones.
         self.assertEqual(reloaded.recheck_now("repo/one#1"), {"ok": True})
         self.assertEqual({i["key"]: i for i in reloaded.state()["queue"]["items"]}["repo/one#1"]["state"], "recheck")
-        with self.assertRaises(ValueError):
-            reloaded.recheck_now("repo/one#2")
+        self.assertEqual(reloaded.recheck_now("repo/one#3"), {"ok": True})
+        self.assertEqual({i["key"]: i for i in reloaded.state()["queue"]["items"]}["repo/one#3"]["state"], "recheck")
+        for empty_key in ("repo/one#2", "repo/one#4", "repo/one#5"):
+            with self.assertRaises(ValueError):
+                reloaded.recheck_now(empty_key)
 
 
 # sk4te's real .sb/checks (2026-11-16), its compile line marked to run in the checkout after landing

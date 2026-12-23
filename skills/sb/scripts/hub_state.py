@@ -663,7 +663,10 @@ class Hub:
             if isinstance(i, dict):
                 i.setdefault("started", None)
                 if i.get("kind") == "ticket" and i.get("state") == "failed" and i.get("tree") and not i.get("commit"):
-                    sha = hub_git.worktree_commit(i["tree"])
+                    repo = i.get("repo") or hub_git.project_root(i["tree"])
+                    layer = i.get("layer")
+                    onto = hub_git.layer_tip(repo, layer) if layer else "HEAD"
+                    sha = hub_git.worktree_commit(i["tree"], repo, onto) if onto else None
                     if sha:
                         i["commit"] = sha
         self._sync_maps(self._data["queue"])  # a queue saved before maps: its maps in their first tickets' order
