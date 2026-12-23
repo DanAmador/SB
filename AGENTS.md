@@ -29,7 +29,7 @@ Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a
 - Python-only change: run the one test file, then `run_parallel.py` once before you commit.
 
 ## Traps
-- A test run changes no tracked file: a recording that differs fails and names the command that saves it, `SB_UPDATE_FIXTURES=1 python3 tests/<file>.py <Class>.<test>` (`tests/recordings.py`; refused inside a hub check). Look at the diff, then stage by name (`git add path`).
+- Tests rewrite the tracked contract fixtures: stage by name (`git add path`), never `git add -A` or `git commit -a`.
 - The shell is zsh: put lists in arrays, not space-separated strings; a glob with no match is an error.
 - Never restart the hub with `launchctl kickstart -k`: its SIGTERM ends the workers. Use `skills/sb/scripts/sbhub_service.sh restart`.
 - Shared files that collide at landing: `sbhub.py`, `guard_git.py`, `hub_supervisor.py`, `README.md`. A ticket that may edit one lists it in its `paths`, so the queue runs it alone on that file.

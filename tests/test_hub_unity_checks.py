@@ -269,7 +269,7 @@ class UnityLandingTest(RunnerCase):
         [state] = mid  # mid-check, with no lock: a hub that stopped here backs the landing out (UnlandTest)
         self.assertEqual(state["locks"], {})
         self.assertEqual(state["queue"]["checking"]["repo/one#1"]["key"], "repo/one#1")
-        state_fixture(self, state, "checking.json")  # the page must read a hub mid-check too
+        state_fixture(state, self.root, "checking.json")  # the page must read a hub mid-check too
 
 
 class AfterLandingTest(SupCase):
