@@ -20,6 +20,7 @@ import { useBoard } from "./context.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { isClip, PictureViewer } from "./PictureViewer.tsx";
 import { GoodEnough } from "./EndedRuns.tsx";
+import { WhatHappened } from "./WhatHappened.tsx";
 
 const ENDED_ICON: Readonly<Partial<Record<StatusKind | "unknown", typeof IconCircleCheck>>> = { done: IconCircleCheck, landed: IconGitCommit, short: IconX, stopped: IconBan };
 
@@ -97,6 +98,7 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
           </Button>
         )}
       </div>
+      <WhatHappened itemKey={run.key} item={item ?? null} run={shown} paths={ix.byKey.get(run.key)?.paths ?? []} />
       <Tabs defaultValue={pictures.length > 0 ? "pictures" : "checks"} key={run.key}>
         <TabsList aria-label="Run details" className="w-full">
           <TabsTrigger value="pictures">{`Pictures${pictures.length > 0 ? ` ${String(pictures.length)}` : ""}`}</TabsTrigger>

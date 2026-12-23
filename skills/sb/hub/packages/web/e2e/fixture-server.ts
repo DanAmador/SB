@@ -399,7 +399,17 @@ createServer((req, res) => {
       // a worker that adds one line per read and answers a message it was handed, as the hub's log reader would show it
       const u = new URL(req.url ?? "", "http://x").searchParams;
       const key = u.get("key") ?? "";
-      if (!queue.items.some((i) => i.key === key)) { send(res, 404, { ok: false, error: "no such item" }); return; }
+      const of = queue.items.find((i) => i.key === key);
+      if (of === undefined) { send(res, 404, { ok: false, error: "no such item" }); return; }
+      if (u.has("try")) {
+        // one try, as the hub answers it for an item with no stages: only the last one's steps are known; takes no message
+        const n = Number(u.get("try"));
+        const last = of.state === "failed" && of.tries > 0 ? of.tries : of.tries + 1;
+        if (!(n >= 1 && n <= last)) send(res, 404, { ok: false, error: "no such try" });
+        else if (n < last) send(res, 200, ItemFeed.parse({ log: null, offset: 0, events: [], live: false, cut: false, note: "not recorded" }));
+        else send(res, 200, ItemFeed.parse({ log: "5.log", offset: READ, events: FEED, live: of.state === "running", cut: false }));
+        return;
+      }
       const after = u.get("log") === "5.log" ? Number(u.get("after") ?? "0") : 0;
       const reads = Math.floor(after / READ);
       const shown = after % READ;

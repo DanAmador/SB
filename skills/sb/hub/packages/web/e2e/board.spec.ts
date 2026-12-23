@@ -87,7 +87,7 @@ test("Run shows one row per worker run, the silent one amber, never a chat sessi
   await expect(sheet.getByRole("link", { name: "Open in Obsidian" }).first()).toHaveAttribute("href", /^obsidian:/);
   await expect(sheet.getByRole("link", { name: "Map" })).toHaveAttribute("href", /^obsidian:/);
   // the worker's log is here, not on its row
-  await expect(sheet.getByRole("link", { name: "Log" })).toHaveAttribute("href", /^obsidian:\/\/open\?path=%2Fvault%2Fruns%2F2026-11-13-board%2F5\.log$/);
+  await expect(sheet.getByRole("link", { name: "Log", exact: true })).toHaveAttribute("href", /^obsidian:\/\/open\?path=%2Fvault%2Fruns%2F2026-11-13-board%2F5\.log$/);
   await expect(sheet.getByRole("button", { name: "Message" })).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Stop" })).toBeVisible();
   await page.keyboard.press("Escape");

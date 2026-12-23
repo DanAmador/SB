@@ -21,10 +21,10 @@ import { cn } from "@/lib/utils";
 import { who } from "@/lib/who.ts";
 import { Checks, Pictures, StateIcon, WhoLabels } from "./bits.tsx";
 import { AnswerBox } from "./QuestionCard.tsx";
-import { LiveFeed } from "./LiveFeed.tsx";
 import { SteerBlock } from "./SteerBlock.tsx";
 import { AccountPicker } from "./AccountPicker.tsx";
 import { useBoard } from "./context.tsx";
+import { WhatHappened } from "./WhatHappened.tsx";
 import { GoodEnough, LandAgain } from "./EndedRuns.tsx";
 
 /** The ticket's last queue item: on the line, else the cleared one that ended last. Exported for its test. */
@@ -163,7 +163,7 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
           </Block>
         )}
         {t?.checks.length === 0 && <p className="text-sm text-warn">It has no checks, so it cannot be queued until its map has some.</p>}
-        {i !== null && (i.state === "running" || i.state === "review") && <LiveFeed itemKey={itemKey} paths={t?.paths ?? []} running={i.state === "running"} />}
+        <WhatHappened itemKey={itemKey} item={i} run={null} paths={t?.paths ?? []} />
         <QueueActions itemKey={itemKey} />
         {d !== undefined && d.asks.length > 0 && !isJob && <AsksBlock itemKey={itemKey} asks={d.asks} open={d.open} />}
         {t && !isJob && <SteerBlock t={t} running={i?.state === "running" || i?.state === "review"} />}

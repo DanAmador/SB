@@ -2,9 +2,10 @@
  * A worker's live feed: GET /api/item/feed polled with a cursor, so each poll carries only what its log gained.
  * The hub reads the log the worker writes anyway; nothing runs while no feed is open.
  */
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import type { FeedEvent } from "@sb-hub/contract";
-import { get } from "./api.ts";
+import type { FeedEvent, QueueItem, Run } from "@sb-hub/contract";
+import { get, HubError } from "./api.ts";
 
 export const FEED_MS = 2000;
 /** The most events a feed keeps; older ones fall off the top. */
@@ -58,6 +59,54 @@ export function useFeed(key: string, on: boolean): Feed {
   return feed;
 }
 
+/** The hub's 404: it knows no such run, item or try. */
+const orNull = (e: unknown): null => {
+  if (e instanceof HubError && e.status === 404) return null;
+  throw e;
+};
+
+/** One ended try's steps, read once and kept; null when the hub knows no such try. `run` tells apart two runs of one ticket. */
+export const useTryFeed = (key: string, n: number, run: string, on: boolean) =>
+  useQuery({
+    queryKey: ["try-feed", key, n, run],
+    queryFn: () => get("GET /api/item/feed", { key, try: String(n) }).catch(orNull),
+    enabled: on,
+    staleTime: Infinity,
+    retry: 1,
+  });
+
+/** The queue item a run was, stages and all: in the list of the night it ended in, or among the items cleared off the queue. */
+async function itemOf(run: Run): Promise<QueueItem | null> {
+  if (run.ended === null) return null;
+  const ended = run.ended;
+  const same = (i: QueueItem): boolean => i.key === run.key && i.ended === ended;
+  const { nights } = await get("GET /api/nights");
+  for (const n of nights) {
+    if (n.started > ended || (n.ended !== null && n.ended < (run.started ?? ended))) continue;
+    const found = (await get("GET /api/night", { id: n.id }).catch(orNull))?.night.items.find(same);
+    if (found !== undefined) return found;
+  }
+  // newest first, so an old one is at the end of what ended since
+  const limit = 500;
+  const page = await get("GET /api/history", { since: String(ended), limit: String(limit) });
+  const found = page.items.find(same);
+  if (found !== undefined || page.total <= limit) return found ?? null;
+  return (await get("GET /api/history", { since: String(ended), limit: String(limit), offset: String(page.total - limit) })).items.find(same) ?? null;
+}
+
+/** An ended run and its queue item, for a page that holds neither: `run` when the page has it, else the key's last run. Read once. */
+export const usePastRun = (key: string, run: Run | null, on: boolean) =>
+  useQuery({
+    queryKey: ["past-run", key, run?.ended ?? null],
+    queryFn: async () => {
+      const it = run ?? (await get("GET /api/run", { key }).catch(orNull))?.run ?? null;
+      return it === null ? null : { run: it, item: await itemOf(it) };
+    },
+    enabled: on,
+    staleTime: Infinity,
+    retry: 1,
+  });
+
 /** One line of the feed as the page draws it: a tool call carries its result once it came. */
 export type FeedRow =
   | { readonly k: "say"; readonly text: string }
@@ -81,6 +130,12 @@ export function rowsOf(events: readonly FeedEvent[]): FeedRow[] {
     } else rows.push(e);
   }
   return rows;
+}
+
+/** Only what went wrong: the failed steps, and the last thing the worker said (a plain log's last line when it has no sentences). */
+export function problemsOf(rows: readonly FeedRow[]): FeedRow[] {
+  const said = rows.findLast((r) => r.k === "say") ?? rows.findLast((r) => r.k === "line");
+  return rows.filter((r) => r === said || (r.k === "tool" && r.result?.ok === false) || (r.k === "end" && !r.ok));
 }
 
 /** The worker's own last sentence: what it says it is doing now. */
