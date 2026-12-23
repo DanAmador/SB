@@ -18,6 +18,9 @@ export type StatusTone = "ok" | "warn" | "bad" | "brand" | "muted";
  */
 export type MainAction = "good enough" | "land again" | "queue it" | "none";
 
+/** The badge tone that draws each status tone. */
+export const BADGE_TONE: Readonly<Record<StatusTone, "ok" | "warn" | "bad" | "brand" | "neutral">> = { ok: "ok", warn: "warn", bad: "bad", brand: "brand", muted: "neutral" };
+
 export interface ItemStatus {
   readonly kind: StatusKind;
   /** One item: 'landed, needs your look'. */

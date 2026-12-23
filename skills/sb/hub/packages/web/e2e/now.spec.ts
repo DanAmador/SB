@@ -1,4 +1,19 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+
+const FIX = join(import.meta.dirname, "../../contract/fixtures");
+const recorded = (name: string): unknown => JSON.parse(readFileSync(join(FIX, name), "utf8"));
+/** The programs a real hub installed, with the model each runs per size. */
+const INSTALLED = (recorded("state.json") as { body: { installed: Record<string, unknown> } }).body.installed;
+/** The notes a real hub put on a ticket in its checks and on one in its second pass. */
+const STAGES = (recorded("night/state.json") as { queue: { items: { stages?: { state: string; note: string }[] }[] } }).queue.items.flatMap((i) => i.stages ?? []);
+const noteOf = (state: string): string => STAGES.find((x) => x.state === state)?.note ?? "";
+
+// a route still fetching when its test ends would fail the next one
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
 
 /** No run is live and the queue holds only a close-off job, as between runs; today has one run done and one short. */
 async function between(page: Page): Promise<void> {
@@ -80,3 +95,57 @@ test("on a phone the Now panel is a fold above the view", async ({ page }) => {
   await expect(fold.getByRole("region", { name: "Queued" })).toBeHidden();
   await page.screenshot({ path: test.info().outputPath("now-375.png"), fullPage: true });
 });
+
+/** A worker on Codex and one on Claude, and two tickets in their checks, one of them on Antigravity. */
+async function running(page: Page): Promise<void> {
+  await page.request.post("/api/__between");
+  await page.route("**/api/state", async (route) => {
+    const res = await route.fetch();
+    const s = (await res.json()) as { installed: Record<string, unknown>; queue: { items: Record<string, unknown>[] } };
+    s.installed = { ...s.installed, codex: INSTALLED.codex, agy: INSTALLED.agy };
+    const more: Record<string, Record<string, unknown>> = {
+      "demo/board#5": { runner: "codex", model: "opus" },
+      "demo/board#8": { model: "sonnet" },
+      "other/site#3": { model: "sonnet" },
+      "other/site#5": { runner: "agy", model: "sonnet", state: "checking", note: noteOf("checking") },
+      "demo/board#4": { runner: "main", model: "opus", note: noteOf("review") },
+    };
+    s.queue.items = s.queue.items.map((i) => ({ ...i, ...more[String(i.key)] }));
+    await route.fulfill({ response: res, json: s });
+  });
+}
+
+for (const width of [1440, 375]) {
+  test(`each running row and row in checks says model, program, state and time, at ${String(width)} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width < 500 ? 800 : 900 });
+    await running(page);
+    await page.goto("/next/?view=run");
+    const list = page.getByRole("list", { name: "Running now" });
+    await expect(list.locator(":scope > li")).toHaveCount(5);
+    const reads = async (key: string, model: string, program: string, state: string, time: RegExp, doing: string | RegExp): Promise<void> => {
+      const row = list.locator(`:scope > li[data-key='${key}']`);
+      await expect(row.getByTestId("who-model")).toHaveText(model);
+      await expect(row.getByTestId("who-program")).toHaveText(program);
+      await expect(row.getByTestId("row-state")).toHaveText(state);
+      await expect(row.getByTestId("row-meta")).toHaveText(time);
+      await expect(row.getByTestId("row-doing")).toContainText(doing);
+    };
+    await reads("demo/board#5", "gpt-6.3-astra", "Codex", "running", /^codex · \d+ min · try 3 of 5$/, "running the tests");
+    await reads("demo/board#8", "sonnet", "Claude Code", "running", /^main · \d+ min$/, "reading the usage file");
+    await reads("other/site#5", "gemini-4-neon-medium", "Antigravity", "in checks", /^agy · \d+ min$/, "its worker ended; its checks run");
+    await reads("demo/board#4", "opus", "Claude Code", "in checks", /^main · \d+ min$/, "the review runs on main");
+    // Report and Log are in the ticket panel; a worker's row keeps Message
+    await expect(list.getByRole("link", { name: /^(Report|Review|Log)$/ })).toHaveCount(0);
+    await expect(list.locator(":scope > li[data-key='demo/board#5']").getByRole("button", { name: /^Message the worker on/ })).toBeVisible();
+    // no label is cut off
+    const cut = await list.locator("[data-testid=who-model], [data-testid=who-program], [data-testid=row-state], [data-testid=row-meta]").evaluateAll((all) => {
+      const edge = (e: Element): DOMRect => (e.closest("ul") as Element).getBoundingClientRect();
+      return all.filter((e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > edge(e).right + 1).map((e) => e.textContent);
+    });
+    expect(cut).toEqual([]);
+    // tall enough that the whole list is on screen, clear of the sticky header
+    await page.setViewportSize({ width, height: 1300 });
+    await list.screenshot({ path: test.info().outputPath(`running-${String(width)}.png`) });
+    await page.request.post("/api/__restore");
+  });
+}

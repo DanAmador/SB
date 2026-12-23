@@ -13,12 +13,13 @@ import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { QueueItem, TicketRow } from "@sb-hub/contract";
 import { addable, agentOf, ago, dur, firstLine, folder, itemProject, itemTitle, liveOf, mapTitle, openState, plainReason, projOf, type RowState, type TicketIndex } from "@/lib/board.ts";
-import { canQueueAgain, itemStatus, type StatusTone } from "@/lib/status.ts";
+import { BADGE_TONE, canQueueAgain, itemStatus, type StatusTone } from "@/lib/status.ts";
 import { useTicketDetail } from "@/lib/hub.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
 import { cn } from "@/lib/utils";
-import { Checks, Pictures, StateIcon } from "./bits.tsx";
+import { who } from "@/lib/who.ts";
+import { Checks, Pictures, StateIcon, WhoLabels } from "./bits.tsx";
 import { AnswerBox } from "./QuestionCard.tsx";
 import { LiveFeed } from "./LiveFeed.tsx";
 import { SteerBlock } from "./SteerBlock.tsx";
@@ -30,7 +31,6 @@ import { GoodEnough, LandAgain } from "./EndedRuns.tsx";
 export const lastItem = (items: readonly QueueItem[], cleared: readonly QueueItem[] | undefined, key: string): QueueItem | null =>
   items.find((x) => x.key === key) ?? (cleared ?? []).filter((x) => x.key === key).reduce<QueueItem | null>((a, b) => (a === null || (b.ended ?? 0) > (a.ended ?? 0) ? b : a), null);
 
-const BADGE: Readonly<Record<StatusTone, "ok" | "warn" | "bad" | "brand" | "neutral">> = { ok: "ok", warn: "warn", bad: "bad", brand: "brand", muted: "neutral" };
 const ROW_TONE: Readonly<Record<RowState, StatusTone>> = {
   "can run now": "ok",
   "can run after another": "ok",
@@ -130,7 +130,7 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
   const mapUri = t?.links.map ?? i?.links.map ?? obsidian(d?.map_uri);
   const board = i?.links.board ?? t?.links.board ?? null;
   const why = firstLine(t?.why ?? (i?.kind === "job" ? i.prompt : ""));
-  const buttons: [string, string | null][] = [["Open in Obsidian", ticketUri], ["Map", mapUri], ["Run board", board], ["Report", i?.links.report ?? null], ["Log", i?.links.log ?? null]];
+  const buttons: [string, string | null][] = [["Open in Obsidian", ticketUri], ["Map", mapUri], ["Run board", board], ["Report", i?.links.report ?? null], ["Review", i?.links.review ?? null], ["Log", i?.links.log ?? null]];
   const shown = buttons.filter((x): x is [string, string] => x[1] !== null);
   return (
     <>
@@ -138,7 +138,7 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
         <SheetTitle>{title}</SheetTitle>
         <SheetDescription className="flex flex-wrap items-center gap-2">
           <span>{where}</span>
-          {badge !== null && <Badge tone={BADGE[badge.tone]} data-testid="sheet-badge">{badge.words}</Badge>}
+          {badge !== null && <Badge tone={BADGE_TONE[badge.tone]} data-testid="sheet-badge">{badge.words}</Badge>}
         </SheetDescription>
         {why && <p className="line-clamp-1 text-sm text-muted-foreground">{why}</p>}
         {shown.length > 0 && (
@@ -152,6 +152,9 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
       <div className="flex flex-col gap-5 px-6 py-5">
         {i && (
           <Block title="In the queue">
+            <p className="flex flex-wrap gap-1 empty:hidden">
+              <WhoLabels who={who(state.installed, i)} />
+            </p>
             <p className="text-sm">{status}</p>
             {st?.kind === "waiting" && <p className="text-sm text-warn">{firstLine(i.note)}</p>}
             {(st?.kind === "landed" || st?.kind === "short" || st?.kind === "stopped") && <p className={cn("text-sm", st.tone === "bad" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
