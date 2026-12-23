@@ -2798,7 +2798,8 @@ class Hub:
         return path, hub_run._tail(path, 0, hub_base.LOG_SERVED) if what == "log" else Path(path).read_text(encoding="utf-8", errors="replace")
 
     def note_stage_log(self, key: str, log: str, start: int) -> None:
-        """Save a separate log's file name and starting byte (such as the merge fixer's) on the item's newest stage."""
+        """Save a separate log's file name and starting byte (such as the merge fixer's) on the item's newest stage.
+        A running stage that already names its worker's log keeps it: that is where the try's steps are."""
         name = os.path.basename(str(log))
         if not name:
             return
@@ -2807,7 +2808,7 @@ class Hub:
             if item is None:
                 return
             stages = item.get("stages")
-            if stages:
+            if stages and not (stages[-1]["state"] == "running" and stages[-1].get("log")):
                 stages[-1]["log"] = name
                 stages[-1]["log_from"] = int(start)
                 self._save()
@@ -2890,6 +2891,11 @@ class Hub:
                         path, start = run["log"], int(run.get("start") or 0)
                     else:
                         path, start = (item or {}).get("log"), int((item or {}).get("log_start") or 0)
+                    # until its worker starts (or when it never did), the item still names an earlier try's log
+                    held = (os.path.basename(str(path or "")), start)
+                    if any(int(s.get("try") or 0) != try_num and (s.get("log"), s.get("log_from")) == held
+                           for _, s in running):
+                        return {"log": None, "offset": 0, "events": [], "live": run is not None, "cut": False}
                 else:
                     return {"log": None, "offset": 0, "events": [], "live": False, "cut": False, "note": "not recorded"}
                 is_live = (run is not None) and (try_num == last_try) and (stop is None)

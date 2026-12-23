@@ -68,6 +68,7 @@
      "folder": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one",
      "key": "repo/one#1",
      "log": "/tmp/sb/Vault/wayfinder/repo/runs/2026-11-13-one/1-integrate.log",
+     "log_start": 0,
      "repo": "/tmp/sb/game",
      "sha": "0000000000000000000000000000000000000000",
      "tree": "/tmp/sb/hub/worktrees/repoA-000000/repo-one-001"
@@ -111,6 +112,8 @@
      {
       "agent": "main",
       "at": 1794528000.0,
+      "log": "1.log",
+      "log_from": 0,
       "model": "sonnet",
       "note": "starting",
       "state": "running",
@@ -135,6 +138,8 @@
      {
       "agent": "main",
       "at": 1794528000.0,
+      "log": "1-integrate.log",
+      "log_from": 0,
       "model": "sonnet",
       "note": "in its Unity stage: the integrator builds and plays it on the main folder",
       "state": "running",

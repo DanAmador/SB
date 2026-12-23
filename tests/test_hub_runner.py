@@ -317,6 +317,7 @@ def state_fixture(state, root, name, folder="state", subs=None):
     text = re.sub(r"\b[0-9a-f]{40}\b", "0" * 40, text)
     text = re.sub(r"\b[0-9a-f]{9}\b", "0" * 9, text)
     text = re.sub(r"\d{4}-\d{2}-\d{2}-", "2026-11-13-", text)
+    text = re.sub(r'"created": "\d{4}-\d{2}-\d{2}"', '"created": "2026-11-13"', text)  # a ticket's day is today's
     # log_start and review_run.start are byte offsets into logs that hold temp/checkout paths, so their length
     # varies across worktrees and would rewrite tracked fixtures on every run
     text = re.sub(r'"(secs|pid|check_minutes|run_minutes|log_start|log_from|start)": [\d.e-]+', r'"\1": 0', text)

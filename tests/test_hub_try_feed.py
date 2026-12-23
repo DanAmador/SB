@@ -262,6 +262,28 @@ class OldTryAndSafetyTest(unittest.TestCase):
         self.assertEqual(body_sec["log"], "7-integrate.log")
         self.assertEqual(body_sec["events"], [{"k": "say", "text": "unity pass step"}])
 
+    def test_last_try_with_no_start_yet_never_serves_an_earlier_tries_steps(self):
+        # try 2 is taken but its worker has not started: the item still names try 1's log and start
+        item = {
+            "key": "proj/one#7", "kind": "ticket", "state": "running", "tries": 1, "note": "starting",
+            "run": str(self.run_dir), "log": str(self.log), "log_start": 0,
+            "stages": [
+                {"state": "running", "at": 1.0, "try": 1, "model": "sonnet", "agent": "main", "note": "w",
+                 "log": "7.log", "log_from": 0},
+                {"state": "queued", "at": 2.0, "try": 2, "model": "opus", "agent": "main", "note": ""},
+                {"state": "running", "at": 3.0, "try": 2, "model": "opus", "agent": "main", "note": "starting"},
+            ],
+        }
+        hub, port = self.make_hub([item])
+        code, body = self.get_json(port, f"/api/item/feed?key={quote('proj/one#7')}&try=2")
+        self.assertEqual((code, body["events"]), (200, []))
+
+        # a log a running stage already names is kept: a later separate log never replaces it
+        hub.note_stage_log("proj/one#7", str(self.run_dir / "7-merge-up.log"), 0)
+        self.assertEqual(hub._ever_find("proj/one#7")["stages"][-1]["log"], "7-merge-up.log")
+        hub.note_stage_log("proj/one#7", str(self.run_dir / "other.log"), 5)
+        self.assertEqual(hub._ever_find("proj/one#7")["stages"][-1]["log"], "7-merge-up.log")
+
     def test_note_stage_records_separate_unity_and_merge_fixer_logs(self):
         item = {"key": "proj/one#7", "kind": "ticket", "state": "running", "tries": 0, "note": "starting",
                 "log": str(self.log), "log_start": 0}
