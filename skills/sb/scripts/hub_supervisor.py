@@ -152,6 +152,10 @@ def _ran_on(name: str, model: str | None, item: Mapping[str, Any]) -> str:
 STUCK_BEHIND = re.compile(r"^blocked: after .*\(([^\s(),]+#\d+), [^()]*\): the map is stuck on it$")
 
 
+UNREAD_EVERY = 60  # seconds until an ended worker whose ticket could not be read is judged again
+LEFT_LANDING = 600  # seconds a landing's lock outlives its ended ticket before it is backed out and let go
+
+
 def stage_still_runs(item: Mapping[str, Any]) -> bool:
     """A restarted hub finds `item` in its stage: True when its integrator is the same process still running (it is
     adopted and judged when it ends), False when it died with the old hub (the stage is backed out, it lands again)."""
@@ -207,6 +211,7 @@ class Supervisor:
         # so Stop and every other event go on meanwhile; `serve` turns it on, tests of other things judge inline
         self.check_async = False
         self.checkers = {}  # item key -> the thread checking or landing it (its item is `checking` or `landing`)
+        self.unread: dict[str, tuple[Item, Run, bool, float]] = {}  # item key -> (item, run, over, when to look again)
         self.repo_checks = {}  # repo -> lock: one repo's checks and landings run one at a time, as in the tick
         self._mine = threading.local()  # (key, check id) of the check this thread runs: its writes carry that id
         self.runner.on_landing = self._landing_begun
@@ -402,6 +407,7 @@ class Supervisor:
         step(self._timers)  # every TIMERS_EVERY seconds: a due timer adds one event; nothing starts here
         step(self._stop_rechecks)  # before _rechecks, so a stopped ticket never lands again
         step(self._resume_checks)  # a check or landing an earlier hub left goes on, with no worker
+        step(self._left_landings)  # a lock a failed landing kept is let go
         step(self._reviews)  # a review that ended is judged before the night's end is looked for
         step(self._final_review)
         step(self._close_off)
@@ -1358,6 +1364,15 @@ class Supervisor:
 
     def _resume_check(self, item: Item) -> None:
         key, check = item["key"], dict(item.get("check") or {})
+        if key in self.unread:  # this hub could not read its ticket (_finish): judged once it can
+            was, run, over, at = self.unread[key]
+            if item.get("stop_asked"):
+                del self.unread[key]
+                self._stopped_in_checks(key)
+            elif self.hub.now() >= at:
+                del self.unread[key]
+                self._check(was, run, over)
+            return
         if item.get("integrate"):  # its stage could not be backed out (_unland): the owner looks
             name = self.kinds.of(item["integrate"].get("repo")).name
             self._end(key, "failed", note="the hub stopped during its {} stage and could not back it out: "
@@ -1398,6 +1413,31 @@ class Supervisor:
             run["session"], run["session_dir"] = item["session"], item.get("session_dir")
         was = {**item, "state": check.get("from") or "running"}  # a recheck's count goes on from where it was
         self._check(was, run, bool(check.get("over")), recheck=bool(check.get("recheck")), resumed=True)
+
+    def _left_landings(self) -> None:
+        """The net under every other path: a landing whose ticket ended `failed` or `skipped` LEFT_LANDING seconds ago
+        and still holds its repo's lock is backed out and the lock let go, so no ticket waits on it for ever
+        (2026-12-23: a failed Unity stage held the Editor for an hour). The ticket keeps its state."""
+        now = self.hub.now()
+        with self.hub._lock:
+            items = {i["key"]: dict(i) for i in self.hub._data["queue"]["items"]}
+            left = [(k, dict(v)) for k, v in self.hub._data["locks"].items() if v.get("landing")]
+        for k, held in left:
+            landing = held["landing"]
+            item = items.get(landing["key"])
+            if (item is None or item["state"] not in ("failed", "skipped") or item["key"] in self.checkers
+                    or item["key"] in self.procs or now - max(item.get("ended") or 0, held["at"]) < LEFT_LANDING):
+                continue
+            why = "its ticket ended and left its landing unjudged"
+            if item.get("integrate"):
+                self.kinds.of(landing["repo"]).undo_stage(self, item, why, landing.get("tree"), requeue=False)
+            else:
+                err = hub_undo.undo_landing(landing, why)
+                if err:
+                    hub_undo.hold_undo(self.hub, landing, err)
+            self.hub.unlock(k, held["by"])
+            print("sb hub queue: {} ended and still held {}: backed out, the lock is free".format(item["key"], k),
+                  file=sys.stderr, flush=True)
 
     def _wrapping_up(self, item: Item) -> bool:
         """True while a stopped worker still has its minute: the first tick sends it STOP_MESSAGE through its hook
@@ -2013,9 +2053,16 @@ class Supervisor:
             return
         if run.get("t") is None:  # a worker started before the hub restarted: its ticket is read now
             found, row = self._row(key)
+            if not found:  # a slow machine, not a verdict: the item stays `checking`, its lock held, and is judged later
+                self.unread[key] = (item, run, over, self.hub.now() + UNREAD_EVERY)
+                self._update(key, note="its worker ended; the tickets could not be read, so its checks wait and try again")
+                return
             if row is None or not run.get("base"):
-                self._end(key, "skipped" if found else "failed", note="its worker ended after a hub restart, but "
-                          + ("the ticket is no longer open" if found else "the tickets could not be read to check it"))
+                if item.get("integrate"):  # nobody judges its stage any more: backed out, the lock let go
+                    self.kinds.of(item["integrate"]["repo"]).undo_stage(
+                        self, item, "the ticket closed before its stage was judged", requeue=False)
+                self._end(key, "skipped" if row is None else "failed", note="its worker ended after a hub restart, but "
+                          + ("the ticket is no longer open" if row is None else "its base commit is not recorded"))
                 return
             run["t"] = row
         if item.get("integrate"):  # its stage ended: its kind judges it (the integrator's verdict and the checks)

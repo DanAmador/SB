@@ -656,7 +656,9 @@ unlocked.
   work that needs no lock, then try again while the holder is still listed in `sbhub state`; after
   ~5 minutes, report yourself `--state blocked`. A holder no longer listed loses the lock 10 minutes
   after taking it: wait for the hub to drop it, or the owner clears it with `sbhub unlock <name> --by
-  <holder>`. Tickets are never locked here: `sbmap claim` holds its own lock and exits 3 when it
+  <holder>`. A landing's lock (`sb-hub landing <ticket>`) is the hub's: it holds as long as the landing
+  works, and one whose ticket ended without letting go is backed out and freed after 10 minutes. Leave it
+  alone and never ask the owner to clear it sooner. Tickets are never locked here: `sbmap claim` holds its own lock and exits 3 when it
   cannot get it in 5 s.
 
 ## Quick questions

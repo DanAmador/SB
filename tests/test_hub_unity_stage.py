@@ -490,6 +490,60 @@ class UndoStageTest(SupCase):
         self.assertNotIn("integrate", got)
         self.assertEqual(self.locks(), {})
 
+    def adopted(self, rows):
+        """2026-12-23's night: the hub restarted during a Unity stage, adopted its integrator, and it ended. `rows` is
+        what the hub's ticket reads answer, one per read (None: sbmap did not answer in time)."""
+        self.sup.unlanded, self.sup.check_async = True, False
+        self.hub._fresh_tickets = lambda: rows.pop(0)
+        item = self.staged()
+        self.sup._check(item, {"t": None, "adopted": True, "agent": None, "base": "a" * 40, "log": "x.log"}, False)
+
+    def test_a_stage_whose_ticket_cannot_be_read_waits_and_is_judged_later(self):
+        row = {"map": "game/m", "num": 1, "repo": str(self.repo), "checks": []}
+        judged = []
+        with mock.patch.object(self.kind, "stage_result", lambda runner, item, run, over: judged.append(run["t"]) or {
+                "key": "game/m#1"}), mock.patch.object(self.sup, "_apply", lambda *a: None), \
+                mock.patch.object(self.sup, "_add_spend", lambda *a: None), \
+                mock.patch.object(hub_unity.UnityKind, "applied", lambda *a: False):
+            self.adopted([None, None, [row]])
+            self.assertEqual(self.item()["state"], "checking")
+            self.assertIn(self.lock, self.locks())  # its work is in the main folder: nobody else may land on it
+            self.sup._resume_checks()  # not yet: a tick a second later does not read again
+            self.assertEqual(judged, [])
+            for _ in range(2):
+                self.clock.t += hub_supervisor.UNREAD_EVERY
+                self.sup._resume_checks()
+        self.assertEqual(judged, [row])
+        self.assertEqual(self.undone, [])
+        self.assertEqual(self.sup.unread, {})
+
+    def test_a_stage_whose_ticket_closed_is_backed_out_and_frees_unity(self):
+        self.adopted([[]])
+        self.assertEqual(self.item()["state"], "skipped")
+        self.assertEqual((len(self.undone), self.locks()), (1, {}))
+
+    def test_a_stopped_stage_that_waits_for_its_ticket_frees_unity(self):
+        self.adopted([None])
+        self.sup._update("game/m#1", stop_asked={"reason": "enough", "at": self.clock()})
+        self.sup._resume_checks()
+        self.assertEqual((self.item()["state"], self.locks()), ("skipped", {}))
+
+    def test_a_failed_ticket_that_kept_the_lock_is_backed_out_after_ten_minutes(self):
+        self.staged()
+        self.sup._end("game/m#1", "failed", note="no verdict")
+        self.sup._left_landings()
+        self.assertIn(self.lock, self.locks())  # its own end may still be letting go
+        self.clock.t += hub_supervisor.LEFT_LANDING
+        self.sup._left_landings()
+        self.assertEqual((self.item()["state"], len(self.undone), self.locks()), ("failed", 1, {}))
+
+    def test_a_landing_at_work_keeps_its_lock_however_long_it_takes(self):
+        self.staged()
+        self.clock.t += 10 * hub_supervisor.LEFT_LANDING
+        self.sup._left_landings()
+        self.assertEqual(self.undone, [])
+        self.assertIn(self.lock, self.locks())
+
     def test_a_pass_backed_out_runs_again(self):
         self.kind.undo_stage(self.sup, self.staged(only=True), "the hub stopped during its Unity stage")
         got = self.item()
