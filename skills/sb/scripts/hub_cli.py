@@ -523,11 +523,6 @@ def _read_back(port: int, code: int, out: Mapping[str, Any], done: Callable[[Map
     return 1
 
 
-def _held(q: Mapping[str, Any]) -> set[str]:
-    """The ticket keys the queue `q` has waiting or at work."""
-    return {k for i in q["items"] if i["kind"] == "ticket" and i["state"] in sbqueue.LIVE for k in sbqueue.item_keys(i)}
-
-
 def cmd_queue(a: argparse.Namespace) -> int:
     port, act, rest = a.port, a.action, a.rest
     if act == "event" and len(rest) == 1 and rest[0].isdigit():  # one inbox row: what was asked and what came of it
@@ -629,12 +624,12 @@ def cmd_queue(a: argparse.Namespace) -> int:
         # one inbox row, applied on the queue as it is when its turn comes: no version, never stale (ticket 136)
         code, out = cli_event(port, "queue/add", {"keys": sorted(keys), **({"agent": a.by} if a.by else {}),
                                                   **({"account": a.agent} if a.agent else {})})
-        late = _read_back(port, code, out, lambda q: keys <= _held(q), "queued {}".format(", ".join(sorted(keys))))
+        late = _read_back(port, code, out, lambda q: keys <= sbqueue.live_keys(q["items"]), "queued {}".format(", ".join(sorted(keys))))
         if late is not None:
             return late
         if out.get("ok"):  # what the hub kept, not what was asked: a key it left out is named
             got = out.get("queue") or call(port, "/api/state")[1].get("queue")
-            held = _held(got) if got else keys - {x["key"] for x in out.get("left_out") or ()}
+            held = sbqueue.live_keys(got["items"]) if got else keys - {x["key"] for x in out.get("left_out") or ()}
             moved, lost = list(out.get("added") or []), sorted(keys - held)
             if moved or not lost:
                 print("queued {}".format(", ".join(moved) or "nothing new (already so)"))
