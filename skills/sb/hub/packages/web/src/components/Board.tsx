@@ -11,9 +11,10 @@ import { liveItems } from "@/lib/night.ts";
 import { READONLY } from "@/lib/api.ts";
 import { useCleared, useHubState, useTickets, useWrites, type Outcome } from "@/lib/hub.ts";
 import { setLink, useLink, VIEWS, type View } from "@/lib/link.ts";
-import { say, useNotices } from "@/lib/notice.ts";
+import { dismiss, say, useNotices } from "@/lib/notice.ts";
 import { useProblem } from "@/lib/problem.ts";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { CommandMenu, JobDialog, MessageDialog, type Dialogs } from "./CommandMenu.tsx";
 import { tally } from "./bits.tsx";
 import { BoardContext, type BoardData } from "./context.tsx";
@@ -100,11 +101,11 @@ function Loaded({ state, tickets, down, why, lastOk }: { state: State; tickets: 
     history: 0,
   };
 
-  const queueWrite: BoardData["queueWrite"] = async (route, body, done) => {
+  const queueWrite: BoardData["queueWrite"] = async (route, body, done, opts) => {
     setBusy(true);
-    const out = await writes.queue(route, body, done);
+    const out = await writes.queue(route, body, done, opts?.retry);
     setBusy(false);
-    say(out);
+    if (!(out.ok && opts?.quiet === true)) say(out, opts?.action);
     return out;
   };
   const setKeys = (keys: string[], done: string): Promise<Outcome> =>
@@ -323,6 +324,18 @@ function Notices(): React.JSX.Element {
         >
           {n.ok ? <IconCircleCheck className="size-4 shrink-0 text-ok" aria-hidden /> : <IconCircleX className="size-4 shrink-0 text-destructive" aria-hidden />}
           {n.words}
+          {n.action !== undefined && (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                dismiss(n.id);
+                n.action?.run();
+              }}
+            >
+              {n.action.label}
+            </Button>
+          )}
         </div>
       ))}
     </div>

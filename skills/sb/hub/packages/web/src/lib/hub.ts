@@ -228,7 +228,7 @@ function putQueue(qc: QueryClient, queue: Queue): void {
 }
 
 export interface Writes {
-  queue: <K extends QueueRoute>(route: K, body: RouteBody<K>, done: string | ((answer: RouteAnswer<K>) => string)) => Promise<Outcome>;
+  queue: <K extends QueueRoute>(route: K, body: RouteBody<K>, done: string | ((answer: RouteAnswer<K>) => string), retry?: boolean) => Promise<Outcome>;
   /** Rename the live run, stop it after what runs, or end it into a fresh run. */
   night: <K extends NightRoute>(route: K, body: RouteBody<K>, done: string) => Promise<Outcome>;
   ticket: (action: TicketAction, body: RouteBody<"POST /api/ticket/:action">, done: string) => Promise<Outcome>;
@@ -258,8 +258,8 @@ export function useWrites(): Writes {
     void qc.invalidateQueries({ queryKey: ["state"] });
     if (tickets) void qc.invalidateQueries({ queryKey: ["tickets"] });
   };
-  return {
-    async queue(route, body, done) {
+  const writes: Writes = {
+    async queue(route, body, done, retry) {
       // draw the likely result at once; the hub's answer replaces it, and a refusal puts the old queue back
       const before = qc.getQueryData<State>(["state"])?.queue;
       const guess = before === undefined || READONLY ? null : predictQueue(before, route, body);
@@ -278,6 +278,8 @@ export function useWrites(): Writes {
       const stale = QueueStale.safeParse(out.data);
       if (stale.success) {
         putQueue(qc, stale.data.queue);
+        // a write that means the same on any version (first in line, take this job out) goes once more on the new one
+        if (retry === true) return writes.queue(route, { ...(body as object), version: stale.data.queue.version } as typeof body, done);
         return { ok: false, words: "the list changed while you were on it; try again" };
       }
       if (guess !== null && before !== undefined) {
@@ -381,4 +383,5 @@ export function useWrites(): Writes {
       return out.ok ? { ok: true, words: "Agents scanned." } : { ok: false, words: out.error };
     },
   };
+  return writes;
 }

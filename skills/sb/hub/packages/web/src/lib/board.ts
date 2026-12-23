@@ -125,6 +125,11 @@ const blockerKeyOf = (t: TicketRow, b: number | string): string | null =>
   typeof b === "number" ? `${t.map}#${String(b)}` : /^[^[\]|#]+#\d+$/.test(b) ? b : null;
 
 const blockersOf = (t: TicketRow): (string | null)[] => t.blocked_by_open.map((b) => blockerKeyOf(t, b));
+/** The keys of the open tickets `key` waits on; none when the ticket list does not have it. */
+export const openBlockers = (key: string, byKey: ReadonlyMap<string, TicketRow>): string[] => {
+  const t = byKey.get(key);
+  return t === undefined ? [] : blockersOf(t).filter((b) => b !== null);
+};
 
 export interface TicketIndex {
   readonly byKey: ReadonlyMap<string, TicketRow>;

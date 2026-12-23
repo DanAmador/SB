@@ -4,15 +4,16 @@
  * while no run is live) shows too. Wide screens get a column on the right that folds to a strip; narrow ones a fold
  * above the view. The fold is remembered per browser.
  */
-import { IconChevronRight, IconLayoutSidebarRightCollapse, IconLayoutSidebarRightExpand } from "@tabler/icons-react";
+import { IconArrowBarToUp, IconChevronRight, IconLayoutSidebarRightCollapse, IconLayoutSidebarRightExpand, IconX } from "@tabler/icons-react";
 import { useSyncExternalStore } from "react";
 import type * as React from "react";
-import type { QueueItem } from "@sb-hub/contract";
+import type { Queue, QueueItem } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
-import { dayStart, hm, itemTitle, mapTitle } from "@/lib/board.ts";
+import { dayStart, hm, itemTitle, mapTitle, openBlockers } from "@/lib/board.ts";
 import { useRuns } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
-import { dayBlocks, nowNext } from "@/lib/now.ts";
+import { say } from "@/lib/notice.ts";
+import { dayBlocks, keysOf, nowNext, queuedTickets, runNextWords, waitingOn } from "@/lib/now.ts";
 import { JoinedChats, RunningNow, runningOf } from "./NowRunning.tsx";
 import { waitWords } from "@/lib/night.ts";
 import { Store } from "@/lib/store.ts";
@@ -108,9 +109,11 @@ export function NowPanel({ at }: { at: "side" | "top" }): React.JSX.Element | nu
 }
 
 function Body(): React.JSX.Element {
-  const { state, ix, tickets, scope } = useBoard();
+  const { state, ix, tickets, scope, busy: writing, down, queueWrite } = useBoard();
   const n = nowNext(state.queue.items);
   const busy = runningOf(state, ix, scope);
+  const first = queuedTickets(state.queue.items)[0]?.key;
+  const blockers = (k: string): string[] => openBlockers(k, ix.byKey);
   const titleOf = (i: QueueItem): string => itemTitle(i, ix.byKey.get(i.key));
   const name = (k: string): string => {
     const t = ix.byKey.get(k);
@@ -122,6 +125,60 @@ function Body(): React.JSX.Element {
   const forStart = (i: QueueItem): boolean => state.queue.night === null && !i.night && !(i.kind === "job" && (i.close_off === true || i.hub === true));
   const why = (i: QueueItem): string =>
     i.waits !== undefined ? waitWords(i.waits, name) : forStart(i) ? "waits for Start" : state.queue.paused ? "the queue is paused" : "starts when an account is free";
+
+  const runNext = (i: QueueItem): void => {
+    void queueWrite("POST /api/queue/move", { key: i.key, to: 0, version: state.queue.version }, (a) => runNextWords(a.queue.items, i.key, blockers, name), { retry: true });
+  };
+  /** Back where Remove took it from. The hub adds a ticket last in its map (and a map it had left, last), so the
+   * map and then the ticket are moved back; an account or model set on the row goes back on too. */
+  const undo = async (i: QueueItem, before: Queue): Promise<void> => {
+    let q: Queue | undefined;
+    let left = "";
+    const added = await queueWrite("POST /api/queue/add", { keys: [...keysOf(i)], ...(i.agent !== null ? { account: i.agent } : {}) }, (a) => {
+      q = a.queue;
+      left = a.left_out?.map((x) => x.reason).join("; ") ?? "";
+      return "";
+    }, { quiet: true });
+    if (!added.ok || q === undefined) return;
+    if (!queuedTickets(q.items).some((x) => x.key === i.key)) {
+      say({ ok: false, words: left || "it could not be queued again" });
+      return;
+    }
+    const map = i.key.slice(0, i.key.lastIndexOf("#"));
+    const mapAt = before.maps?.indexOf(map) ?? -1;
+    if (mapAt >= 0 && q.maps?.indexOf(map) !== mapAt) {
+      const moved = await queueWrite("POST /api/queue/move_map", { map, to: mapAt, version: q.version }, (a) => {
+        q = a.queue;
+        return "";
+      }, { quiet: true, retry: true });
+      if (!moved.ok) return;
+    }
+    const at = queuedTickets(before.items).findIndex((x) => x.key === i.key);
+    if (queuedTickets(q.items).findIndex((x) => x.key === i.key) !== at) {
+      const moved = await queueWrite("POST /api/queue/move", { key: i.key, to: at, version: q.version }, (a) => {
+        q = a.queue;
+        return "";
+      }, { quiet: true, retry: true });
+      if (!moved.ok) return;
+    }
+    const now_ = q.items.find((x) => x.key === i.key);
+    const model = i.model === "haiku" || i.model === "sonnet" || i.model === "opus" ? i.model : undefined;
+    if (model !== undefined && now_?.model !== model) {
+      const set = await queueWrite("POST /api/queue/item_agent", { key: i.key, model }, "", { quiet: true });
+      if (!set.ok) return;
+    }
+    say({ ok: true, words: "Queued again in its place." });
+  };
+  const remove = (i: QueueItem): void => {
+    if (i.kind === "job") {
+      void queueWrite("POST /api/queue/remove_job", { key: i.key, version: state.queue.version }, "Job removed.", { retry: true });
+      return;
+    }
+    const before = state.queue;
+    const waiting = waitingOn(before.items, keysOf(i), blockers);
+    const words = `Removed from the queue.${waiting === 0 ? "" : ` ${String(waiting)} queued ${waiting === 1 ? "ticket waits" : "tickets wait"} on it.`}`;
+    void queueWrite("POST /api/queue/remove", { keys: [i.key] }, words, { action: { label: "Undo", run: () => void undo(i, before) } });
+  };
   return (
     <div className="flex flex-col gap-4">
       <section aria-label="Running" className="flex flex-col gap-1">
@@ -135,7 +192,7 @@ function Body(): React.JSX.Element {
         ) : (
           <ol className="flex flex-col gap-1.5">
             {n.queued.map((i, at) => (
-              <li key={i.key} className="flex items-start gap-2 text-sm">
+              <li key={i.key} data-key={i.key} className="group/row flex items-start gap-2 text-sm">
                 <span className="w-5 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{at + 1}</span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-start gap-1">
@@ -144,6 +201,17 @@ function Body(): React.JSX.Element {
                   <span className="block truncate text-xs text-muted-foreground" title={why(i)}>
                     {`${i.kind === "job" ? "job · " : ""}${why(i)}`}
                   </span>
+                </span>
+                {/* shown to a pointer on the row and to the keyboard inside it; a touch screen has neither, so always */}
+                <span className="flex shrink-0 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100">
+                  {i.kind === "ticket" && at > 0 && i.key !== first && (
+                    <Button variant="ghost" size="icon-sm" disabled={writing || down} aria-label={`Run next: ${titleOf(i)}`} title="Run next" onClick={() => { runNext(i); }}>
+                      <IconArrowBarToUp aria-hidden />
+                    </Button>
+                  )}
+                  <Button variant="ghost" size="icon-sm" disabled={writing || down} aria-label={`Remove from the queue: ${titleOf(i)}`} title="Remove from the queue" onClick={() => { remove(i); }}>
+                    <IconX aria-hidden />
+                  </Button>
                 </span>
               </li>
             ))}

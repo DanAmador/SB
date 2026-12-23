@@ -17,6 +17,8 @@ export type QueueRoute =
   | "POST /api/queue/options"
   | "POST /api/queue/job"
   | "POST /api/queue/remove_job"
+  | "POST /api/queue/remove"
+  | "POST /api/queue/add"
   | "POST /api/queue/stop"
   | "POST /api/queue/item_agent";
 
@@ -120,6 +122,10 @@ export function predictQueue<K extends QueueRoute>(q: Queue, route: K, body: Rou
       if (it?.kind !== "job" || it.state !== "queued") return null;
       return { ...q, items: q.items.filter((i) => i !== it) };
     }
+    case "POST /api/queue/remove": {
+      const b = raw as Body<typeof r>;
+      return { ...q, items: q.items.filter((i) => !(i.state === "queued" && b.keys.includes(i.key))) };
+    }
     case "POST /api/queue/stop": {
       const b = raw as Body<typeof r>;
       const words = b.reason.split(/\s+/).filter(Boolean).join(" ");
@@ -153,8 +159,9 @@ export function predictQueue<K extends QueueRoute>(q: Queue, route: K, body: Rou
       const b = raw as Body<typeof r>;
       return { ...q, stop_at: b.stop_at ?? null, final_review: b.final_review ?? false };
     }
-    // which of a map's tickets can run, and a new job's whole row, are the hub's to say
+    // which of a map's tickets can run, where an added one lands and a new job's whole row are the hub's to say
     case "POST /api/queue/map":
+    case "POST /api/queue/add":
     case "POST /api/queue/job":
       return null;
   }
