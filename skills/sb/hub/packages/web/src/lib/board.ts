@@ -782,8 +782,10 @@ export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix:
 export const waitsCounts = (w: Pick<Waits, "failed" | "done">): StatusCounts => tallyStatus([...w.failed, ...w.done]);
 
 /** Why a run failed or was skipped, in plain words; the raw note stays one click away. */
-/** "try 3 of 5" on a ticket queued again or running after a failed try; "" on its first try or once it ended. */
-export function tryOf(i: Pick<QueueItem, "tries" | "state">): string {
+/** "try 3 of 5" on a ticket queued again or running after a failed try; "" on its first try or once it ended. One the owner sent
+ * on (Finish it) is outside that count. */
+export function tryOf(i: Pick<QueueItem, "tries" | "state"> & { readonly finish?: boolean | undefined }): string {
+  if (i.finish === true) return i.state === "queued" || i.state === "running" ? "one more try" : "";
   return i.tries > 0 && (i.state === "queued" || i.state === "running") ? `try ${String(i.tries + 1)} of ${String(TRIES_MAX)}` : "";
 }
 

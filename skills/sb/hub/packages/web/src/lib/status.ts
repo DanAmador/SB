@@ -13,10 +13,11 @@ export type StatusKind = (typeof STATUS_KINDS)[number];
 export type StatusTone = "ok" | "warn" | "bad" | "brand" | "muted";
 
 /**
- * The one button a status leads with. good enough: close the ticket with the work that landed; land again: its
- * commit waits in its kept worktree; queue it: run the worker (again); none: nothing to press.
+ * The one button a status leads with. finish it: one more try from the work that is there, told only what is
+ * missing; good enough: close the ticket with the work that landed; land again: its commit waits in its kept worktree and
+ * only its landing failed; queue it: run the worker (again); none: nothing to press.
  */
-export type MainAction = "good enough" | "land again" | "queue it" | "none";
+export type MainAction = "finish it" | "good enough" | "land again" | "queue it" | "none";
 
 /** The badge tone that draws each status tone. */
 export const BADGE_TONE: Readonly<Record<StatusTone, "ok" | "warn" | "bad" | "brand" | "neutral">> = { ok: "ok", warn: "warn", bad: "bad", brand: "brand", muted: "neutral" };
@@ -92,16 +93,33 @@ export interface StatusOf {
   readonly commit: string | null;
   readonly landed_at?: number | null | undefined;
   readonly tree?: string | null | undefined;
+  readonly verdict?: string | null | undefined;
+  readonly unreviewed?: unknown;
+  readonly checked?: string | null | undefined;
+  readonly note?: string | undefined;
 }
 
-/** A failed run whose commit waits in its kept worktree: it could not land, or a check broke. */
-const canLandAgain = (i: StatusOf): boolean => i.kind === "ticket" && Boolean(i.tree) && Boolean(i.commit);
+/** A failed run whose commit waits in its kept worktree and is not on main: it could not land, or a check broke. */
+export const workKept = (i: StatusOf): boolean => i.kind === "ticket" && statusKind(i) === "short" && Boolean(i.tree) && Boolean(i.commit);
+
+/** The hub's words for a landing it settles by itself, or cannot take back (hub_git CONFLICT, MERGE_WAITS, UNDO_FAILED,
+ * and hub_run's for a settled conflict): Hub.queue_finish refuses these, so the page does not offer it. */
+const NOT_TO_FINISH = ["its commits conflict with", "its conflict with main waits for the merge fixer", "was settled by the merge fixer", "could NOT be backed out"];
+
+/** Finish it applies (Hub.queue_finish): the review judged the landed work partly or not met, or a check failed and the
+ * commit is there. The hub looks again when it is pressed, and says why when it cannot. */
+export function canFinish(i: StatusOf): boolean {
+  if (i.kind !== "ticket" || i.state !== "failed") return false;
+  if (hasLanded(i)) return i.verdict === "partly" || i.verdict === "not met";
+  const why = (i.note ?? "").split("\nIt waits for you after ")[0] ?? "";
+  return Boolean(i.commit) && !i.unreviewed && !i.checked && !why.includes("press Recheck") && !NOT_TO_FINISH.some((w) => why.includes(w));
+}
 
 /** An item's words, colour and main button. */
 export function itemStatus(i: StatusOf): ItemStatus {
   const kind = statusKind(i);
   const action: MainAction =
-    kind === "landed" ? "good enough" : kind === "short" ? (canLandAgain(i) ? "land again" : "queue it") : kind === "stopped" && !hasLanded(i) ? "queue it" : "none";
+    canFinish(i) ? "finish it" : kind === "landed" ? "good enough" : kind === "short" ? (workKept(i) ? "land again" : "queue it") : kind === "stopped" && !hasLanded(i) ? "queue it" : "none";
   return { kind, words: STATUS_WORDS[kind], tone: STATUS_TONE[kind], action };
 }
 

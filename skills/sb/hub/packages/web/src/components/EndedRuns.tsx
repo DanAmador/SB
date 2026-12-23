@@ -2,14 +2,14 @@
  * An ended run as a row, for Home's sections: what it is and why it ended, one main button from its status, and a menu
  * for the rest. Also the two main buttons the ticket sheet and the run viewer share.
  */
-import { IconBan, IconCheck, IconChecks, IconCircleCheck, IconDots, IconExternalLink, IconGitCommit, IconLayoutSidebarRight, IconNotebook, IconRefresh, IconX } from "@tabler/icons-react";
+import { IconBan, IconCheck, IconChecks, IconCircleCheck, IconDots, IconExternalLink, IconGitCommit, IconPlayerTrackNext, IconLayoutSidebarRight, IconNotebook, IconRefresh, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import type * as React from "react";
 import type { QueueItem } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ago, canTickAgain, hm, itemProject, itemTitle, plainReason, plural, seenKey, type FailedRow } from "@/lib/board.ts";
-import { canQueueAgain, itemStatus, type StatusKind } from "@/lib/status.ts";
+import { canQueueAgain, hasLanded, itemStatus, workKept, type StatusKind } from "@/lib/status.ts";
 import { cn } from "@/lib/utils";
 import { setLink, useLink, writeLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
@@ -137,9 +137,10 @@ function RowTitle({ i, children }: { i: QueueItem; children: string }): React.JS
  * An ended run: its title with its one main button and its menu; its project, commit, age and reason on one line (the
  * full reason folds open under it); its checks and pictures; and the tickets that only wait on it, folded.
  * `brief` is Run's Needs you: the title, button, menu and reason only; the rest is Home's. `land` is Home's Not landed
- * list: its button is the row's main one, and its line says what sits on the branch.
+ * list: its button is the row's main one, or with Finish it leading, `press` in the menu; its line says what sits on the
+ * branch.
  */
-export function RunLine({ row, project, brief, land }: { row: FailedRow; project: boolean; brief?: boolean; land?: { facts: React.ReactNode; button: React.ReactNode } }): React.JSX.Element {
+export function RunLine({ row, project, brief, land }: { row: FailedRow; project: boolean; brief?: boolean; land?: { facts: React.ReactNode; button: React.ReactNode; press: (() => void) | null } }): React.JSX.Element {
   const { state, ix, enqueue, down, busy, writes } = useBoard();
   const { item: i, behind } = row;
   const st = itemStatus(i);
@@ -149,7 +150,9 @@ export function RunLine({ row, project, brief, land }: { row: FailedRow; project
   const open = canTickAgain(i, ix); // its ticket is still open and nothing works on it
   // never offers to pay for finished work: only a run that ended without landed work runs again
   const again = open && canQueueAgain(i);
-  const main = land !== undefined ? "land" : done ? "looks good" : open && st.action === "good enough" ? "good enough" : open && st.action === "land again" ? "land again" : again ? "run again" : "open";
+  // a run that fell short with work to go on from: closing, landing and starting afresh are in the menu
+  const finish = open && st.action === "finish it";
+  const main = finish ? "finish it" : land !== undefined ? "land" : done ? "looks good" : open && st.action === "good enough" ? "good enough" : open && st.action === "land again" ? "land again" : again ? "run again" : "open";
   const reason = done ? "" : plainReason(i);
   const meta = (
     <span className="shrink-0 text-muted-foreground">
@@ -182,7 +185,8 @@ export function RunLine({ row, project, brief, land }: { row: FailedRow; project
             <RowTitle i={i}>{title}</RowTitle>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {land?.button}
+            {main === "finish it" && <FinishIt itemKey={i.key} size="xs" />}
+            {main === "land" && land?.button}
             {main === "good enough" && <GoodEnough i={i} size="xs" />}
             {main === "land again" && <LandAgain itemKey={i.key} size="xs" />}
             {main === "run again" && (
@@ -203,7 +207,7 @@ export function RunLine({ row, project, brief, land }: { row: FailedRow; project
                 Open the run
               </Button>
             )}
-            <RowMenu row={row} title={title} again={again && main !== "run again"} opens={main !== "open"} />
+            <RowMenu row={row} title={title} again={finish || (again && main !== "run again")} opens={main !== "open"} rest={finish} land={finish ? land?.press : undefined} />
           </div>
         </div>
         {!brief && reason !== "" && i.note.trim() !== "" ? (
@@ -248,12 +252,73 @@ function BehindLine({ i }: { i: QueueItem }): React.JSX.Element {
 const ITEM = "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:text-muted-foreground";
 
 /** Everything a row can do besides its main button. Arrow keys move, Esc closes. */
-function RowMenu({ row, title, again, opens }: { row: FailedRow; title: string; again: boolean; opens: boolean }): React.JSX.Element {
+function RowMenu({ row, title, again, opens, rest, land }: { row: FailedRow; title: string; again: boolean; opens: boolean; rest?: boolean; land?: (() => void) | null | undefined }): React.JSX.Element {
   const { enqueue, writes, down, busy } = useBoard();
-  const [open, setOpen] = useState(false);
   const { item: i, behind } = row;
   const done = i.state === "done";
-  const act = (fn: () => void) => (): void => {
+  const notes: [string, string | null][] = [["Report", i.links.report], ["Review", i.links.review ?? null], ["Log", i.links.log]];
+  return (
+    <Menu title={title}>
+      {(act) => (
+        <>
+          <button type="button" role="menuitem" className={ITEM} onClick={act(() => { setLink({ t: i.key }); })}>
+            <IconLayoutSidebarRight aria-hidden />
+            Show details
+          </button>
+          {opens && (
+            <button
+              type="button"
+              role="menuitem"
+              className={ITEM}
+              onClick={act(() => {
+                if (done) void writes.seen([seenKey(i)]); // opening a done run is looking at it
+                openRun(i.key);
+              })}
+            >
+              <IconExternalLink aria-hidden />
+              Open the run
+            </button>
+          )}
+          {rest && <RestItems i={i} act={act} land={land} />}
+          {again && (
+            <button type="button" role="menuitem" disabled={down || busy} title={rest ? AFRESH : undefined} className={ITEM} onClick={act(() => { void enqueue(i.key); })}>
+              <IconRefresh aria-hidden />
+              Run again
+            </button>
+          )}
+          {!done && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={down}
+              title={`Moves it to History without opening it${behind.length > 0 ? `, with the ${plural(behind.length, "ticket")} waiting on it` : ""}`}
+              className={ITEM}
+              onClick={act(() => { void writes.seen(runsOf([row]).map(seenKey)); })}
+            >
+              <IconChecks aria-hidden />
+              Set aside
+            </button>
+          )}
+          {notes.map(([word, href]) =>
+            href === null ? null : (
+              <a key={word} role="menuitem" href={href} title={`Open the ${word.toLowerCase()} in Obsidian`} className={ITEM} onClick={act(() => undefined)}>
+                <IconNotebook aria-hidden />
+                {word}
+              </a>
+            ),
+          )}
+        </>
+      )}
+    </Menu>
+  );
+}
+
+type Act = (fn: () => void) => () => void;
+
+/** The three-dot menu. `children` gets `act`: it closes the menu, then does the thing. Arrow keys move, Esc closes. */
+function Menu({ title, children }: { title: string; children: (act: Act) => React.ReactNode }): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const act: Act = (fn) => () => {
     setOpen(false);
     fn();
   };
@@ -264,7 +329,6 @@ function RowMenu({ row, title, again, opens }: { row: FailedRow; title: string; 
     const at = all.findIndex((x) => x === document.activeElement);
     all[(at + (ev.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
   };
-  const notes: [string, string | null][] = [["Report", i.links.report], ["Review", i.links.review ?? null], ["Log", i.links.log]];
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -273,77 +337,104 @@ function RowMenu({ row, title, again, opens }: { row: FailedRow; title: string; 
         </Button>
       </PopoverTrigger>
       <PopoverContent role="menu" data-row-menu aria-label={`More for ${title}`} className="w-52 p-1" onKeyDown={step}>
-        <button type="button" role="menuitem" className={ITEM} onClick={act(() => { setLink({ t: i.key }); })}>
-          <IconLayoutSidebarRight aria-hidden />
-          Show details
-        </button>
-        {opens && (
-          <button
-            type="button"
-            role="menuitem"
-            className={ITEM}
-            onClick={act(() => {
-              if (done) void writes.seen([seenKey(i)]); // opening a done run is looking at it
-              openRun(i.key);
-            })}
-          >
-            <IconExternalLink aria-hidden />
-            Open the run
-          </button>
-        )}
-        {again && (
-          <button type="button" role="menuitem" disabled={down || busy} className={ITEM} onClick={act(() => { void enqueue(i.key); })}>
-            <IconRefresh aria-hidden />
-            Run again
-          </button>
-        )}
-        {!done && (
-          <button
-            type="button"
-            role="menuitem"
-            disabled={down}
-            title={`Moves it to History without opening it${behind.length > 0 ? `, with the ${plural(behind.length, "ticket")} waiting on it` : ""}`}
-            className={ITEM}
-            onClick={act(() => { void writes.seen(runsOf([row]).map(seenKey)); })}
-          >
-            <IconChecks aria-hidden />
-            Set aside
-          </button>
-        )}
-        {notes.map(([word, href]) =>
-          href === null ? null : (
-            <a key={word} role="menuitem" href={href} title={`Open the ${word.toLowerCase()} in Obsidian`} className={ITEM} onClick={() => { setOpen(false); }}>
-              <IconNotebook aria-hidden />
-              {word}
-            </a>
-          ),
-        )}
+        {children(act)}
       </PopoverContent>
     </Popover>
   );
 }
 
-/**
- * A landed run's main button: close the ticket with the commit that landed; what the review found missing stays in
- * its comments. Home and the ticket sheet both lead with it.
- */
-export function GoodEnough({ i, size }: { i: Pick<QueueItem, "key" | "ended" | "commit">; size: "xs" | "sm" }): React.JSX.Element {
+/** What Finish it leaves to the menu besides Run again: Good enough for landed work, landing it as it is for kept work.
+ * `land`: the list's own Land (null: it cannot land now); absent, Land again. */
+function RestItems({ i, act, land }: { i: QueueItem; act: Act; land?: (() => void) | null | undefined }): React.JSX.Element | null {
   const { writes, down, busy } = useBoard();
+  const close = useGoodEnough(i);
+  if (hasLanded(i)) {
+    return (
+      <button type="button" role="menuitem" disabled={down || busy} title={GOOD_TITLE} className={ITEM} onClick={act(close)}>
+        <IconCheck aria-hidden />
+        Good enough, close it
+      </button>
+    );
+  }
+  if (!workKept(i)) return null;
+  return (
+    <button type="button" role="menuitem" disabled={down || busy || land === null} title={LAND_TITLE} className={ITEM} onClick={act(land ?? (() => { void writes.ticket("recheck", { key: i.key }, LANDS).then(say); }))}>
+      <IconGitCommit aria-hidden />
+      {land === undefined ? "Land again" : "Land"}
+    </button>
+  );
+}
+
+/** Finish it with the menu beside it, as the ticket panel shows them. */
+export function FinishActions({ i, title }: { i: QueueItem; title: string }): React.JSX.Element {
+  const { enqueue, down, busy } = useBoard();
+  return (
+    <div className="flex items-center gap-1">
+      <FinishIt itemKey={i.key} size="sm" />
+      <Menu title={title}>
+        {(act) => (
+          <>
+            <RestItems i={i} act={act} />
+            <button type="button" role="menuitem" disabled={down || busy} title={AFRESH} className={ITEM} onClick={act(() => { void enqueue(i.key); })}>
+              <IconRefresh aria-hidden />
+              Run again
+            </button>
+          </>
+        )}
+      </Menu>
+    </div>
+  );
+}
+
+const AFRESH = "Starts it as if new, with none of what the last tries were told";
+
+/** One more try from the work that is there, told only what the review found missing or which check failed. */
+export function FinishIt({ itemKey, size }: { itemKey: string; size: "xs" | "sm" }): React.JSX.Element {
+  const { writes, down, busy } = useBoard();
+  const [sending, setSending] = useState(false); // the hub reads the ticket and git before it answers
   return (
     <Button
       size={size}
       variant="brand"
-      disabled={down || busy}
-      title="Closes the ticket with the commit that landed; what the review found missing stays in its comments"
+      disabled={down || busy || sending}
+      title="One more try on Opus from the work that is there, told only what is missing"
       onClick={() => {
-        void writes
-          .ticket("done", { key: i.key, text: "Good enough: its work landed and the owner closed it; the review's open items are in its comments.", commit: i.commit ?? undefined }, "Closed: its work stays as it landed.")
-          .then((o) => {
-            say(o);
-            if (o.ok) void writes.seen([seenKey(i)]);
-          });
+        setSending(true);
+        void writes.finish(itemKey).then(say).finally(() => { setSending(false); });
       }}
     >
+      <IconPlayerTrackNext aria-hidden />
+      {sending ? "Sending…" : "Finish it"}
+    </Button>
+  );
+}
+
+const GOOD_TITLE = "Closes the ticket with the commit that landed; what the review found missing stays in its comments";
+const LAND_TITLE = "Its work is kept: rebase it, run its checks, land it and review it, without running the worker again";
+const LANDS = "It lands again: its checks run now.";
+
+/** Closes a ticket with the commit that landed. */
+function useGoodEnough(i: Pick<QueueItem, "key" | "ended" | "commit">): () => void {
+  const { writes } = useBoard();
+  return () => {
+    void writes
+      .ticket("done", { key: i.key, text: "Good enough: its work landed and the owner closed it; the review's open items are in its comments.", commit: i.commit ?? undefined }, "Closed: its work stays as it landed.")
+      .then((o) => {
+        say(o);
+        if (o.ok) void writes.seen([seenKey(i)]);
+      });
+  };
+}
+
+/**
+ * A landed run's main button when there is nothing to finish: close the ticket with the commit that landed; what the review found missing stays in
+ * its comments. Home and the ticket sheet both lead with it.
+ */
+export function GoodEnough({ i, size }: { i: Pick<QueueItem, "key" | "ended" | "commit">; size: "xs" | "sm" }): React.JSX.Element {
+  const { down, busy } = useBoard();
+  const close = useGoodEnough(i);
+  return (
+    <Button size={size} variant="brand" disabled={down || busy} title={GOOD_TITLE} onClick={close}>
       <IconCheck aria-hidden />
       Good enough, close it
     </Button>
@@ -358,9 +449,9 @@ export function LandAgain({ itemKey, size }: { itemKey: string; size: "xs" | "sm
       size={size}
       variant="brand"
       disabled={down || busy}
-      title="Its work is kept: rebase it, run its checks, land it and review it, without running the worker again"
+      title={LAND_TITLE}
       onClick={() => {
-        void writes.ticket("recheck", { key: itemKey }, "It lands again: its checks run now.").then(say);
+        void writes.ticket("recheck", { key: itemKey }, LANDS).then(say);
       }}
     >
       <IconGitCommit aria-hidden />

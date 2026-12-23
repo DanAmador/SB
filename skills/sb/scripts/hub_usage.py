@@ -247,6 +247,12 @@ REDO_LAST = ("\n## This is the ticket's third and last try\n\n{work} Two reviews
              "name that ticket under `## Decided without you` in your report. The next review judges every try's "
              "commits together; there is no fourth try.\n{around}")
 
+# the try the owner asked for (Hub.queue_finish, ticket 352): one, on Opus, a session of its own, told only what is missing
+REDO_FINISH = ("\n## The owner sent this ticket on: finish what is missing\n\n{work} The last review judged it {verdict} "
+               "against the Done when (that review: {review}). What it found missing, and all you have to do:\n{findings}\n"
+               "The rest of the Done when is met: leave it as it is. The next review judges every try's commits together; "
+               "no other try follows this one.\n")
+
 
 def last_failure(key: str | None) -> str:
     """The line that sends a later try to what failed: its ticket (`map#num`) with the newest failure only. "" with
@@ -265,11 +271,14 @@ def redo_brief(redo: Mapping[str, Any], key: str | None = None) -> str:
     work to build on, and the review's not-met lines. The third try (`n` 2) is also told the tickets around its own
     (`redo["around"]`, sbqueue.around). `key`: the ticket, to send the worker to its newest failure."""
     findings = "\n".join(redo.get("findings") or []) or "(the review named no line not met: read it)"
-    if redo_n(redo) >= 2:
+    if redo.get("finish") or redo_n(redo) >= 2:
         shas = redo_commits(redo)
         work = ("The earlier tries made {} {}, already in this branch: build on {}, do not redo or revert {}.".format(
             "commits" if len(shas) > 1 else "commit", " and ".join(shas), *(("them",) * 2 if len(shas) > 1 else ("it",) * 2))
             if shas else "The earlier tries made no commit.")
+        if redo.get("finish"):
+            return REDO_FINISH.format(work=work, verdict=redo.get("verdict") or "not met", findings=findings,
+                                      review=redo.get("review") or "none kept") + last_failure(key)
         return REDO_LAST.format(work=work, verdict=redo.get("verdict") or "not met", findings=findings,
                                 review=redo.get("review") or "none kept",
                                 around=redo.get("around") or "") + last_failure(key)
@@ -301,11 +310,13 @@ def retry_brief(item: Mapping[str, Any], tree: str | Path | None, branch: str | 
     lines = "\n".join("- try {} ({}): {}{}".format(n, f.get("model"), f.get("why"),
                                                    ", commit " + f["commit"][:9] if f.get("commit") else "")
                       for n, f in enumerate(fails, 1))
-    return ("\n## This is try {n} of {most}\n\nEarlier tries failed:\n{lines}\nThe last one's reason in full:\n{why}\n"
+    head = "The owner sent this ticket on: one more try" if item.get("finish") else "This is try {} of {}".format(
+        len(fails) + 1, TRIES_MAX)
+    return ("\n## {head}\n\nEarlier tries failed:\n{lines}\nThe last one's reason in full:\n{why}\n"
             "{report}Their work is kept {where}: read `git log {base}..HEAD` and `git status` first and go on from it; "
             "do not start over and do not revert it. Fix what failed.{progress}\n{last}").format(
                 progress=earlier_text(progress, None) if progress else "", last=last_failure(item.get("key")),
-                n=len(fails) + 1, most=TRIES_MAX, lines=lines, why=item["retry"], where=where, base=base[:12],
+                head=head, lines=lines, why=item["retry"], where=where, base=base[:12],
                 report="The first try's report: {}\n".format(report) if report and progress else
                 "The last try's report: {}\n".format(report) if report else "")
 

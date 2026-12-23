@@ -824,7 +824,8 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
     if len(diff) > diff_max:
         diff = diff[:diff_max] + f"\n... cut at {diff_max} characters: read the rest with git show"
     first = (redo or {}).get("commit")
-    third = int((redo or {}).get("n") or 1) >= 2  # the review's third and last try (hub_usage.REDOS_MAX)
+    sent_on = bool((redo or {}).get("finish"))  # the owner's Finish it (Hub.queue_finish): no count of tries fits
+    third = sent_on or int((redo or {}).get("n") or 1) >= 2  # the review's third and last try (hub_usage.REDOS_MAX)
     if third:
         first = ((redo or {}).get("commits") or [first])[0]
     if len(shas) > 2:
@@ -836,7 +837,7 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
     elif shas:
         commit_line = f"Commit {shas[0]}, in {repo}."
         if redo and third:
-            commit_line += " It is the only commit of the ticket's three tries."
+            commit_line += " It is the only commit of the ticket's tries." if sent_on else " It is the only commit of the ticket's three tries."
         elif redo:
             commit_line += (" It is the first try's: the second try made no commit." if shas[0] == first else
                             " The first try made no commit.")
@@ -844,7 +845,11 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
         commit_line = "The worker made no commit: its report says no change was needed, or it was research."
     values = {
         "ticket": ticket_text.strip() or "(sbmap could not show the ticket)", "repo": str(repo),
-        "second_try": (f"This is the ticket's third and last try. Two earlier reviews judged the tries before it "
+        "second_try": (f"The owner sent this ticket on after an earlier review judged it {(redo or {}).get('verdict')} "
+                       f"({(redo or {}).get('review') or 'not kept'}); this try was told only what that review found "
+                       f"missing: judge every try's commits together, as one piece of work, against the Done "
+                       f"when.") if sent_on else
+                      (f"This is the ticket's third and last try. Two earlier reviews judged the tries before it "
                        f"short, the last one {(redo or {}).get('verdict')} ({(redo or {}).get('review') or 'not kept'}), and this try "
                        f"was told the tickets around its own: judge every try's commits together, as one piece of "
                        f"work, against the Done when. Code it left to a ticket after this one, named in its report, "

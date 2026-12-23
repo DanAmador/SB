@@ -112,6 +112,15 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   waits for the owner, never for a worker. The answer names each ticket's branch, the older branches it kept, and each
   ticket left out with why: resolved, claimed, or already in the queue. It lands even where a chat has joined the run.
   Branches of resolved tickets are named, not landed and not deleted. Tests: `test_hub_land_all.py`.
+  **Finish it** (`sbhub queue finish <map> <NNN>`, `POST /api/queue/finish {key}`, ticket 352): one failed ticket goes on
+  from the work that is there: one try, on the Opus tier, first in the queue, whether its last run is the live one or
+  one that ended. A ticket whose landed work the review judged partly or not met is told only that review's not-met
+  lines and every commit of its tries. One that failed a check goes on in its kept worktree (made again from its branch
+  when it is gone) with the failed check as the reason. After that try it waits for the owner again; the tries the hub
+  makes by itself are not touched. Queueing the ticket (Run again) still starts it as new. Refused, with nothing queued:
+  no review and no kept work, a merge conflict (the hub settles it: Land), a run the hub could not judge (Recheck), a
+  landing it could not back out, a ticket that is claimed, blocked or already in the queue. On Home and in the ticket
+  panel it is such a row's main button, with Good enough, Land and Run again in the menu. Tests: `test_hub_finish.py`.
 - **Tier**: `sbmap set <map> <NNN> tier=opus` on a complex ticket; Sonnet when absent. Each agent runs
   its own model for a tier (`agents`): Claude `sonnet`/`opus`, Antigravity `gemini-4-neon-medium`/
   `claude-opus-5-5-high`. A Codex account follows the model list Codex fetches for its own sign-in

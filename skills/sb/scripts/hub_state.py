@@ -282,6 +282,15 @@ class LandReply(TypedDict):
     left_out: list[LeftOut]
 
 
+class FinishReply(TypedDict):
+    """Hub.queue_finish's answer: the ticket it sent on, and from what."""
+    ok: bool
+    key: str
+    on: str  # "review": told what its review found missing; "work": told the check that failed, from its kept work
+    commits: list[str]  # its tries' commits the worker builds on, oldest first
+    waits: bool  # no run is live: it starts with the next one
+
+
 class ReportReply(TypedDict):
     """Hub.report's answer to a session."""
     ok: bool
@@ -2194,7 +2203,7 @@ class Hub:
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
                   "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed",
-                  "done_when_lock", "done_when_changed", "review_hold", "land_n"):
+                  "done_when_lock", "done_when_changed", "review_hold", "land_n", "finish"):
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -3482,6 +3491,145 @@ class Hub:
         return {"ok": True, "queued": [{"key": p["key"], "branch": p["branch"], "others": p["others"]} for p in held],
                 "left_out": left}
 
+    # what the last run left on an item that Finish it does not go on with: its session (the worker is a new one, on
+    # Opus), its Done when copy (the ticket as it reads now counts) and how its landing went
+    FINISH_DROPS = tuple(f for f in LAND_DROPS if f != "by") + (
+        "session", "session_dir", "runner", "log_start", "fell", "stops", "done_when_lock", "land_n", "checked",
+        "compiled", "played", "review_due")
+
+    def queue_finish(self, key: str) -> FinishReply:
+        """Finish it (ticket 352): a failed ticket goes on from the work that is there, one try, on Opus, first in the
+        queue. One the review judged partly or not met is told what that review found missing and every commit of its
+        tries (`redo`, as the hub's own later tries are); one that failed a check goes on in its kept worktree, told
+        that failure (`retry`). Its last run may be the live one or one that ended. `finish` on the item keeps it to
+        the one try (TicketRun.again, review_end); the hub's own count of tries is not touched. ValueError, in plain
+        words, for anything else, and nothing is queued."""
+        if not isinstance(key, str) or not key:
+            raise ValueError("name one ticket (map#N)")
+        rows = self._fresh_tickets()
+        if rows is None:
+            raise ValueError("tickets unavailable")
+        with self._lock:
+            key = self._renamed.get(key, key)
+            live = self._night_live()
+            if live and live["state"] == "stopping":
+                raise ValueError("the night is stopping: queue again once it has ended")
+            busy = self._land_busy()
+        if key in busy:
+            raise ValueError("{} is already in the queue: {}".format(key, busy[key]))
+        t = next((r for r in rows if sbqueue.key(r) == key), None)
+        if t is None:
+            name, _, num = key.rpartition("#")
+            raise ValueError("{} is not open: {}".format(key, self._land_status(name, int(num))) if num.isdigit()
+                             else "not a ticket key (map#N)")
+        if t["status"] != "open":
+            raise ValueError("{} is not free: {}".format(key, hub_run._ticket_now(t)))
+        left: list[dict[str, str]] = []
+        if not self._only_ready([key], set(busy), rows, left):
+            raise ValueError("{} cannot run now: {}".format(key, left[0]["reason"]))
+        last = self._ever_find(key)
+        if last is None or last.get("state") != "failed":
+            raise ValueError("{} has no failed run to go on from{}: queue it instead".format(
+                key, "" if last is None else " (its last one ended {})".format(last.get("state"))))
+        on, fields = self._finish_plan(t, last)
+
+        def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            if key in self._land_busy():
+                raise ValueError("{} was queued meanwhile".format(key))
+            item = next((i for i in q["items"] if i["key"] == key), None)
+            q["items"] = [i for i in q["items"] if i["key"] != key]
+            if item is None:  # of a run that ended: it joins the live line as a copy
+                item = {**last, "night": None}
+            for f in self.FINISH_DROPS:
+                item.pop(f, None)
+            hub_base._STOP_ASKED.discard(key)
+            item.update(fields, state="queued", finish=True, model="opus", started=None, ended=None, rechecks=None)
+            self.timer_recheck(item, None)
+            at = next((n for n, i in enumerate(q["items"]) if i["state"] == "queued"), len(q["items"]))
+            q["items"].insert(at, item)
+        self._queue_write(None, change)
+        with self._lock:
+            waits = self._night_live() is None
+        return {"ok": True, "key": key, "on": on, "commits": hub_usage.redo_commits(fields.get("redo")) or
+                [c for c in [fields.get("commit")] if c], "waits": waits}
+
+    def _finish_plan(self, t: TicketRow, last: QueueItem) -> tuple[str, dict[str, Any]]:
+        """("review" or "work", the item's fields) for queue_finish: what the ticket's one more try goes on from. A
+        ValueError says why there is nothing. Runs git and may make its worktree again, so outside the lock."""
+        repo, onto = str(t.get("repo") or ""), sbqueue.layer_of(t) or "HEAD"
+        # the reason as the check gave it, without what the hub said about its tries
+        why = re.split(r"\nIt waits for you after |\nIt was queued only to land|\nYou sent it on with Finish it", last.get("note") or "")[0]
+        fails = list(last.get("fails") or [])
+        judged = last.get("verdict") in ("partly", "not met") and bool(last.get("review"))
+        if judged and why.startswith("judged "):  # its last try landed and the review found it short
+            return "review", self._finish_review(t, last, why, fails)
+        if last.get("unreviewed") or last.get("checked") is not None or self._recheck_spent(last):
+            raise ValueError("it did not fail a check, the hub could not judge it: press Recheck")
+        if hub_git.UNDO_FAILED in why:
+            raise ValueError("its landing could not be backed out: settle that in the checkout first")
+        if hub_git.CONFLICT in why or hub_git.MERGE_WAITS in why or "was settled by the merge fixer" in why:
+            raise ValueError("its work conflicts with main, and the hub settles that: press Land")
+        tree, branch, commit = last.get("tree"), last.get("branch"), last.get("commit")
+        if branch and not (tree and Path(tree).is_dir()) and hub_git.commits_ahead(repo, branch, onto):
+            tree = self._finish_tree(t, str(tree or ""), branch)
+        head = hub_git.worktree_commit(tree, repo, onto) if tree else None
+        kept = bool(tree) and Path(str(tree)).is_dir() and bool(head or hub_git.tree_unsaved(str(tree)))
+        # a ticket that ran in the checkout itself: its commit is there
+        in_main = bool(commit) and hub_git._git_run(repo, "merge-base", "--is-ancestor", str(commit), onto)[0] == 0
+        if not kept and not in_main and judged:  # a try after the review left nothing: from the review again
+            return "review", self._finish_review(t, last, why, fails)
+        if not kept and not in_main:
+            raise ValueError("no review judged it short and none of its work is kept, so there is nothing to finish: "
+                             "press Run again")
+        if not fails or fails[-1]["why"] != hub_base.firstline(why)[:300]:
+            fails.append({"model": last.get("model") or "sonnet", "why": hub_base.firstline(why)[:300], "commit": head or commit})
+        redo = {"redo": {**last["redo"], "finish": True}} if last.get("redo") else {}
+        return "work", {
+            "retry": why, "fails": fails, "tries": len(fails), "tree": tree, "branch": branch, "commit": head or commit, **redo,
+            "first_base": last.get("first_base") or last.get("base_sha"), "verdict": None, "review": None,
+            "note": "sent on with Finish it: one try from its kept work: {}".format(hub_base.firstline(why))[:2000]}
+
+    def _finish_review(self, t: TicketRow, last: QueueItem, why: str, fails: list[Any]) -> dict[str, Any]:
+        """The fields of a ticket that goes on from its last review: `redo` as Supervisor._apply builds it for the hub's
+        own later tries, with every try's commit. Its worktree went when it landed, so it gets a new one."""
+        repo, onto = str(t.get("repo") or ""), sbqueue.layer_of(t) or "HEAD"
+        path, verdict = last.get("review"), last.get("verdict")
+        try:
+            text = Path(path or "").read_text(encoding="utf-8", errors="replace") if path else ""
+        except OSError:
+            text = ""
+        findings = sbqueue.review_findings(text)
+        if not findings:
+            raise ValueError("its review file is gone or lists nothing ({}), so there is nothing to tell a worker: "
+                             "press Run again".format(path or "none kept"))
+        old = last.get("redo") or {}
+        # every commit of its tries that is part of what landed, oldest first
+        commits = [c for c in dict.fromkeys([*(f.get("commit") for f in fails), *hub_usage.redo_commits(old), last.get("commit")])
+                   if c and hub_git._git_run(repo, "merge-base", "--is-ancestor", c, onto)[0] == 0]
+        commit = last.get("commit")
+        fails.append({"model": last.get("model") or "sonnet", "why": hub_base.firstline(why)[:300], "commit": commit})
+        missing = sbqueue.judge_findings(findings, t.get("done_when"))["not_met"] or findings
+        return {
+            "redo": {"commit": commit, "verdict": verdict, "findings": missing, "review": _keep_review(str(path)),
+                     "base": old.get("base") or last.get("base_sha"), "n": hub_usage.redo_n(old) + 1,
+                     "commits": commits, "finish": True},
+            "fails": fails, "tries": len(fails), "first_base": None, "tree": None, "branch": None,
+            "note": "sent on with Finish it: one try with what the review found missing: {}".format(missing[0][2:])[:2000]}
+
+    def _finish_tree(self, t: TicketRow, tree: str, branch: str) -> str:
+        """The worktree of a ticket whose folder was tidied away, made again from its branch."""
+        repo = str(t.get("repo") or "")
+        there = hub_git.checked_out(repo, branch)
+        if there and Path(there).is_dir():
+            if not Path(os.path.realpath(there)).is_relative_to(os.path.realpath(Path(self.home) / "worktrees")):
+                raise ValueError("its branch {} is checked out in {}, which is not the hub's folder".format(branch, there))
+            return str(there)
+        tree = tree or hub_git.tree_of(self.home, repo, t["map"], t["num"])[0]
+        why = hub_git.make_tree(repo, tree, branch, branch, t.get("paths"))
+        if why:
+            raise ValueError("its worktree could not be made again from its branch {}: {}".format(branch, hub_base.firstline(why)))
+        return tree
+
     def _land_busy(self) -> dict[str, str]:
         """(the lock is held) Each ticket the queue holds or has yet to run -> its item's state."""
         return {k: i["state"] for i in self._data["queue"]["items"] if i["kind"] == "ticket"
@@ -3846,6 +3994,21 @@ import hub_usage  # noqa: E402
 INBOX_IDLE = 1.0  # the inbox loop looks for a row this often when nothing woke it (another process may add one)
 
 
+def _keep_review(path: str) -> str:
+    """A copy of a ticket's review beside it (<num>-review-<n>.md, the next free n), as the hub keeps the ones before
+    its own later tries: the next review writes <num>-review.md afresh. The path itself when it cannot be copied."""
+    f, n = Path(path), 1
+    if not f.name.endswith("-review.md"):
+        return path  # already kept
+    while (kept := f.with_name("{}-{}.md".format(f.stem, n))).exists():
+        n += 1
+    try:
+        shutil.copyfile(f, kept)
+    except OSError:
+        return path
+    return str(kept)
+
+
 def _ticket_event(action: str) -> Callable[[Hub, dict[str, Any]], Mapping[str, Any]]:
     return lambda h, d: h.ticket_action(action, d["key"], d.get("text"), d.get("commit"), d.get("question"))
 
@@ -3869,6 +4032,7 @@ EVENT_KINDS: dict[str, Callable[[Hub, dict[str, Any]], Mapping[str, Any]]] = {
                                           d.get("at") or None),
     "queue/integrate": lambda h, d: h.queue_integrate(d["keys"]),
     "queue/land": lambda h, d: h.queue_land(d.get("keys")),
+    "queue/finish": lambda h, d: h.queue_finish(d["key"]),
     "queue/remove_job": lambda h, d: h.queue_remove_job(d["key"], d["version"]),
     "queue/stop": lambda h, d: h.queue_stop(d["key"], d["reason"], d["version"]),
     "queue/item_agent": lambda h, d: h.queue_item_agent(d["key"], d["name"] if "name" in d else _KEEP,

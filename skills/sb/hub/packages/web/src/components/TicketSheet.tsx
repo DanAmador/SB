@@ -13,7 +13,7 @@ import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { QueueItem, TicketRow } from "@sb-hub/contract";
 import { addable, agentOf, ago, dur, firstLine, folder, itemProject, itemTitle, liveOf, mapTitle, openState, plainReason, projOf, type RowState, type TicketIndex } from "@/lib/board.ts";
-import { BADGE_TONE, canQueueAgain, itemStatus, type StatusTone } from "@/lib/status.ts";
+import { BADGE_TONE, canQueueAgain, hasLanded, itemStatus, type StatusTone } from "@/lib/status.ts";
 import { useTicketDetail } from "@/lib/hub.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
@@ -25,7 +25,7 @@ import { SteerBlock } from "./SteerBlock.tsx";
 import { AccountPicker } from "./AccountPicker.tsx";
 import { useBoard } from "./context.tsx";
 import { WhatHappened } from "./WhatHappened.tsx";
-import { GoodEnough, LandAgain } from "./EndedRuns.tsx";
+import { FinishActions, GoodEnough, LandAgain } from "./EndedRuns.tsx";
 
 /** The ticket's last queue item: on the line, else the cleared one that ended last. Exported for its test. */
 export const lastItem = (items: readonly QueueItem[], cleared: readonly QueueItem[] | undefined, key: string): QueueItem | null =>
@@ -234,8 +234,16 @@ function QueueActions({ itemKey }: { itemKey: string }): React.JSX.Element | nul
   if (i?.state === "running") return <RunningActions itemKey={itemKey} waiting={false} />;
   if (i?.state === "recheck") return <RunningActions itemKey={itemKey} waiting={true} />; // its only way out of the queue
   if (i?.kind === "job" || t === undefined) return null;
+  // it fell short with work to go on from: closing, landing and starting afresh are in the menu beside it
+  if (i !== null && itemStatus(i).action === "finish it" && !qv.live.has(itemKey) && addable(t, ix)) {
+    return (
+      <Block title={hasLanded(i) ? "Its work landed, but fell short" : "Queue"}>
+        <FinishActions i={i} title={t.title} />
+      </Block>
+    );
+  }
   // its work landed: the main button closes it as it is; Queue it would pay for finished work
-  if (i !== null && itemStatus(i).action === "good enough") {
+  if (i !== null && hasLanded(i) && i.state === "failed") {
     return (
       <Block title="Its work landed">
         <div className="flex flex-wrap items-center gap-2">

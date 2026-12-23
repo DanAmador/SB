@@ -562,6 +562,15 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual([(x["branch"], x["others"]) for x in landing["queued"]], [(name + "-2", [name])])
         self.assertEqual([x["key"] for x in landing["left_out"]], ["repo/one#3"])
         self.record("queue-land-refused", "/api/queue/land", {"keys": []}, 400)
+        # ticket 352: that ticket's run failed its check with its commit kept, and is sent on; a body naming no ticket is refused
+        with self.hub._lock:
+            [kept] = [i for i in self.hub._data["queue"]["items"] if i["key"] == "repo/one#{}".format(num)]
+            kept.update(state="failed", note="check failed: pnpm test", checked=None, rechecks=None, land_n=None)
+            kept.pop("land_n")
+        self.sb("set", "repo/one", "{:03d}".format(num), "status=open")  # its end gives the claim back
+        sent = self.record("queue-finish", "/api/queue/finish", {"key": kept["key"]})
+        self.assertEqual((sent["on"], sent["commits"]), ("work", [git(folder + "-2", "rev-parse", "HEAD")]))
+        self.record("queue-finish-refused", "/api/queue/finish", {}, 400)
 
         self.settle_fixtures()
 
