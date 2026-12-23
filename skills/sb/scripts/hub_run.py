@@ -1306,9 +1306,14 @@ class TicketRun:
                "SB_HUB_RUN": str(Path(report).parent)}
         log = str(Path(report).with_suffix(".log"))
         try:
+            start = os.path.getsize(log)
+        except OSError:
+            start = 0
+        try:
             p = self.hub.launcher(inst, brief, tree, hub_git.MERGE_FIX_MODEL, env, log)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             return "could not start: {}".format(e)
+        self.hub.note_stage_log(sbqueue.key(t), log, start)
         try:
             p.wait(timeout=hub_git.MERGE_FIX_MINUTES * 60)
         except subprocess.TimeoutExpired:

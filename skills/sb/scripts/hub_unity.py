@@ -960,11 +960,16 @@ class UnityKind(hub_kinds.PlainKind):
         key, t = item["key"], res["t"]
         num, folder = int(t["num"]), Path(res["run"])
         stage = {**res["integrate"], "folder": str(folder), "log": str(folder / "{}-integrate.log".format(num))}
+        try:
+            start = os.path.getsize(stage["log"])
+        except OSError:
+            start = 0
+        stage["log_start"] = start
         with sup.hub._lock:
             name = item.get("runner")
             inst = dict(sup.hub._data["installed"].get(name) or {})
         run = {"t": t, "agent": name, "inst": inst, "base": res["base"], "first_base": item.get("first_base"),
-               "log": stage["log"], "start": 0, "folder": str(folder), "tree": stage["tree"],
+               "log": stage["log"], "start": start, "folder": str(folder), "tree": stage["tree"],
                "branch": stage["branch"], "integrate": stage}
         repo, nnn = stage["repo"], "{:03d}".format(num)
         try:
@@ -1255,11 +1260,16 @@ class UnityKind(hub_kinds.PlainKind):
         folder = Path(stage["folder"])
         lead_num = int(candidates[0]["t"]["num"])
         out = folder / "{}-integrate.md".format(lead_num)
+        try:
+            start = os.path.getsize(stage["log"])
+        except OSError:
+            start = 0
+        stage["log_start"] = start
         with sup.hub._lock:
             name = item.get("runner")
             inst = dict(sup.hub._data["installed"].get(name) or {})
         int_run: dict[str, Any] = {**run, "t": candidates[0]["t"], "agent": name, "inst": inst, "log": stage["log"],
-                        "start": 0, "folder": str(folder), "integrate": stage}
+                        "start": start, "folder": str(folder), "integrate": stage}
         try:
             if not hub_agents.can_integrate(inst):
                 raise OSError("{} cannot run an integrator".format(

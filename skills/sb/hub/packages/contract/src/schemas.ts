@@ -268,6 +268,10 @@ export const Stage = z.strictObject({
   model: z.string().nullable().optional(),
   agent: z.string().nullable().optional(),
   note: z.string(),
+  /** The log file name this try wrote (basename only); set on a running stage once its worker starts. */
+  log: z.string().optional(),
+  /** The byte offset in `log` where this try's output starts. */
+  log_from: z.number().int().nonnegative().optional(),
 });
 export type Stage = z.infer<typeof Stage>;
 
@@ -1059,7 +1063,7 @@ export const FeedEvent = z.discriminatedUnion("k", [
 ]);
 export type FeedEvent = z.infer<typeof FeedEvent>;
 
-/** What a queue item's log gained since `after`. Served by GET /api/item/feed?key=&after=&log=. */
+/** What a queue item's log gained since `after`. Served by GET /api/item/feed?key=&after=&log=&try=. */
 export const ItemFeed = z.strictObject({
   /** The log's file name; null while it has none. A new name (its integrate, a new try) starts the feed afresh. */
   log: z.string().nullable(),
@@ -1070,6 +1074,8 @@ export const ItemFeed = z.strictObject({
   live: z.boolean(),
   /** The read opened on the log's end: earlier lines were left out. */
   cut: z.boolean(),
+  /** Plain-words note when a requested try has no recorded log start (e.g. "not recorded"). */
+  note: z.string().optional(),
 });
 export type ItemFeed = z.infer<typeof ItemFeed>;
 

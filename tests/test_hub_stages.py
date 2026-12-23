@@ -142,8 +142,8 @@ def stable_times(state):
     """The state with each time the stepping clock wrote made the same on every run (the number of reads varies with
     the machine's load): each stage's `at` becomes its rank, so the tracked fixture keeps its order and never churns."""
     def walk(v):
-        if isinstance(v, dict):  # log_start: where the run's log stood, a byte count that varies like the times
-            return {k: 0 if k == "log_start" else walk(x) for k, x in v.items()}
+        if isinstance(v, dict):  # log_start/log_from: where the run's log stood, a byte count that varies like the times
+            return {k: 0 if k in ("log_start", "log_from") else walk(x) for k, x in v.items()}
         if isinstance(v, list):
             return [walk(x) for x in v]
         if isinstance(v, float) and START <= v < START + 86400:

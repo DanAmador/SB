@@ -1807,7 +1807,7 @@ class Supervisor:
                                        "agent": item.get("runner"), "inst": inst, "base": item.get("base_sha"),
                                        "first_base": item.get("first_base"),
                                        "log": (item.get("integrate") or {}).get("log") or item.get("log"),
-                                       "start": 0 if item.get("integrate") else item.get("log_start") or 0, "alone": False,
+                                       "start": (item.get("integrate") or {}).get("log_start", 0) if item.get("integrate") else item.get("log_start") or 0, "alone": False,
                                        "tree": item.get("tree"), "branch": item.get("branch"), "folder": item.get("run")}
             self._update(item["key"], note="running on {}, started before the hub restarted".format(item.get("runner")))
             return

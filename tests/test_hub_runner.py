@@ -319,7 +319,7 @@ def state_fixture(state, root, name, folder="state", subs=None):
     text = re.sub(r"\d{4}-\d{2}-\d{2}-", "2026-11-13-", text)
     # log_start and review_run.start are byte offsets into logs that hold temp/checkout paths, so their length
     # varies across worktrees and would rewrite tracked fixtures on every run
-    text = re.sub(r'"(secs|pid|check_minutes|run_minutes|log_start|start)": [\d.e-]+', r'"\1": 0', text)
+    text = re.sub(r'"(secs|pid|check_minutes|run_minutes|log_start|log_from|start)": [\d.e-]+', r'"\1": 0', text)
     # a worker's start time from ps: left live, every run of the tests edits this tracked fixture and a landing
     # that touches it then meets what looks like someone's unsaved edit
     text = re.sub(r'"pid_start": "[^"]+"', '"pid_start": "Mon Nov 16 10:05:45 2026"', text)

@@ -30,12 +30,27 @@ QueueItem = dict[str, Any]
 STAGES_MAX = 80  # an item's `stages` keeps its newest this many, across restarts and the owner's queuing it again
 
 
+def _stage_log(item: QueueItem) -> tuple[str, int] | None:
+    """(file name, starting byte) of the log a running item's worker writes, or None before launch sets it."""
+    if item.get("state") != "running" or item.get("note") == "starting":
+        return None
+    integ = item.get("integrate")
+    if isinstance(integ, Mapping) and integ.get("log"):
+        name = os.path.basename(str(integ["log"]))
+        return (name, int(integ.get("log_start") or 0)) if name else None
+    if item.get("log") and item.get("log_start") is not None:
+        name = os.path.basename(str(item["log"]))
+        return (name, int(item["log_start"])) if name else None
+    return None
+
+
 def note_stage(item: QueueItem, at: float) -> bool:
     """Append to `item["stages"]` (the contract's Stage, oldest first) when its state differs from the newest entry's,
     or when a new try runs (running on a try the newest entry does not name). Called on every item at each save
     (Hub._save), so a state set by any writer is recorded once; `at` is the hub's clock then. A queued or running
     item is on try `tries` + 1 (`tries` counts its failed ones); any other state keeps the try of the entry before
-    it. True when it appended."""
+    it. Once a running try has its log and starting byte, save `log` (file name) and `log_from` on that stage.
+    True when it appended or recorded the try's log."""
     state = item.get("state")
     if not state:
         return False
@@ -45,10 +60,17 @@ def note_stage(item: QueueItem, at: float) -> bool:
         n = int(item.get("tries") or 0) + 1
     else:
         n = last["try"]
+    lg = _stage_log(item) if state == "running" else None
     if last is not None and last["state"] == state and (state != "running" or last["try"] == n):
+        if lg is not None and (last.get("log"), last.get("log_from")) != lg:
+            last["log"], last["log_from"] = lg
+            return True
         return False
-    stages.append({"state": state, "at": at, "try": n, "model": item.get("model"),
-                   "agent": item.get("runner") or item.get("agent"), "note": item.get("note") or ""})
+    entry: dict[str, Any] = {"state": state, "at": at, "try": n, "model": item.get("model"),
+                             "agent": item.get("runner") or item.get("agent"), "note": item.get("note") or ""}
+    if lg is not None:
+        entry["log"], entry["log_from"] = lg
+    stages.append(entry)
     item["stages"] = stages[-STAGES_MAX:]
     return True
 
@@ -347,6 +369,7 @@ class FeedReply(TypedDict):
     events: list[dict[str, Any]]  # sbruns.feed_events's events
     live: bool
     cut: bool
+    note: NotRequired[str]  # e.g. "not recorded" for an old try saved with no log start
 
 
 class TrailFile(TypedDict):
@@ -2774,34 +2797,136 @@ class Hub:
             raise KeyError(key)
         return path, hub_run._tail(path, 0, hub_base.LOG_SERVED) if what == "log" else Path(path).read_text(encoding="utf-8", errors="replace")
 
-    def feed(self, key: str, after: int | None = None, log: str | None = None) -> FeedReply:
-        """The live feed of a queue item's worker: {log, offset, events, live, cut}. It reads only the bytes its log
-        gained since `after` (the `offset` the last answer gave) while `log` names the same file; a first read, or one
-        after the worker moved on to another log (its integrate or a new try), opens on the end of the current one.
-        It writes nothing and runs only when a page asks. KeyError for an item the hub does not know."""
+    def note_stage_log(self, key: str, log: str, start: int) -> None:
+        """Save a separate log's file name and starting byte (such as the merge fixer's) on the item's newest stage."""
+        name = os.path.basename(str(log))
+        if not name:
+            return
+        with self._lock:
+            item = next((i for i in self._data["queue"]["items"] if i["key"] == key), None)
+            if item is None:
+                return
+            stages = item.get("stages")
+            if stages:
+                stages[-1]["log"] = name
+                stages[-1]["log_from"] = int(start)
+                self._save()
+
+    @staticmethod
+    def _item_folder(item: Mapping[str, Any] | None, run: Mapping[str, Any] | None) -> str | None:
+        """The run folder the item itself names: logs for its tries live here, never at a path from the request."""
+        for src in (item or {}, run or {}):
+            if src.get("run"):
+                return str(src["run"])
+            if src.get("folder"):
+                return str(src["folder"])
+            integ = src.get("integrate")
+            if isinstance(integ, Mapping) and integ.get("folder"):
+                return str(integ["folder"])
+            if src.get("log"):
+                return str(Path(str(src["log"])).parent)
+        return None
+
+    @staticmethod
+    def _run_stages(stages: Sequence[Mapping[str, Any]]) -> tuple[int, list[Mapping[str, Any]]]:
+        """(offset, stages) of the newest run in `stages`: when a finished ticket is queued again, its new run resets
+        `try` to 1 after a terminal state (`done`/`failed`/`skipped`) or a higher try."""
+        cut = 0
+        for idx in range(1, len(stages)):
+            prev, cur = stages[idx - 1], stages[idx]
+            if cur.get("try") == 1 and (prev.get("state") in ("done", "failed", "skipped") or int(prev.get("try") or 0) > 1):
+                cut = idx
+        return cut, list(stages[cut:])
+
+    def feed(self, key: str, after: int | None = None, log: str | None = None, try_num: int | None = None) -> FeedReply:
+        """The live feed of a queue item's worker: {log, offset, events, live, cut[, note]}. It reads only the bytes
+        its log gained since `after` (the `offset` the last answer gave) while `log` names the same file; a first read,
+        or one after the worker moved on to another log (its integrate or a new try), opens on the end of the current
+        one. With `try_num` (1-based), it reads that try's own slice (from its `log_from` to the next try's `log_from`
+        in the same file, else to EOF); an old try saved with no start returns `note: "not recorded"` (the last try
+        still falls back to `log_start`), and a try that never was raises KeyError. It writes nothing and runs only
+        when a page asks. KeyError for an item or try the hub does not know."""
         sup = self.supervisor
         run = sup.procs.get(key) if sup is not None else None
         item = self._ever_find(key)
         if item is None and run is None:
             raise KeyError(key)
-        if run and run.get("log"):
-            path, start = run["log"], run.get("start") or 0
+        stop: int | None = None
+        is_live = run is not None
+        if try_num is None:
+            if run and run.get("log"):
+                path, start = run["log"], int(run.get("start") or 0)
+            else:
+                path, start = (item or {}).get("log"), int((item or {}).get("log_start") or 0)
         else:
-            path, start = (item or {}).get("log"), (item or {}).get("log_start") or 0
+            if try_num < 1:
+                raise KeyError(key)
+            all_stages = (item or {}).get("stages") or []
+            base_idx, cur_stages = self._run_stages(all_stages)
+            running = [(i, s) for i, s in enumerate(cur_stages) if s.get("state") == "running"]
+            if running:
+                matches = [(i, s) for i, s in running if int(s.get("try") or 0) == try_num]
+                if not matches:
+                    raise KeyError(key)
+                last_try = max(int(s.get("try") or 0) for _, s in running)
+                match_idx, st = matches[0]
+                stage_log = st.get("log")
+                stage_from = st.get("log_from")
+                if stage_log and stage_from is not None:
+                    safe = os.path.basename(str(stage_log))
+                    folder = self._item_folder(item, run)
+                    if not safe or safe != str(stage_log) or safe in (".", "..") or not folder:
+                        return {"log": None, "offset": 0, "events": [], "live": False, "cut": False}
+                    path, start = os.path.join(folder, safe), int(stage_from)
+                    abs_idx = base_idx + match_idx
+                    for nxt in all_stages[abs_idx + 1:]:
+                        if nxt.get("log") == safe and nxt.get("log_from") is not None:
+                            nxt_from = int(nxt["log_from"])
+                            if int(nxt.get("try") or 0) != try_num and nxt_from >= start:
+                                stop = nxt_from
+                                break
+                elif try_num == last_try:
+                    if run and run.get("log"):
+                        path, start = run["log"], int(run.get("start") or 0)
+                    else:
+                        path, start = (item or {}).get("log"), int((item or {}).get("log_start") or 0)
+                else:
+                    return {"log": None, "offset": 0, "events": [], "live": False, "cut": False, "note": "not recorded"}
+                is_live = (run is not None) and (try_num == last_try) and (stop is None)
+            else:
+                # an item written before ticket 304 (no `stages`): only its last try's start (`log_start`) is known
+                has_log = bool((run and run.get("log")) or (item or {}).get("log"))
+                if not has_log:
+                    raise KeyError(key)
+                tries_n = int((item or {}).get("tries") or 0)
+                total = tries_n if ((item or {}).get("state") == "failed" and tries_n > 0) else tries_n + 1
+                if try_num > total:
+                    raise KeyError(key)
+                if try_num == total:
+                    if run and run.get("log"):
+                        path, start = run["log"], int(run.get("start") or 0)
+                    else:
+                        path, start = (item or {}).get("log"), int((item or {}).get("log_start") or 0)
+                    is_live = run is not None
+                else:
+                    return {"log": None, "offset": 0, "events": [], "live": False, "cut": False, "note": "not recorded"}
         if not path or not os.path.isfile(path):
-            return {"log": None, "offset": 0, "events": [], "live": run is not None, "cut": False}
+            return {"log": None, "offset": 0, "events": [], "live": is_live, "cut": False}
         name = os.path.basename(path)
         with open(path, "rb") as f:
             size = f.seek(0, os.SEEK_END)
-            fresh = log != name or after is None or not start <= after <= size
-            begin = max(start, size - hub_base.FEED_FIRST) if fresh else after
+            end_at = min(stop, size) if stop is not None else size
+            if start > end_at:
+                start = end_at
+            fresh = log != name or after is None or not start <= after <= end_at
+            begin = max(start, end_at - hub_base.FEED_FIRST) if fresh else after
             f.seek(begin)  # pyright: ignore[reportArgumentType]  # begin is an int: after is not None whenever fresh is False
-            data = f.read(min(size - begin, hub_base.FEED_STEP))  # pyright: ignore[reportOperatorIssue]  # begin is an int: after is not None whenever fresh is False
+            data = f.read(min(end_at - begin, hub_base.FEED_STEP))  # pyright: ignore[reportOperatorIssue]  # begin is an int: after is not None whenever fresh is False
         cut = fresh and begin > start  # pyright: ignore[reportOptionalOperand]  # begin is an int: after is not None whenever fresh is False
         skip = data.find(b"\n") + 1 if cut else 0  # opened inside a line: it starts at the next one
         end = data.rfind(b"\n") + 1  # a line still being written waits for the next read
         body = data[skip:end] if end > skip else b""
-        return {"log": name, "offset": begin + max(end, skip), "live": run is not None, "cut": cut,  # pyright: ignore[reportOptionalOperand]  # begin is an int: after is not None whenever fresh is False
+        return {"log": name, "offset": begin + max(end, skip), "live": is_live, "cut": cut,  # pyright: ignore[reportOptionalOperand]  # begin is an int: after is not None whenever fresh is False
                 "events": sbruns.feed_events(body.decode("utf-8", "replace"))}
 
     def _run_items(self) -> list[QueueItem]:
