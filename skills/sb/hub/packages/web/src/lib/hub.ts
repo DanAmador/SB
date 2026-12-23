@@ -1,7 +1,7 @@
 /** The hub's data as TanStack queries, and every write as one function that refreshes what it changed. */
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { keepPreviousData, useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { MapRoute, Queue, RouteAnswer, RouteBody, State, TicketAction, TicketDetail, TicketRow } from "@sb-hub/contract";
+import type { MapRoute, Queue, Quick, RouteAnswer, RouteBody, State, TicketAction, TicketDetail, TicketRow } from "@sb-hub/contract";
 import { QueueStale } from "@sb-hub/contract";
 import { get, HubError, post, READONLY, ticketPath } from "./api.ts";
 import { predictQueue, type QueueRoute } from "./predict.ts";
@@ -154,6 +154,64 @@ export const useNights = () =>
 /** One run with its items. */
 export const useNight = (id: string) =>
   useQuery({ queryKey: ["night", id], queryFn: () => get("GET /api/night", { id }), enabled: id !== "", refetchInterval: TICKETS_MS, retry: 1 });
+
+/** A quick question asked from this browser; the hub keeps its answer (GET /api/quick/:id). */
+export interface Asked {
+  readonly id: string;
+  readonly words: string;
+}
+const ASKED = "sb.asked";
+export const ASKED_KEPT = 4;
+const readAsked = (): readonly Asked[] => {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(ASKED) ?? "[]");
+    return Array.isArray(saved) ? (saved as Asked[]).filter((a) => typeof a.id === "string" && typeof a.words === "string") : [];
+  } catch {
+    return [];
+  }
+};
+let asked: readonly Asked[] | null = null;
+const askedListeners = new Set<() => void>();
+const askedNow = (): readonly Asked[] => (asked ??= readAsked());
+function keepAsked(next: readonly Asked[]): void {
+  asked = next.slice(0, ASKED_KEPT);
+  try {
+    localStorage.setItem(ASKED, JSON.stringify(asked));
+  } catch {
+    // no storage (a private window): the list lasts as long as the page
+  }
+  for (const l of askedListeners) l();
+}
+const onAsked = (l: () => void): (() => void) => {
+  askedListeners.add(l);
+  return () => askedListeners.delete(l);
+};
+/** The last few questions, newest first. */
+export const useAsked = (): readonly Asked[] => useSyncExternalStore(onAsked, askedNow);
+export const clearAsked = (): void => {
+  keepAsked([]);
+};
+
+/** Send words to the hub's quick session; its answer then shows under the box on Home. */
+export async function ask(words: string, on: { project?: string; map?: string }): Promise<Outcome> {
+  const about = { ...(on.project ? { project: on.project } : {}), ...(on.map ? { map: on.map } : {}) };
+  const out = await post("POST /api/quick", { words, on: about });
+  if (!out.ok) return { ok: false, words: out.error };
+  keepAsked([{ id: out.data.id, words }, ...askedNow()]);
+  return { ok: true, words: "Sent." };
+}
+
+/** One question's state and answer, polled until it ends; null when the hub no longer has it. */
+export const useQuickAnswer = (id: string) =>
+  useQuery<Quick | null>({
+    queryKey: ["quick", id],
+    queryFn: () =>
+      get("GET /api/quick/:id", undefined, `/api/quick/${encodeURIComponent(id)}`).catch((e: unknown) =>
+        e instanceof HubError && e.status === 404 ? null : Promise.reject(e as Error),
+      ),
+    refetchInterval: (q) => (q.state.data === undefined || q.state.data?.state === "waiting" || q.state.data?.state === "working" ? 1000 : false),
+    retry: 1,
+  });
 
 /** The questions a default answered, in words: `“Q” (A), “Q” (A)`. */
 function listOf(done: readonly { q: string; answer: string }[]): string {

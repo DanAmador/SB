@@ -166,3 +166,76 @@ test("with nothing running and nothing waiting Home says so and offers Start a r
   await expect(page.getByTestId("home-start")).toBeEnabled();
   if (shots !== "") await page.screenshot({ path: join(shots, "home-quiet-1440.png") });
 });
+
+test("a question typed on Home is answered under the box, and the last ones stay after a reload", async ({ page }) => {
+  await page.goto("/next/");
+  const box = page.getByTestId("ask");
+  const input = box.getByRole("textbox", { name: "Ask, or add an idea" });
+  await expect(box.getByRole("button", { name: "Send" })).toBeDisabled();
+  await input.fill("what landed today?");
+  await box.getByRole("button", { name: "Send" }).click();
+  await expect(input).toHaveValue("");
+  await expect(box.getByText("what landed today?")).toBeVisible();
+  // the fixture's answer is the one the real hub recorded, drawn as markdown
+  await expect(box.getByTestId("answer")).toHaveText("Two tickets landed today: A and B.");
+  await expect(box.getByTestId("answer").locator("strong")).toHaveText(["A", "B"]);
+  await input.fill("and what is queued?");
+  await input.press("Enter");
+  await expect(box.getByText("and what is queued?")).toBeVisible();
+  await page.reload();
+  await expect(box.getByText("and what is queued?")).toBeVisible();
+  await expect(box.getByText("what landed today?")).toBeVisible();
+  await box.getByText("what landed today?").click();
+  await expect(box.getByTestId("answer")).toHaveCount(2);
+  await box.getByRole("button", { name: "Clear" }).click();
+  await expect(box.getByTestId("answer")).toHaveCount(0);
+});
+
+test("Plan this opens a Claude chat with /sb, the words and the picked project's folder", async ({ page }) => {
+  await page.goto("/next/");
+  const box = page.getByTestId("ask");
+  await expect(box.getByRole("button", { name: "Plan this" })).toBeDisabled();
+  await box.getByRole("textbox").fill("a dark mode & a light one");
+  const plan = box.getByRole("link", { name: "Plan this" });
+  const link = async (): Promise<URL> => new URL((await plan.getAttribute("href")) ?? "");
+  expect((await link()).href.startsWith("claude://code/new?")).toBe(true);
+  expect((await link()).searchParams.get("q")).toBe("/sb a dark mode & a light one");
+  // the fixture's tickets name one checkout, /demo, for each of its projects
+  await box.getByRole("combobox", { name: "Project" }).selectOption("demo");
+  expect((await link()).searchParams.get("folder")).toBe("/demo");
+  await plan.click();
+  await expect(box.getByRole("textbox")).toHaveValue("a dark mode & a light one");
+});
+
+test("the search menu asks what matches nothing", async ({ page }) => {
+  await page.goto("/next/?view=run");
+  await expect(page.getByTestId("run-head")).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const search = page.getByPlaceholder("Type a command");
+  await search.fill("demo");
+  await expect(page.getByRole("option").first()).toBeVisible();
+  await expect(page.getByRole("option", { name: /^Ask:/ })).toHaveCount(0);
+  await search.fill("what landed");
+  await expect(page.getByRole("option")).toHaveText(["Ask: what landed"]);
+  await search.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(views(page).getByRole("tab", { name: /^Home/ })).toHaveAttribute("aria-selected", "true");
+  const box = page.getByTestId("ask");
+  await expect(box.getByText("what landed", { exact: true })).toBeVisible();
+  await expect(box.getByTestId("answer")).toHaveText("Two tickets landed today: A and B.");
+});
+
+test("on a phone a question and its answer fit on Home", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/next/");
+  const box = page.getByTestId("ask");
+  await box.getByRole("textbox").fill("what landed today?");
+  await box.getByRole("button", { name: "Send" }).click();
+  await expect(box.getByTestId("answer")).toContainText("Two tickets landed today");
+  await expect(box.getByTestId("answer")).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await box.getByRole("textbox").fill("an idea: dark mode");
+  if (shots !== "") await page.screenshot({ path: join(shots, "home-ask-375.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  if (shots !== "") await page.screenshot({ path: join(shots, "home-ask-1440.png") });
+});

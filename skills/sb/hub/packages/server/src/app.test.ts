@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +7,7 @@ import { obsidianUri, type LinkContext, type Links } from "@sb-hub/contract";
 import { createApp } from "./app.ts";
 import { phoneSetting, type Phone } from "./config.ts";
 import { linkContext } from "./vault.ts";
-import type { Forward, Reply } from "./upstream.ts";
+import { upstream, type Forward, type Reply } from "./upstream.ts";
 
 const PORT = 8765;
 const HOST = `127.0.0.1:${String(PORT)}`;
@@ -149,6 +150,32 @@ describe("forwarding to the Python hub", () => {
     expect(sent[0]?.body?.toString()).toBe(body);
     expect(sent[0]?.headers).toEqual({ "content-type": "application/json" });
   });
+
+  it("lets the page's own box ask the real Python hub a quick question, and nothing without its Origin", async () => {
+    const scripts = new URL("../../../../scripts", import.meta.url).pathname;
+    // the hub's own handler on a port of its own, with no account installed: it takes the question and starts no session
+    const serve = [
+      "import http.server, sys", `sys.path.insert(0, ${JSON.stringify(scripts)})`, "from pathlib import Path", "from sbhub import Hub", "from hub_http import make_handler",
+      "hub = Hub(Path(sys.argv[1]))", "hub._data['installed'] = {}", "server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), make_handler(hub, on_restart=lambda: None))",
+      "print(server.server_address[1], flush=True)", "server.serve_forever()",
+    ].join("\n");
+    const home = mkdtempSync(join(tmpdir(), "sb-quick-"));
+    const hub = spawn("python3", ["-c", serve, home], { env: { ...process.env, SB_VAULT: home, SB_HUB_HOME: home, SB_HUB_NOTIFY: "0", PATH: "/opt/homebrew/bin:/usr/bin:/bin" }, stdio: ["ignore", "pipe", "inherit"] });
+    try {
+      const port = await new Promise<number>((resolve, reject) => {
+        hub.stdout.once("data", (d: Buffer) => { resolve(Number(String(d).trim())); });
+        hub.once("exit", (code) => { reject(new Error(`the hub ended: ${String(code)}`)); });
+      });
+      const app = createApp({ port: PORT, webDir: "/nonexistent", links: { exists: () => false, real: (p) => p, findTicket: () => null, runs: {} }, log: () => undefined, upstream: upstream(() => port) });
+      const ask = (origin?: string) => app.request(`http://${HOST}/api/quick`, { method: "POST", body: '{"words":"what landed?"}', headers: { host: HOST, "content-type": "application/json", ...(origin === undefined ? {} : { origin }) } });
+      expect((await ask()).status).toBe(403);
+      const asked = await ask(`http://${HOST}`);
+      expect(asked.status).toBe(200);
+      expect(await asked.json()).toMatchObject({ ok: true });
+    } finally {
+      hub.kill("SIGKILL");
+    }
+  }, 30_000);
 
   it("refuses a POST that is not JSON or comes from another origin, without asking the hub", async () => {
     const { call, sent } = setup(() => json(200, { ok: true }));

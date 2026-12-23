@@ -1,17 +1,19 @@
 /**
  * Home, the view a bare link opens (tickets 334, 347): one sentence on how the run is going, then the one list of what
  * waits for you, each thing once: finished but not landed, fell short, questions, accounts in trouble; then, folded with
- * their count, the tickets that need a decision and what landed. Last, finished work stuck on a branch.
+ * their count, the tickets that need a decision and what landed. Above the list, the box for plain words. Last, finished work stuck on a branch.
  */
 import { IconAlertTriangle, IconArrowRight, IconChecks, IconGitBranch, IconLock, IconPlayerPlay } from "@tabler/icons-react";
 import { useEffect, useRef } from "react";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
 import { folder, isScoped, plural, projOf, seenKey, tkey, type Waits } from "@/lib/board.ts";
+import { READONLY } from "@/lib/api.ts";
 import { homeOf, type Unlanded } from "@/lib/home.ts";
 import { useNights } from "@/lib/hub.ts";
 import { setLink, wantsList } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
+import { AskBox } from "./AskBox.tsx";
 import { Empty, Fold, ProjectChips, SectionTitle, ToneIcon } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { DecideLine } from "./DecideLine.tsx";
@@ -52,6 +54,8 @@ export function HomeView({ w, projects }: { w: Waits; projects: readonly [string
           </Button>
         </div>
       </section>
+
+      {!READONLY && <AskBox />}
 
       <div ref={list} data-testid="home-list" className="flex scroll-mt-36 flex-col gap-4 sm:scroll-mt-20 sm:gap-3">
         <div className="flex flex-wrap items-center gap-2 empty:hidden">
