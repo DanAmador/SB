@@ -101,6 +101,23 @@ class SettleTest(Checkout):
         r = self.python("tests/test_small.py")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_a_varying_field_left_in_the_file_decides_nothing_but_any_other_difference_does(self):
+        """An older checkout's run left the real day in a recording in the main folder, and the check after a landing
+        there failed on it (2026-12-23)."""
+        case = self.top / "tests" / "test_small.py"
+        case.write_text(SMALL.replace('"a": 2\\n', '"created": "2026-12-22"\\n'))
+        self.assertIn("created", case.read_text())
+        left = '{\n "created": "2031-01-02"\n}\n'
+        self.file.write_text(left)
+        r = self.python("tests/test_small.py")
+        self.assertEqual((r.returncode, self.file.read_text()), (0, left), r.stderr)
+        self.file.write_text('{\n "created": "2031-01-02",\n "b": 1\n}\n')
+        r = self.python("tests/test_small.py")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("fixtures/one.json:", r.stderr)
+        r = self.python("tests/test_small.py", SB_UPDATE_FIXTURES="1")  # saving puts the stable value back
+        self.assertEqual((r.returncode, self.file.read_text()), (0, left.replace("2031-01-02", "2026-12-22")), r.stderr)
+
     def test_a_hub_check_cannot_save(self):
         for changed in ("a.py", ""):  # the hub sets it even when a commit changed nothing
             r = self.python("tests/test_small.py", SB_UPDATE_FIXTURES="1", SB_CHANGED=changed)

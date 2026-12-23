@@ -32,7 +32,8 @@ class RunTicketCase(RunnerCase):
 
     def fixture(self, name, obj):
         """Settle a result with its contract fixture: compared, and saved only when asked (recordings.py)."""
-        recordings.settle(self, {FIXTURES / (name + ".json"): recordings.stable(obj, self.root, recordings.RUN_TICKET)})
+        recordings.settle(self, {FIXTURES / (name + ".json"): recordings.stable(obj, self.root, recordings.RUN_TICKET)},
+                          fields=recordings.RUN_TICKET)
 
     def assertResult(self, res, state):
         self.assertEqual(set(res) - {"fails"}, KEYS)  # fails: on a failure after its last try

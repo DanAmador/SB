@@ -554,7 +554,7 @@ class ContractFixturesTest(unittest.TestCase):
         """Compare each recording with its fixture on file, and find the fixtures no route writes any more; with
         SB_UPDATE_FIXTURES=1 save and delete them instead (recordings.py)."""
         recordings.settle(self, {FIXTURES / n: text for n, text in self.recorded.items()},
-                          stale=sorted(p for p in FIXTURES.glob("*.json") if p.name not in self.recorded))
+                          stale=sorted(p for p in FIXTURES.glob("*.json") if p.name not in self.recorded), fields=recordings.SECS_ONLY)
 
 
 if __name__ == "__main__":

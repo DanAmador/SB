@@ -98,9 +98,11 @@ def stable(obj, root, fields=None, subs=None):
     return json.dumps(by_field(json.loads(text), fields), indent=1, sort_keys=True) + "\n"
 
 
-def settle(test, files, stale=()):
+def settle(test, files, stale=(), fields=None):
     """Compare each {path: text} of `files` with the file there, and fail `test` on a difference or on a `stale` file
-    (one no recording writes any more). With SB_UPDATE_FIXTURES=1 save them and delete the stale ones instead."""
+    (one no recording writes any more). With SB_UPDATE_FIXTURES=1 save them and delete the stale ones instead.
+    A field that varies (`fields`, the table `text` was made stable with) decides nothing on either side: a file left
+    by a run of an older checkout may hold a real day or offset there."""
     stale = list(stale)
     if UPDATE:
         if IN_HUB_CHECK:
@@ -108,7 +110,7 @@ def settle(test, files, stale=()):
                       "tracked files. Save the recording by hand, then commit it: " + command(test))
         save(files, stale)
         return
-    wrong = [found for path, text in files.items() if (found := difference(path, text))]
+    wrong = [found for path, text in files.items() if (found := difference(path, text)) and not only_varies(path, text, fields)]
     wrong += ["{}: no recording writes it any more".format(shown(p)) for p in stale]
     if wrong:
         test.fail("recordings that differ from the files on disk:\n{}\nIf the change is meant, save them: {}".format(
@@ -137,6 +139,15 @@ def difference(path, text):
     lines = [l[:200] for l in difflib.unified_diff(old.splitlines(), text.splitlines(), n=0, lineterm="")][2:]
     more = ["... {} more lines".format(len(lines) - SHOWN)] if len(lines) > SHOWN else []
     return "\n".join([shown(path) + ":"] + (lines[:SHOWN] or ["only line endings differ"]) + more)
+
+
+def only_varies(path, text, fields=None):
+    """True when the file is JSON that differs from `text` in nothing but the values of fields that vary."""
+    try:
+        old = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return by_field(old, fields) == by_field(json.loads(text), fields) != old
 
 
 @contextlib.contextmanager
