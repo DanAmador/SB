@@ -524,6 +524,7 @@ SAMPLES = {
     "orphaned_from": ["chat-a"],
     "from_chat": True,
     "from_bundle": "pair",
+    "land_n": 1,  # hub_state.queue_land: queued only to land its finished branch (ticket 345)
     "chat_back": "check failed",
     "chat_back_at": 1_800_000_000.0,
     "media": ["/tmp/a.png"],

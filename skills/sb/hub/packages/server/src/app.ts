@@ -113,6 +113,9 @@ export function createApp(o: AppOptions): Hono {
   /** The Python hub's answer to `path` (path and query), passed on only when the contract allows it. */
   async function forward(c: Context, path: string, body?: Buffer, check = true): Promise<Response> {
     const headers: Record<string, string> = {};
+    // the one route the Python hub answers only to the page's own box: the Origin checked above goes on, on this Mac only
+    const origin = c.req.header("origin");
+    if (body !== undefined && c.req.path === "/api/quick" && origin !== undefined && local.includes(c.req.header("host") ?? "")) headers.origin = origin;
     const range = c.req.header("range");
     if (range !== undefined) headers.range = range;
     if (body !== undefined) headers["content-type"] = "application/json";

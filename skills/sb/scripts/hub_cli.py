@@ -87,8 +87,11 @@ class AgyInjectDelivery(TypedDict):
     injectSteps: list[AgyInjectStep]
 
 
-def call(port: int, path: str, data: Mapping[str, Any] | None = None, timeout: float = 2) -> tuple[int, Any]:
-    """(HTTP status, JSON body) from the hub; (0, {}) when it cannot be reached."""
+CALL_TIMEOUT = 15  # s: a busy hub answers late, and a late answer is not a failed write (ticket 156)
+
+
+def call(port: int, path: str, data: Mapping[str, Any] | None = None, timeout: float = CALL_TIMEOUT) -> tuple[int, Any]:
+    """(HTTP status, JSON body) from the hub; (0, {}) when it cannot be reached or does not answer in time."""
     url = "http://127.0.0.1:{}{}".format(port, path)
     req = urllib.request.Request(url) if data is None else urllib.request.Request(
         url, json.dumps(data).encode("utf-8"), {"Content-Type": "application/json"})
@@ -502,6 +505,29 @@ def cli_event(port: int, kind: str, payload: Mapping[str, Any], wait: float | No
     return got["code"] or 500, got["answer"] or {}
 
 
+def _read_back(port: int, code: int, out: Mapping[str, Any], done: Callable[[Mapping[str, Any]], bool],
+               said: str) -> int | None:
+    """A queue write the hub did not answer in time (`code` 0: the request timed out; 202: its row still waits)
+    may have happened all the same: read the queue back. 0 when `done` finds it there (`said` is printed), 1 when
+    the hub shows a queue without it, None when the write was answered or the queue cannot be read."""
+    if out.get("ok") or code not in (0, 202):
+        return None
+    q = call(port, "/api/state")[1].get("queue")
+    if q is None:
+        return None
+    if done(q):
+        print("{} (the hub answered late; the queue shows it)".format(said))
+        return 0
+    print("sbhub: the hub has not answered and the queue does not show it yet{}".format(
+        ": " + out["error"] if out.get("error") else " (see `sbhub.py queue`)"), file=sys.stderr)
+    return 1
+
+
+def _held(q: Mapping[str, Any]) -> set[str]:
+    """The ticket keys the queue `q` has waiting or at work."""
+    return {k for i in q["items"] if i["kind"] == "ticket" and i["state"] in sbqueue.LIVE for k in sbqueue.item_keys(i)}
+
+
 def cmd_queue(a: argparse.Namespace) -> int:
     port, act, rest = a.port, a.action, a.rest
     if act == "event" and len(rest) == 1 and rest[0].isdigit():  # one inbox row: what was asked and what came of it
@@ -526,6 +552,10 @@ def cmd_queue(a: argparse.Namespace) -> int:
             print("usage: queue rm <map> <NNN>... | queue rm <key>... (map#N or job:...)", file=sys.stderr)
             return 1
         code, out = cli_event(port, "queue/remove", {"keys": keys})
+        late = _read_back(port, code, out, lambda q: not {i["key"] for i in q["items"]} & set(keys),
+                          "took out {}".format(", ".join(keys)))
+        if late is not None:
+            return late
         if code == 0:
             print("sbhub: not running", file=sys.stderr)
             return 2
@@ -542,12 +572,43 @@ def cmd_queue(a: argparse.Namespace) -> int:
         for k in out.get("reopened") or []:
             print("{}: its claim is let go, the ticket is open again".format(k))
         return 0
+    if act == "land":  # as rm: its row alone answers, the hub reads the tickets (ticket 345)
+        if all("#" in k for k in rest):  # none named: every branch that waits
+            keys = list(dict.fromkeys(rest))
+        elif len(rest) >= 2 and all(n.isdigit() for n in rest[1:]):
+            keys = list(dict.fromkeys("{}#{}".format(rest[0], int(n)) for n in rest[1:]))
+        else:
+            print("usage: queue land [<map> <NNN>... | <map#N>...]", file=sys.stderr)
+            return 1
+        code, out = cli_event(port, "queue/land", {"keys": keys} if keys else {})
+        if code == 0:
+            print("sbhub: not running", file=sys.stderr)
+            return 2
+        if not out.get("ok"):
+            print(out.get("error") or "not done (hub answered {})".format(code), file=sys.stderr)
+            return 1
+        queued, left = out.get("queued") or [], out.get("left_out") or []
+        print("queued to land, in this order:" if queued else "nothing to land")
+        for x in queued:
+            print("  {} from {}{}".format(x["key"], x["branch"], "; older branches kept: " + ", ".join(x["others"])
+                                          if x["others"] else ""))
+        for x in left:
+            print("left out: {} ({})".format(x["key"], x["reason"]))
+        return 1 if keys and left else 0  # a ticket you named does not land
     code, rows = call(port, "/api/tickets", timeout=70)  # first: it also seeds the queue
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2
-    q = call(port, "/api/state")[1]["queue"]
     if act == "show":
+        state = call(port, "/api/state")[1]
+        if "queue" not in state:
+            print("sbhub: not running", file=sys.stderr)
+            return 2
+        q = state["queue"]
+        read = state.get("tickets_read") or {}
+        if read.get("failing_since"):  # the rows below are the last good read's (ticket 356)
+            print("{}, trying again: {}".format("ticket list from " + hub_usage._hm(read["at"]) if read.get("at")
+                                                else "no ticket list yet", read.get("why") or "sbmap failed"))
         titles = {sbqueue.key(t): t for t in rows if isinstance(rows, list) and isinstance(t, dict)}
         names = hub_usage.pool(q)
         print("{}{}".format("paused, " if q["paused"] else "", ("agents " if len(names) > 1 else "agent ")
@@ -568,10 +629,12 @@ def cmd_queue(a: argparse.Namespace) -> int:
         # one inbox row, applied on the queue as it is when its turn comes: no version, never stale (ticket 136)
         code, out = cli_event(port, "queue/add", {"keys": sorted(keys), **({"agent": a.by} if a.by else {}),
                                                   **({"account": a.agent} if a.agent else {})})
+        late = _read_back(port, code, out, lambda q: keys <= _held(q), "queued {}".format(", ".join(sorted(keys))))
+        if late is not None:
+            return late
         if out.get("ok"):  # what the hub kept, not what was asked: a key it left out is named
-            got = out.get("queue") or call(port, "/api/state")[1]["queue"]
-            items = [i for i in got["items"] if i["kind"] == "ticket"]
-            held = {k for i in items if i["state"] in sbqueue.LIVE for k in sbqueue.item_keys(i)}
+            got = out.get("queue") or call(port, "/api/state")[1].get("queue")
+            held = _held(got) if got else keys - {x["key"] for x in out.get("left_out") or ()}
             moved, lost = list(out.get("added") or []), sorted(keys - held)
             if moved or not lost:
                 print("queued {}".format(", ".join(moved) or "nothing new (already so)"))
@@ -598,6 +661,9 @@ def cmd_queue(a: argparse.Namespace) -> int:
             print("stopping {}: it ends at the hub's next tick, its work left on its branch".format(key))
     elif act in ("pause", "resume"):
         code, out = cli_event(port, "queue/pause", {"paused": act == "pause"})
+        late = _read_back(port, code, out, lambda q: q["paused"] == (act == "pause"), act + "d")
+        if late is not None:
+            return late
     elif act == "job":
         prompt = a.prompt
         if a.prompt_file:
@@ -619,7 +685,7 @@ def cmd_queue(a: argparse.Namespace) -> int:
     elif act == "agents" and rest:
         code, out = cli_event(port, "queue/agents", {"names": rest, "version": None})
     else:
-        print("usage: queue [add|rm <map> <NNN>...|stop <map> <NNN> <why...>|pause|resume|agent <name>|agents <name>...|"
+        print("usage: queue [add|rm <map> <NNN>...|land [<ticket>...]|stop <map> <NNN> <why...>|pause|resume|agent <name>|agents <name>...|"
               "event <id>]",
               file=sys.stderr)
         return 1

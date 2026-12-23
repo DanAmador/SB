@@ -268,6 +268,10 @@ export const Stage = z.strictObject({
   model: z.string().nullable().optional(),
   agent: z.string().nullable().optional(),
   note: z.string(),
+  /** The log file name this try wrote (basename only); set on a running stage once its worker starts. */
+  log: z.string().optional(),
+  /** The byte offset in `log` where this try's output starts. */
+  log_from: z.number().int().nonnegative().optional(),
 });
 export type Stage = z.infer<typeof Stage>;
 
@@ -410,6 +414,9 @@ export const TicketItem = z.strictObject({
   integrate: z.record(z.string(), z.unknown()).optional(),
   /** Queued for a Unity pass: its work is already in the main folder, so no worker runs; the integrator plays it. */
   integrate_only: z.boolean().optional(),
+  /** Queued only to land its finished branch (ticket 345): no worker runs for it, and one repo's land one after the
+   * other, lowest first. Gone once it landed or is queued for a worker again. */
+  land_n: z.number().int().positive().optional(),
   /** The accounts its next tries never run on: each ended a try with no commit and its work left unsaved
    * (ticket 270). With none other in the pool, it waits for one. */
   not_on: z.array(z.string()).optional(),
@@ -886,6 +893,8 @@ export const State = z.strictObject({
     .optional(),
   /** Who holds ~/.sb-hub/queue.lock: `mine` is false on a hub that serves read-only beside another that runs the queue. */
   queue_lock: z.strictObject({ mine: z.boolean(), holder: z.string() }).optional(),
+  /** The open tickets' last good read (`at`; null: none since the hub started) and, while reads fail, since when and why the newest did. */
+  tickets_read: z.strictObject({ at: Seconds.nullable(), failing_since: Seconds.nullable(), why: z.string().nullable() }).optional(),
 });
 export type State = z.infer<typeof State>;
 
@@ -1059,7 +1068,7 @@ export const FeedEvent = z.discriminatedUnion("k", [
 ]);
 export type FeedEvent = z.infer<typeof FeedEvent>;
 
-/** What a queue item's log gained since `after`. Served by GET /api/item/feed?key=&after=&log=. */
+/** What a queue item's log gained since `after`. Served by GET /api/item/feed?key=&after=&log=&try=. */
 export const ItemFeed = z.strictObject({
   /** The log's file name; null while it has none. A new name (its integrate, a new try) starts the feed afresh. */
   log: z.string().nullable(),
@@ -1070,6 +1079,8 @@ export const ItemFeed = z.strictObject({
   live: z.boolean(),
   /** The read opened on the log's end: earlier lines were left out. */
   cut: z.boolean(),
+  /** Plain-words note when a requested try has no recorded log start (e.g. "not recorded"). */
+  note: z.string().optional(),
 });
 export type ItemFeed = z.infer<typeof ItemFeed>;
 
@@ -1217,6 +1228,16 @@ export const QueueJobAnswer = QueueAnswer.extend({ key: z.string() });
 /** A Unity pass for failed tickets whose work is in the checkout (sbhub queue integrate). */
 export const QueueIntegrateBody = z.strictObject({ keys: z.array(z.string()).min(1) });
 export const QueueIntegrateAnswer = z.strictObject({ ok: z.literal(true), queued: z.array(z.string()) });
+/** `sbhub queue land` (ticket 345): land finished work still on its hub branch, no worker run again. `keys`: these
+ * tickets; absent: every open ticket whose branch holds work that is not landed. */
+export const QueueLandBody = z.strictObject({ keys: z.array(z.string()).min(1).optional() });
+export const QueueLandAnswer = z.strictObject({
+  ok: z.literal(true),
+  /** In landing order: the branch that lands, and the ticket's older branches, which are kept as they are. */
+  queued: z.array(z.strictObject({ key: z.string(), branch: z.string(), others: z.array(z.string()) })),
+  /** `key`: the ticket, or the branch when no ticket is known for it. */
+  left_out: z.array(z.strictObject({ key: z.string(), reason: z.string() })),
+});
 /** Each ticket of the map left out, with why: it needs the owner, has no done-when or checks, is claimed, or waits
  * on a map that is not queued. */
 export const QueueMapAnswer = QueueAnswer.extend({
@@ -1270,7 +1291,7 @@ export const EventRow = z.strictObject({
 export type EventRow = z.infer<typeof EventRow>;
 const EVENT_KINDS: readonly string[] = [
   "timer/fire", "queue/set", "queue/add", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
-  "queue/agent", "queue/agents", "queue/options", "queue/job", "queue/integrate", "queue/remove_job", "queue/stop",
+  "queue/agent", "queue/agents", "queue/options", "queue/job", "queue/integrate", "queue/land", "queue/remove_job", "queue/stop",
   "queue/item_agent", "night/start", "night/stop", "night/rename", "night/fresh", "run/integrate", "run/take", "run/done",
   ...TicketAction.options.map((a) => `ticket/${a}`),
 ];

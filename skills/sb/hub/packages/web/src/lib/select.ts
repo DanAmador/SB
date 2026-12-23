@@ -49,11 +49,11 @@ export const ACTS = ["queue", "unqueue", "drop", "done", "tier", "comment"] as c
 export type Act = (typeof ACTS)[number];
 export const ACT_WORDS: Readonly<Record<Act, string>> = { queue: "Queue", unqueue: "Unqueue", drop: "Drop", done: "Mark done", tier: "Set tier", comment: "Comment" };
 
-const OPEN = new Set<TableRow["state"]>(["can run now", "can run after another", "queued", "needs a decision", "no checks", "claimed", "stuck behind another"]);
+const OPEN = new Set<TableRow["state"]>(["can run now", "can run after another", "queued", "needs a decision", "no checks", "no Done when", "not ready", "claimed", "stuck behind another"]);
 /** Whether an action means anything for a ticket in this state: a queued ticket is unqueued before it is dropped or done. */
 export function applies(act: Act, r: TableRow): boolean {
   switch (act) {
-    case "queue": return r.state === "can run now" || r.state === "can run after another";
+    case "queue": return r.state === "can run now" || r.state === "can run after another" || r.state === "no checks"; // the hub runs it
     case "unqueue": return r.state === "queued";
     case "drop":
     case "done": return OPEN.has(r.state) && r.state !== "queued";

@@ -1,15 +1,20 @@
 """sbhub's server and command line, run as real subprocesses against a free port."""
+import argparse
+import contextlib
 import http.server
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 from helpers import HubCase, free_port, wait_for, SCRIPT
 
@@ -172,6 +177,61 @@ class HubCliTest(HubCase):
         code, out = sbhub.call(server.server_address[1], "/api/report", {"agent": "a"})
         self.assertEqual((code, out["ok"]), (500, False))
         self.assertIn("boom", out["error"])
+
+
+ONE = {"map": "repo/one", "num": 1, "title": "T1", "why": "", "type": "implementation", "status": "open",
+       "priority": "C", "blocked_by": [], "blocked_by_open": [], "paths": [], "tier": "sonnet", "has_done_when": True,
+       "done_when": "ok", "question": "", "out": "", "checks": ["true"], "repo": "/r", "file": "/v/1.md",
+       "map_title": "One", "map_order": 1, "claimed_by": None}
+
+
+class SlowAnswerTest(unittest.TestCase):
+    """A hub that answers late (ticket 156): the queue command reports what is really in the queue."""
+
+    def serve(self, delay, only=""):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        hub = sbhub.Hub(tmp.name, run=lambda: json.dumps([ONE]))
+
+        class Slow(sbhub.make_handler(hub)):
+            def send(self, *a, **k):  # the write is applied by now: only its answer is late
+                if self.path.startswith(only):
+                    time.sleep(delay)
+                super().send(*a, **k)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return hub, server.server_address[1], tmp.name
+
+    def test_an_answer_over_two_seconds_late_is_not_a_failure(self):
+        hub, port, home = self.serve(2.5)
+        p = subprocess.run([sys.executable, SCRIPT, "queue", "add", "repo/one", "1", "--port", str(port)],
+                           capture_output=True, text=True, timeout=60, env={**os.environ, "SB_HUB_HOME": home})
+        self.assertEqual((p.returncode, p.stdout.strip(), p.stderr), (0, "queued repo/one#1", ""))
+
+    def queue(self, port, action, rest):
+        real, out = sbhub.call, io.StringIO()
+
+        def impatient(*a, **k):
+            return real(*a, **{**k, "timeout": 0.5})
+
+        with mock.patch.object(sbhub, "call", impatient), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = sbhub.cmd_queue(argparse.Namespace(port=port, action=action, rest=rest, by=None, agent=None))
+        return code, out.getvalue().strip().splitlines()[-1]  # the server logs its hung-up answer above
+
+    def test_a_write_that_times_out_is_read_back_from_the_queue(self):
+        hub, port, _ = self.serve(1.5, only="/api/events")  # every write's answer is too late, reads are not
+        late = " (the hub answered late; the queue shows it)"
+        self.assertEqual(self.queue(port, "add", ["repo/one", "1"]), (0, "queued repo/one#1" + late))
+        self.assertEqual([i["key"] for i in hub.state()["queue"]["items"]], ["repo/one#1"])
+        self.assertEqual(self.queue(port, "rm", ["repo/one", "1"]), (0, "took out repo/one#1" + late))
+        self.assertEqual(hub.state()["queue"]["items"], [])
+
+    def test_a_write_that_never_arrived_says_so(self):
+        out = sbhub._read_back(self.serve(0)[1], 0, {}, lambda q: False, "queued x")
+        self.assertEqual(out, 1)
 
 
 if __name__ == "__main__":

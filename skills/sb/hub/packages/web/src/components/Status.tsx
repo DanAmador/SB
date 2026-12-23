@@ -9,11 +9,12 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { endsAt, mapEtas, mapTitle, plural, tickErrorLine, timeLeft } from "@/lib/board.ts";
-import { accountLines } from "@/lib/night.ts";
+import { accountLines, liveRecord } from "@/lib/night.ts";
 import { say } from "@/lib/notice.ts";
 import { nowNext } from "@/lib/now.ts";
 import { poolPace } from "@/lib/pace.ts";
 import { cn } from "@/lib/utils";
+import { useNights } from "@/lib/hub.ts";
 import { SectionTitle } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { RunningNow } from "./NowRunning.tsx";
@@ -22,7 +23,9 @@ import { Accounts, Limits } from "./RunControls.tsx";
 
 export function Status(): React.JSX.Element {
   const { state, ix, writes, down, busy } = useBoard();
-  const end = state.queue.night === null ? 0 : endsAt(state, ix);
+  const nights = useNights();
+  const stopping = liveRecord(nights.data?.nights ?? [], state.queue.night)?.state === "stopping";
+  const end = state.queue.night === null ? 0 : endsAt(state, ix, stopping);
   const n = nowNext(state.queue.items);
   const pace = poolPace(state);
   const low = accountLines(state).some((a) => a.inPool && ((a.five ?? 0) >= 85 || (a.week ?? 0) >= 85 || a.limitedUntil !== null));

@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS nights (
     ended REAL,
     json TEXT NOT NULL      -- the night without its items, which are rows of `items`
 );
+CREATE TABLE IF NOT EXISTS aged (   -- a live run's items ended over a day ago (ticket 156): state.json holds a stub
+    night TEXT NOT NULL,
+    key TEXT NOT NULL,
+    json TEXT NOT NULL,
+    PRIMARY KEY (night, key)
+);
 CREATE TABLE IF NOT EXISTS questions (
     id TEXT PRIMARY KEY,
     answered REAL,
@@ -106,9 +112,11 @@ class History:
     # ---- writes ----
 
     def add(self, cleared: Iterable[Mapping[str, Any]] = (), nights: Iterable[Mapping[str, Any]] = (),
-            questions: Mapping[str, Mapping[str, Any]] | None = None) -> None:
+            questions: Mapping[str, Mapping[str, Any]] | None = None,
+            keep_aged: Iterable[tuple[str, str]] = ()) -> None:
         """Append finished records in one transaction: items cleared off the list, ended nights (each with its
-        `items`), answered questions (id -> question). Raises when the file cannot be written; then nothing of it
+        `items`), answered questions (id -> question). A night's rows in `aged` go with it, all but `keep_aged`
+        (night, key): those the night's record holds only a stub of. Raises when the file cannot be written; then nothing of it
         was."""
         rows: list[tuple[Any, ...]] = []
         for i in cleared:
@@ -123,6 +131,7 @@ class History:
         q_rows = [(k, q.get("answered"), json.dumps(q)) for k, q in (questions or {}).items()]
         if not (rows or night_rows or q_rows):
             return
+        kept = set(keep_aged)
         with self._lock:
             try:
                 db = self._conn()
@@ -131,6 +140,10 @@ class History:
                     db.executemany("INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?,?)", rows)
                     db.executemany("INSERT OR REPLACE INTO nights VALUES (?,?,?,?)", night_rows)
                     db.executemany("INSERT OR REPLACE INTO questions VALUES (?,?,?)", q_rows)
+                    for row in night_rows:
+                        held = db.execute("SELECT night, key FROM aged WHERE night = ?", (row[0],)).fetchall()
+                        db.executemany("DELETE FROM aged WHERE night = ? AND key = ?",
+                                       [k for k in held if tuple(k) not in kept])
                     db.execute("COMMIT")
                 except BaseException:
                     db.execute("ROLLBACK")
@@ -141,6 +154,23 @@ class History:
             finally:
                 self._nights = None
 
+    def put_aged(self, rows: Mapping[tuple[str, str], str]) -> None:
+        """Keep a live run's aged items: (night, key) -> the item's JSON. Raises when the file cannot be written."""
+        with self._lock:
+            try:
+                db = self._conn()
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    db.executemany("INSERT OR REPLACE INTO aged VALUES (?,?,?)",
+                                   [(night, key, text) for (night, key), text in rows.items()])
+                    db.execute("COMMIT")
+                except BaseException:
+                    db.execute("ROLLBACK")
+                    raise
+            except (sqlite3.Error, OSError):
+                self._drop()
+                raise
+
     @staticmethod
     def _item_row(uid: str, i: Mapping[str, Any], night: str | None, night_ended: float | None,
                   pos: int | None) -> tuple[Any, ...]:
@@ -149,6 +179,10 @@ class History:
                 i.get("ended"), night_ended, pos, json.dumps(i))
 
     # ---- reads ----
+
+    def aged(self, night: str) -> dict[tuple[str, str], str]:
+        """The aged items kept for a run: (night, key) -> JSON."""
+        return {(night, key): text for key, text in self._read("SELECT key, json FROM aged WHERE night = ?", (night,))}
 
     def nights(self) -> list[Record]:
         """Every ended night without its items, oldest first, each with `counted`: what a count reads of its items
@@ -180,8 +214,8 @@ class History:
         return bool(self._read("SELECT 1 FROM nights WHERE id = ?", (nid,)))
 
     def items(self, key: str | None = None, map_: str | None = None, nights_only: bool = False) -> list[Record]:
-        """Items of `key` or of map `map_`, newest first: the nights' items by their night's end (newest night
-        first, each in its list's order), then the cleared ones by their own end."""
+        """Items of `key` or of map `map_`, newest first: a night's items by their night's end (each night in its
+        list's order), a cleared one by its own end, so a landing after the night is newer than the night's try."""
         where, args = [], []
         if key is not None:
             where.append("key = ?")
@@ -191,7 +225,7 @@ class History:
             args.append(map_)
         if nights_only:
             where.append("night IS NOT NULL")
-        sql = "SELECT json FROM items{} ORDER BY night IS NULL, night_ended DESC, pos, ended DESC, rowid DESC".format(
+        sql = "SELECT json FROM items{} ORDER BY COALESCE(night_ended, ended, 0) DESC, night IS NULL, pos, rowid DESC".format(
             " WHERE " + " AND ".join(where) if where else "")
         return [json.loads(b) for (b,) in self._read(sql, args)]
 

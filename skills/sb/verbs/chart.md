@@ -100,7 +100,7 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
        checks to play, never re-queued for them. Keep everything a test can check out of `In Play:`.
    - **Who checks it** (`--check`): `tests` (the default) or `owner`. Anything only the owner can
      do (tap a link on the phone, judge a look, play it) is its own `--check owner` ticket: the
-     hub never gives it to a worker and lists it under Waits for you.
+     hub never gives it to a worker and lists it on Home.
    - **Tier** (`--tier`): `fast` (the default), `smart` for a ticket judged hard, or `small` for a
      mechanical sweep. It is always written, so the board shows it.
 6. **Shape:** once the tickets are drafted, look for a shorter route before showing it:

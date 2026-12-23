@@ -31,13 +31,14 @@ export function quickSteers(paths: readonly string[]): readonly (readonly [strin
   return steers;
 }
 
-function Row({ r }: { r: FeedRow }): React.JSX.Element {
+/** One step, as the live feed and an ended try both draw it; with `over` a call that got no result is not drawn as running. */
+export function StepRow({ r, over }: { r: FeedRow; over?: boolean }): React.JSX.Element {
   if (r.k === "say") return <li className="px-3 py-1.5 whitespace-pre-wrap">{r.text}</li>;
   if (r.k === "owner") return <li className="bg-brand/10 px-3 py-1.5 whitespace-pre-wrap"><span className="font-medium">You: </span>{r.text}</li>;
   if (r.k === "line") return <li className="px-3 py-1 font-mono text-xs break-all text-muted-foreground">{r.text}</li>;
   if (r.k === "start") return <li className="px-3 py-1 text-xs text-muted-foreground">{`Started${r.model ? ` on ${r.model}` : ""}`}</li>;
   if (r.k === "end") return <li className={cn("px-3 py-1.5 whitespace-pre-wrap", !r.ok && "text-destructive")}><span className="font-medium">{r.ok ? "Ended: " : "Ended with an error: "}</span>{r.text}</li>;
-  const state = r.result === null ? "running" : r.result.ok ? "done" : "failed";
+  const state = r.result === null ? (over === true ? "no result" : "running") : r.result.ok ? "done" : "failed";
   return (
     <li className="px-3 py-1">
       <details className="group">
@@ -132,7 +133,7 @@ export function LiveFeed({ itemKey, paths, running }: { itemKey: string; paths: 
         >
           {feed.cut && <li className="px-3 py-1 text-xs text-muted-foreground">Earlier lines are in the log.</li>}
           {rows.map((r, n) => (
-            <Row key={n} r={r} />
+            <StepRow key={n} r={r} />
           ))}
         </ol>
       )}

@@ -38,10 +38,10 @@ const app = (name: string): void => {
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
 };
 
-/** The Now panel's bundle rows: [title, [ticket title, state][]] each. */
-const rows = (section: string): [string, [string, string][]][] => {
-  const panel = within(screen.getByTestId("now-panel"));
-  return within(panel.getByRole("region", { name: section })).queryAllByTestId("bundle").map((b) => [
+/** The bundle rows of Run's Running now, or of the Now panel's queue: [title, [ticket title, state][]] each. */
+const rows = (section: "Running" | "Queued"): [string, [string, string][]][] => {
+  const box = section === "Running" ? screen.getByTestId("run-running") : within(screen.getByTestId("now-panel")).getByRole("region", { name: section });
+  return within(box).queryAllByTestId("bundle").map((b) => [
     b.querySelector("summary")?.textContent ?? "",
     within(b).getAllByTestId("bundle-ticket").map((l): [string, string] => [within(l).getAllByRole("button")[0]?.textContent ?? "", l.dataset.state ?? ""]),
   ]);

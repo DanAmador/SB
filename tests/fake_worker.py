@@ -40,8 +40,11 @@ commits nothing. Each exits 0 with a one-line result.
 A brief that opens `# Merge ` (templates/merge-up.md) makes it the fake merge fixer, whatever the mode: it appends its
 cwd to FAKE_MERGE_CALLS when set, then does what FAKE_MERGE says: `merged` settles every conflicting file for the
 lower branch's side (`git rm` where it deleted the file), finishes the merge with `git commit --no-edit` and writes
-its report with `VERDICT: merged`; `break` does the same and also puts broken.txt in the merge commit; anything else
-(default) commits nothing and writes `VERDICT: stuck`. Each exits 0.
+its report with `VERDICT: merged`; `both` does the same but keeps every line of both
+sides; `break` settles as `merged` does and also puts broken.txt in the merge commit; anything else
+(default) commits nothing and writes `VERDICT: stuck`. Each exits 0. `limit` prints Claude's usage limit and exits 1
+with no report. FAKE_MERGE may be a comma list, one mode per fixer call in turn (the last repeats), counted from
+FAKE_MERGE_CALLS. With FAKE_MERGE_WAIT (a path) it first waits until that file exists, 90 seconds at most.
 
 A brief that opens the integrator's (templates/integrate.md) makes it the fake integrator, whatever the mode: it
 appends a JSON line to FAKE_INTEGRATE_CALLS (cwd, env, start and end time, the hub's locks from FAKE_COMPILE_STATE),
@@ -108,17 +111,33 @@ CODEX_AUTH = ("Your access token could not be refreshed because your refresh tok
 
 def merge_fixer(brief):
     """The fake merge fixer (templates/merge-up.md): see the module's docstring."""
+    n = 1
     if os.environ.get("FAKE_MERGE_CALLS"):
-        with open(os.environ["FAKE_MERGE_CALLS"], "a", encoding="utf-8") as f:
+        with open(os.environ["FAKE_MERGE_CALLS"], "a+", encoding="utf-8") as f:
             f.write(os.getcwd() + "\n")
-    mode = os.environ.get("FAKE_MERGE", "stuck")
+            f.seek(0)
+            n = len(f.read().splitlines())
+    modes = os.environ.get("FAKE_MERGE", "stuck").split(",")
+    mode = modes[min(n, len(modes)) - 1]
+    end = time.time() + 90
+    while os.environ.get("FAKE_MERGE_WAIT") and not os.path.exists(os.environ["FAKE_MERGE_WAIT"]) and time.time() < end:
+        time.sleep(0.02)
+    if mode == "limit":
+        result({"type": "result", "subtype": "success", "is_error": True, "result": LIMIT})
+        return 1
     out = re.search(r"^Write it to `(.+?)`", brief, re.M).group(1)
-    if mode in ("merged", "break"):
+    if mode in ("merged", "break", "both"):
         clash = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], capture_output=True, text=True,
                                check=True).stdout.split()
         for f in clash:
             stages = subprocess.run(["git", "ls-files", "-u", "--", f], capture_output=True, text=True).stdout
-            if not any(line.split()[2] == "3" for line in stages.splitlines()):  # the lower branch deleted it
+            if mode == "both":
+                with open(f, encoding="utf-8") as h:
+                    kept = [line for line in h if not re.match(r"<{7}|={7}|>{7}", line)]
+                with open(f, "w", encoding="utf-8") as h:
+                    h.writelines(kept)
+                subprocess.run(["git", "add", "--", f], check=True)
+            elif not any(line.split()[2] == "3" for line in stages.splitlines()):  # the lower branch deleted it
                 subprocess.run(["git", "rm", "-q", "--", f], check=True)
             else:
                 subprocess.run(["git", "checkout", "--theirs", "--", f], check=True)
@@ -130,7 +149,7 @@ def merge_fixer(brief):
         subprocess.run(["git", "commit", "-q", "--no-edit"], check=True)
     with open(out, "w", encoding="utf-8") as f:
         f.write("## In plain words\nFake merge fixer, mode {}.\n\nVERDICT: {}\n".format(
-            mode, "merged" if mode in ("merged", "break") else "stuck"))
+            mode, "merged" if mode in ("merged", "break", "both") else "stuck"))
     result({"type": "result", "subtype": "success", "is_error": False, "result": "merge fixer: " + mode})
     return 0
 

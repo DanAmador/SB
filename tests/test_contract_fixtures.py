@@ -2,7 +2,7 @@
 
 A throwaway hub (a temp vault made through sbmap, a temp git repo, tests/fake_worker.py as `claude`, a fixed
 clock) is driven into a state with agents, a queue, a question, a message and a lock; every route's answer is
-written to contract/fixtures/<name>.json as {route, status, contentType, request?, body}. The contract's
+compared with contract/fixtures/<name>.json, {route, status, contentType, request?, body} (SB_UPDATE_FIXTURES=1 saves it). The contract's
 Vitest test parses each one with its schema, so a field renamed here fails there. Paths, ids, dates and
 timings are normalised so the files only change when a shape does."""
 import hashlib
@@ -28,15 +28,13 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SBMAP, free_port  # noqa: E402
 import hub_quick  # noqa: E402
+import recordings  # noqa: E402
 import sbhub  # noqa: E402
 import sbhub_lan  # noqa: E402
 from sbhub import Hub, Supervisor, make_handler  # noqa: E402
 
 FAKE = Path(__file__).resolve().parent / "fake_worker.py"
-FIXTURES = Path(__file__).resolve().parents[1] / "skills" / "sb" / "hub" / "packages" / "contract" / "fixtures"
-# the recordings go to a temp folder and are compared with the fixtures on file; the real files are rewritten only
-# when SB_UPDATE_FIXTURES=1 (a test run must leave the checkout's git status clean, ticket 98)
-UPDATE = os.environ.get("SB_UPDATE_FIXTURES") == "1"
+FIXTURES = recordings.FIXTURES
 START = datetime(2026, 11, 13, 1, 0).timestamp()
 GIT_DATE = "2026-11-13T01:00:00"
 DAY = "2026-11-13"
@@ -131,9 +129,7 @@ class ContractFixturesTest(unittest.TestCase):
         ids_patch.start()
         self.addCleanup(ids_patch.stop)
         self.subs = {}  # text -> its stable stand-in
-        self.written = []
-        self.recorded = self.root / "recorded"
-        self.recorded.mkdir()
+        self.recorded = {}  # file name -> its text, settled with the fixtures on file at the end
 
     def sb(self, *a):
         return subprocess.run([sys.executable, str(SBMAP), *a], check=True, capture_output=True, text=True,
@@ -163,7 +159,7 @@ class ContractFixturesTest(unittest.TestCase):
         return re.sub(r"\(\d+ \w+ ago\)", "(1 minute ago)", text)  # git's relative commit time
 
     def record(self, name, path, data=None, status=200, page=False):
-        """Call the route, assert its status and write the fixture; returns the parsed JSON answer (or text)."""
+        """Call the route, assert its status and keep the recording; returns the parsed JSON answer (or text)."""
         code, ctype, raw = self.call(path, data, page)
         self.assertEqual(code, status, "{} {}: {}".format(name, path, raw[:300]))
         fix = {"route": "{} {}".format("GET" if data is None else "POST", self.stable(path.split("?", 1)[0])),
@@ -179,10 +175,8 @@ class ContractFixturesTest(unittest.TestCase):
         else:
             body = raw
             fix["bytes"] = len(raw)
-        text = self.stable(json.dumps(fix, indent=2, sort_keys=True) + "\n")
-        text = re.sub(r'"secs": [\d.]+', '"secs": 0.0', text)
-        (self.recorded / (name + ".json")).write_text(text, encoding="utf-8")
-        self.written.append(name + ".json")
+        fix = recordings.by_field(json.loads(self.stable(json.dumps(fix))), recordings.SECS_ONLY)
+        self.recorded[name + ".json"] = json.dumps(fix, indent=2, sort_keys=True) + "\n"
         return body
 
     def record_safe_restart(self):
@@ -553,26 +547,56 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("history-page", "/api/history?limit=1&offset=1&since={}".format(int(START)))
         self.record("history-refused", "/api/history?limit=many", status=400)
         self.record("phone", "/api/phone")
+        # ticket 345: a ticket with two finished branches, and one that is resolved; last, so its item is in no other
+        self.sb("new", "repo/one", "--title", "H", "--why", "Because.", "--done-when", "1. Command: the test works.",
+                "--paths", "six/", "--no-sync")
+        num = max(t["num"] for t in json.loads(self.sb("tickets", "--json")) if t["map"] == "repo/one")
+        folder, name = sbhub.hub_git.tree_of(self.hub.home, str(self.repo), "repo/one", num)
+        for suffix, day in (("", "12"), ("-2", "13")):  # as the hub makes them, one commit each
+            self.assertIsNone(sbhub.hub_git.make_tree(self.repo, folder + suffix, name + suffix, "HEAD"))
+            Path(folder + suffix, "six.txt").write_text(day)
+            git(folder + suffix, "add", "six.txt")
+            with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2026-11-{}T01:00:00".format(day)}):
+                git(folder + suffix, "commit", "-q", "-m", "work\n\nTicket: repo/one/{:03d}".format(num))
+        landing = self.record("queue-land", "/api/queue/land", {"keys": ["repo/one#{}".format(num), "repo/one#3"]})
+        self.assertEqual([(x["branch"], x["others"]) for x in landing["queued"]], [(name + "-2", [name])])
+        self.assertEqual([x["key"] for x in landing["left_out"]], ["repo/one#3"])
+        self.record("queue-land-refused", "/api/queue/land", {"keys": []}, 400)
 
         self.settle_fixtures()
 
+    def test_tickets_the_queue_cannot_take_come_as_the_page_reads_them(self):
+        """contract/fixtures/unready/: a map with no checks on any layer (ticket, map, repo .sb/checks), one ticket with
+        a Done when and one without (home-page 104). The page's tests read these rows as the hub sends them."""
+        self.subs.update({str(self.root): "/fixture", quote(str(self.root), safe=""): quote("/fixture", safe=""),
+                          date.today().isoformat(): DAY})
+        self.sb("init", "repo/bare", "--title", "Bare", "--why", "Why.", "--destination", "There.", "--repo", str(self.repo))
+        self.sb("new", "repo/bare", "--title", "No checks", "--why", "Because.", "--done-when", "1. Command: the test works.",
+                "--paths", "six/", "--no-sync")
+        self.sb("new", "repo/bare", "--title", "No Done when", "--why", "Because.", "--done-when", "1. Command: the test works.",
+                "--paths", "seven/", "--no-sync")
+        # sbmap files no new ticket without a Done when; an older or hand-edited note has none
+        note = next((self.vault / "wayfinder" / "repo" / "bare" / "issues").glob("* No Done when.md"))
+        text = note.read_text(encoding="utf-8")
+        cut = re.sub(r"## Done when\n.*?(?=\n## |\Z)", "", text, flags=re.S)
+        self.assertNotEqual(cut, text)
+        note.write_text(cut, encoding="utf-8")
+        rows = self.record("tickets", "/api/tickets")
+        rows = {t["title"]: t for t in rows if t["map"] == "repo/bare"}
+        self.assertEqual((rows["No checks"]["state"], rows["No checks"]["checks"]), ("ready", []))
+        self.assertEqual((rows["No Done when"]["state"], rows["No Done when"]["reason"]), ("not ready", "no done-when"))
+        self.record("map", "/api/map?map=repo/bare")
+        queued = self.record("queue-map", "/api/queue/map", {"map": "repo/bare", "version": self.hub.state()["queue"]["version"]})
+        self.assertEqual([x["key"] for x in queued["left_out"]], ["repo/bare#{}".format(rows["No Done when"]["num"])])
+        self.assertIn("repo/bare#{}".format(rows["No checks"]["num"]), [i["key"] for i in queued["queue"]["items"]])
+        recordings.settle(self, {FIXTURES / "unready" / n: text for n, text in self.recorded.items()},
+                          fields=recordings.SECS_ONLY)
+
     def settle_fixtures(self):
-        """Compare each recording with its fixture on file (a difference fails, naming the files); with
-        SB_UPDATE_FIXTURES=1 rewrite the real fixtures instead, and delete the ones no route writes any more."""
-        stale = sorted(p.name for p in FIXTURES.glob("*.json") if p.name not in self.written)
-        if UPDATE:
-            FIXTURES.mkdir(parents=True, exist_ok=True)
-            for n in self.written:
-                text = (self.recorded / n).read_text(encoding="utf-8")
-                if not (FIXTURES / n).exists() or (FIXTURES / n).read_text(encoding="utf-8") != text:
-                    (FIXTURES / n).write_text(text, encoding="utf-8")
-            for n in stale:
-                (FIXTURES / n).unlink()
-            return
-        differ = [n for n in self.written if not (FIXTURES / n).is_file()
-                  or (FIXTURES / n).read_text(encoding="utf-8") != (self.recorded / n).read_text(encoding="utf-8")]
-        self.assertEqual(differ, [], "recordings that differ from the fixtures on file (SB_UPDATE_FIXTURES=1 rewrites them)")
-        self.assertEqual(stale, [], "fixtures no route writes any more: delete them (SB_UPDATE_FIXTURES=1 does)")
+        """Compare each recording with its fixture on file, and find the fixtures no route writes any more; with
+        SB_UPDATE_FIXTURES=1 save and delete them instead (recordings.py)."""
+        recordings.settle(self, {FIXTURES / n: text for n, text in self.recorded.items()},
+                          stale=sorted(p for p in FIXTURES.glob("*.json") if p.name not in self.recorded), fields=recordings.SECS_ONLY)
 
 
 if __name__ == "__main__":

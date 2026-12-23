@@ -19,10 +19,12 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type * as React from "react";
 import type { CheckRun, Links, QueueItem } from "@sb-hub/contract";
+import { Badge } from "@/components/ui/badge";
 import { mediaUrl } from "@/lib/api.ts";
 import { plural, projOf } from "@/lib/board.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { cn } from "@/lib/utils";
+import type { ProgramKind, Who } from "@/lib/who.ts";
 import { isClip, PictureViewer } from "./PictureViewer.tsx";
 
 type Tone = "brand" | "ok" | "warn" | "bad" | "muted";
@@ -261,6 +263,33 @@ export function MapName({ links, name, title }: { links: Links | undefined; name
   );
 }
 
+/** A colour per program, clear of the status tones; the words carry the meaning. */
+const PROGRAM_COLOUR: Readonly<Record<ProgramKind, string>> = {
+  claude: "border-transparent bg-pink-100 text-pink-800 dark:bg-pink-950 dark:text-pink-200",
+  codex: "border-transparent bg-cyan-100 text-cyan-800 dark:bg-cyan-950 dark:text-cyan-200",
+  agy: "border-transparent bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
+};
+
+/** The labels that say who runs a ticket: its model, then its program; each left out while unknown. */
+export function WhoLabels({ who }: { who: Who }): React.JSX.Element {
+  // a long model name wraps in its label; it is never cut
+  const whole = "whitespace-normal break-all";
+  return (
+    <>
+      {who.model !== null && (
+        <Badge data-testid="who-model" className={cn(whole, "text-foreground")}>
+          {who.model}
+        </Badge>
+      )}
+      {who.program !== null && who.kind !== null && (
+        <Badge data-testid="who-program" className={cn(whole, PROGRAM_COLOUR[who.kind])}>
+          {who.program}
+        </Badge>
+      )}
+    </>
+  );
+}
+
 /** The worker's report and log, which open in Obsidian: a link is there only when the note is. */
 export function FileLinks({ item }: { item: QueueItem }): React.JSX.Element | null {
   const found: [string, string | null][] = [["Report", item.links.report], ["Review", item.links.review ?? null], ["Log", item.links.log]];
@@ -287,7 +316,7 @@ export function tally(names: readonly string[]): [string, number][] {
 
 /**
  * A chip per project, and All: a click narrows the page to that project, as the sidebar does, so the filter is at hand
- * where the sidebar is folded away. Nothing when there is only one project and none is picked.
+ * where the sidebar is folded away. It keeps the view on screen, Home too. Nothing when there is only one project and none is picked.
  */
 export function ProjectChips({ counts, label }: { counts: readonly [string, number][]; label: string }): React.JSX.Element | null {
   const link = useLink();
@@ -300,7 +329,7 @@ export function ProjectChips({ counts, label }: { counts: readonly [string, numb
     );
   return (
     <ScrollRow label={label}>
-      <button type="button" aria-pressed={current === ""} className={chip(current === "")} onClick={() => { setLink({ project: "", map: "" }); }}>
+      <button type="button" aria-pressed={current === ""} className={chip(current === "")} onClick={() => { setLink({ project: "", map: "", view: link.view }); }}>
         All projects
       </button>
       {counts.map(([p, n]) => (
@@ -309,7 +338,7 @@ export function ProjectChips({ counts, label }: { counts: readonly [string, numb
           type="button"
           aria-pressed={current === p}
           className={chip(current === p)}
-          onClick={() => { setLink({ project: current === p ? "" : p, map: "" }); }}
+          onClick={() => { setLink({ project: current === p ? "" : p, map: "", view: link.view }); }}
         >
           {p}
           <span className="tabular-nums opacity-70">{n}</span>

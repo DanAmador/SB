@@ -919,8 +919,8 @@ class UnityKind(hub_kinds.PlainKind):
                                  stage["sha"], checks)
             if verdict == "no unity":
                 return runner.result(item, "recheck", why + "; backed out, it lands again", run, stage["sha"], checks)
-            return unity_failed(runner.again(item, run, "{}; its landing was backed out.{}".format(why, tell),  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
-                                           stage["sha"], checks))
+            return unity_failed(runner.stage_again(item, run, landing, "{}; its landing was backed out.{}".format(why, tell),  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
+                                                   checks))
         failed = runner.after_landing(landing, sbqueue.after_landing(t["checks"]), checks)
         if failed:
             passed, reason = failed
@@ -928,7 +928,7 @@ class UnityKind(hub_kinds.PlainKind):
                 return runner.fail(item, run, "the Unity pass: " + reason + tell, stage["sha"], checks)
             if passed is None:
                 return runner.result(item, "recheck", reason.splitlines()[0], run, stage["sha"], checks)
-            return unity_failed(runner.again(item, run, reason + tell, stage["sha"], checks))  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
+            return unity_failed(runner.stage_again(item, run, landing, reason + tell, checks))  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
         if stage.get("tree"):
             hub_git.drop_tree(repo, stage["tree"], stage.get("branch") or "")
         run["landed_on"] = stage["before"]
@@ -960,11 +960,16 @@ class UnityKind(hub_kinds.PlainKind):
         key, t = item["key"], res["t"]
         num, folder = int(t["num"]), Path(res["run"])
         stage = {**res["integrate"], "folder": str(folder), "log": str(folder / "{}-integrate.log".format(num))}
+        try:
+            start = os.path.getsize(stage["log"])
+        except OSError:
+            start = 0
+        stage["log_start"] = start
         with sup.hub._lock:
             name = item.get("runner")
             inst = dict(sup.hub._data["installed"].get(name) or {})
         run = {"t": t, "agent": name, "inst": inst, "base": res["base"], "first_base": item.get("first_base"),
-               "log": stage["log"], "start": 0, "folder": str(folder), "tree": stage["tree"],
+               "log": stage["log"], "start": start, "folder": str(folder), "tree": stage["tree"],
                "branch": stage["branch"], "integrate": stage}
         repo, nnn = stage["repo"], "{:03d}".format(num)
         try:
@@ -1117,13 +1122,27 @@ class UnityKind(hub_kinds.PlainKind):
                 tree_i, branch_i = hub_git.tree_of(sup.hub.home, repo, t["map"], t["num"])
                 it_i = sup._member_item(item, run, t, tree_i, branch_i)
                 sub_i = {**run, "t": t, "tree": tree_i, "branch": branch_i, "first_base": run.get("base")}
-                at = commits.get(k) or tip
+                commit_k = commits.get(k)
+                at = commit_k or tip
+                src_tree = run.get("tree")
+                if commit_k and src_tree and hub_git.submodule_paths(repo):
+                    why = hub_git.submodules_home(repo, src_tree, commit_k)
+                    if why:
+                        pre_done[k] = {"key": k, "res": sup.runner.fail(it_i, sub_i, "could not land: " + why, commit_k)}
+                        broken = k
+                        continue
                 why = hub_git.make_tree(repo, tree_i, branch_i, at, t.get("paths")) if at else "the checkout has no commit"
                 if why:
                     pre_done[k] = {"key": k, "res": sup.runner.fail(it_i, sub_i, "could not make its worktree: " + hub_base.firstline(why), commits.get(k))}
                     broken = k
                     continue
                 why = hub_git.rebase_tree(tree_i, tip) if tip else "the checkout has no commit"
+                if why and why.startswith(hub_git.CONFLICT):  # no try: it lands alone, through the merge fixer (ticket 344)
+                    pre_done[k] = {"key": k, "res": sup.runner.result(
+                        it_i, "recheck", "could not land yet: {}: {}".format(hub_git.MERGE_WAITS, why), sub_i,
+                        hub_git.worktree_commit(tree_i, repo, tip))}
+                    broken = k
+                    continue
                 if why:
                     pre_done[k] = {"key": k, "res": sup.runner.again(it_i, sub_i, "could not land: " + why, None, [])}
                     broken = k
@@ -1169,7 +1188,7 @@ class UnityKind(hub_kinds.PlainKind):
                 drop_cands(candidates)
                 defer("could not land yet: " + held)
                 return
-            why = hub_git.land(repo, tip)
+            why = hub_git.land(repo, tip, candidates[-1]["tree"])
             if why == hub_git.MOVED:
                 sup.hub.unlock(unity_lock(repo), hub_git._landing_by(bundle_landing))
                 drop_cands(candidates)
@@ -1255,11 +1274,16 @@ class UnityKind(hub_kinds.PlainKind):
         folder = Path(stage["folder"])
         lead_num = int(candidates[0]["t"]["num"])
         out = folder / "{}-integrate.md".format(lead_num)
+        try:
+            start = os.path.getsize(stage["log"])
+        except OSError:
+            start = 0
+        stage["log_start"] = start
         with sup.hub._lock:
             name = item.get("runner")
             inst = dict(sup.hub._data["installed"].get(name) or {})
         int_run: dict[str, Any] = {**run, "t": candidates[0]["t"], "agent": name, "inst": inst, "log": stage["log"],
-                        "start": 0, "folder": str(folder), "integrate": stage}
+                        "start": start, "folder": str(folder), "integrate": stage}
         try:
             if not hub_agents.can_integrate(inst):
                 raise OSError("{} cannot run an integrator".format(

@@ -1,7 +1,7 @@
 /**
  * Open the run (ticket 346): a link with a run and no night shows that run directly (live, ended night or cleared
  * history) instead of the list of nights, says when the run was not found, and leaves failed or stopped runs on Home
- * and Waits for you while still marking done runs seen. OPEN_RUN_SHOTS=<folder> saves screenshots.
+ * while still marking done runs seen. OPEN_RUN_SHOTS=<folder> saves screenshots.
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -28,8 +28,10 @@ test("Open the run on a landed ticket on Home shows its title and report, surviv
 
   await page.goto("/next/");
   const landed = page.getByTestId("home-landed");
+  await landed.getByRole("heading", { name: "Landed", exact: true }).click();
   await expect(landed.getByText("Show who runs what")).toBeVisible();
-  await landed.getByRole("button", { name: "Open the run" }).click();
+  await landed.getByRole("button", { name: "More for Show who runs what" }).click();
+  await page.getByRole("menuitem", { name: "Open the run" }).click();
 
   await expect(page).toHaveURL(/view=history/);
   await expect(page).toHaveURL(/run=demo%2Fboard%237/);
@@ -46,13 +48,14 @@ test("Open the run on a landed ticket on Home shows its title and report, surviv
 
   // Done runs are still marked seen when opened, so it leaves Home's landed list
   await page.goto("/next/");
-  await expect(page.getByTestId("home").getByText("Nothing new has landed.")).toBeVisible();
+  await expect(page.getByTestId("home").getByText("Check the shop's checkout")).toBeVisible();
+  await expect(page.getByTestId("home-landed")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
 test("Open the run on a failed ticket on Home opens the run and keeps the ticket on Home when going back", async ({ page }) => {
   await page.goto("/next/");
-  const needs = page.getByTestId("home-needs");
+  const needs = page.getByTestId("home-list");
   const failedRow = needs.getByRole("listitem").filter({ hasText: "Check the shop's checkout" });
   await expect(failedRow).toBeVisible();
   await failedRow.getByRole("button", { name: "Open the run" }).click();
@@ -65,9 +68,9 @@ test("Open the run on a failed ticket on Home opens the run and keeps the ticket
   if (shots !== "") await page.screenshot({ path: join(shots, "open-run-failed.png"), fullPage: true });
 
   await page.goBack();
-  await expect(page.getByTestId("home-needs").getByText("Check the shop's checkout")).toBeVisible();
+  await expect(page.getByTestId("home-list").getByText("Check the shop's checkout")).toBeVisible();
   await page.reload();
-  await expect(page.getByTestId("home-needs").getByText("Check the shop's checkout")).toBeVisible();
+  await expect(page.getByTestId("home-list").getByText("Check the shop's checkout")).toBeVisible();
 });
 
 test("?view=history&run=<key> opens a run from an ended night and says not found for an unknown key", async ({ page }) => {

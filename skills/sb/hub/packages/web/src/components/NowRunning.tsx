@@ -1,21 +1,23 @@
 /**
- * The Now rail's running list and joined chats (they were the Run view's Now tab): each worker with what it does now,
- * a button that opens its session (the live map and its last actions) and one that messages it; each ticket in its
- * checks or second pass with how long it has waited there; then the chats in charge of no map.
+ * The Now rail's running list and joined chats (they were the Run view's Now tab). A worker and a ticket in its checks
+ * or second pass share one row: who runs it and its state, its title, then what it does now (a button that opens its
+ * session) or why it waits. A worker also has a button that messages it. Then the chats in charge of no map.
  */
 import { IconHourglass, IconMail, IconMessages, IconRobot } from "@tabler/icons-react";
 import type * as React from "react";
 import type { QueueItem, State } from "@sb-hub/contract";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ago, dur, EVERYTHING, itemInScope, itemTitle, runRows, sessionOf, tryOf, type RunRow, type Scope, type TicketIndex } from "@/lib/board.ts";
+import { accountOf, ago, dur, EVERYTHING, firstLine, itemInScope, itemTitle, runRows, sessionOf, tryOf, type RunRow, type Scope, type TicketIndex } from "@/lib/board.ts";
 import { useTrail } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import { liveState, nightBlocks, pairNight, type Pairing } from "@/lib/night.ts";
 import { long } from "@/lib/now.ts";
 import { actionWords, helperCards, sessionCards } from "@/lib/sessions.ts";
-import { HEALTH_TONE, HEALTH_WORDS, pulses, type StatusTone } from "@/lib/status.ts";
+import { BADGE_TONE, HEALTH_TONE, HEALTH_WORDS, itemStatus, pulses, type StatusTone } from "@/lib/status.ts";
 import { cn } from "@/lib/utils";
-import { FileLinks, TicketTitle } from "./bits.tsx";
+import { who } from "@/lib/who.ts";
+import { WhoLabels } from "./bits.tsx";
 import { RowTitle } from "./BundleTitle.tsx";
 import { useBoard } from "./context.tsx";
 import { HelperList, SessionButton } from "./RunView.tsx";
@@ -52,20 +54,7 @@ export function RunningNow(props: { all?: boolean }): React.JSX.Element {
         <RunLine key={r.item.key} r={r} />
       ))}
       {between.map((i) => (
-        <li key={i.key} data-key={i.key} className="flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm">
-          <IconHourglass className="mt-0.5 size-4 shrink-0 text-brand" aria-label={i.state === "review" ? "second pass" : "checks"} />
-          <span className="min-w-0 flex-1">
-            <span className="flex items-start gap-1">
-              <TicketTitle itemKey={i.key} links={i.links} className="line-clamp-2 flex-1">
-                {itemTitle(i, ix.byKey.get(i.key))}
-              </TicketTitle>
-            </span>
-            <span className="block truncate text-xs text-muted-foreground">
-              {[i.state === "review" ? "second pass" : i.state === "recheck" ? "checks again" : i.state === "landing" ? "landing" : "in checks", waitedFor(i, state.now)].filter(Boolean).join(" · ")}
-            </span>
-            <StuckFlag item={i} />
-          </span>
-        </li>
+        <CheckLine key={i.key} item={i} />
       ))}
     </ul>
   );
@@ -77,9 +66,68 @@ function waitedFor(i: QueueItem, now: number): string {
   return since == null ? "" : long(now - since);
 }
 
+/**
+ * The one row of a worker and of a ticket in its checks: the labels for its model, program and state, then the account
+ * and the time; the title; what it does now.
+ */
+function TicketLine(props: {
+  item: QueueItem;
+  title: string;
+  state: React.ReactNode;
+  meta: readonly string[];
+  action?: React.ReactNode;
+  className?: string | false;
+  children?: React.ReactNode;
+}): React.JSX.Element {
+  const { state } = useBoard();
+  return (
+    <li data-key={props.item.key} className={cn("flex flex-col gap-1 rounded-lg px-2 py-1.5 text-sm", props.className)}>
+      <span className="flex flex-wrap items-center gap-1">
+        <WhoLabels who={who(state.installed, props.item)} />
+        {props.state}
+        <span data-testid="row-meta" className="ml-auto text-right text-xs text-muted-foreground tabular-nums">
+          {props.meta.filter(Boolean).join(" · ")}
+        </span>
+      </span>
+      <span className="flex items-start gap-1">
+        <RowTitle item={props.item} title={props.title} className="line-clamp-2 flex-1" />
+        {props.action}
+      </span>
+      {props.children}
+    </li>
+  );
+}
+
+function CheckLine({ item }: { item: QueueItem }): React.JSX.Element {
+  const { state, ix } = useBoard();
+  const st = itemStatus(item);
+  const why = firstLine(item.note);
+  return (
+    <TicketLine
+      item={item}
+      title={itemTitle(item, ix.byKey.get(item.key))}
+      state={
+        <Badge data-testid="row-state" tone={BADGE_TONE[st.tone]} className="whitespace-normal">
+          <IconHourglass aria-hidden />
+          {st.words}
+        </Badge>
+      }
+      meta={[accountOf(item, state.queue.agent), waitedFor(item, state.now)]}
+    >
+      {why !== "" && (
+        <span data-testid="row-doing" title={why} className="line-clamp-2 text-xs text-muted-foreground">
+          {why}
+        </span>
+      )}
+      <StuckFlag item={item} />
+    </TicketLine>
+  );
+}
+
 function RunLine({ r }: { r: RunRow }): React.JSX.Element {
   const { state, openMessage, down } = useBoard();
   const word = HEALTH_WORDS[r.tone];
+  const st = itemStatus(r.item);
   const id = sessionOf(r.item);
   const trail = useTrail(id).data;
   const doing = trail === null || trail === undefined ? null : actionWords(trail.actions);
@@ -87,50 +135,52 @@ function RunLine({ r }: { r: RunRow }): React.JSX.Element {
   const bare = r.last === "starting" || /^[A-Za-z]+$/.test(r.last);
   const last = r.tone === "blocked" || doing === null || !bare ? r.last : doing;
   return (
-    <li data-key={r.item.key} className={cn("flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm", r.tone === "blocked" && "bg-destructive/5", (r.tone === "silent" || r.tone === "stuck") && "bg-warn-soft/50")}>
-      <span role="img" data-testid="worker-dot" data-health={r.tone} aria-label={word} title={word} className={cn("mt-1.5 size-2 shrink-0 rounded-full", DOT[HEALTH_TONE[r.tone]], pulses(r.tone) && "motion-safe:animate-pulse")} />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-start gap-1">
-          <RowTitle item={r.item} title={r.title} className="line-clamp-2 flex-1" />
-        </span>
-        <button
-          type="button"
-          title={`Open the worker: ${last}`}
+    <TicketLine
+      item={r.item}
+      title={r.title}
+      className={(r.tone === "blocked" && "bg-destructive/5") || ((r.tone === "silent" || r.tone === "stuck") && "bg-warn-soft/50")}
+      state={
+        <Badge data-testid="row-state" tone={BADGE_TONE[st.tone]} className="whitespace-normal">
+          <span role="img" data-testid="worker-dot" data-health={r.tone} aria-label={word} title={word} className={cn("size-2 shrink-0 rounded-full", DOT[HEALTH_TONE[r.tone]], pulses(r.tone) && "motion-safe:animate-pulse")} />
+          {st.words}
+        </Badge>
+      }
+      meta={[r.account, long(r.runFor), tryOf(r.item)]}
+      action={
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={down}
+          className="-my-1.5 shrink-0"
+          aria-label={`Message the worker on ${r.title}`}
+          title="Message this worker"
           onClick={() => {
-            setLink({ sess: id });
+            openMessage(id);
           }}
-          className={cn(
-            "mt-0.5 flex w-full min-w-0 items-center gap-1 rounded-md text-left text-xs hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-            r.tone === "blocked" ? "text-destructive" : r.tone === "silent" ? "text-warn" : "text-muted-foreground",
-          )}
         >
-          <IconRobot className="size-3.5 shrink-0" aria-hidden />
-          <span className="sr-only">Open the worker: </span>
-          <span className="truncate">{last}</span>
-          <span className="shrink-0 text-muted-foreground">· {ago(state.now, r.lastAt)}</span>
-        </button>
-        <span className="block truncate text-xs text-muted-foreground">
-          {[r.project, r.account, long(r.runFor), r.item.model ?? "", tryOf(r.item)].filter(Boolean).join(" · ")}
-        </span>
-        <span className="flex flex-wrap gap-x-2 text-xs text-muted-foreground empty:hidden">
-          <FileLinks item={r.item} />
-        </span>
-        <StuckFlag item={r.item} />
-      </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={down}
-        className="shrink-0"
-        aria-label={`Message the worker on ${r.title}`}
-        title="Message this worker"
+          <IconMail aria-hidden />
+        </Button>
+      }
+    >
+      <button
+        type="button"
+        data-testid="row-doing"
+        title={`Open the worker: ${last}`}
         onClick={() => {
-          openMessage(id);
+          setLink({ sess: id });
         }}
+        className={cn(
+          "flex w-full min-w-0 items-center gap-1 rounded-md text-left text-xs hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+          r.tone === "blocked" ? "text-destructive" : r.tone === "silent" ? "text-warn" : "text-muted-foreground",
+        )}
       >
-        <IconMail aria-hidden />
-      </Button>
-    </li>
+        <IconRobot className="size-3.5 shrink-0" aria-hidden />
+        <span className="sr-only">Open the worker: </span>
+        <span className="truncate">{last}</span>
+        <span className="shrink-0 text-muted-foreground">· {ago(state.now, r.lastAt)}</span>
+      </button>
+      <StuckFlag item={r.item} />
+    </TicketLine>
   );
 }
 

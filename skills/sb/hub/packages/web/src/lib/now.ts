@@ -28,6 +28,35 @@ export const nowNext = (items: readonly QueueItem[]): NowNext => ({
   closeOff: items.find(waitingCloseOff) ?? null,
 });
 
+type TicketItem = Extract<QueueItem, { kind: "ticket" }>;
+/** The queued tickets in the order they start: a queue move's place counts these alone, never the jobs. */
+export const queuedTickets = (items: readonly QueueItem[]): TicketItem[] => items.filter((i): i is TicketItem => i.kind === "ticket" && i.state === "queued");
+/** The tickets an item runs: a bundle's, else its own. */
+export const keysOf = (i: QueueItem): readonly string[] => (i.kind === "ticket" && i.bundle !== undefined ? i.bundle.keys : [i.key]);
+
+/** How many other queued tickets name one of `keys` among their open blockers. */
+export const waitingOn = (items: readonly QueueItem[], keys: readonly string[], blockers: (key: string) => readonly string[]): number =>
+  queuedTickets(items).filter((i) => !keys.includes(i.key) && keysOf(i).some((k) => blockers(k).some((b) => keys.includes(b)))).length;
+
+const mapOf = (key: string): string => key.slice(0, key.lastIndexOf("#"));
+
+/**
+ * What Run next says once the hub has moved `key`: the hub keeps a ticket behind what it waits for, and its queued
+ * maps in their order, so a ticket that does not end first says what it still waits for.
+ */
+export function runNextWords(items: readonly QueueItem[], key: string, blockers: (key: string) => readonly string[], name: (keyOrMap: string) => string): string {
+  const queued = queuedTickets(items);
+  const place = queued.findIndex((i) => i.key === key);
+  const item = queued[place];
+  if (item === undefined) return "Moved.";
+  const own = keysOf(item);
+  const after = [...new Set(own.flatMap(blockers))].filter((b) => !own.includes(b));
+  if (after.length > 0) return `${place === 0 ? "First in line" : "Moved up"}: it still waits for ${after.map(name).join(", ")}.`;
+  if (place === 0) return "Runs next.";
+  const maps = [...new Set(queued.slice(0, place).map((i) => mapOf(i.key)))].filter((m) => m !== mapOf(key));
+  return maps.length > 0 ? `Moved to the front of its map: it still waits for the map ${maps.map(name).join(", ")}.` : "Moved up.";
+}
+
 export interface DayBlock {
   readonly key: string;
   readonly title: string;

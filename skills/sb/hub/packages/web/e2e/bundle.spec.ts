@@ -17,7 +17,7 @@ test.afterEach(async ({ request }) => {
 test("a running bundle is one row; opened, it lists each ticket with its state", async ({ page }) => {
   await page.goto("/next/?view=run");
   const now = page.getByTestId("now-panel");
-  const running = now.getByRole("region", { name: "Running" });
+  const running = page.getByTestId("run-running");
   const row = running.getByTestId("bundle");
   await expect(row).toHaveCount(1);
   await expect(row.locator("summary")).toHaveText("batch trio · 3 tickets");

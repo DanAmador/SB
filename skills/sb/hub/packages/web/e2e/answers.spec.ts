@@ -23,6 +23,32 @@ test("a question card has a box for your own answer under its options", async ({
   if (SHOTS) await page.getByRole("region", { name: "Questions" }).screenshot({ path: join(SHOTS, "card-box-375.png") });
 });
 
+test.describe("answered on Home", () => {
+  // the fixture hub is shared with the specs after this one: leave the question open again
+  test.beforeEach(async ({ request }) => { await request.post("/api/__restore"); });
+  test.afterAll(async ({ request }) => { await request.post("/api/__restore"); });
+
+  test("a question and a decision are answered on Home's list", async ({ page }) => {
+    await page.goto("/next/?view=waits");
+    const card = page.getByRole("article", { name: /Question from Charting the board/ });
+    const sent = page.waitForRequest((r) => r.url().endsWith("/api/answer"));
+    await card.getByRole("button", { name: "Yes" }).click();
+    expect((await sent).postDataJSON()).toEqual({ qid: "q1", answer: "Yes" });
+    await expect(card.getByRole("textbox")).toHaveCount(0);
+
+    // the decisions start folded with their count; opened, a ticket is answered in place and leaves the list
+    const decide = page.getByRole("region", { name: "Tickets that need a decision" });
+    await expect(decide.getByText("Decide the colour scheme")).toBeHidden();
+    await decide.getByRole("heading", { name: "Tickets that need a decision" }).click();
+    await decide.getByText("demo", { exact: true }).click();
+    await expect(decide.getByText("Which colours does the board open in?")).toBeVisible();
+    const ruled = page.waitForRequest("**/api/ticket/rule");
+    await decide.getByRole("button", { name: /Follow the system/ }).click();
+    expect((await ruled).postDataJSON()).toEqual({ key: "demo/board#4", text: "Follow the system" });
+    await expect(decide.getByText("Decide the colour scheme")).toHaveCount(0);
+  });
+});
+
 test("a talk ticket lists its questions: the answered one shows its ruling, the open one has a box", async ({ page }) => {
   const posts: unknown[] = [];
   await page.route(/\/api\/ticket\?/, (route) => route.fulfill({ json: asked }));

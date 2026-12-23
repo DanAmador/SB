@@ -1,5 +1,6 @@
-/** Cmd-K: jump to a project, map or ticket; New job, Message, the views, the projects' panels; and the two forms it opens. */
-import { IconActivity, IconFolder, IconHome, IconInbox, IconMail, IconMap2, IconMessage, IconTerminal2, IconTicket } from "@tabler/icons-react";
+/** Cmd-K: jump to a project, map or ticket, or ask what matches nothing; New job, Message, the views, the projects' panels; and the two forms it opens. */
+import { IconActivity, IconHelpCircle, IconFolder, IconHome, IconMail, IconMap2, IconMessage, IconTerminal2, IconTicket } from "@tabler/icons-react";
+import { useCommandState } from "cmdk";
 import { useState } from "react";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
@@ -7,6 +8,8 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { tkey, agentLabel, agentOf, folder, poolOf, projOf, whenDelivered } from "@/lib/board.ts";
+import { READONLY } from "@/lib/api.ts";
+import { ask } from "@/lib/hub.ts";
 import { setLink } from "@/lib/link.ts";
 import type { Sidebar } from "@/lib/sidebar.ts";
 import { say } from "@/lib/notice.ts";
@@ -15,7 +18,17 @@ import { useBoard } from "./context.tsx";
 export type Dialogs = { kind: "none" } | { kind: "command" } | { kind: "job" } | { kind: "message"; to: string };
 
 export function CommandMenu({ open, onClose, go, tree }: { open: boolean; onClose: () => void; go: (d: Dialogs) => void; tree: Sidebar }): React.JSX.Element {
-  const { state, tickets } = useBoard();
+  const { state, tickets, scope } = useBoard();
+  const [search, setSearch] = useState("");
+  const send = (words: string): void => {
+    setSearch("");
+    onClose();
+    setLink({ view: "home" });
+    window.scrollTo(0, 0);
+    void ask(words, scope).then((out) => {
+      if (!out.ok) say(out);
+    });
+  };
   const run = (fn: () => void): void => {
     onClose();
     fn();
@@ -24,15 +37,18 @@ export function CommandMenu({ open, onClose, go, tree }: { open: boolean; onClos
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (!o) onClose();
+        if (o) return;
+        setSearch("");
+        onClose();
       }}
     >
       <DialogContent className="overflow-hidden p-0" aria-describedby={undefined}>
         <DialogTitle className="sr-only">Commands</DialogTitle>
         <Command loop>
-          <CommandInput placeholder="Type a command" />
+          <CommandInput placeholder="Type a command" value={search} onValueChange={setSearch} />
           <CommandList>
             <CommandEmpty>No command matches.</CommandEmpty>
+            {!READONLY && search.trim() !== "" && <AskItem words={search.trim()} onAsk={send} />}
             <CommandGroup heading="Actions">
               <CommandItem onSelect={() => { go({ kind: "job" }); }}>
                 <IconTerminal2 aria-hidden />
@@ -81,10 +97,6 @@ export function CommandMenu({ open, onClose, go, tree }: { open: boolean; onClos
                 <IconActivity aria-hidden />
                 Run
               </CommandItem>
-              <CommandItem onSelect={() => { run(() => { setLink({ view: "waits" }); }); }}>
-                <IconInbox aria-hidden />
-                Waits for you
-              </CommandItem>
             </CommandGroup>
             {Object.keys(state.providers).length > 0 && (
               <CommandGroup heading="Projects">
@@ -102,6 +114,18 @@ export function CommandMenu({ open, onClose, go, tree }: { open: boolean; onClos
         </Command>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** When nothing matches, the typed words can go to the hub as a question. forceMount keeps it out of the match count. */
+function AskItem({ words, onAsk }: { words: string; onAsk: (words: string) => void }): React.JSX.Element | null {
+  const matches = useCommandState((s) => s.filtered.count);
+  if (matches > 0) return null;
+  return (
+    <CommandItem forceMount value="ask" onSelect={() => { onAsk(words); }}>
+      <IconHelpCircle aria-hidden />
+      <span className="truncate">{`Ask: ${words}`}</span>
+    </CommandItem>
   );
 }
 

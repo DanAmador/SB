@@ -4,15 +4,18 @@ worktree's submodule into the main checkout's submodule before its branch moves,
 along; removing the worktree never loses them; and two tickets inside one submodule share its pointer, so they never
 run side by side. Night of 2026-12-19: ticket 108's open/ commits lived only in its worktree's git folder and went
 with it, leaving the checkout's branch pinned to commits that existed nowhere."""
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
-from test_hub_runner import git, make_repo  # noqa: E402
+from test_hub_runner import START, Clock, git, make_repo  # noqa: E402
 import hub_git  # noqa: E402
+from sbhub import Hub, Supervisor  # noqa: E402
 
 FILE_OK = ("-c", "protocol.file.allow=always")
 
@@ -105,6 +108,61 @@ class SubmoduleTreesTest(unittest.TestCase):
         why = hub_git.land(self.repo, sha, tree)
         self.assertIsNotNone(why)
         self.assertIn("open", why)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
+
+    def _bundle_supervisor(self):
+        notify = mock.patch.dict(os.environ, {"SB_HUB_NOTIFY": "0"})
+        notify.start()
+        self.addCleanup(notify.stop)
+        hub = Hub(self.tmp / "hub", now=Clock(START))
+        sup = Supervisor(hub, port=4321)
+        self.addCleanup(sup.stop)
+        return sup
+
+    def _bundle_ticket_commit(self, tree: Path) -> tuple[str, str]:
+        sub = tree / "open"
+        git(sub, "config", "user.email", "t@example.com")
+        git(sub, "config", "user.name", "T")
+        inner = commit_file(sub, "packages/web/ask.html", "<p>ask</p>\n", "ask page")
+        git(tree, "add", "open")
+        git(tree, "commit", "-q", "-m", "open/ moves to ask page\n\nTicket: repo/m/001")
+        return inner, git(tree, "rev-parse", "HEAD")
+
+    def test_bundle_landing_brings_submodule_commits_home_and_moves_checkout(self):
+        sup = self._bundle_supervisor()
+        before = git(self.repo, "rev-parse", "HEAD")
+        bundle_tree = self.make_ticket_tree("bundle")
+        inner, sha = self._bundle_ticket_commit(bundle_tree)
+        self.assertFalse(has(self.sub, inner))
+        t = {"map": "repo/m", "num": 1, "title": "ask page", "repo": str(self.repo),
+             "checks": [], "paths": ["open/"], "type": "task"}
+        item = {"key": "repo/m#bundle", "kind": "bundle", "model": "sonnet", "state": "running"}
+        run = {"tree": str(bundle_tree), "branch": "sb/bundle", "base": before,
+               "agent": "main", "log": str(self.tmp / "bundle.log"), "folder": str(self.tmp)}
+        res = sup._bundle_land(item, run, t, sha)
+        self.assertEqual(res["state"], "landed", res)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), sha)
+        self.assertTrue(has(self.sub, inner))
+        self.assertEqual(git(self.sub, "rev-parse", "HEAD"), inner)
+        self.assertEqual(git(self.sub, "symbolic-ref", "--short", "HEAD"), "main")
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--", "open"), "")
+
+    def test_bundle_landing_refuses_when_submodule_commit_is_missing(self):
+        sup = self._bundle_supervisor()
+        before = git(self.repo, "rev-parse", "HEAD")
+        bundle_tree = self.make_ticket_tree("bundle")
+        inner, sha = self._bundle_ticket_commit(bundle_tree)
+        git(bundle_tree / "open", "reset", "-q", "--hard", self.unpushed)
+        git(bundle_tree / "open", "reflog", "expire", "--expire=now", "--all")
+        git(bundle_tree / "open", "gc", "-q", "--prune=now")
+        t = {"map": "repo/m", "num": 1, "title": "ask page", "repo": str(self.repo),
+             "checks": [], "paths": ["open/"], "type": "task"}
+        item = {"key": "repo/m#bundle", "kind": "bundle", "model": "sonnet", "state": "running"}
+        run = {"tree": str(bundle_tree), "branch": "sb/bundle", "base": before,
+               "agent": "main", "log": str(self.tmp / "bundle.log"), "folder": str(self.tmp)}
+        res = sup._bundle_land(item, run, t, sha)
+        self.assertEqual(res["state"], "failed", res)
+        self.assertIn("open", res["note"])
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
 
     def test_removing_a_landed_worktree_keeps_its_submodule_commits(self):

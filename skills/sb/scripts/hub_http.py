@@ -167,9 +167,16 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                 from urllib.parse import parse_qs, urlsplit
                 qs = parse_qs(urlsplit(self.path).query)
                 after = (qs.get("after") or [""])[0]
+                try_raw = (qs.get("try") or [None])[0]
+                try_num: int | None = None
+                if try_raw is not None and try_raw != "":
+                    if not try_raw.isdigit() or int(try_raw) < 1:
+                        self.send(404, {"ok": False, "error": "no such try"})
+                        return
+                    try_num = int(try_raw)
                 try:
                     self.send(200, hub.feed((qs.get("key") or [""])[0], int(after) if after.isdigit() else None,
-                                            (qs.get("log") or [None])[0]))
+                                            (qs.get("log") or [None])[0], try_num))
                 except (KeyError, OSError):
                     self.send(404, {"ok": False, "error": "no such item"})
             elif path == "/api/media":

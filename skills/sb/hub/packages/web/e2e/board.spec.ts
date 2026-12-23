@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 import { addLinks } from "@sb-hub/contract";
 
 // Tests share one fixture hub; they run one after another, in this order (the config has one worker). Not "serial": there
 // one failure runs the whole file again from the top, so on a loaded machine one slow test cost 24 others their run and
 // the check its 20 minutes (2026-12-23). Here only the test that failed runs again.
+/** Limits, accounts, other chats and Queue a map are folded at the end of Run. */
+const openMore = (page: Page): Promise<void> => page.getByTestId("run-more").locator(":scope > summary").click();
+
 test.describe.configure({ mode: "default" });
 
 const queuedKeys = async (page: Page): Promise<string[]> => {
@@ -77,16 +80,17 @@ test("Run shows one row per worker run, the silent one amber, never a chat sessi
   await expect(busy).toContainText("opus");
   await expect(busy).toContainText("try 3 of 5"); // its third try, after two failed ones
   await expect(busy.getByRole("link", { name: "Run the board against the real hub" })).toHaveAttribute("href", "obsidian://open?path=%2Fvault%2Fdemo%2Fboard%2Fissues%2F5.md");
-  await expect(busy.getByRole("link", { name: "Log" })).toHaveAttribute("href", /^obsidian:\/\/open\?path=%2Fvault%2Fruns%2F2026-11-13-board%2F5\.log$/);
   // your chat session is not a run
   await expect(page.getByRole("list", { name: "Running now" }).getByText("Charting the board")).toHaveCount(0);
-  // the Waits for you count is the page's alarm: a question, a failed run, an account
-  await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("3");
+  // Home's count is the page's alarm: a question, a failed run, an account
+  await expect(page.getByRole("tab", { name: /^Home/ })).toContainText("3");
   // a row opens the ticket's panel, with Message and Stop
   await busy.getByRole("button", { name: "Show details" }).click();
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByRole("link", { name: "Open in Obsidian" }).first()).toHaveAttribute("href", /^obsidian:/);
   await expect(sheet.getByRole("link", { name: "Map" })).toHaveAttribute("href", /^obsidian:/);
+  // the worker's log is here, not on its row
+  await expect(sheet.getByRole("link", { name: "Log", exact: true })).toHaveAttribute("href", /^obsidian:\/\/open\?path=%2Fvault%2Fruns%2F2026-11-13-board%2F5\.log$/);
   await expect(sheet.getByRole("button", { name: "Message" })).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Stop" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -94,16 +98,15 @@ test("Run shows one row per worker run, the silent one amber, never a chat sessi
   expect(errors).toEqual([]);
 });
 
-test("a stuck worker's run row and Now card show the amber dot and the reason; a click opens its Live block", async ({ page }) => {
+test("a stuck worker's run row shows the amber dot and the reason; a click opens its Live block", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto("/next/?view=run");
   const row = page.getByRole("list", { name: "Running now" }).getByRole("listitem").filter({ hasText: "writing the copy" });
   await expect(row.getByRole("img", { name: "looks stuck" })).toBeVisible();
   await expect(row.getByTestId("stuck")).toHaveText("Stuck: ran the same command 3 times in a row: pnpm build");
-  const card = page.getByRole("complementary", { name: "Now and next" }).getByRole("region", { name: "Running" });
-  await expect(card.getByTestId("stuck")).toHaveCount(1);
-  await expect(card.getByTestId("stuck")).toContainText("ran the same command 3 times in a row");
+  // Run's own list is the one place it shows: the Now panel does not repeat it here
+  await expect(page.getByRole("complementary", { name: "Now and next" }).getByRole("region", { name: "Running" })).toHaveCount(0);
   await row.getByTestId("stuck").click();
   await expect(page).toHaveURL(/[?&]t=other%2Fsite%233/);
   await expect(page.getByRole("dialog").getByRole("region", { name: "Live" })).toBeVisible();
@@ -409,7 +412,7 @@ test.describe("Run tab", () => {
     const now = page.getByRole("list", { name: "Running now" });
     await expect(now.getByRole("listitem")).toHaveCount(5);
     await expect(now.locator("li[data-key='other/site#5']")).toContainText("in checks");
-    await expect(now.locator("li[data-key='demo/board#4']")).toContainText("second pass");
+    await expect(now.locator("li[data-key='demo/board#4']")).toContainText("in checks");
     await expect(now).not.toContainText("Drag a ticket into the queue");
     await runTab(page, "Maps");
     await expect(page.getByTestId("blocks")).not.toContainText("Drag a ticket into the queue");
@@ -454,6 +457,7 @@ test.describe("Run tab", () => {
 
   test("Queue on a map's row calls the route once, its block appears and the row leaves Queue a map", async ({ page }) => {
     await page.goto("/next/?rt=queue");
+    await openMore(page);
     const offer = page.getByRole("region", { name: "Queue a map" });
     const row = offer.locator("li[data-map='demo/batch']");
     await expect(row).toContainText("The batch map");
@@ -500,15 +504,20 @@ test("the table's filters live in the page link; the panel opens as a sheet; one
   await expect(page.getByRole("region", { name: "The demo board" }).getByText("Draw the header")).toBeVisible();
 });
 
-test("Waits for you: the question first, then the failed run in plain words, then the done run with its checks", async ({ page }) => {
+test("Home's list: the failed runs in plain words, the question, the decisions, then the done run with its checks", async ({ page }) => {
   await page.goto("/next/?view=waits");
-  const parts = page.locator("main section h2");
-  await expect(parts).toHaveText(["Questions", "Fell short", "Done", "Tickets that need a decision"]);
+  const parts = page.getByTestId("home-list").locator("section h2");
+  await expect(parts).toHaveText(["Not landed", "Fell short", "Questions", "Tickets that need a decision", "Landed"]);
   await expect(page.getByRole("article", { name: /Question from Charting the board/ })).toBeVisible();
+  // the failed run whose branch holds commits leads with Land; Run again is in its menu
+  const kept = page.getByRole("region", { name: "Not landed" });
+  await expect(kept.getByText("ended without a commit")).toBeVisible();
+  await expect(kept.getByRole("button", { name: "Land", exact: true })).toHaveCount(1);
+  // one no longer on the open list opens its run
   const failed = page.getByRole("region", { name: "Fell short" });
-  await expect(failed.getByText("ended without a commit")).toBeVisible();
-  await expect(failed.getByRole("button", { name: "Run again" })).toBeVisible();
-  const done = page.getByRole("region", { name: "Done" });
+  await expect(failed.getByRole("button", { name: "Open the run" })).toHaveCount(1);
+  const done = page.getByRole("region", { name: "Landed", exact: true });
+  await done.getByRole("heading", { name: "Landed", exact: true }).click();
   await expect(done.getByText("1 check passed")).toBeVisible();
   // a picture opens over the page, not in a new tab, and Esc returns to the list
   await done.getByRole("link", { name: "Open board-before.png and 1 more" }).click();
@@ -517,17 +526,17 @@ test("Waits for you: the question first, then the failed run in plain words, the
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await done.getByRole("button", { name: "Looks good" }).click();
-  await expect(page.getByRole("region", { name: "Done" })).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("3");
+  await expect(page.getByRole("region", { name: "Landed", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: /^Home/ })).toContainText("3");
 
-  // Open the run: shows the run panel, and a failed run stays on Waits for you until dealt with
+  // Open the run: shows the run panel, and a failed run stays on Home until dealt with
   await page.getByRole("region", { name: "Fell short" }).getByRole("button", { name: "Open the run" }).first().click();
   await expect(page).toHaveURL(/view=history/);
   await expect(page.getByRole("region", { name: "Run", exact: true })).toBeVisible();
-  await page.goBack(); // Back returns to Waits for you
+  await page.goBack(); // Back returns to Home's list
   await expect(page).toHaveURL(/view=waits/);
-  await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(2);
-  await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("3");
+  await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(1);
+  await expect(page.getByRole("tab", { name: /^Home/ })).toContainText("3");
 });
 
 test("Cmd-K opens the command menu with New job and Message", async ({ page }) => {
@@ -577,20 +586,20 @@ test("the sidebar picks a map and every view narrows; the pick lives in the page
   await runTab(page, "Maps");
   await expect(page.getByTestId("blocks")).not.toContainText("Show the queue in order");
 
-  // Waits for you: the shop's failed run only, no question, no done run
-  await page.keyboard.press("3");
+  // Home: the shop's failed run only, no question, no done run
+  await page.keyboard.press("1");
   await expect(page.getByRole("region", { name: "Fell short" }).getByRole("listitem")).toHaveCount(1);
   await expect(page.getByRole("region", { name: "Fell short" })).toContainText("pnpm test failed");
-  await expect(page.getByRole("region", { name: "Done" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Landed", exact: true })).toHaveCount(0);
   await expect(page.getByRole("article", { name: /Question from/ })).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: /Waits for you/ })).toContainText("1");
+  await expect(page.getByRole("tab", { name: /^Home/ })).toContainText("1");
 
   // a reload opens the same pick; the x clears it
   await page.reload();
   await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toBeVisible();
   await page.getByRole("button", { name: "Clear the filter" }).click();
   await expect(page).not.toHaveURL(/project=/);
-  await expect(page.getByRole("region", { name: "Done" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Landed", exact: true })).toBeVisible();
 
   // keys: 1 is Home, 2 is Run; j then Enter opens a row's panel; Esc closes it; / focuses the search
   // each key waits for the page to answer the one before: a loaded machine dropped the Enter on 2026-11-18
@@ -749,7 +758,7 @@ test.describe("The live run and its history", () => {
     await expect(page.getByTestId("last-run")).toContainText("Finished");
     await runTab(page, "Maps");
     await expect(page.getByTestId("blocks")).toHaveCount(0);
-    await runTab(page, "Queue");
+    await openMore(page);
     const offer = page.getByRole("region", { name: "Queue a map" });
     await offer.locator("li[data-map='demo/batch']").getByRole("button", { name: "Queue The batch map" }).click();
     // queueing never starts a run: the work waits for Start
@@ -766,7 +775,7 @@ test.describe("The live run and its history", () => {
     await page.goto("/next/?view=run");
     // the number keys work once the app has drawn: a press right after load is lost on a loaded machine
     await expect(head(page)).toHaveAttribute("data-live", "true");
-    await page.keyboard.press("4");
+    await page.keyboard.press("3");
     const runs = page.getByRole("list", { name: "Runs" });
     await expect(runs.getByRole("listitem")).toHaveCount(2);
     await expect(runs.getByRole("listitem").first()).toContainText("Night of 2026-11-14, 22:45");
@@ -861,7 +870,7 @@ test.describe("The live run and its history", () => {
   });
 });
 
-test("screenshots of Waits for you", async ({ page }) => {
+test("screenshots of Home's list", async ({ page }) => {
   const dir = process.env.SB_SHOTS;
   test.skip(dir === undefined, "SB_SHOTS names the folder to write to");
   const to = (n: string): string => `${dir ?? ""}/${n}`;
@@ -875,7 +884,7 @@ test("screenshots of Waits for you", async ({ page }) => {
   await page.screenshot({ path: to("waits-after.png") });
 });
 
-test("Waits for you at 375 px: nothing scrolls sideways; screenshot", async ({ page }) => {
+test("Home's list at 375 px: nothing scrolls sideways; screenshot", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto("/next/?view=waits");
   await expect(page.getByRole("button", { name: "Mark all seen" })).toBeVisible();
@@ -885,7 +894,7 @@ test("Waits for you at 375 px: nothing scrolls sideways; screenshot", async ({ p
   if (dir !== undefined) await page.screenshot({ path: `${dir}/waits-375.png`, fullPage: true });
 });
 
-test("a 1,136-character 'judged partly' reason does not widen Waits or hide History at 375 px", async ({ page }) => {
+test("a 1,136-character 'judged partly' reason does not widen Home or hide History at 375 px", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   const long = `judged partly: ${"the first item is not met because the report does not say what was run. ".repeat(15)}`.slice(0, 1136);
@@ -949,6 +958,7 @@ test.describe("Run tab: who is on each ticket", () => {
     await helpers.getByRole("button", { name: /Scout the tests/ }).click();
     await expect(page.getByRole("dialog")).toContainText("Scout the tests");
     await page.keyboard.press("Escape");
+    await openMore(page);
     const other = page.getByTestId("other-chats");
     await expect(other).toContainText("1 live");
     await expect(other).toContainText("Reading the old notes");
@@ -985,6 +995,7 @@ test.describe("Run tab: who is on each ticket", () => {
   test("at 375 px nothing scrolls sideways", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto("/next/?view=run");
+    await openMore(page);
     await expect(page.getByTestId("other-chats")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   });
@@ -1169,6 +1180,8 @@ test.describe("Map view", () => {
     await page.goto("/next/?project=demo&map=demo%2Fbatch");
     const graph = page.getByTestId("map-graph");
     await expect(graph.locator(".react-flow__node")).toHaveCount(5);
+    // the graph is under what needs the owner and what runs: bring it on screen for the pointer
+    await graph.evaluate((e) => { e.scrollIntoView({ block: "center" }); });
     await page.waitForTimeout(500);
     const rect = async (name: string) => {
       const b = await graph.getByRole("button", { name: new RegExp(`^${name} `) }).boundingBox();
@@ -1316,13 +1329,14 @@ test.describe("Map view", () => {
 
 test.describe("Map head", () => {
   const bare = "/next/?project=demo&map=demo%2Fbare";
-  test("a map without checks shows the warning and no Queue this map; setting checks removes the warning; Queue this map queues what can run", async ({ page }) => {
+  test("a map without checks says its tickets are judged by the review and can still be queued; setting checks removes the note", async ({ page }) => {
+    await page.request.post("/api/__bare");
     await page.goto(bare);
     const head = page.getByTestId("map-head");
     await expect(head.getByRole("heading", { name: "The bare map" })).toBeVisible();
     await expect(head.getByText("Four tickets and no checks yet.")).toBeVisible();
-    await expect(head.getByText("No checks: nothing here can be queued")).toBeVisible();
-    await expect(head.getByRole("button", { name: "Queue this map" })).toHaveCount(0);
+    await expect(head.getByText("No checks: a ticket without its own is judged by the review of its Done when only")).toBeVisible();
+    await expect(head.getByRole("button", { name: "Queue this map" })).toBeEnabled();
     await expect(page.getByTestId("map-counts")).toHaveText("1 stuck · 1 need a decision · 2 without checks");
     const dir = process.env.SB_SHOTS;
     if (dir !== undefined) {
@@ -1332,11 +1346,11 @@ test.describe("Map head", () => {
       await page.screenshot({ path: `${dir}/maphead-375-nochecks.png` });
       await page.setViewportSize({ width: 1440, height: 900 });
     }
-    // set the checks: the warning goes, the button comes
+    // set the checks: the note goes
     await head.getByRole("button", { name: "Set them" }).click();
     await head.getByLabel("Checks of this map, separated by ;").fill("pnpm test; pnpm lint");
     await head.getByRole("button", { name: "Save checks" }).click();
-    await expect(head.getByText("No checks: nothing here can be queued")).toHaveCount(0);
+    await expect(head.getByText("No checks: a ticket without its own is judged by the review of its Done when only")).toHaveCount(0);
     await expect(page.getByTestId("map-counts")).toHaveText("2 can run · 1 stuck · 1 need a decision");
     await expect(head.getByText("Checks (2)")).toBeVisible();
     // queue the whole map: the third, after the first, is in line too
@@ -1346,6 +1360,7 @@ test.describe("Map head", () => {
     await expect(page.getByTestId("map-counts")).toHaveText("3 queued · 1 need a decision");
     expect((await queuedKeys(page)).length).toBe(before + 3);
     expect(await queuedKeys(page)).toEqual(expect.arrayContaining(["demo/bare#1", "demo/bare#2", "demo/bare#3"]));
+    await page.request.post("/api/__restore");
     await expect(head.getByRole("button", { name: "Queue this map" })).toBeDisabled();
   });
 
@@ -1699,4 +1714,126 @@ test("Review this map now is off on a read-only page", async ({ page, request })
   await page.goto("/next/?project=demo&map=demo%2Fboard");
   await expect(page.getByTestId("map-head").getByRole("button", { name: "Review this map now" })).toBeDisabled();
   await request.post("/api/__restore");
+});
+
+/** The rows the real hub sent for a ticket with no checks and one with no Done when (contract/fixtures/unready/). */
+test("a map of recorded hub rows names the ticket with no Done when at 375 px, and Queue this map is off when all would be skipped", async ({ page }) => {
+  const body = (file: string): unknown => (JSON.parse(readFileSync(new URL(`../../contract/fixtures/unready/${file}`, import.meta.url), "utf8")) as { body: unknown }).body;
+  // the links the server in front of the hub adds
+  const links = (name: "GET /api/tickets" | "GET /api/map", file: string): unknown => addLinks(name, body(file), { exists: () => false, real: (p) => p, findTicket: () => null, runs: {} });
+  const rows = links("GET /api/tickets", "tickets.json") as { map: string; title: string }[];
+  const route = links("GET /api/map", "map.json") as { tickets: { title: string }[] };
+  let only = "";
+  const keep = (t: { title: string }): boolean => only === "" || t.title === only;
+  await page.route("**/api/tickets", (r) => r.fulfill({ json: rows.filter(keep) }));
+  await page.route("**/api/map?**", (r) => r.fulfill({ json: { ...route, tickets: route.tickets.filter(keep) } }));
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto("/next/?project=repo&map=repo%2Fbare");
+  const head = page.getByTestId("map-head");
+  await expect(page.getByTestId("map-counts")).toHaveText("1 without checks · 1 with no Done when");
+  await expect(head.getByRole("button", { name: "Queue this map" })).toBeEnabled();
+  const list = page.getByRole("list", { name: "Tickets of the map" });
+  await expect(list.getByRole("button", { name: /No Done when/ }).last()).toContainText("No Done when");
+  await expect(list).not.toContainText("Stuck behind another");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const dir = process.env.SB_SHOTS;
+  if (dir !== undefined) await page.screenshot({ path: `${dir}/unready-375.png`, fullPage: true });
+  only = "No Done when";
+  await page.reload();
+  await expect(head.getByRole("button", { name: "Queue this map" })).toBeDisabled();
+  await expect(head.getByText("No ticket here can be queued now.")).toBeVisible();
+  if (dir !== undefined) await head.screenshot({ path: `${dir}/unready-off-375.png` });
+});
+
+/** What the Run view puts first, and what it says when a read fails (ticket 158). */
+test.describe("Run: what needs you first", () => {
+  test.beforeEach(async ({ request }) => { await request.post("/api/__restore"); });
+  test.afterEach(async ({ request }) => { await request.post("/api/__restore"); });
+
+  const top = async (l: Locator): Promise<number> => (await l.boundingBox())?.y ?? Number.NaN;
+
+  test("at 375 px, Needs you and Running now start on the first screen, above the graph; the rest is in More", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto("/next/?view=run");
+    const running = page.getByTestId("run-running");
+    const graph = page.getByTestId("night-list");
+    await expect(graph).toBeVisible();
+    await expect(running.getByRole("listitem").first()).toBeVisible();
+    const [needs, run, map] = [await top(page.getByTestId("run-needs")), await top(running), await top(graph)];
+    expect(needs).toBeLessThan(run);
+    expect(run).toBeLessThan(800);
+    expect(run).toBeLessThan(map);
+    await expect(page.getByTestId("other-chats")).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Queue a map" })).toHaveCount(0);
+    expect(map).toBeLessThan(await top(page.getByTestId("run-more")));
+    await openMore(page);
+    await expect(page.getByTestId("other-chats")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Queue a map" })).toBeVisible();
+  });
+
+  for (const view of ["home", "run"]) {
+    test(`no row that waits shows more than 2 buttons outside its menu, on ${view}`, async ({ page }) => {
+      await page.goto(`/next/?view=${view}`);
+      const rows = page.getByTestId(view === "home" ? "home" : "run-needs").locator("li[data-status]");
+      await expect(rows.first()).toBeVisible();
+      const buttons = await rows.evaluateAll((all) => all.map((r) => [...r.querySelectorAll("button")].filter((b) => b.checkVisibility()).length));
+      expect(Math.max(...buttons)).toBeLessThanOrEqual(2);
+    });
+  }
+
+  test("a ticket list that cannot be read is said, with when it was last read", async ({ page }) => {
+    let fail = false;
+    await page.route("**/api/tickets*", (route) => (fail ? route.fulfill({ status: 500, body: "no" }) : route.continue()));
+    await page.goto("/next/?view=run");
+    await expect(page.getByTestId("run-needs")).toBeVisible();
+    await expect(page.getByTestId("tickets-read")).toHaveCount(0);
+    fail = true;
+    // the next change on the hub makes the page read the list again
+    await page.request.post("/api/__advance");
+    await expect(page.getByTestId("tickets-read")).toContainText(/could not be read, trying again\. Last read .*\d:\d\d/, { timeout: 30_000 });
+  });
+
+  test("a ticket list that never could be read is said too", async ({ page }) => {
+    await page.route("**/api/tickets*", (route) => route.fulfill({ status: 500, body: "no" }));
+    await page.goto("/next/?view=run");
+    await expect(page.getByTestId("tickets-read")).toContainText("The ticket list could not be read yet", { timeout: 30_000 });
+  });
+
+  test("a stopping run shows no end time", async ({ page }) => {
+    await page.goto("/next/?rt=maps");
+    const line = page.getByTestId("night-line");
+    await expect(line).toContainText("the queue ends about");
+    await page.request.post("/api/night/stop", { data: { mode: "after" } });
+    await expect(page.getByTestId("run-head")).toHaveAttribute("data-stopping", "true");
+    await expect(line).not.toContainText("ends about");
+    const chip = page.getByTestId("status-button");
+    await expect(chip).not.toContainText(/ left$/);
+    await chip.click();
+    await expect(page.getByTestId("status")).not.toContainText(/About .+ left/);
+  });
+
+  test("the graph zooms only with Ctrl or Cmd held; another view starts at the top", async ({ page }) => {
+    await page.goto("/next/?project=demo&map=demo%2Fbatch");
+    const graph = page.getByTestId("map-graph");
+    await expect(graph.locator(".react-flow__node")).toHaveCount(5);
+    await graph.evaluate((e) => { e.scrollIntoView({ block: "center" }); });
+    await page.waitForTimeout(500);
+    const zoom = (): Promise<string> => graph.locator(".react-flow__viewport").evaluate((e) => (e as HTMLElement).style.transform);
+    const before = await zoom();
+    await graph.hover();
+    await page.mouse.wheel(0, 120);
+    await page.waitForTimeout(300);
+    expect(await zoom()).toBe(before);
+    for (const key of ["Control", "Meta"] as const) {
+      const was = await zoom();
+      await page.keyboard.down(key);
+      await page.mouse.wheel(0, -120);
+      await expect.poll(zoom).not.toBe(was);
+      await page.keyboard.up(key);
+    }
+    await page.evaluate(() => { window.scrollTo(0, document.body.scrollHeight); });
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await page.getByRole("tablist", { name: "Views" }).getByRole("tab", { name: /^History/ }).click();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  });
 });

@@ -4,11 +4,12 @@ import { SHOWS, type Show } from "./board.ts";
 import { Store } from "./store.ts";
 
 /**
- * Home is the landing view: how the run goes, what needs you, what landed (ticket 334). Run is the night map by map;
+ * Home is the landing view: how the run goes and the one list of what waits for you (tickets 334, 347); the old
+ * ?view=waits lands on that list. Run is the night map by map;
  * the old ?view=runs and ?view=queue land on it, and so does a link with no view that names something only Run shows
  * (a Run tab, a session, a project or map, the ticket table's filters), as every such link did before Home.
  */
-export const VIEWS = ["home", "run", "waits", "history"] as const;
+export const VIEWS = ["home", "run", "history"] as const;
 export type View = (typeof VIEWS)[number];
 export const DEFAULT_VIEW: View = "home";
 /** The link keys only the Run view reads: a link with one of them and no view opens Run, not Home. */
@@ -64,7 +65,7 @@ export function readLink(search: string): Link {
   const show = s.get("s");
   const rt = s.get("rt");
   return {
-    view: v === "runs" || v === "queue" || v === "sessions" ? "run" : (VIEWS.find((x) => x === v) ?? (RUN_KEYS.some((k) => s.has(k)) ? "run" : DEFAULT_VIEW)),
+    view: v === "waits" ? "home" : v === "runs" || v === "queue" || v === "sessions" ? "run" : (VIEWS.find((x) => x === v) ?? (RUN_KEYS.some((k) => s.has(k)) ? "run" : DEFAULT_VIEW)),
     rt: RUN_TABS.find((x) => x === rt) ?? (v === "queue" ? "queue" : DEFAULT_RUN_TAB),
     q: s.get("q") ?? "",
     project: s.get("project") ?? "",
@@ -101,6 +102,9 @@ export function writeLink(link: Link): string {
   const qs = s.toString();
   return qs ? `?${qs}` : "";
 }
+
+/** Did the page open from an old link to the Waits for you tab: Home then scrolls to its list. */
+export const wantsList = (): boolean => new URLSearchParams(location.search).get("view") === "waits";
 
 const link = new Store<Link>(typeof location === "undefined" ? readLink("") : readLink(location.search));
 

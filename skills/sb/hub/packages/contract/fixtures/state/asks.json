@@ -110,6 +110,8 @@
      {
       "agent": "main",
       "at": 1794528000.0,
+      "log": "1.log",
+      "log_from": 0,
       "model": "sonnet",
       "note": "starting",
       "state": "running",
@@ -209,6 +211,8 @@
      {
       "agent": "main",
       "at": 1794528000.0,
+      "log": "2.log",
+      "log_from": 0,
       "model": "sonnet",
       "note": "starting",
       "state": "running",
@@ -253,6 +257,11 @@
   "version": 15
  },
  "seen": [],
+ "tickets_read": {
+  "at": 1794528000.0,
+  "failing_since": null,
+  "why": null
+ },
  "timers": [],
  "unlanded": []
 }

@@ -48,7 +48,7 @@ describe("the board's first state read", () => {
       if (screen.queryByText(/The hub is not answering/) !== null) offline();
     });
     watch.observe(document.body, { childList: true, subtree: true, characterData: true });
-    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
     watch.disconnect();
     // At least the failed read and one more: at load 45 the board's poll had already read a third time (2026-12-07).
     expect(states).toBeGreaterThanOrEqual(2);
@@ -63,7 +63,7 @@ describe("the board's first state read", () => {
     app();
     await screen.findByText(/The hub is not answering/, undefined, { timeout: 4000 });
     up = true;
-    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 10000 });
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 10000 });
   }, 20000);
 });
 
@@ -97,7 +97,7 @@ describe("a field the page does not expect", () => {
       ? new Response(JSON.stringify(odd()), { status: 200, headers: { "Content-Type": "application/json", "X-Hub-Problem": "locks.port:5173.by" } })
       : json({ ok: false }, 404))));
     app();
-    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
     expect(screen.getByText("the hub sent something this page does not know: locks.port:5173.by")).not.toBeNull();
     expect(screen.queryByText(/The hub is not answering/)).toBeNull();
   });
@@ -105,7 +105,36 @@ describe("a field the page does not expect", () => {
   it("with no header: no banner", async () => {
     vi.stubGlobal("fetch", vi.fn((input: string) => Promise.resolve(input.startsWith("/api/state") ? json(real("state.json")) : json({ ok: false }, 404))));
     app();
-    await waitFor(() => { expect(screen.queryByText("Waits for you")).not.toBeNull(); }, { timeout: 4000 });
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
     expect(screen.queryByText(/this page does not know/)).toBeNull();
+  });
+});
+
+describe("the age of the ticket list (ticket 356)", () => {
+  /** The hub's own recorded state, its `tickets_read` replaced: the page's clock is the state's `now`. */
+  const at = (h: number, m: number): number => new Date(2026, 11, 22, h, m).getTime() / 1000;
+  const show = async (read: object): Promise<void> => {
+    const s = real("state.json") as object;
+    vi.stubGlobal("fetch", vi.fn((input: string) => Promise.resolve(input.startsWith("/api/state") ? json({ ...s, now: at(21, 5), tickets_read: read }) : json({ ok: false }, 404))));
+    app();
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
+  };
+  const hm = (sec: number): string => new Date(sec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  it("while the reads fail, one line says from when the list is and why", async () => {
+    await show({ at: at(20, 50), failing_since: at(20, 51), why: "it took over 60 s" });
+    const line = screen.getByTestId("tickets-read");
+    expect(line.textContent).toBe(`The ticket list could not be read, trying again. Last read ${hm(at(20, 50))}.` + "The read failed: it took over 60 s");
+    expect(line.getAttribute("role")).toBe("alert");
+  });
+
+  it("a hub that has read no list yet says that", async () => {
+    await show({ at: null, failing_since: at(20, 51), why: "it took over 60 s" });
+    expect(screen.getByTestId("tickets-read").textContent).toContain("The ticket list could not be read yet, trying again.");
+  });
+
+  it("after a good read the line is gone", async () => {
+    await show({ at: at(21, 4), failing_since: null, why: null });
+    expect(screen.queryByTestId("tickets-read")).toBeNull();
   });
 });

@@ -3,11 +3,11 @@
  * against the contract before it leaves. Run with `node e2e/fixture-server.ts` (Node strips the types).
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { PhoneAnswer, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { AnswerBody, PhoneAnswer, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -38,7 +38,7 @@ const tickets = (): TicketRow[] => Tickets.parse(addLinks("GET /api/tickets", [
   ticket(1, "Draw the header"),
   ticket(2, "Drag a ticket into the queue"),
   ticket(3, "Show the queue in order"),
-  ticket(4, "Decide the colour scheme", { state: "waits for you", type: "grilling" }),
+  ticket(4, "Decide the colour scheme", { state: "waits for you", type: "grilling", question: "Which colours does the board open in?", options: [{ text: "Follow the system", recommended: true }, { text: "Always dark", recommended: false }] }),
   ticket(5, "Run the board against the real hub", { status: "claimed", state: "claimed", reason: "claimed by hub main" }),
   ticket(6, "Fix the sheet's focus", { status: "claimed", state: "claimed", reason: "claimed by hub main" }),
   ticket(8, "Read the accounts' usage", { status: "claimed", state: "claimed", reason: "claimed by hub main" }),
@@ -85,6 +85,13 @@ const mapRoute = (): unknown => MapRoute.parse(addLinks("GET /api/map", {
 
 // a map with no checks, served by /api/map only: four tickets, the third after the first, the fourth waits for the owner
 let bareChecks: string[] = [];
+// POST /api/__bare: the bare map's tickets in /api/tickets too, as the hub lists every open ticket; __restore ends it
+let bareListed = false;
+const bareRows = (): unknown[] => {
+  const more = (num: number, title: string, extra: Partial<Raw<TicketRow>> = {}): Raw<TicketRow> =>
+    ticket(num, title, { map: "demo/bare", map_title: "The bare map", checks: bareChecks, file: `/vault/demo/bare/issues/${String(num)}.md`, ...extra });
+  return bareListed ? [more(1, "Bare one"), more(2, "Bare two"), more(3, "Bare three", { state: "blocked", reason: "after Bare one", blocked_by: [1], blocked_by_open: [1] }), more(4, "Bare four", { state: "waits for you", type: "grilling" })] : [];
+};
 const bareRoute = (): unknown => {
   const placeOf = (n: number): number | null => {
     const at = queue.items.filter((i) => i.state === "queued").findIndex((i) => i.key === `demo/bare#${String(n)}`);
@@ -104,6 +111,9 @@ const bareRoute = (): unknown => {
 let liveId: string | null = "n-live";
 /** POST /api/__idle (home.spec): no run live, nothing queued, nothing asks; POST /api/__restore ends it. */
 let idle = false;
+/** What the owner answered: q1's answer, and the decision tickets ruled on (each then off the open list). */
+let answered: { answer: string; at: number } | null = null;
+const ruled = new Set<string>();
 const item = (key: string, state: QueueItem["state"]): Raw<QueueItem> => ({
   key, kind: "ticket", agent: null, state, note: "", commit: null, tries: 0, started: state === "running" ? now() - 300 : null, ended: null, ...(liveId === null ? {} : { night: liveId }),
 });
@@ -156,6 +166,19 @@ const bundles: Raw<TicketItem>[] = [
     },
   },
   { ...item("demo/batch#4", "queued"), kind: "ticket", bundle: { name: "batch pair", keys: ["demo/batch#4", "demo/batch#5"] } },
+];
+
+/**
+ * What Home sorts apart (ticket 347): a run whose commit is kept in its worktree and not on main, and a failed one with
+ * two tickets stopped behind it, the second through the first. The notes are the hub's own words (hub_supervisor's
+ * STUCK_BEHIND; tests/test_hub_queue.py, WholeMapsTest). POST /api/__behind adds them.
+ */
+const STUCK = "blocked: after Batch A (demo/batch#1, failed): the map is stuck on it";
+const behind: Raw<TicketItem>[] = [
+  { ...item("demo/board#1", "failed"), kind: "ticket", started: start - 2400, ended: start - 700, note: "check failed: pnpm lint", commit: "89abcdef01234567", tree: "/vault/trees/board-1", run: RUN, log: `${RUN}/1.log` },
+  { ...item("demo/batch#1", "failed"), kind: "ticket", started: start - 2000, ended: start - 600, note: "check failed: pnpm test", run: RUN, log: `${RUN}/b1.log` },
+  { ...item("demo/batch#2", "skipped"), kind: "ticket", ended: start - 590, note: STUCK },
+  { ...item("demo/batch#3", "skipped"), kind: "ticket", ended: start - 590, note: STUCK },
 ];
 
 // ---- runs: a live one (the queue above) and an ended one the owner stopped, with two tickets it never reached ----
@@ -288,7 +311,7 @@ function state(): State {
       "demo/board#8": { agent: "demo/board#8", role: "worker", parent: "queue", project: "/demo", state: "working", note: "reading the usage file", at: start - 400 },
     },
     locks: {}, aliases: {}, charge: { "demo/board": "s-1" }, messages, providers: {},
-    questions: idle ? {} : { q1: { agent: "s-1", q: "Ship the new board tonight?", options: ["Yes", "Not yet"], default: "Yes", asked: now() - 10, deadline: now() + 600, answer: null, by: null } },
+    questions: idle ? {} : { q1: { agent: "s-1", q: "Ship the new board tonight?", options: ["Yes", "Not yet"], default: "Yes", asked: now() - 10, deadline: now() + 600, answer: answered?.answer ?? null, by: answered === null ? null : "web", ...(answered === null ? {} : { answered: answered.at }) } },
     installed: {
       main: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.42, five_hour_resets: now() + 7200, seven_day: 0.3, seven_day_resets: now() + 3 * 86400, at: now() } },
       spare: { kind: "claude", dir: null, model: null, limited_until: null, usage: { five_hour: 0.9, five_hour_resets: now() + 3600, seven_day: 0.7, seven_day_resets: now() + 2 * 86400, at: now() } },
@@ -318,6 +341,22 @@ async function body(req: IncomingMessage): Promise<unknown> {
   return raw ? JSON.parse(raw) : {};
 }
 
+// ---- quick questions: the shapes the real hub answered (contract/fixtures, recorded by test_contract_fixtures) ----
+const recorded = (name: string): object => (JSON.parse(readFileSync(new URL(`../../contract/fixtures/${name}.json`, import.meta.url), "utf8")) as { body: object }).body;
+const asks = new Map<string, { words: string; on: Quick["on"]; reads: number }>();
+const quickAsk = (b: ReturnType<typeof QuickBody.parse>): unknown => {
+  const id = `q${String(asks.size + 1)}`;
+  asks.set(id, { words: b.words, on: b.on ?? {}, reads: 0 });
+  return QuickAsked.parse({ ...recorded("quick-ask"), id });
+};
+/** The first read still works on it, the next has the recorded answer. */
+const quickGet = (id: string): unknown => {
+  const q = asks.get(id);
+  if (q === undefined) return undefined;
+  const done = q.reads++ > 0;
+  return Quick.parse({ ...recorded("quick"), id, words: q.words, on: q.on, ...(done ? {} : { state: "working", answer: null, ended: null }) });
+};
+
 // ---- Sessions: a trail per live agent, newest action last ----
 const act = (tool: string, label: string, ago: number, ok: boolean | null = true, sub = false): Record<string, unknown> => ({
   tool, label, start: now() - ago, end: ok === null ? null : now() - ago + 1, ok, sub,
@@ -336,6 +375,18 @@ let phoneInfo = { ...DEFAULT_PHONE };
 createServer((req, res) => {
   void (async () => {
     const path = (req.url ?? "").split("?")[0];
+    if (req.method === "POST" && path === "/api/quick") {
+      // as the hub: only the page's own box, which sends its Origin
+      if (req.headers.origin === undefined) send(res, 403, recorded("quick-not-the-page"));
+      else send(res, 200, quickAsk(QuickBody.parse(await body(req))));
+      return;
+    }
+    if (req.method === "GET" && path?.startsWith("/api/quick/") === true) {
+      const q = quickGet(path.slice("/api/quick/".length));
+      if (q === undefined) send(res, 404, recorded("quick-unknown"));
+      else send(res, 200, q);
+      return;
+    }
     if (req.method === "GET" && path === "/api/state") { send(res, 200, state()); return; }
     if (req.method === "GET" && path === "/api/phone") { send(res, 200, PhoneAnswer.parse(phoneInfo)); return; }
     if (req.method === "POST" && path === "/api/__phone") {
@@ -355,7 +406,17 @@ createServer((req, res) => {
       // a worker that adds one line per read and answers a message it was handed, as the hub's log reader would show it
       const u = new URL(req.url ?? "", "http://x").searchParams;
       const key = u.get("key") ?? "";
-      if (!queue.items.some((i) => i.key === key)) { send(res, 404, { ok: false, error: "no such item" }); return; }
+      const of = queue.items.find((i) => i.key === key);
+      if (of === undefined) { send(res, 404, { ok: false, error: "no such item" }); return; }
+      if (u.has("try")) {
+        // one try, as the hub answers it for an item with no stages: only the last one's steps are known; takes no message
+        const n = Number(u.get("try"));
+        const last = of.state === "failed" && of.tries > 0 ? of.tries : of.tries + 1;
+        if (!(n >= 1 && n <= last)) send(res, 404, { ok: false, error: "no such try" });
+        else if (n < last) send(res, 200, ItemFeed.parse({ log: null, offset: 0, events: [], live: false, cut: false, note: "not recorded" }));
+        else send(res, 200, ItemFeed.parse({ log: "5.log", offset: READ, events: FEED, live: of.state === "running", cut: false }));
+        return;
+      }
       const after = u.get("log") === "5.log" ? Number(u.get("after") ?? "0") : 0;
       const reads = Math.floor(after / READ);
       const shown = after % READ;
@@ -397,7 +458,7 @@ createServer((req, res) => {
       res.end(svg(new URL(req.url ?? "", "http://x").searchParams.get("name") ?? ""));
       return;
     }
-    if (req.method === "GET" && path === "/api/tickets") { send(res, 200, Tickets.parse(addLinks("GET /api/tickets", [...tickets(), ...steerRows()], ctx)).map((t) => ({ ...t, queued: queue.items.some((i) => i.key === `${t.map}#${String(t.num)}`) }))); return; }
+    if (req.method === "GET" && path === "/api/tickets") { send(res, 200, Tickets.parse(addLinks("GET /api/tickets", [...tickets().filter((t) => !ruled.has(`${t.map}#${String(t.num)}`)), ...steerRows(), ...bareRows()], ctx)).map((t) => ({ ...t, queued: queue.items.some((i) => i.key === `${t.map}#${String(t.num)}`) }))); return; }
     if (req.method === "GET" && path === "/api/__vault") { send(res, 200, { vault }); return; }
     if (req.method === "GET" && path === "/api/map") {
       const which = new URL(req.url ?? "", "http://x").searchParams.get("map");
@@ -613,6 +674,8 @@ createServer((req, res) => {
       return;
     }
     if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__behind") { queue.items = [...queue.items.filter((i) => !behind.some((b) => b.key === i.key)), ...behind]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/answer") { answered = { answer: AnswerBody.parse(await body(req)).answer, at: now() }; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__advance") { advance(); send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__idle") {
@@ -625,7 +688,8 @@ createServer((req, res) => {
       send(res, 200, { ok: true });
       return;
     }
-    if (req.method === "POST" && path === "/api/__restore") { idle = false; phoneInfo = { ...DEFAULT_PHONE }; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__bare") { bareListed = true; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__restore") { bareListed = false; idle = false; answered = null; ruled.clear(); phoneInfo = { ...DEFAULT_PHONE }; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "GET" && path === "/api/__actions") { send(res, 200, actions); return; }
     if (req.method === "POST" && path?.startsWith("/api/ticket/") === true) {
       const b = TicketActionBody.parse(await body(req));
@@ -638,6 +702,7 @@ createServer((req, res) => {
       actions.push({ action: path.slice("/api/ticket/".length), key: b.key, text: b.text ?? "" });
       // as the hub: Comment, Done when or Files on a running ticket is saved and its worker told (ticket 197)
       const act = path.slice("/api/ticket/".length);
+      if (act === "rule") ruled.add(b.key);
       if (queue.items.some((i) => i.key === b.key && i.state === "running") && ["comment", "done_when", "paths"].includes(act)) {
         const id = `m${String(Object.keys(messages).length + 1)}`;
         const what = act === "comment" ? "commented on your ticket" : act === "paths" ? "changed your ticket's files" : "changed your ticket's Done when";

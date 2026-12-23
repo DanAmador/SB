@@ -125,6 +125,11 @@ const blockerKeyOf = (t: TicketRow, b: number | string): string | null =>
   typeof b === "number" ? `${t.map}#${String(b)}` : /^[^[\]|#]+#\d+$/.test(b) ? b : null;
 
 const blockersOf = (t: TicketRow): (string | null)[] => t.blocked_by_open.map((b) => blockerKeyOf(t, b));
+/** The keys of the open tickets `key` waits on; none when the ticket list does not have it. */
+export const openBlockers = (key: string, byKey: ReadonlyMap<string, TicketRow>): string[] => {
+  const t = byKey.get(key);
+  return t === undefined ? [] : blockersOf(t).filter((b) => b !== null);
+};
 
 export interface TicketIndex {
   readonly byKey: ReadonlyMap<string, TicketRow>;
@@ -159,6 +164,31 @@ export function addable(t: TicketRow, ix: TicketIndex, visited?: Set<string>): b
     seen.add(k);
     return addable(o, ix, seen);
   });
+}
+
+/** What the hub's `not ready` means for a ticket, by its reason: its own missing Done when, a ticket in front of it
+ * that cannot run (stuck), or another reason of its own (sbqueue.classify, not_ready). */
+export function notReady(reason: string): "no Done when" | "stuck" | "not ready" {
+  if (reason === "no done-when" || reason.startsWith("it has no Done when")) return "no Done when";
+  return reason.startsWith("behind ") ? "stuck" : "not ready";
+}
+
+/**
+ * The tickets 'Queue this map' would take (sbqueue.map_queueable): each open ticket of the map that is not in line or
+ * at work and is ready, or waits only on tickets that are in line, at work or taken too. A ticket with no checks is
+ * taken; one the hub calls not ready is not, nor one behind a ticket of another map that is not in line.
+ */
+export function mapTake(map: string, tickets: readonly TicketRow[], ix: TicketIndex): string[] {
+  const rows = tickets.filter((t) => t.map === map && !ix.live.has(tkey(t)) && !ix.doneKeys.has(tkey(t)));
+  const take = new Set<string>();
+  for (let size = -1; size !== take.size;) {
+    size = take.size;
+    for (const t of rows) {
+      const waits = t.state === "blocked" && blockersOf(t).every((k) => k !== null && (ix.live.has(k) || take.has(k)));
+      if (t.state === "ready" || waits) take.add(tkey(t));
+    }
+  }
+  return [...take];
 }
 
 /** A ticket and the open tickets it waits on that are not queued yet, blockers first. */
@@ -226,7 +256,7 @@ export function filterOptions(tickets: readonly TicketRow[], f: Pick<Find, "p" |
 // ---- the ticket table ----
 
 /** The words a row's state shows, in the order the chips and the state sort use. */
-export const ROW_STATES = ["can run now", "can run after another", "queued", "running", "needs a decision", "no checks", "claimed", "stuck behind another", "done", "out of scope"] as const;
+export const ROW_STATES = ["can run now", "can run after another", "queued", "running", "needs a decision", "no checks", "no Done when", "not ready", "claimed", "stuck behind another", "done", "out of scope"] as const;
 export type RowState = (typeof ROW_STATES)[number];
 /** A page of the table holds this many rows; more are paged. */
 export const PAGE = 200;
@@ -266,6 +296,10 @@ export function openState(t: TicketRow, ix: TicketIndex, live: Live): { state: R
   if (ix.doneKeys.has(key)) return { state: "done", place: null };
   if (t.state === "waits for you") return { state: "needs a decision", place: null };
   if (t.status === "claimed" || t.state === "claimed") return { state: "claimed", place: null };
+  if (t.state === "not ready") {
+    const why = notReady(t.reason);
+    return { state: why === "stuck" ? "stuck behind another" : why, place: null };
+  }
   if (!addable(t, ix)) return { state: "stuck behind another", place: null };
   if (t.checks.length === 0) return { state: "no checks", place: null };
   return { state: t.state === "ready" ? "can run now" : "can run after another", place: null };
@@ -284,7 +318,7 @@ export function rowOfMapTicket(map: string, title: string, hasChecks: boolean, t
   if (t.status === "resolved" || t.state === "done") return { ...base, state: "done", place: null };
   if (t.status === "out-of-scope" || t.state === "out of scope") return { ...base, state: "out of scope", place: null };
   if (open) return { ...rowOfTicket(open, ix, live), links: t.links };
-  const state: RowState = t.status === "claimed" ? "claimed" : t.place !== null ? "queued" : t.state === "waits for you" ? "needs a decision" : t.state === "ready" ? (hasChecks ? "can run now" : "no checks") : "stuck behind another";
+  const state: RowState = t.status === "claimed" ? "claimed" : t.place !== null ? "queued" : t.state === "waits for you" ? "needs a decision" : t.state === "ready" ? (hasChecks ? "can run now" : "no checks") : t.state === "not ready" ? "not ready" : "stuck behind another";
   return { ...base, state, place: t.place };
 }
 
@@ -424,7 +458,7 @@ export function hubLines(queue: HubFields): { text: string; bad: boolean }[] {
     out.push({ text: `queue step ${step} keeps failing: ${f.error}. The other steps go on`, bad: true });
   }
   for (const [repo, h] of Object.entries(queue.repo_holds ?? {})) {
-    out.push({ text: `${repo.split("/").pop() ?? repo} is held: the hub could not ${h.step}: ${h.error}. The other repos go on; Retry is in Waits for you`, bad: true });
+    out.push({ text: `${repo.split("/").pop() ?? repo} is held: the hub could not ${h.step}: ${h.error}. The other repos go on; Retry is on Home`, bad: true });
   }
   return out;
 }
@@ -522,10 +556,13 @@ const slotsOf = (state: State): number =>
     .filter((e): e is Installed => e !== undefined && e.login !== "expired")
     .reduce((n, e) => n + (e.costs && Object.keys(e.costs).length > 0 ? 2 : 1), 0);
 
-/** When the queue should end, 0 with nothing queued or running: the later map's end, but not before the accounts' slots could work through it all. */
-export function endsAt(state: State, ix: TicketIndex | null): number {
+/**
+ * When the queue should end: the later map's end, but not before the accounts' slots could work through it all. 0, so
+ * no time is shown, with nothing queued or once the run is stopping: nothing new starts, and the time would only creep.
+ */
+export function endsAt(state: State, ix: TicketIndex | null, stopping = false): number {
   const etas = mapEtas(state, ix);
-  if (etas.length === 0) return 0;
+  if (stopping || !etas.some((e) => e.queued > 0)) return 0;
   const end = Math.max(state.now, ...etas.map((e) => e.end));
   const slots = slotsOf(state);
   if (slots === 0) return end;
@@ -665,10 +702,43 @@ export interface Waits {
   readonly signedOut: readonly string[];
   readonly badWidgets: readonly { project: string; panel: string; label: string; value: string }[];
   /**
-   * The tab's count, the page's only alarm: open questions, failed runs, accounts signed out and failing
-   * widgets. Design tickets are listed but not counted: there are dozens and they wait days, not minutes.
+   * The Home tab's count, the page's only alarm: open questions, failed runs, accounts signed out and failing
+   * widgets. Design tickets are listed but not counted: there are dozens and they wait days, not minutes. A ticket
+   * stopped only behind a failed one is part of that one's row, so it is not counted either.
    */
   readonly count: number;
+}
+
+/** One failed run, with the tickets stopped only because they wait on it. */
+export interface FailedRow {
+  readonly item: QueueItem;
+  readonly behind: readonly QueueItem[];
+}
+
+/** The note hub_supervisor gives a ticket it skips behind a failed one (its STUCK_BEHIND); the group is that one's key. */
+const STUCK_BEHIND = /^blocked: after .*\(([^\s(),]+#\d+), [^()]*\): the map is stuck on it$/;
+
+/**
+ * The failed runs as rows: a ticket the hub stopped only because it waits on another one here goes under that one,
+ * through any chain between them. With the one it waits on not in the list, it keeps a row of its own.
+ */
+export function foldBehind(failed: readonly QueueItem[]): FailedRow[] {
+  const byKey = new Map(failed.map((i) => [i.key, i]));
+  const over = (i: QueueItem): QueueItem | undefined => (i.state === "skipped" ? byKey.get(STUCK_BEHIND.exec(firstLine(i.note))?.[1] ?? "") : undefined);
+  const behind = new Map<string, QueueItem[]>();
+  const rows: QueueItem[] = [];
+  for (const i of failed) {
+    let root = i;
+    const had = new Set([i.key]);
+    for (let up = over(root); up !== undefined; up = over(root)) {
+      if (had.has(up.key)) { root = i; break; } // a loop has no top: the row stays its own
+      had.add(up.key);
+      root = up;
+    }
+    if (root === i) rows.push(i);
+    else behind.set(root.key, [...(behind.get(root.key) ?? []), i]);
+  }
+  return rows.map((item) => ({ item, behind: behind.get(item.key) ?? [] }));
 }
 
 const valueOf = (w: object): string => {
@@ -676,7 +746,7 @@ const valueOf = (w: object): string => {
   return typeof v === "string" || typeof v === "number" ? String(v) : "";
 };
 
-/** What waits for the owner, in the order the tab shows it. Runs already looked at (seen) are left out. */
+/** What waits for the owner; Home lists it. Runs already looked at (seen) are left out. */
 export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix: TicketIndex, seen: ReadonlySet<string>): Waits {
   const questions = Object.entries(state.questions)
     .filter(([, q]) => q.answer === null || state.now - (q.answered ?? 0) < ANSWERED_FOR)
@@ -704,11 +774,11 @@ export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix:
     tickets: waiting,
     signedOut,
     badWidgets,
-    count: open + failed.length + signedOut.length + badWidgets.length,
+    count: open + foldBehind(failed).length + signedOut.length + badWidgets.length,
   };
 }
 
-/** The ended runs Waits lists, counted by the one status function: the numbers its sections show. */
+/** The ended runs not looked at yet, counted by the one status function, as every other count of a run is. */
 export const waitsCounts = (w: Pick<Waits, "failed" | "done">): StatusCounts => tallyStatus([...w.failed, ...w.done]);
 
 /** Why a run failed or was skipped, in plain words; the raw note stays one click away. */
@@ -847,5 +917,5 @@ export function scopeWaits(w: Waits, s: Scope, state: Pick<State, "agents" | "al
   const tickets = w.tickets.filter((t) => ticketInScope(s, t));
   const badWidgets = w.badWidgets.filter((b) => s.map === "" && (s.project === "" || folder(b.project) === s.project));
   const open = questions.filter(([, q]) => q.answer === null).length;
-  return { questions, failed, done, tickets, signedOut: [], badWidgets, count: open + failed.length + badWidgets.length };
+  return { questions, failed, done, tickets, signedOut: [], badWidgets, count: open + foldBehind(failed).length + badWidgets.length };
 }

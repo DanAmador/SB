@@ -1,34 +1,60 @@
 /**
- * Home: the first thing the page shows. One sentence on how the run is going (or how the last one ended), what needs
- * the owner, what landed since they last looked, and finished work stuck on a branch. Pure: no React, no DOM; it reads
+ * Home: the first thing the page shows. One sentence on how the run is going (or how the last one ended), the one list
+ * of what waits for the owner, and the work that has not landed. Pure: no React, no DOM; it reads
  * only what the page already fetches (state, nights, the cleared history, tickets).
  */
 import type { Night, QueueItem, State, TicketRow } from "@sb-hub/contract";
-import { ago, landedShort, plural, queueView, seenKey, type Waits } from "./board.ts";
+import { ago, EVERYTHING, folder, foldBehind, isScoped, landedShort, mapInScope, plural, queueView, scopeItems, seenKey, tkey, type FailedRow, type Scope, type Waits } from "./board.ts";
 import { nightWords } from "./history.ts";
 import { liveItems } from "./night.ts";
-import { statusLine, tallyStatus } from "./status.ts";
-
-/** One line of "what needs you": the view draws its main button from the kind. */
-export type Need =
-  | { readonly kind: "question"; readonly id: string; readonly q: string; readonly options: readonly string[]; readonly fallback: string | null }
-  | { readonly kind: "landed" | "failed"; readonly item: QueueItem }
-  | { readonly kind: "signed-out"; readonly account: string }
-  | { readonly kind: "widget"; readonly project: string; readonly label: string; readonly value: string }
-  | { readonly kind: "decide"; readonly tickets: readonly TicketRow[] };
+import { itemStatus, statusLine, tallyStatus } from "./status.ts";
 
 export type Unlanded = NonNullable<State["unlanded"]>[number];
+
+/** One row of the Not landed list: a ticket (or a branch no ticket is known for) whose work sits on a hub branch. */
+export interface NotLanded {
+  /** The ticket's key, else `repo:branch`. */
+  readonly id: string;
+  /** What `queue/land` takes (`map#N`); null when no ticket is known for the branch. */
+  readonly key: string | null;
+  /** The title its queue item carries; null when the queue holds none. */
+  readonly title: string | null;
+  readonly repo: string;
+  /** Empty, with `commits` 0, for a kept run the hub's last scan of its branches does not have yet. */
+  readonly branches: readonly string[];
+  readonly commits: number;
+  /** Why, in the hub's words. */
+  readonly reason: string;
+  /** False where the hub would refuse: the ticket is still in the queue, or no ticket is known. */
+  readonly canLand: boolean;
+  /** When its run last moved; 0 when the page knows of none. */
+  readonly at: number;
+  /** Its failed or stopped run, when Home would list one: the row shows that run, once. */
+  readonly run: FailedRow | null;
+}
 
 export interface Home {
   /** How the run is going, or how the last one ended, in one sentence. */
   readonly sentence: string;
   /** "live", "paused", "stopping" or "none": the tone of the sentence. */
   readonly run: "live" | "paused" | "stopping" | "none";
-  readonly needs: readonly Need[];
-  /** Done runs not yet looked at, newest first: on the list or cleared from it, close-offs and hub jobs left out. */
-  readonly landed: readonly QueueItem[];
-  /** Hub branches whose work finished (failed, stopped, done) but never reached the session branch. */
-  readonly stuck: readonly Unlanded[];
+  /** The failed runs whose commit is kept and not on main: Run lists them first, with Land again. */
+  readonly unlanded: readonly FailedRow[];
+  /** The other failed or stopped runs: they fell short, or someone stopped them. */
+  readonly short: readonly FailedRow[];
+  readonly questions: Waits["questions"];
+  /** Tickets only the owner can decide; one whose run is listed above is not repeated here. */
+  readonly decisions: readonly TicketRow[];
+  /** In the code: first the ones that need a look, then done runs not yet looked at, close-offs and hub jobs left out. */
+  readonly landed: readonly FailedRow[];
+  /** How many of `landed` need a look. */
+  readonly look: number;
+  /** Every run listed, once each: what Mark all seen marks. */
+  readonly runs: readonly QueueItem[];
+  /** Every ticket whose work sits on a branch and is not being worked on, newest first. */
+  readonly notLanded: readonly NotLanded[];
+  /** `short` without the runs `notLanded` already shows. */
+  readonly fellShort: readonly FailedRow[];
   /** Nothing runs and nothing waits (design tickets aside): Home says so and offers Start a run. */
   readonly quiet: boolean;
 }
@@ -36,8 +62,8 @@ export interface Home {
 /** An item still at work: anything not queued and not ended. */
 const ENDED: ReadonlySet<string> = new Set(["done", "failed", "skipped"]);
 const atWork = (i: QueueItem): boolean => i.state !== "queued" && !ENDED.has(i.state);
-/** The reasons hub_git.UNLANDED_REASONS gives a branch whose ticket is still at work or still waits its turn. */
-const NOT_FINISHED: ReadonlySet<string> = new Set(["running", "waiting"]);
+/** The hub_git.UNLANDED_REASONS that `queue/land` takes; with any other the ticket is still in the queue. */
+const LANDABLE: ReadonlySet<string> = new Set(["failed", "stopped", "done, but not on the session branch", "no queue item"]);
 const housekeeping = (i: QueueItem): boolean => i.kind === "job" && (i.close_off === true || i.hub === true);
 
 /** The run's counts, the same line as the Run head. */
@@ -81,21 +107,88 @@ export function landedOf(state: State, seen: ReadonlySet<string>): QueueItem[] {
   return out.sort((x, y) => (y.ended ?? 0) - (x.ended ?? 0));
 }
 
-/** Everything Home shows. `w` is waitsFor's answer for the same state, so Home and Waits for you never disagree. */
-export function homeOf(state: State, w: Waits, nights: readonly Night[] | null): Home {
+/** A row's ticket as `map#N`: the hub gives a queue item's key, or the branch's `Ticket: map/NNN` line. */
+function ticketKey(ticket: string | null): string | null {
+  const m = /^(.+)[#/](\d+)$/.exec(ticket ?? "");
+  return m ? `${m[1] ?? ""}#${String(Number(m[2]))}` : null;
+}
+
+/** When each ticket's run last moved, from every item the page holds. */
+function lastMoved(state: State): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  for (const i of [...state.queue.items, ...(state.queue.cleared ?? [])]) {
+    const at = Math.max(i.ended ?? 0, i.started ?? 0, (i.kind === "ticket" ? i.landed_at : 0) ?? 0);
+    out.set(i.key, Math.max(at, out.get(i.key) ?? 0));
+  }
+  return out;
+}
+
+/** The Not landed list: the hub's `unlanded` rows, one per ticket, each with its run when `runs` has it. A branch a
+ * worker is on now is not listed. `kept` runs the scan lacks are listed too, so none is lost between two scans. */
+function notLandedOf(state: State, runs: readonly FailedRow[], kept: readonly FailedRow[], scope: Scope): NotLanded[] {
+  const moved = lastMoved(state);
+  const runOf = new Map(runs.map((r) => [r.item.key, r]));
+  const titles = new Map(state.queue.items.map((i) => [i.key, i.title === "" ? null : (i.title ?? null)]));
+  const rows = new Map<string, NotLanded>();
+  for (const u of state.unlanded ?? []) {
+    if (u.reason === "running") continue;
+    const key = ticketKey(u.ticket);
+    if (!mapInScope(scope, key?.replace(/#\d+$/, "") ?? "", folder(u.repo))) continue;
+    const id = key ?? `${u.repo}:${u.branch}`;
+    const had = rows.get(id);
+    // of a ticket's branches, the one a queue item speaks for says why
+    const reason = had !== undefined && had.reason !== "no queue item" ? had.reason : u.reason;
+    rows.set(id, {
+      id,
+      key,
+      title: titles.get(id) ?? null,
+      repo: u.repo,
+      branches: [...(had?.branches ?? []), u.branch],
+      commits: (had?.commits ?? 0) + u.commits,
+      reason,
+      canLand: key !== null && LANDABLE.has(reason),
+      at: moved.get(id) ?? 0,
+      run: runOf.get(id) ?? null,
+    });
+  }
+  for (const run of kept) {
+    const { item: i } = run;
+    if (i.kind !== "ticket" || rows.has(i.key)) continue;
+    const reason = i.state === "skipped" ? "stopped" : "failed";
+    rows.set(i.key, { id: i.key, key: i.key, title: i.title === "" ? null : (i.title ?? null), repo: i.repo ?? "", branches: [], commits: 0, reason, canLand: true, at: moved.get(i.key) ?? 0, run });
+  }
+  const num = (r: NotLanded): number => Number(/#(\d+)$/.exec(r.id)?.[1] ?? 0);
+  return [...rows.values()].sort((a, b) => b.at - a.at || num(b) - num(a) || a.id.localeCompare(b.id));
+}
+
+/** Everything Home shows. `w` is what waits (scopeWaits' answer when a project is picked), `scope` that pick. */
+export function homeOf(state: State, w: Waits, nights: readonly Night[] | null, scope: Scope = EVERYTHING): Home {
   const { sentence, run } = runSentence(state, nights);
-  const needs: Need[] = [
-    ...w.questions.filter(([, q]) => q.answer === null).map(([id, q]): Need => ({ kind: "question", id, q: q.q, options: q.options, fallback: q.default })),
-    ...w.failed.filter(landedShort).map((item): Need => ({ kind: "landed", item })),
-    ...w.failed.filter((i) => !landedShort(i)).map((item): Need => ({ kind: "failed", item })),
-    ...w.signedOut.map((account): Need => ({ kind: "signed-out", account })),
-    ...w.badWidgets.map((b): Need => ({ kind: "widget", project: b.project, label: b.label, value: b.value })),
-    ...(w.tickets.length > 0 ? [{ kind: "decide", tickets: w.tickets } as const] : []),
-  ];
-  const landed = landedOf(state, new Set(state.seen));
-  const stuck = (state.unlanded ?? []).filter((u) => !NOT_FINISHED.has(u.reason));
+  const rows = foldBehind(w.failed);
+  const look = rows.filter((r) => landedShort(r.item));
+  const failed = rows.filter((r) => !landedShort(r.item));
+  const kept = (r: FailedRow): boolean => itemStatus(r.item).action === "land again";
+  const done = scopeItems(scope, landedOf(state, new Set(state.seen)));
+  const listed = new Set(w.failed.map((i) => i.key));
+  const short = failed.filter((r) => !kept(r));
+  const unlanded = failed.filter(kept);
+  const notLanded = notLandedOf(state, failed, unlanded, scope);
+  const shown = new Set(notLanded.filter((r) => r.run !== null).map((r) => r.id));
   const anyAtWork = run === "live" || run === "stopping" || queueView(state).running.length > 0;
-  // design tickets wait days, not minutes: as in the Waits tab's count, they do not make the page busy
-  const waiting = needs.filter((n) => n.kind !== "decide").length;
-  return { sentence, run, needs, landed, stuck, quiet: !anyAtWork && run !== "paused" && waiting === 0 };
+  return {
+    sentence,
+    run,
+    unlanded,
+    short,
+    notLanded,
+    fellShort: short.filter((r) => !shown.has(r.item.key)),
+    questions: w.questions,
+    decisions: w.tickets.filter((t) => !listed.has(tkey(t))),
+    landed: [...look, ...done.map((item) => ({ item, behind: [] }))],
+    look: look.length,
+    runs: [...w.failed, ...done],
+    // design tickets wait days, not minutes: as in the tab's count, they do not make the page busy. With a project
+    // picked the page sees only a part, so it never says that nothing waits at all.
+    quiet: !anyAtWork && run !== "paused" && w.count === 0 && notLanded.length === 0 && !isScoped(scope),
+  };
 }

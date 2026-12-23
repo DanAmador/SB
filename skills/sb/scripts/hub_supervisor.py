@@ -12,9 +12,10 @@ import threading
 import time
 import uuid
 import traceback
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Mapping, NotRequired, Sequence, TypedDict, cast
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NotRequired, Sequence, TypedDict, cast
 
 import sbhub_snapshot
 import sbqueue
@@ -215,6 +216,9 @@ class Supervisor:
         self.repo_checks = {}  # repo -> lock: one repo's checks and landings run one at a time, as in the tick
         self._mine = threading.local()  # (key, check id) of the check this thread runs: its writes carry that id
         self.runner.on_landing = self._landing_begun
+        # item key -> the account whose merge fixer settles its landing's conflict now (ticket 344), its repo's lock free
+        self.fixing: dict[str, str] = {}
+        self.runner.fixer_agent, self.runner.aside, self.runner.cut_off = self._fixer_pick, self._aside, self._agent_stopped
         self.note_path = None  # wayfinder/runs/hub-now.md: `serve` sets it; tests leave the vault alone
         self.note_seen = (None, 0, "")  # (the queue's shape at the last write, when, the text written)
         # the hourly tidy of the hub's old work folders (ticket 251): `serve` turns it on; tests of other things never
@@ -1297,7 +1301,7 @@ class Supervisor:
         repo = str((run.get("t") or {}).get("repo") or item.get("repo") or "")
         self._mine.check = (key, cid)
         try:
-            with self.repo_checks.setdefault(repo, threading.Lock()):
+            with self._turn(repo):
                 hub_base._CHECKING.key = key
                 try:
                     if recheck:
@@ -1334,6 +1338,65 @@ class Supervisor:
             if self.checkers.get(key) is threading.current_thread() or not self.check_async:
                 self.checkers.pop(key, None)
             self.hub.queue_kick.set()  # what waited on it may start now
+
+    @contextmanager
+    def _turn(self, repo: str) -> Iterator[None]:
+        """This check thread's turn on its repo's lock (repo_checks); _aside lets go of it in between."""
+        lock = self.repo_checks.setdefault(repo, threading.Lock())
+        lock.acquire()
+        self._mine.turn = lock
+        try:
+            yield
+        finally:
+            if self._mine.turn is not None:
+                lock.release()
+            self._mine.turn = None
+
+    @contextmanager
+    def _aside(self, ticket: str, agent: str) -> Iterator[None]:
+        """TicketRun.aside (ticket 344): while the merge fixer of `ticket` runs on `agent`, its repo's lock is free, so
+        other tickets are checked and land; it is taken again before anything goes on. The owner's Stop ends the wait
+        for it (StopAsked), and then it stays free."""
+        mine = getattr(self._mine, "check", None)
+        key, lock = mine[0] if mine else ticket, getattr(self._mine, "turn", None)
+        with self.hub._lock:
+            self.fixing[key] = agent
+        self._update(key, note="its commits conflict with main; the merge fixer settles that on {}".format(agent))
+        if lock is not None:
+            self._mine.turn = None
+            lock.release()
+        self.hub.queue_kick.set()  # what waited on its repo may start now
+        try:
+            yield
+        finally:
+            with self.hub._lock:  # from here it waits for its repo as any check does
+                self.fixing.pop(key, None)
+            while lock is not None and not lock.acquire(timeout=0.5):
+                if key in hub_base._STOP_ASKED:
+                    raise hub_base.StopAsked(key)
+            self._mine.turn = lock
+            self._update(key, note="the merge fixer ended; its checks run")
+
+    def _fixer_pick(self, run: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """The account a landing's merge fixer runs on (ticket 344), measured as the queue measures room: the ticket's
+        own first when it can run one, else the freest of those that can, Claude's before others, the pool's before
+        the rest installed (as a review's, _review_pick). None: none is free."""
+        with self.hub._lock:
+            installed = {k: dict(v) for k, v in (self.hub._data.get("installed") or {}).items()}
+            q = self.hub._data["queue"]
+            load = self._load([i for i in q["items"] if i["state"] == "running"])
+            pool = hub_usage.pool(q)
+        for rv in list(self.reviews.values()):  # a running review takes a worker's place on its agent
+            load.setdefault(str(rv.get("agent") or ""), [0, 0.0])[0] += 1
+        best: tuple[tuple[Any, ...], str, dict[str, Any]] | None = None
+        for name, inst in installed.items():
+            score = self._fit(name, inst, hub_git.MERGE_FIX_MODEL, load, self.hub.now())[0] if hub_run.can_fix(inst) else None
+            if score is None:
+                continue
+            rank = (name == run.get("agent"), hub_agents.driver_for(inst).kind == "claude", name in pool, score)
+            if best is None or rank > best[0]:
+                best = (rank, name, inst)
+        return (best[1], best[2]) if best else None
 
     def _landing_begun(self, key: str, sha: str) -> None:
         """TicketRun.on_landing: its checks passed and its work goes into the checkout now. Saved as `landing` with
@@ -1591,6 +1654,13 @@ class Supervisor:
                 threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: {}".format(
                     key, hub_base.firstline(res["note"])))).start()
             return
+        if state == "recheck" and hub_git.MERGE_WAITS in (res.get("note") or ""):  # its conflict, no account free (ticket 344)
+            now = self.hub.now()  # from a chat's landing it only needs a check's thread, which may start at once
+            at = now if item.get("state") == "handed" else now + hub_base.RECHECK_EVERY
+            self._update(key, state="recheck", ended=None, commit=res["commit"] or item.get("commit"), pid=None,
+                         pid_start=None, started=None, rechecks=None, recheck_at=at, checked=None,
+                         note=res["note"] + "; no try spent")
+            return
         if state == "handed":  # the checks passed: it waits, rebased on its branch, for the chat that lands it
             self._update(key, state="handed", ended=None, commit=res["commit"], checked=res.get("checked"), pid=None,
                          pid_start=None, rechecks=None, recheck_at=None, handed={"to": res["to"], "at": self.hub.now()},
@@ -1599,7 +1669,7 @@ class Supervisor:
         if state == "landed" and res.get("unplayed"):  # compiled, not played: it waits for an integrator (ticket 257)
             self._update(key, state="queued", integrate_only=True, unplayed=res["unplayed"], ended=None, pid=None,
                          pid_start=None, started=None, rechecks=None, recheck_at=None, commit=res["commit"],
-                         compiled=res.get("compiled"), drop=("played",), checked=None, note=res["note"])
+                         compiled=res.get("compiled"), drop=("played", "land_n"), checked=None, note=res["note"])
             return
         if state == "landed" and res.get("unclosed"):  # judged, only its close timed out: no second review, nothing asked
             self._update(key, state="landed", unclosed=True, ended=None, landed_at=item.get("landed_at") or self.hub.now(),
@@ -1611,7 +1681,7 @@ class Supervisor:
             # its compile and its play, each kept only when this landing had one: an earlier landing's never lingers
             got = cast("Mapping[str, Any]", res)  # cast: two optional keys read by name
             kept = {k: got[k] for k in ("compiled", "played") if got.get(k)}
-            self._update(key, drop=("unplayed", "unity_hangs", "unclosed") + tuple(k for k in ("compiled", "played") if k not in kept),
+            self._update(key, drop=("unplayed", "unity_hangs", "unclosed", "land_n") + tuple(k for k in ("compiled", "played") if k not in kept),
                          state="landed", ended=None, landed_at=self.hub.now(), commit=res["commit"], **kept,
                          checked=res["checked"], pid=None,
                          pid_start=None, rechecks=None, recheck_at=None, verdict=None, review=None, note=res["note"])
@@ -1807,7 +1877,7 @@ class Supervisor:
                                        "agent": item.get("runner"), "inst": inst, "base": item.get("base_sha"),
                                        "first_base": item.get("first_base"),
                                        "log": (item.get("integrate") or {}).get("log") or item.get("log"),
-                                       "start": 0 if item.get("integrate") else item.get("log_start") or 0, "alone": False,
+                                       "start": (item.get("integrate") or {}).get("log_start", 0) if item.get("integrate") else item.get("log_start") or 0, "alone": False,
                                        "tree": item.get("tree"), "branch": item.get("branch"), "folder": item.get("run")}
             self._update(item["key"], note="running on {}, started before the hub restarted".format(item.get("runner")))
             return
@@ -1969,6 +2039,11 @@ class Supervisor:
         it = self._member_item(item, run, t, tree, branch)
         sub = {**run, "t": t, "tree": tree, "branch": branch, "first_base": run.get("base")}
         at = sha or hub_git._git(repo, "rev-parse", "HEAD")
+        src_tree = run.get("tree")
+        if sha and src_tree and hub_git.submodule_paths(repo):
+            why = hub_git.submodules_home(repo, src_tree, sha)
+            if why:
+                return self.runner.fail(it, sub, "could not land: " + why, sha)
         why = hub_git.make_tree(repo, tree, branch, at, t.get("paths")) if at else "the checkout has no commit"
         if why:
             return self.runner.fail(it, sub, "could not make its worktree: " + hub_base.firstline(why), sha)
@@ -2089,11 +2164,14 @@ class Supervisor:
         self.hub.timers_pass()
 
     def _rechecks(self) -> None:
-        """Each `recheck` item that is due: only its checks run again, on the commit its worker made."""
+        """Each `recheck` item that is due: only its checks run again, on the commit its worker made. Those queued to
+        land (Hub.queue_land) go in the order of their `land_n`, one of a repo at a time."""
         with self.hub._lock:
             due = [dict(i) for i in self.hub._data["queue"]["items"]
                    if i["kind"] == "ticket" and i["state"] == "recheck" and i.get("recheck_due")]
-        for item in due:
+        for item in sorted(due, key=lambda i: i.get("land_n") or 0):
+            if self._lands_after(item):
+                continue  # it stays due
             self._update(item["key"], drop=("recheck_due",))  # the mark is taken; a failed run sets a new timer below
             try:
                 self._recheck(item)
@@ -2101,6 +2179,36 @@ class Supervisor:
                 self._update(item["key"], recheck_at=self.hub.now() + hub_base.RECHECK_EVERY,
                              note="the recheck did not run: {}: {}".format(type(e).__name__, e))
                 self._repo_failed(item.get("repo"), "recheck", e, item["key"])
+
+    def _lands_after(self, item: Item) -> bool:
+        """Whether an item queued to land waits for an earlier one of its repo: one that is due, or in its checks, its
+        merge fixer, its landing or its Unity stage. The repo's lock alone does not keep the order: it is free while
+        the fixer runs. One that waits for a time or for the owner holds nothing back."""
+        n = item.get("land_n")
+        if not n:
+            return False
+        with self.hub._lock:
+            return any(i["kind"] == "ticket" and i.get("repo") == item.get("repo") and 0 < (i.get("land_n") or 0) < n
+                       and (i["state"] in hub_base.CHECKING or i["state"] == "recheck" and bool(i.get("recheck_due")))
+                       for i in self.hub._data["queue"]["items"])
+
+    def _land_tree(self, item: Item, run: Run) -> str | None:
+        """The worktree of an item queued to land (Hub.queue_land), made again from its branch when it is gone: None,
+        or why it could not be. A folder that is there but not on that branch is somebody's and stays."""
+        repo, branch = run["t"]["repo"], str(run.get("branch") or "")
+        there = hub_git.checked_out(repo, branch)
+        tree = str(there if there and Path(there).is_dir() else run.get("tree"))
+        if tree != there:
+            stem, n = tree, 2
+            while Path(tree).exists():
+                tree, n = "{}-{}".format(stem, n), n + 1
+            why = hub_git.make_tree(repo, tree, branch, branch, run["t"].get("paths"))
+            if why:
+                return "its worktree could not be made again from its branch {}: {}".format(branch, why)
+        if tree != run.get("tree"):
+            run["tree"] = tree
+            self._update(item["key"], tree=tree)
+        return None
 
     def _handoffs(self) -> None:
         """Each handed ticket its chat asked to land or send back (Hub.integrate), one at a time."""
@@ -2428,6 +2536,11 @@ class Supervisor:
         if item.get("checked") is not None:  # the checks passed and the review could not run: only it runs again
             self._update(key, state="review", recheck_at=None, note="the review runs again")  # in its map's next one
             return
+        if item.get("land_n") and not (item.get("log") and Path(item["log"]).parent.is_dir()):
+            board = self._board(row["map"])  # the hub kept no run of it: tonight's run folder takes its reports
+            if board:
+                item = {**item, "run": str(Path(board).parent), "log": str(Path(board).parent / "{}.log".format(row["num"]))}
+                self._update(key, run=item["run"], log=item["log"])
         run = {"t": row, "agent": item.get("runner"), "inst": {}, "base": item.get("base_sha"),
                "first_base": item.get("first_base"), "log": item.get("log"), "folder": item.get("run"),
                "tree": item.get("tree"), "branch": item.get("branch")}
@@ -2441,7 +2554,13 @@ class Supervisor:
         if item.get("bundle"):
             self._finish_bundle(item, self._bundle_run(item, run), False)
             return
-        res = self.runner.finish(item, run, False, recheck=True, to=self.hub.integrator_for(item))
+        why = self._land_tree(item, run) if item.get("land_n") else None
+        if why:
+            self._apply(item, self.runner.fail(item, run, why, item.get("commit")))
+            return
+        # queued to land: it lands, whoever joined the run
+        res = self.runner.finish(item, run, False, recheck=True,
+                                 to=None if item.get("land_n") else self.hub.integrator_for(item))
         self._update(item["key"], checks=res["checks"])
         self._apply(item, res)
         if res["state"] in hub_rebuild.ON_DISK and res["commit"]:
@@ -2609,9 +2728,10 @@ class Supervisor:
         its run has ended (no item of it queued, running or in checks; a paused queue's queued items do not count),
         or at once with `now` (the owner's Review now), or when one of them is left in `review` by a hub that
         stopped while that review ran. A busy map does not wait for its run to end either (ticket 295): it gets one
-        once REVIEW_AFTER_TICKETS landed tickets wait, or REVIEW_AFTER after the first of them landed. One review at
-        a time per map: a map with one running waits for it, and a running review's tickets are never taken again,
-        so each ticket is judged once and a later review takes only the leftovers. Returns the maps started."""
+        once REVIEW_AFTER_TICKETS landed tickets wait, or REVIEW_AFTER after the first of them landed (an unclosed
+        ticket, judged already, counts toward neither). One review at a time per map: a map with one running waits
+        for it, and a running review's tickets are never taken again, so each ticket is judged once and a later
+        review takes only the leftovers. Returns the maps started."""
         with self.review_lock:
             return self._start_reviews_locked(now, only)
 
@@ -2677,11 +2797,14 @@ class Supervisor:
             # a landed research or gate ticket is judged at once: what waits on it starts only after its verdict
             types = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
             t = self.hub.now()
+            # an unclosed ticket is judged already (only its close is left): it stays in its map's group, which ends it
+            # once it is closed, but it never makes the group due
+            new = {m: [i for i in g if not i.get("unclosed")] for m, g in groups.items()}
             groups = {m: g for m, g in groups.items() if m not in self.reviews and (
-                now or m not in busy or len(g) >= hub_base.REVIEW_AFTER_TICKETS
-                or t - min(i.get("landed_at") or t for i in g) >= hub_base.REVIEW_AFTER
+                now or m not in busy or len(new[m]) >= hub_base.REVIEW_AFTER_TICKETS
+                or t - min((i.get("landed_at") or t for i in new[m]), default=t) >= hub_base.REVIEW_AFTER
                 or any(i["state"] == "review" or i["state"] == "landed"
-                       and not sbqueue.frees_on_landing(types.get(i["key"])) for i in g))}
+                       and not sbqueue.frees_on_landing(types.get(i["key"])) for i in new[m]))}
         # why each landed ticket still waits: its map's running review, or the tickets its map's run has yet to end
         holds: dict[str, Mapping[str, Any]] = {
             key: {"reviewing": True} if m in self.reviews else busy.get(m, {})
@@ -3017,6 +3140,10 @@ class Supervisor:
             l = load.setdefault(i.get("runner"), [0, 0.0])
             l[0] += 1
             l[1] += max(0.0, hub_usage._cost(inst, hub_usage._tier(i.get("model")))[0] - rise)
+        for name in self.fixing.values():  # a merge fixer is a worker of its account
+            l = load.setdefault(name, [0, 0.0])
+            l[0] += 1
+            l[1] += hub_usage._cost(self.hub._data["installed"].get(name) or {}, hub_git.MERGE_FIX_MODEL)[0]
         return load
 
     @staticmethod
@@ -3130,7 +3257,7 @@ class Supervisor:
         out: dict[str | None, str] = {}
         for i in items:
             if (i["kind"] == "ticket" and i["state"] == "queued" and i.get("tries") and i["key"] in waited
-                    and not (by.get(i["key"]) or {}).get("blocked_by_open")):
+                    and not (by.get(str(i["key"])) or {}).get("blocked_by_open")):
                 out.setdefault((by.get(i["key"]) or {}).get("repo") or i.get("repo"), i["key"])  # pyright: ignore[reportArgumentType]  # pyright infers the `{}` fallback from setdefault; both are plain lookups
         return out
 
@@ -3245,11 +3372,14 @@ class Supervisor:
             landed = {i["key"] for i in q["items"] if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))}
             load, par = self._load(running), {}
             busy = {}  # repo -> the paths of each worktree ticket running in it; None for one in the checkout itself
+            aside = {}  # repo -> those a merge fixer has now: their files stay taken, their place is free (ticket 344)
             first = self._retry_first(q["items"], by)
             # one being checked or landed still holds its repo: its checks may run in the checkout itself
             for i in [i for i in q["items"] if i["state"] in hub_base.BUSY]:  # a layer ticket holds its repo against every ticket outside the stack (None)
                 busy.setdefault(i.get("repo"), []).append(
                     hub_git.claim_paths(i.get("repo"), list(i.get("paths") or [])) if i.get("tree") and not i.get("layer") else None)
+                if i["key"] in self.fixing:
+                    aside[i.get("repo")] = aside.get(i.get("repo"), 0) + 1
 
             def parallel(repo: str | None) -> int:
                 if repo not in par:
@@ -3259,7 +3389,8 @@ class Supervisor:
 
             def room(repo: str | None, paths: Iterable[str] | None) -> bool:  # a repo is free, or runs worktree tickets none of whose paths meet these
                 b = busy.get(repo) or []
-                return not b or (parallel(repo) > len(b) and None not in b
+                n = parallel(repo)  # one at a time may run in the checkout itself, where the fixed one lands: it waits
+                return not b or (n > len(b) - (aside.get(repo, 0) if n > 1 else 0) and None not in b
                                  and not any(hub_git.paths_overlap(hub_git.claim_paths(repo, paths), x) for x in b))
 
             def take(name: str, need: float) -> None:  # what this pass started counts against its agent at once

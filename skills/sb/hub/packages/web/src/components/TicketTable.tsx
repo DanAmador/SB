@@ -36,6 +36,8 @@ const DOT: Readonly<Record<RowState, string>> = {
   running: "bg-brand",
   "needs a decision": "bg-warn",
   "no checks": "bg-destructive",
+  "no Done when": "bg-destructive",
+  "not ready": "bg-destructive",
   claimed: "bg-brand",
   "stuck behind another": "bg-muted-foreground",
   done: "bg-ok",

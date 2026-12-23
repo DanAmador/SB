@@ -14,6 +14,13 @@ The owner ticks tickets on the page; the hub orders them, runs each through a he
 the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CLI, page and
 `sb_queue` go through its API and refuse when it is down.
 
+- **The ticket list** comes from `sbmap tickets --json`, which opens only the notes that changed since its last
+  run: it keeps their text in `$SB_HUB_HOME/sbmap-notes-<vault>.json`, by path, size and change time. Delete that
+  file at will: the next read is a full one. When a read fails or takes over 60 s the hub keeps its last list, tries
+  again and says so: `/api/state` has `tickets_read {at, failing_since, why}` (the last good read; since when and why
+  reads fail, else null), the page shows "Ticket list from 20:50, trying again", `sbhub queue` prints the same and
+  the log gets one line when it starts and one when it ends. `queue add` looks a ticket the list lacks up by its
+  map alone (`sbmap tickets --json --map M --open`); when that fails too it says how old the list is.
 - **Ready** only when the ticket's type is `task`, `research` or `prototype`, it has a `Done when`,
   it has checks (its own or its map's), and every blocker is resolved or queued ahead of it. Else it
   shows on the page with its reason: `blocked`, `waits for you` (grilling, architecture),
@@ -96,6 +103,15 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   checkout, for example one judged short because nobody could play it. No worker runs: the integrator takes the
   lock on the checkout as it stands, plays what the review found short and fixes it, and the review judges the
   ticket again. A pass that cannot fix it backs out only its own fixes, and the ticket goes back to the owner.
+  **Land what is finished** (`sbhub queue land [<ticket>...]`, `POST /api/queue/land {keys?}`, ticket 345): finished
+  work still on its hub branch lands with no worker run again. With no ticket named it takes every open ticket whose
+  branch holds work the checkout's branch lacks (a layer ticket: its layer), whether it failed in this run or an
+  earlier one, oldest commit first. A worktree that is gone is made again from the branch. Each goes from checks to
+  landing, a conflict to the merge fixer, and one repo's land one after the other, so each is settled on top of the
+  last. One that has to wait (the build, the Editor, no account free for the fixer) lets the next go. One that fails
+  waits for the owner, never for a worker. The answer names each ticket's branch, the older branches it kept, and each
+  ticket left out with why: resolved, claimed, or already in the queue. It lands even where a chat has joined the run.
+  Branches of resolved tickets are named, not landed and not deleted. Tests: `test_hub_land_all.py`.
 - **Tier**: `sbmap set <map> <NNN> tier=opus` on a complex ticket; Sonnet when absent. Each agent runs
   its own model for a tier (`agents`): Claude `sonnet`/`opus`, Antigravity `gemini-4-neon-medium`/
   `claude-opus-5-5-high`. A Codex account follows the model list Codex fetches for its own sign-in
@@ -130,7 +146,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `waits: the hub could not start it: <error>`. No try is spent on it, because a hub error is not the ticket's fault.
   The same error in one repo's step three passes in a row **holds that repo**: nothing new starts there, its
   queued items show `waits: the hub could not <step>: <error>` (wait kind `hub`), `queue.repo_holds` names it on
-  the Run tab, and one question goes to Waits for you. **Retry** lifts the hold and the next pass tries again;
+  the Run tab, and one question goes to Home. **Retry** lifts the hold and the next pass tries again;
   a hub restart lifts every hold too. An error outside any repo still ends the pass and reaches the whole-pass
   handler (three in a row: restart onto newer code, or tell the owner).
 - **Review that cannot start**: the landed commit stays on its branch, unreviewed, and the ticket ends `failed` with
@@ -157,7 +173,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   ticket's own session file gives its cost (the rise in 5-hour use), averaged per account apart from Claude's,
   so the panel can say how many more Codex tickets fit; before the first it says there is no estimate yet.
   Every hour the hub tries each Codex account's sandbox (`codex sandbox -- true`, no model call); one that
-  cannot start takes nothing and Waits for you says so. In `workspace-write` (the default) a Codex worker writes
+  cannot start takes nothing and Home says so. In `workspace-write` (the default) a Codex worker writes
   its repo, the repo's git folder, the run folder and the vault's `wayfinder/` (`sbmap comment`, research notes). On Linux the sandbox is bubblewrap, which Ubuntu
   24.04 and later refuse user namespaces; allow them for it once, as root: `printf 'abi <abi/4.0>,\ninclude
   <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' >
@@ -174,7 +190,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `MAX_PER_AGENT` workers at once and is ranked as `AgyDriver.fit` says. Its quota stop, `RESOURCE_EXHAUSTED (code
   429): Individual quota reached ... Resets in 95h53m12s`, parks it until now plus that time (an hour when
   none is named) and the ticket goes back to the front for another pool account; `You are not logged into
-  Antigravity` signs it out, Waits for you asks the owner to run `agy` and sign in, and the usage probe runs
+  Antigravity` signs it out, Home asks the owner to run `agy` and sign in, and the usage probe runs
   `agy models` (no model call; at most every 10 minutes while work waits for it, every 30 when idle) until
   it lists models again. An agy worker runs `agy -p --dangerously-skip-permissions` (headless it cannot ask)
   with the worker guard (an agy plugin under `~/.gemini/config`). It approves every tool call itself, so on Linux
@@ -361,7 +377,8 @@ Commands (`scripts/sbhub.py`):
 | command | does |
 |---|---|
 | `queue` | the queue in run order, each item with its state |
-| `queue add\|rm <map> <NNN>... [--by <agent id>]` | tick or untick tickets (running and finished items stay); `add --by` puts that session in charge of the map unless another live session is |
+| `queue add\|rm <map> <NNN>... [--by <agent id>]` | tick or untick tickets (running and finished items stay); `add --by` puts that session in charge of the map unless another live session is; `add` finds a ticket written since the hub's last read of the list |
+| `queue land [<map> <NNN>... \| <map#N>...]` | land finished work still on its branch, with no worker: these tickets', or every open ticket's that waits; prints the order and what it left out with why |
 | `queue pause\|resume` | hold or release the queue |
 | `queue agents <name>...` | the night's pool, in preference order |
 | `queue job --project P --agent A [--model M] [--name N] (--prompt T \| --prompt-file F)` | a one-off job |
@@ -388,11 +405,13 @@ Finished work has one door into a repo's session branch. Seven rules, each held 
    Tests: `test_chat_guard.py` `test_a_commit_in_the_main_folder_of_a_running_repo_is_refused`, and
    `test_hub_runner.py` `test_a_landing_refused_over_unsaved_files_rechecks_naming_them_and_touches_nothing`.
 3. **Landing is one move.** Rebase onto the session branch in the ticket's own worktree, run its checks there,
-   then fast-forward the session branch. No stash, no merge commit, no reset, no restoring files.
+   then fast-forward the session branch. No stash, no reset, no restoring files, and no merge commit but the one
+   that settles a conflict (below).
    Test: `test_hub_runner.py` `test_once_the_file_is_cleared_its_recheck_lands_it_rebased_onto_the_moved_branch`.
 4. **Undo names its commits.** A back-out is one revert of exactly the ticket's commits and its integrator's, each
    on an `Undoes:` line, never "everything since"; the ticket's own commits are then put back on its branch by
-   id, so its next try carries them. A stage a restarted hub adopts lands or backs out the same way.
+   id, so its next try carries them (a landing that settled a conflict goes back as one commit with its own change).
+   A stage a restarted hub adopts lands or backs out the same way.
    Tests: `test_hub_unity_stage.py` `test_a_back_out_undoes_only_the_ticket_and_its_integrator_never_a_commit_made_meanwhile`,
    and `test_a_running_stage_adopted_after_a_restart_backs_out_by_name_and_the_retry_carries_its_work`.
 5. **Work lives in one place until it lands: its own branch.** No `save/` branches, no stashes. A branch or
@@ -403,6 +422,35 @@ Finished work has one door into a repo's session branch. Seven rules, each held 
 7. **The hub never switches on its own code mid-landing.** A landed hub change waits until no landing of that
    repo runs, then switches on with one build and one restart.
    Test: `test_hub_rebuild.py` `test_it_waits_while_a_ticket_of_the_repo_is_landing`.
+
+### When a landing conflicts
+
+A ticket whose commits conflict with the session branch costs no try and no new worker run (ticket 344).
+
+1. **The merge fixer settles it.** It is the agent that settles conflicts in a stack, with a brief of its own
+   (`templates/merge-landing.md`). It works in its own worktree, merges the session branch's newest commit into the
+   ticket's branch, and settles only the conflict. Its report is `<num>-merge-main.md` in the run folder.
+2. **Only the ticket's branch moves.** The hub takes one merge commit of the two tips, nothing else, and writes it
+   again with the session branch as its first parent and three lines: `Conflict-of:`, `Conflict-in:` and
+   `Conflict-report:`. So `<sha>^..<sha>` is the ticket's own change, for its review, its stamp and its back-out.
+3. **Then it lands as any ticket does**: before-landing checks, after-landing checks, the Unity stage, the review.
+   If the session branch moved on meanwhile, the hub merges it in again, and the fixer runs only on a new conflict.
+4. **Others go on.** The fixer runs without the repo's lock, so other tickets start and land. The ticket's own paths
+   stay taken. A repo that runs one ticket at a time starts no other until it is settled.
+5. **Which account.** The ticket's own when it can commit a merge, else another that can, Claude's first. A
+   Codex worker in its sandbox cannot, so its conflict goes to a Claude account. With none free the ticket waits
+   as `recheck`, no try spent.
+6. **When it is not settled**, the ticket fails for the owner and no worker runs again. That is when the fixer says
+   `VERDICT: stuck`, runs past its 30 minutes, or leaves anything but that merge, and when a check or the Unity
+   stage fails on the settled merge, before or after it landed. The note names the files, the fixer's report and the
+   branch that keeps the work. Merge the session branch into it there, or clear what clashes, then press Recheck or
+   Land again.
+
+A ticket a chat builds itself goes back to that chat, which merges the session branch in: no fixer runs. One that
+waits for its chat's review is settled by the fixer, then waits for that chat again.
+
+A check that fails with no conflict still costs a try. In a bundle, a ticket that conflicts leaves it and
+settles its conflict at its own recheck. Tests: `test_hub_worktrees.py` `ConflictLandingTest`.
 
 ### Project kinds
 
@@ -543,7 +591,7 @@ notifications use `notify-send`.
   reads the log for 90 s for a `contract mismatch`. Its record is `$SB_HUB_HOME/hub-switch.json`. When the check
   fails the hub goes back to the previous build: a worktree of that commit in `$SB_HUB_HOME/hub-previous` (the main
   checkout's packages linked in, its page built), named in `$SB_HUB_HOME/hub-pinned.json`, which the service's
-  server and `sbhub.py serve` follow; the Run tab and Waits for you say so. The next hub change that lands drops
+  server and `sbhub.py serve` follow; the Run tab and Home say so. The next hub change that lands drops
   the pin and tries the new code; to try it at once, delete `hub-pinned.json` and run `sbhub_service.sh restart`.
 - To keep one account out of a night, set the pool without it (`sbhub queue agents assembio`); an
   item already running there finishes.

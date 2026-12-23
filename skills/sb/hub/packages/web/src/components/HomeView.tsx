@@ -1,271 +1,167 @@
 /**
- * Home, the view a bare link opens (ticket 334): one sentence on how the run is going, what needs you (a line each with
- * its main button), what landed since you last looked with its pictures, and finished work stuck on a branch as a
- * count that opens the list. With nothing running and nothing waiting it says so and offers Start a run.
+ * Home, the view a bare link opens (tickets 334, 347): one sentence on how the run is going, then the one list of what
+ * waits for you, each thing once: work not landed, fell short, questions, accounts in trouble; then, folded with
+ * their count, the tickets that need a decision and what landed. Above the list, the box for plain words.
  */
-import { IconAlertTriangle, IconArrowRight, IconBan, IconChecklist, IconChecks, IconCircleCheck, IconExternalLink, IconGitBranch, IconGitCommit, IconHelpCircle, IconLock, IconPlayerPlay, IconRefresh, IconX } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowRight, IconChecks, IconLock, IconPlayerPlay } from "@tabler/icons-react";
+import { useEffect, useRef } from "react";
 import type * as React from "react";
-import type { QueueItem } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
-import { ago, canTickAgain, folder, hm, itemProject, itemTitle, plainReason, plural, seenKey, type Waits } from "@/lib/board.ts";
-import { homeOf, type Need, type Unlanded } from "@/lib/home.ts";
+import { folder, isScoped, projOf, seenKey, tkey, type Waits } from "@/lib/board.ts";
+import { READONLY } from "@/lib/api.ts";
+import { homeOf } from "@/lib/home.ts";
 import { useNights } from "@/lib/hub.ts";
-import { setLink } from "@/lib/link.ts";
+import { setLink, wantsList } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
-import { canQueueAgain, itemStatus } from "@/lib/status.ts";
-import { cn } from "@/lib/utils";
-import { Empty, Fold, Pictures, SectionTitle, TicketTitle, ToneIcon } from "./bits.tsx";
+import { AskBox } from "./AskBox.tsx";
+import { Empty, Fold, ProjectChips, SectionTitle, ToneIcon } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
-import { GoodEnough, LandAgain } from "./WaitsView.tsx";
+import { DecideLine } from "./DecideLine.tsx";
+import { groupBy, MarkSeen, RunList, RunSection } from "./EndedRuns.tsx";
+import { NotLandedSection } from "./NotLanded.tsx";
+import { QuestionCard, TakeDefaults } from "./QuestionCard.tsx";
 
-/** Landed runs shown on Home; the rest are one click away in Waits for you. */
-const LANDED_MAX = 8;
-
-export function HomeView({ w }: { w: Waits }): React.JSX.Element {
-  const { state, writes, down, busy } = useBoard();
+export function HomeView({ w, projects }: { w: Waits; projects: readonly [string, number][] }): React.JSX.Element {
+  const { state, scope, tickets, writes, down, busy } = useBoard();
   const nights = useNights();
-  const h = homeOf(state, w, nights.data?.nights ?? null);
-  const landed = h.landed.slice(0, LANDED_MAX);
+  const h = homeOf(state, w, nights.data?.nights ?? null, scope);
+  const list = useRef<HTMLDivElement>(null);
+  // an old link to the list (?view=waits): go to it, again once what sits above and in it has loaded
+  const loaded = tickets !== null && !nights.isPending;
+  useEffect(() => {
+    if (wantsList()) list.current?.scrollIntoView({ block: "start" });
+  }, [loaded]);
+  const trouble = w.signedOut.length + w.badWidgets.length;
+  const nothing = h.runs.length + h.notLanded.length + h.questions.length + h.decisions.length + trouble === 0;
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6" data-testid="home">
-      <section aria-label="How the run is going" className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3">
-        <p data-testid="home-sentence" data-run={h.run} className="text-base font-medium text-balance">
-          {h.sentence}
-        </p>
-        {h.quiet && <p className="text-sm text-muted-foreground">Nothing is running and nothing waits for you.</p>}
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 sm:gap-3" data-testid="home">
+      <section aria-label="How the run is going" className="flex flex-col gap-1 rounded-xl border bg-card px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <p data-testid="home-sentence" data-run={h.run} className="text-base font-medium text-balance">
+            {h.sentence}
+          </p>
+          {h.quiet && <p className="text-sm text-muted-foreground">Nothing is running and nothing waits for you.</p>}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           {h.run === "none" && (
             <Button size="sm" data-testid="home-start" disabled={down || busy} onClick={() => { void writes.night("POST /api/night/start", {}, "Run started."); }}>
               <IconPlayerPlay aria-hidden />
               Start a run
             </Button>
           )}
-          <Button size="sm" variant="ghost" className="text-brand" onClick={() => { setLink({ view: "run" }); }}>
+          <Button size="sm" variant="ghost" className="-ml-3 text-brand sm:ml-0" onClick={() => { setLink({ view: "run" }); }}>
             {h.run === "none" ? "Queue work in Run" : "See the run"}
             <IconArrowRight aria-hidden />
           </Button>
         </div>
       </section>
 
-      <section aria-labelledby="home-needs" className="flex flex-col gap-2">
-        <SectionTitle
-          aside={
-            h.needs.length > 0 && (
-              <Button size="xs" variant="ghost" onClick={() => { setLink({ view: "waits" }); }}>
-                All in Waits for you
-              </Button>
-            )
-          }
-        >
-          <span id="home-needs">Needs you</span>
-          {h.needs.length > 0 && <span className="ml-2 text-xs font-normal text-muted-foreground tabular-nums">{` ${String(h.needs.length)}`}</span>}
-        </SectionTitle>
-        {h.needs.length === 0 ? (
-          <Empty>Nothing needs you.</Empty>
-        ) : (
-          <ul className="flex flex-col divide-y rounded-xl border bg-card" data-testid="home-needs">
-            {h.needs.map((n) => (
-              <NeedLine key={needKey(n)} n={n} />
-            ))}
-          </ul>
-        )}
-      </section>
+      {!READONLY && <AskBox />}
 
-      <section aria-labelledby="home-landed" className="flex flex-col gap-2">
-        <SectionTitle
-          aside={
-            h.landed.length > 0 && (
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={down}
-                title="Moves these runs to History; nothing in the queue or the vault changes"
-                onClick={() => { void writes.seen(h.landed.map(seenKey)).then(say); }}
-              >
-                <IconChecks aria-hidden />
-                Mark all seen
-              </Button>
-            )
-          }
-        >
-          <span id="home-landed">Landed since you last looked</span>
-          {h.landed.length > 0 && <span className="ml-2 text-xs font-normal text-muted-foreground tabular-nums">{` ${String(h.landed.length)}`}</span>}
-        </SectionTitle>
-        {landed.length === 0 ? (
-          <Empty>Nothing new has landed.</Empty>
-        ) : (
-          <ul className="flex flex-col divide-y rounded-xl border bg-card" data-testid="home-landed">
-            {landed.map((i) => (
-              <LandedLine key={seenKey(i)} i={i} />
-            ))}
-          </ul>
+      <div ref={list} data-testid="home-list" className="flex scroll-mt-36 flex-col gap-4 sm:scroll-mt-20 sm:gap-3">
+        <div className="flex flex-wrap items-center gap-2 empty:hidden">
+          <div className="min-w-0 flex-1">
+            <ProjectChips counts={projects} label="Projects with something waiting" />
+          </div>
+          {h.runs.length > 0 && (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={down}
+              title="Moves every run listed here to History; nothing in the queue or the vault changes"
+              onClick={() => { void writes.seen(h.runs.map(seenKey)).then(say); }}
+            >
+              <IconChecks aria-hidden />
+              Mark all seen
+            </Button>
+          )}
+        </div>
+        {nothing && !h.quiet && <Empty>{isScoped(scope) ? "Nothing waits for you in this project." : "Nothing waits for you."}</Empty>}
+        <NotLandedSection rows={h.notLanded} />
+        <RunSection id="short" title={h.fellShort.some((r) => r.item.state === "skipped") ? "Fell short or stopped" : "Fell short"} rows={h.fellShort} />
+        {h.questions.length > 0 && (
+          <section aria-labelledby="questions-title" className="flex flex-col gap-2">
+            <SectionTitle aside={<TakeDefaults />}>
+              <span id="questions-title">Questions</span>
+            </SectionTitle>
+            <div className="grid gap-3 md:grid-cols-2">
+              {h.questions.map(([id, q]) => (
+                <QuestionCard key={id} id={id} q={q} />
+              ))}
+            </div>
+          </section>
         )}
-        {h.landed.length > LANDED_MAX && (
-          <Button size="xs" variant="ghost" className="w-fit text-brand" onClick={() => { setLink({ view: "waits" }); }}>
-            {`${String(h.landed.length - LANDED_MAX)} more in Waits for you`}
-          </Button>
+        {trouble > 0 && <Trouble w={w} />}
+        {h.decisions.length > 0 && (
+          <Folded id="decide" title="Tickets that need a decision" count={h.decisions.length}>
+            <p className="pb-2 text-sm text-muted-foreground">Design questions no worker can settle. They wait days, not minutes, so the tab does not count them.</p>
+            <div className="flex flex-col divide-y border-t">
+              {groupBy(h.decisions, (t) => projOf(t.map)).map(([p, ts]) => (
+                <Fold key={p} className="py-1.5" summary={<><span className="font-medium">{p}</span><span className="text-muted-foreground tabular-nums">{String(ts.length)}</span></>}>
+                  <ul className="flex flex-col divide-y pb-2">
+                    {ts.map((t) => (
+                      <DecideLine key={tkey(t)} t={t} />
+                    ))}
+                  </ul>
+                </Fold>
+              ))}
+            </div>
+          </Folded>
         )}
-      </section>
-
-      {h.stuck.length > 0 && <Stuck rows={h.stuck} />}
+        {h.landed.length > 0 && (
+          <Folded id="landed" title="Landed" count={h.landed.length} note={h.look > 0 ? `${String(h.look)} ${h.look === 1 ? "needs" : "need"} your look` : undefined}>
+            <div className="flex justify-end pb-1">
+              <MarkSeen runs={h.landed.flatMap((r) => [r.item, ...r.behind])} title="Landed" />
+            </div>
+            <RunList rows={h.landed} />
+          </Folded>
+        )}
+      </div>
     </div>
   );
 }
 
-const needKey = (n: Need): string =>
-  n.kind === "question" ? `q-${n.id}` : n.kind === "landed" || n.kind === "failed" ? `r-${seenKey(n.item)}` : n.kind === "signed-out" ? `a-${n.account}` : n.kind === "widget" ? `w-${n.project}-${n.label}` : "decide";
-
-/** One thing that needs you: what it is in a line, and the one button that deals with it. */
-function NeedLine({ n }: { n: Need }): React.JSX.Element {
-  const { state, ix, writes, enqueue, down, busy } = useBoard();
-  const off = down || busy;
-  const row = (icon: React.ReactNode, text: React.ReactNode, buttons?: React.ReactNode): React.JSX.Element => (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5 text-sm">
-      {icon}
-      <div className="flex min-w-0 flex-[1_1_14rem] flex-col">{text}</div>
-      {buttons !== undefined && <div className="flex flex-wrap items-center gap-1.5">{buttons}</div>}
-    </li>
-  );
-  const openRun = (i: QueueItem): React.JSX.Element => (
-    <Button size="xs" variant="outline" onClick={() => { setLink({ view: "history", night: "", run: i.key, pic: "" }); }}>
-      <IconExternalLink aria-hidden />
-      Open the run
-    </Button>
-  );
-  switch (n.kind) {
-    case "question":
-      return row(
-        <ToneIcon icon={IconHelpCircle} tone="brand" label="question" />,
-        <span className="font-medium">{n.q}</span>,
-        n.options.map((o) => (
-          <Button key={o} size="xs" variant={o === n.fallback ? "brand" : "outline"} disabled={off} title={o === n.fallback ? "The answer it takes at its deadline" : undefined} onClick={() => { void writes.answer(n.id, o).then(say); }}>
-            {o}
-          </Button>
-        )),
-      );
-    case "landed":
-    case "failed": {
-      const i = n.item;
-      const t = ix.byKey.get(i.key);
-      const st = itemStatus(i);
-      const open = canTickAgain(i, ix); // its ticket is still open and nothing works on it
-      return row(
-        <ToneIcon icon={st.kind === "landed" ? IconGitCommit : st.kind === "stopped" ? IconBan : IconX} tone={st.tone} label={st.words} />,
-        <>
-          <div className="flex min-w-0 items-center gap-1">
-            <TicketTitle itemKey={i.key} links={i.links} className="truncate">
-              {itemTitle(i, t)}
-            </TicketTitle>
-          </div>
-          <span className={cn("truncate text-xs", st.tone === "bad" ? "text-destructive" : "text-warn")} title={plainReason(i)}>
-            {`${plainReason(i)} · ${ago(state.now, i.ended)}`}
-          </span>
-        </>,
-        open && st.action === "good enough" ? (
-          <>
-            <GoodEnough i={i} size="xs" />
-            {openRun(i)}
-          </>
-        ) : open && st.action === "land again" ? (
-          <LandAgain itemKey={i.key} size="xs" />
-        ) : open && canQueueAgain(i) ? (
-          <Button size="xs" variant="brand" disabled={off} onClick={() => { void enqueue(i.key); }}>
-            <IconRefresh aria-hidden />
-            Run again
-          </Button>
-        ) : (
-          openRun(i)
-        ),
-      );
-    }
-    case "signed-out":
-      return row(<ToneIcon icon={IconLock} tone="bad" label="signed out" />, <span><span className="font-medium">{n.account}</span> is signed out: sign in again; until then it runs nothing.</span>);
-    case "widget":
-      return row(
-        <ToneIcon icon={IconAlertTriangle} tone="bad" label="failing" />,
-        <>
-          <span className="font-medium">{`${folder(n.project)} · ${n.label}`}</span>
-          <span className="truncate text-xs text-muted-foreground">{n.value.slice(0, 160)}</span>
-        </>,
-      );
-    case "decide":
-      return row(
-        <ToneIcon icon={IconChecklist} tone="muted" label="tickets that need a decision" />,
-        <span>{`${plural(n.tickets.length, "ticket")} ${n.tickets.length === 1 ? "waits" : "wait"} for a decision no worker can make.`}</span>,
-        <Button size="xs" variant="outline" onClick={() => { setLink({ view: "waits" }); }}>
-          See them
-        </Button>,
-      );
-  }
-}
-
-/** A run that landed: its title, project, commit and age, its pictures as thumbnails, and Looks good. */
-function LandedLine({ i }: { i: QueueItem }): React.JSX.Element {
-  const { state, ix, writes } = useBoard();
-  const t = ix.byKey.get(i.key);
+/** A section that starts shut: its title and count are the line that opens it. */
+function Folded({ id, title, count, note, children }: { id: string; title: string; count: number; note?: string | undefined; children: React.ReactNode }): React.JSX.Element {
   return (
-    <li className="flex gap-3 px-4 py-2.5">
-      <div className="pt-0.5">
-        <ToneIcon icon={IconCircleCheck} tone="ok" label="done" />
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <div className="flex items-baseline gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1">
-            <TicketTitle itemKey={i.key} links={i.links} className="truncate">
-              {itemTitle(i, t)}
-            </TicketTitle>
-          </div>
-          <span className="shrink-0 text-xs text-muted-foreground" title={`landed at ${hm(i.ended ?? 0)}`}>
-            {ago(state.now, i.ended)}
-          </span>
-        </div>
-        <p className="flex min-w-0 items-baseline gap-1.5 text-xs text-muted-foreground">
-          {itemProject(i, t)}
-          {i.commit !== null && (
-            <>
-              {" · "}
-              <IconGitCommit className="inline size-3.5 self-center" aria-hidden />
-              <code className="font-mono">{i.commit.slice(0, 9)}</code>
-            </>
-          )}
-        </p>
-        <Pictures item={i} />
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="xs" variant="outline" onClick={() => { void writes.seen([seenKey(i)]); setLink({ view: "history", night: "", run: i.key, pic: "" }); }}>
-            <IconExternalLink aria-hidden />
-            Open the run
-          </Button>
-          <Button size="xs" variant="ghost" onClick={() => { void writes.seen([seenKey(i)]); }}>
-            Looks good
-          </Button>
-        </div>
-      </div>
-    </li>
-  );
-}
-
-/** Finished work whose commits never reached the session branch: a count that opens the list. */
-function Stuck({ rows }: { rows: readonly Unlanded[] }): React.JSX.Element {
-  return (
-    <section aria-label="Finished work stuck on a branch" data-testid="home-stuck" className="rounded-xl border bg-card px-4 py-1.5">
+    <section aria-labelledby={`${id}-title`} data-testid={`home-${id}`} className="rounded-xl border bg-card px-4 py-1">
       <Fold
         summary={
           <>
-            <IconGitBranch className="size-4 shrink-0 text-warn" aria-hidden />
-            <span className="font-medium">{`${plural(rows.length, "finished branch", "finished branches")} not on the session branch`}</span>
+            <h2 id={`${id}-title`} className="text-sm font-semibold">{title}</h2>
+            <span className="text-xs text-muted-foreground tabular-nums">{String(count)}</span>
+            {note !== undefined && <span className="ml-auto text-xs font-medium text-warn">{note}</span>}
           </>
         }
       >
-        <ul className="flex flex-col divide-y border-t pb-1">
-          {rows.map((u) => (
-            <li key={`${u.repo}:${u.branch}`} className="flex flex-wrap items-baseline gap-x-2 py-2 text-sm">
-              <span className="font-medium">{u.ticket ?? u.branch}</span>
-              <code className="font-mono text-xs text-muted-foreground">{u.branch}</code>
-              <span className="text-xs text-muted-foreground">{`${folder(u.repo)} · ${plural(u.commits, "commit")} · ${u.reason}`}</span>
-            </li>
-          ))}
-        </ul>
+        {children}
       </Fold>
+    </section>
+  );
+}
+
+/** Accounts signed out and widgets that fail: nothing to press here, but work stops on them. */
+function Trouble({ w }: { w: Waits }): React.JSX.Element {
+  return (
+    <section aria-labelledby="trouble-title" className="flex flex-col gap-2">
+      <SectionTitle>
+        <span id="trouble-title">Accounts and projects</span>
+      </SectionTitle>
+      <ul className="flex flex-col divide-y rounded-xl border bg-card">
+        {w.signedOut.map((n) => (
+          <li key={`out-${n}`} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+            <ToneIcon icon={IconLock} tone="bad" label="signed out" />
+            <span><span className="font-medium">{n}</span> is signed out: sign in again; until then it runs nothing.</span>
+          </li>
+        ))}
+        {w.badWidgets.map((b) => (
+          <li key={`w-${b.project}-${b.panel}-${b.label}`} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+            <ToneIcon icon={IconAlertTriangle} tone="bad" label="failing" />
+            <span className="shrink-0 font-medium">{`${folder(b.project)} · ${b.label}`}</span>
+            <span className="truncate text-muted-foreground">{b.value.slice(0, 160)}</span>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

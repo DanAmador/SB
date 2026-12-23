@@ -33,9 +33,11 @@ Bases see the whole route. It answers what an agent should never compute or type
     sbmap.py lanes    <map> [--max 2] [--json]
                                         open tickets split into parallel lanes by their paths and
                                         blockers, the rest serial (ticket 009's rule)
-    sbmap.py tickets  [--repo <path>] [--map <map>] --json
+    sbmap.py tickets  [--repo <path>] [--map <map> [--open]] --json
                                         every open or claimed ticket of every open map as one JSON list:
-                                        tier, checks (the ticket's, else the map's), open blockers, map order
+                                        tier, checks (the ticket's, else the map's), open blockers, map order;
+                                        --map: one map and all its tickets, --open: that map's rows of the list.
+                                        Opens only notes changed since its last run ($SB_HUB_HOME/sbmap-notes-*.json)
     sbmap.py areas    <map> [NNN,NNN] [--json] [--reach]
                                         the areas of the code the open tickets touch (their names via
                                         sem find, and their paths): a folder, or a file over 700 lines.
@@ -84,7 +86,11 @@ Bases see the whole route. It answers what an agent should never compute or type
                             [--not-a-duplicate] [--not-decided "<an open question>" ...]
                                         full ticket creation with properties, wikilinks & auto-sync; with
                                         Semantra on PATH, refused while an open ticket of the repo reads the
-                                        same (add to it with comment, or pass --not-a-duplicate)
+                                        same (add to it with comment, or pass --not-a-duplicate); without
+                                        --paths, `paths` is guessed with sem (`paths_from: sem`)
+    sbmap.py paths    <map> --guess     guesses `paths` (`paths_from: sem`) for every open ticket of the map
+                                        that has none: its backticked file paths, and the files of its
+                                        backticked names that `sem find` sees in at most 3 places
     sbmap.py reviews  <map> [--dry-run] [--json] [--no-sync]
                                         a stack map's open review comments (CodeRabbit, other bots, people)
                                         on every open PR of its stack, less resolved, outdated and already
@@ -217,7 +223,7 @@ SHAPES = {  # mermaid node shape per ticket type
 TICKET_KEYS = ["wayfinder", "operonId", "number", "title", "why", "project", "aliases", "status", "type",
                "priority", "tier", "check", "ruling", "created", "filed_during", "completed", "review", "review_note",
                "map", "blocked_by", "claimed_by", "bundle", "bundle_position",
-               "paths", "names", "layer", "repo", "commit", "ref", "pr", "github", "tags"]
+               "paths", "paths_from", "names", "layer", "repo", "commit", "ref", "pr", "github", "tags"]
 MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "github", "tags"]
 # Operon's priorities are letters, S highest, C its default; sbmap takes either the letter or a word
 OPERON_PRIORITIES = ("S", "A", "B", "C", "D", "E", "F")
@@ -395,13 +401,106 @@ def link_target(ref):
     return p if p.suffix == ".md" else p.with_name(p.name + ".md")
 
 
+# ---- the notes a list read keeps between runs (ticket 356) -----------------
+
+class NoteCache:
+    """The text of every note one `tickets --json` run reads: each file is opened at most once a run, and what was
+    read is kept in $SB_HUB_HOME (else ~/.sb-hub), so the next run opens only the notes that changed. An entry holds
+    while the file's size, mtime and ctime are the ones it was read with. The text is kept, not what was parsed from
+    it, so a newer sbmap never answers from an older one's parse.
+
+    A cache that is missing, broken or of another VERSION is a full read, and one that cannot be written is let go:
+    neither is ever an error. It is swapped in whole, so of two runs at once the last one's stands. A long run saves
+    every SAVE_EVERY seconds: a first read the hub cuts short is taken up by the next one where it stopped."""
+
+    VERSION = 1
+    SAVE_EVERY = 5
+
+    def __init__(self, vault):
+        home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
+        name = hashlib.sha256(os.path.realpath(vault).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+        self.path = home / f"sbmap-notes-{name}.json"  # one per vault: a second vault never empties the first's
+        self.kept = self._load()  # path -> [mtime_ns, ctime_ns, size, text], this run's reads among them
+        self.seen = set()  # the paths this run asked for: their entries are good to its end
+        self.missing = set()  # the paths it asked for that are not there (most maps have no digest.md)
+        self.folders = {}
+        self.dirty = False
+        self.saved_at = time.monotonic()
+
+    def _load(self):
+        try:
+            d = json.loads(self.path.read_text(encoding="utf-8"))
+            notes = d["notes"] if d["version"] == self.VERSION else {}
+            return {k: v for k, v in notes.items()
+                    if isinstance(v, list) and len(v) == 4 and isinstance(v[3], str)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return {}
+
+    @staticmethod
+    def _stamp(st):
+        return [st.st_mtime_ns, st.st_ctime_ns, st.st_size]
+
+    def text(self, path, errors="strict"):
+        """The note's text, as `path.read_text(encoding="utf-8", errors=errors)` gives it."""
+        folder, name = os.path.split(str(path))
+        if folder not in self.folders:  # one note reached by two spellings of its folder is one note
+            self.folders[folder] = os.path.realpath(folder)
+        key = os.path.join(self.folders[folder], name)
+        if key in self.seen:
+            return self.kept[key][3]
+        if key in self.missing:
+            raise FileNotFoundError(key)
+        try:
+            now = self._stamp(os.stat(key))  # first, so a note that is not there costs no open
+        except FileNotFoundError:
+            self.missing.add(key)
+            raise
+        if self.kept.get(key, ())[:3] != now:
+            with open(key, encoding="utf-8", errors=errors) as f:
+                stamp = self._stamp(os.fstat(f.fileno()))  # before the read: a write during it changes the stamp
+                self.kept[key] = [*stamp, f.read()]
+            self.dirty = True
+        self.seen.add(key)
+        if self.dirty and time.monotonic() - self.saved_at >= self.SAVE_EVERY:
+            self.save()
+        return self.kept[key][3]
+
+    def save(self):
+        """Swap in what is kept now, without the notes that are gone. A run that opened nothing writes nothing."""
+        self.saved_at = time.monotonic()
+        if not self.dirty:
+            return
+        notes = {k: v for k, v in self.kept.items() if k in self.seen or os.path.exists(k)}
+        tmp = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            for old in self.path.parent.glob(self.path.stem + ".*.tmp"):  # left by a run killed while it wrote
+                if time.time() - old.stat().st_mtime > 3600:
+                    old.unlink()
+            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.stem + ".", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"version": self.VERSION, "notes": notes}))
+            os.replace(tmp, self.path)
+            self.dirty = False
+        except (OSError, ValueError):  # a full disk, a folder that cannot be written: the next run reads them again
+            if tmp:
+                Path(tmp).unlink(missing_ok=True)
+
+
+NOTES = None  # the NoteCache while `tickets --json` runs; every other command reads each file as it is now
+
+
+def note_text(path, errors="strict"):
+    return NOTES.text(path, errors) if NOTES else Path(path).read_text(encoding="utf-8", errors=errors)
+
+
 # ---- model ----------------------------------------------------------------
 
 class Ticket:
     def __init__(self, path):
         self.path = path
         self.num = int(re.match(r"(\d+)", path.name).group(1))  # pyright: ignore[reportOptionalMemberAccess]
-        self.text = path.read_text(encoding="utf-8")
+        self.text = note_text(path)
         self.props, self.body, self.has_fm = split_fm(self.text)
         fields = dict(self.props) if self.has_fm else legacy_fields(self.body)
         # the title is a property; tickets from before it was one carry it as their H1
@@ -440,10 +539,10 @@ class Ticket:
 
 
 class Map:
-    def __init__(self, folder):
+    def __init__(self, folder, tickets=True):
         self.folder = folder
         self.md_path = folder / "map.md"
-        self.md = self.md_path.read_text(encoding="utf-8") if self.md_path.exists() else ""
+        self.md = note_text(self.md_path) if self.md_path.exists() else ""
         self.props, self.body, self.has_fm = split_fm(self.md)
         fields = self.props if self.has_fm else legacy_fields(self.body)
         self.title = (re.search(r"^# (.+)$", self.body, re.M) or [None, folder.name])[1].strip()  # pyright: ignore[reportOptionalMemberAccess]
@@ -451,8 +550,12 @@ class Map:
         self.raw_status = fields.get("status") or "open"
         self.status = OPERON_TO_WF_STATUS.get(raw_status, raw_status)
         self.github = str(fields.get("github") or "")
-        issues = folder / "issues"
         self.tickets = {}
+        if tickets:
+            self.read_tickets()
+
+    def read_tickets(self):
+        issues = self.folder / "issues"
         for d in (issues, issues / "done"):  # open work, then resolved and out-of-scope
             for p in sorted(d.glob("*.md")) if d.is_dir() else []:
                 if re.match(r"\d+", p.name):
@@ -588,12 +691,13 @@ def load(arg):
     sys.exit(f"sbmap: no map.md in {folder}")
 
 
-def all_maps():
+def all_maps(tickets=True):
+    """Every map of the vault; `tickets=False`: their map.md alone, for a caller that reads the tickets of a few."""
     maps = []
     for f in sorted(WAYFINDER.glob("**/map.md")):
         if "backups" in f.parts or ".system" in f.parts:
             continue
-        maps.append(Map(f.parent))
+        maps.append(Map(f.parent, tickets))
     return maps
 
 
@@ -1682,6 +1786,79 @@ def check_names(m, names):
             print(f"sbmap: warning: sem finds no '{name}' in {repo} (kept: the ticket may create it)", file=sys.stderr)
 
 
+GUESS_MAX_PLACES = 3  # a name defined (or a bare file name tracked) in more places says nothing about which one
+FILE_EXT = re.compile(r"\.(py|tsx?|jsx?|mjs|cjs|cs|md|json|ya?ml|toml|sh|css|scss|html|sql|txt|base)$", re.I)
+
+
+def code_refs(repo, texts):
+    """The (paths, names) a ticket's backticks mention, in fenced blocks not at all. A path is a file or folder
+    of the repo, a path with a folder and a file extension (the ticket may create it) or a bare file name git
+    tracks; any other bare file name is dropped, since a wrong path would let the ticket run beside one it hits."""
+    paths, names, tracked = [], [], None
+    for tok in (t for text in texts for t in re.findall(r"`([^`\n]+)`", re.sub(r"```.*?```", " ", text, flags=re.S))):
+        tok = re.sub(r":\d+(-\d+)?$", "", tok.strip()).removeprefix("./")  # `a.py:12` is a.py
+        if not Path(tok).parts or re.search(r"\s", tok) or tok.startswith(("/", "~", "-")) or ".." in Path(tok).parts:
+            continue
+        name = tok.removesuffix("()")
+        if (repo / tok).exists():
+            paths.append(tok)
+        elif FILE_EXT.search(tok) and "/" in tok:
+            paths += [tok] if "://" not in tok and not re.search(r"[<>*{}]", tok) else []
+        elif FILE_EXT.search(tok):
+            if tracked is None:
+                tracked = (git_out(repo, "ls-files") or "").splitlines()
+            hits = [f for f in tracked if f.rsplit("/", 1)[-1] == tok]
+            paths += hits if len(hits) <= GUESS_MAX_PLACES else []
+        elif re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*", name):
+            names.append(name)
+    return paths, list(dict.fromkeys(names))
+
+
+def guess_paths(m, texts):
+    """(paths, None) guessed from the code a ticket's texts name, or ([], why there are none)."""
+    sem = shutil.which("sem")
+    if not sem:
+        return [], "sem is missing (not on PATH)"
+    repo = Path(str(m.props.get("repo") or "")).expanduser()
+    if repo_problem(m) or not repo.is_dir():
+        return [], repo_problem(m) or f"the repo {repo} is not on this machine"
+    paths, names = code_refs(repo, texts)
+    if not paths and not names:
+        return [], "no backticked name or file path to look up"
+    if names:
+        found = sem_json(sem, repo, "find", "--json", "--", *names)
+        if found is None:
+            return [], "sem could not look the names up"
+        # one name answers with its matches, several with one {query, matches} each
+        for hits in [found] if len(names) == 1 else [g["matches"] for g in found]:
+            if len(hits) <= GUESS_MAX_PLACES:
+                paths += [h["file"] for h in hits]
+    if not paths:
+        return [], f"no match in at most {GUESS_MAX_PLACES} places"
+    return sorted(set(paths)), None
+
+
+def cmd_paths(args):
+    """Guess the paths of every open ticket of a map that has none; paths a ticket has are never touched."""
+    if "--guess" not in args:
+        sys.exit("sbmap: paths takes <map> --guess")
+    m = load(args[0])
+    if not shutil.which("sem"):
+        print("sbmap: paths not guessed: sem is missing (not on PATH)", file=sys.stderr)
+        return
+    for t in m.order():
+        if t.status != "open" or t.paths or not t.has_fm:
+            continue
+        sec = sections(t.body)
+        paths, why_none = guess_paths(m, [t.title, str(t.props.get("why") or ""),
+                                          sec.get("Question", ""), sec.get("Done when", "")])
+        if paths:
+            t.save({**t.props, "paths": paths, "paths_from": "sem"})
+            print(f"{t.id}: {', '.join(paths)} (paths_from: sem)")
+        else:
+            print(f"{t.id}: paths not guessed: {why_none}")
+
+
 def cmd_new(args):
     m = load(args[0])
     title = opt(args, "--title") or sys.exit("sbmap: --title is required")
@@ -1723,6 +1900,11 @@ def cmd_new(args):
     q_text = question.replace("\\n", "\n").strip() if question else ""
     dw_text = done_when.replace("\\n", "\n").strip() if done_when else ""
     refuse_done_when(dw_text)
+    why_none = None
+    if not props.get("paths"):
+        guessed, why_none = guess_paths(m, [title, why, q_text, dw_text])
+        if guessed:
+            props["paths"], props["paths_from"] = guessed, "sem"
     body = owner_quote(args)
     body += f"## Not this ticket\n\n{out.strip()}\n\n" if out.strip() else ""
     body += f"## Question\n\n{q_text}\n\n"
@@ -1738,6 +1920,8 @@ def cmd_new(args):
 
     write_atomic(path, dump_fm(props, TICKET_KEYS) + body)
     print(path)
+    if why_none:
+        print(f"sbmap: paths not guessed: {why_none}", file=sys.stderr)
     check_names(m, names)
     if "--no-sync" not in args:
         cmd_diagram([args[0], "--write"])
@@ -1913,6 +2097,7 @@ def cmd_set(args):
             v = operon_priority(v)
         if k == "paths":
             v = split_list(v)
+            props.pop("paths_from", None)  # set by hand, so no longer a guess
         if k == "names":
             v = split_list(v)
             if not v:
@@ -2191,7 +2376,8 @@ def cmd_resolve(args):
         stamp["review_note"] = wikilink(review_file, "review") if not Path(rel(review_file)).is_absolute() \
             else review_file
     if stamp:
-        t.save({**t.props, **stamp})
+        guess = {"paths_from"} if "paths" in stamp else set()  # the commit's files replace the guess
+        t.save({**{k: v for k, v in t.props.items() if k not in guess}, **stamp})
     body = m.body
     i = body.find("## Decisions so far")
     if line + "\n" in body + "\n":
@@ -3401,7 +3587,7 @@ def map_tickets(m):
 def repo_checks(repo):
     """The commands of <repo>/.sb/checks, one per line; blank lines and # comments skipped. [] when there is none."""
     try:
-        lines = (Path(str(repo)) / ".sb" / "checks").read_text().splitlines()
+        lines = note_text(Path(str(repo)) / ".sb" / "checks").splitlines()
     except (OSError, UnicodeDecodeError):
         return []
     return [x.strip() for x in lines if x.strip() and not x.strip().startswith("#")]
@@ -3495,7 +3681,7 @@ def blocker_report(t_b, map_name):
     commit or `<map>/<num>`; with neither to match, the newest is taken. "" when there is none."""
     folder = t_b.path.parent.parent if t_b.path.parent.name == "done" else t_b.path.parent
     cands = sorted(folder.parent.parent.glob(f"runs/*/{t_b.num}.md"), key=lambda p: p.parent.name, reverse=True)
-    texts = [p.read_text(encoding="utf-8", errors="replace") for p in cands]
+    texts = [note_text(p, "replace") for p in cands]
     sha = str(t_b.props.get("commit") or "")[:7]
     tag = f"{map_name}/{t_b.num:03d}"
     for text in texts:
@@ -3531,63 +3717,81 @@ def digest_text(m, limit=DIGEST_MAX):
     """The map's digest (`digest.md` in its folder, the review's short note of the files, names and traps its
     tickets keep needing), blank lines dropped and cut at `limit`; "" when there is none or it is empty."""
     try:
-        text = (m.folder / "digest.md").read_text(encoding="utf-8", errors="replace")
+        text = note_text(m.folder / "digest.md", "replace")
     except OSError:
         return ""
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     return "\n".join([ln.rstrip() for ln in text.splitlines() if ln.strip()][:limit])
 
 
+def queue_rows(m):
+    """The open and claimed tickets of map `m`, as the facts a queue decides on; none for a closed map."""
+    if m.archived or m.status == "resolved":
+        return []
+    m.read_tickets()
+    rows = []
+    for i, t in enumerate(m.order()):
+        if t.status not in ("open", "claimed") or (t.status == "open" and is_ruled(t)):
+            continue
+        blockers = [(queue_ref(m, ref, t_b), cleared)
+                    for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]]
+        sec = sections(t.body)
+        own = t.props.get("checks") or []
+        checks, checks_from = (own, "ticket") if isinstance(own, list) and own else (m.props.get("checks") or [], "map")
+        if not checks:
+            checks, checks_from = repo_checks(m.props.get("repo", "")), "repo"
+        rows.append({
+            "map": m.rel_name, "num": t.num, "title": t.title, "why": t.props.get("why", ""),
+            "type": t.type, "status": t.status, "priority": t.props.get("priority") or None,
+            "blocked_by": [b for b, _ in blockers],
+            "blocked_by_open": [b for b, cleared in blockers if not cleared],
+            "paths": t.paths, "names": t.names, "tier": hub_tier(t.props.get("tier")),
+            "layer": str(t.props.get("layer") or "").strip() or None, "stack": stack_of(m),
+            "check": str(t.props.get("check") or "tests"),
+            "agent": str(t.props.get("agent") or "") or None,
+            "has_done_when": bool(sec.get("Done when")), "done_when": sec.get("Done when", ""),
+            "question": sec.get("Question", ""), "out": sec.get("Not this ticket", ""),
+            "options": options_of(t.body), "ruling": str(t.props.get("ruling") or "") or None,
+            "rulings": rulings(sec),
+            "checks": checks, "checks_from": checks_from if checks else "",
+            "contracts": [{"title": t_b.title, "text": contract_text(t_b.body)}
+                          for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]
+                          if t_b and cleared and t_b.status == "resolved" and contract_text(t_b.body)],
+            "after": after_notes(m, t), "digest": digest_text(m), "digest_path": str(m.folder / "digest.md"),
+            "repo": str(m.props.get("repo", "")), "file": str(t.path),
+            "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
+            "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),
+            "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
+    return rows
+
+
 def cmd_tickets(args):
     """Every open or claimed ticket of every open map, as the facts a queue decides on; with --map, one map
-    (closed or not) with all its tickets, resolved and out of scope included."""
+    (closed or not) with all its tickets, resolved and out of scope included; with --map and --open, that map's
+    rows of the first list alone. Notes are read through a NoteCache: a run opens only those that changed."""
+    global NOTES
     if "--json" not in args:
         sys.exit("sbmap: tickets needs --json")
-    if "--map" in args:
-        want = opt(args, "--map") or ""
-        m = next((m for m in all_maps() if m.rel_name == want or m.folder.name == want), None)
-        if m is None:
-            sys.exit(f"sbmap: no map {want}")
-        print(json.dumps(map_tickets(m), indent=1))
-        return
-    repo = opt(args, "--repo")
-    rows = []
-    for m in all_maps():
-        if m.archived or m.status == "resolved" or (repo and not belongs(m, repo)):
-            continue
-        for i, t in enumerate(m.order()):
-            if t.status not in ("open", "claimed") or (t.status == "open" and is_ruled(t)):
-                continue
-            blockers = [(queue_ref(m, ref, t_b), cleared)
-                        for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]]
-            sec = sections(t.body)
-            own = t.props.get("checks") or []
-            checks, checks_from = (own, "ticket") if isinstance(own, list) and own else (m.props.get("checks") or [], "map")
-            if not checks:
-                checks, checks_from = repo_checks(m.props.get("repo", "")), "repo"
-            rows.append({
-                "map": m.rel_name, "num": t.num, "title": t.title, "why": t.props.get("why", ""),
-                "type": t.type, "status": t.status, "priority": t.props.get("priority") or None,
-                "blocked_by": [b for b, _ in blockers],
-                "blocked_by_open": [b for b, cleared in blockers if not cleared],
-                "paths": t.paths, "names": t.names, "tier": hub_tier(t.props.get("tier")),
-                "layer": str(t.props.get("layer") or "").strip() or None, "stack": stack_of(m),
-                "check": str(t.props.get("check") or "tests"),
-                "agent": str(t.props.get("agent") or "") or None,
-                "has_done_when": bool(sec.get("Done when")), "done_when": sec.get("Done when", ""),
-                "question": sec.get("Question", ""), "out": sec.get("Not this ticket", ""),
-                "options": options_of(t.body), "ruling": str(t.props.get("ruling") or "") or None,
-                "rulings": rulings(sec),
-                "checks": checks, "checks_from": checks_from if checks else "",
-                "contracts": [{"title": t_b.title, "text": contract_text(t_b.body)}
-                              for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]
-                              if t_b and cleared and t_b.status == "resolved" and contract_text(t_b.body)],
-                "after": after_notes(m, t), "digest": digest_text(m), "digest_path": str(m.folder / "digest.md"),
-                "repo": str(m.props.get("repo", "")), "file": str(t.path),
-                "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
-                "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),
-                "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
-    print(json.dumps(rows, indent=1))
+    NOTES = NoteCache(VAULT)
+    try:
+        maps = all_maps(tickets=False)  # a closed map's tickets are only read when something waits on one
+        if "--map" in args:
+            want = opt(args, "--map") or ""
+            m = next((m for m in maps if m.rel_name == want or m.folder.name == want), None)
+            if m is None:
+                sys.exit(f"sbmap: no map {want}")
+            if "--open" in args:
+                out = queue_rows(m)
+            else:
+                m.read_tickets()
+                out = map_tickets(m)
+        else:
+            repo = opt(args, "--repo")
+            out = [r for m in maps if not repo or belongs(m, repo) for r in queue_rows(m)]
+        print(json.dumps(out, indent=1))
+    finally:
+        NOTES.save()
+        NOTES = None
 
 # ---- review comments on a stack's PRs -> one ticket per owning layer (ticket 201) ----
 
@@ -4005,7 +4209,7 @@ def cmd_areas(args):
 
 
 COMMANDS = {"areas": cmd_areas, "info": cmd_info, "maps": cmd_maps, "status": cmd_status, "frontier": cmd_frontier, "route": cmd_route, "lanes": cmd_lanes, "bundle": cmd_bundle, "show": cmd_show,
-            "next": cmd_next, "mapset": cmd_mapset, "tickets": cmd_tickets, "ready": cmd_ready, "link": cmd_link, "uri": cmd_uri, "check": cmd_check, "verify": cmd_verify,
+            "next": cmd_next, "paths": cmd_paths, "mapset": cmd_mapset, "tickets": cmd_tickets, "ready": cmd_ready, "link": cmd_link, "uri": cmd_uri, "check": cmd_check, "verify": cmd_verify,
             "init": cmd_init, "summary": cmd_summary, "new": cmd_new, "set": cmd_set, "claim": cmd_claim,
             "comment": cmd_comment, "rule": cmd_rule, "settle": cmd_settle, "spend": cmd_spend, "ruling": cmd_comment, "block": cmd_block, "move": cmd_move,
             "resolve": cmd_resolve, "diagram": cmd_diagram, "board": cmd_board, "migrate": cmd_migrate,

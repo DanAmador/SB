@@ -1,0 +1,29 @@
+{
+  "body": {
+    "left_out": [
+      {
+        "key": "repo/one#3",
+        "reason": "resolved"
+      }
+    ],
+    "ok": true,
+    "queued": [
+      {
+        "branch": "sb/repo-one-008-2",
+        "key": "repo/one#8",
+        "others": [
+          "sb/repo-one-008"
+        ]
+      }
+    ]
+  },
+  "contentType": "application/json",
+  "request": {
+    "keys": [
+      "repo/one#8",
+      "repo/one#3"
+    ]
+  },
+  "route": "POST /api/queue/land",
+  "status": 200
+}

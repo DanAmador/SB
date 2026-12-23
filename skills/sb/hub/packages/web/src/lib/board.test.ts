@@ -321,6 +321,10 @@ describe("the queue", () => {
     expect(endsAt(s, null)).toBeGreaterThan(NOW);
     expect(endsAt(state(), null)).toBe(0);
   });
+
+  it("shows no end once the run is stopping: the same state that had one", () => {
+    expect(endsAt(s, null, true)).toBe(0);
+  });
 });
 
 describe("endsAt: from how long each map's tickets took", () => {
@@ -451,6 +455,9 @@ describe("the page link", () => {
     const home = { ...readLink(""), project: "sb" };
     expect(readLink(writeLink(home)).view).toBe("home");
     expect(readLink("?view=runs").view).toBe("run");
+    // the old Waits for you tab is Home's list now, a picked project included
+    expect(readLink("?view=waits").view).toBe("home");
+    expect(readLink("?view=waits&project=sb")).toMatchObject({ view: "home", project: "sb" });
     expect(writeLink(readLink("?view=bogus"))).toBe("");
   });
 });
@@ -549,7 +556,7 @@ describe("hubLines", () => {
   });
   it("names each held repo, the step that keeps failing and where Retry is", () => {
     const repo_holds = { "/r/sk4te": { step: "start", error: "KeyError: 'tickets'", since: 1, key: "sk4te/m#4", asked: "q2" } };
-    expect(hubLines({ repo_holds })).toEqual([{ text: "sk4te is held: the hub could not start: KeyError: 'tickets'. The other repos go on; Retry is in Waits for you", bad: true }]);
+    expect(hubLines({ repo_holds })).toEqual([{ text: "sk4te is held: the hub could not start: KeyError: 'tickets'. The other repos go on; Retry is on Home", bad: true }]);
   });
   it("says nothing when no hub change waits", () => {
     expect(hubLines({})).toEqual([]);

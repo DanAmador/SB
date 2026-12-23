@@ -1,0 +1,52 @@
+{
+  "body": {
+    "left_out": [
+      {
+        "key": "repo/bare#9",
+        "reason": "not ready: no done-when"
+      }
+    ],
+    "ok": true,
+    "queue": {
+      "agent": "main",
+      "items": [
+        {
+          "agent": null,
+          "commit": null,
+          "ended": null,
+          "key": "repo/bare#8",
+          "kind": "ticket",
+          "note": "",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528000.0,
+              "model": null,
+              "note": "",
+              "state": "queued",
+              "try": 1
+            }
+          ],
+          "started": null,
+          "state": "queued",
+          "title": "No checks",
+          "tries": 0
+        }
+      ],
+      "maps": [
+        "repo/bare"
+      ],
+      "night": null,
+      "paused": true,
+      "seeded": true,
+      "version": 1
+    }
+  },
+  "contentType": "application/json",
+  "request": {
+    "map": "repo/bare",
+    "version": 0
+  },
+  "route": "POST /api/queue/map",
+  "status": 200
+}

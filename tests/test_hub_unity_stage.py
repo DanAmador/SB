@@ -250,6 +250,22 @@ class StageResultTest(SupCase):
         self.assertEqual(hub_unity.integrate_model({"fails": res["retry"]["fails"]}), hub_unity.INTEGRATE_RETRY_MODEL)
         self.assertEqual(res["retry"]["model"], "sonnet")  # the worker's own tier stays
 
+    def test_a_settled_conflict_that_fails_in_its_stage_or_its_checks_is_the_owners_with_no_worker_again(self):
+        # ticket 344: the landed commit is the merge the hub wrote; its message is read back as the hub writes it
+        msg = hub_git.landing_merge_msg("sb/m-1", "game/m/001", ["a.cs"], self.folder / "1-merge-main.md")
+        log = "{} {}\x1f{}".format("d" * 40, "e" * 40, msg)
+        git = hub_git._git
+        for verdict, after, says in (("broken", None, "could not make it work in Unity"),
+                                     ("works", (False, "after landing, it does not compile"), "does not compile")):
+            self.after = after
+            with self.subTest(verdict), mock.patch.object(
+                    hub_git, "_git", lambda repo, *a, **k: log if a[0] == "log" else git(repo, *a, **k)):
+                res = self.judge(verdict)
+            self.assertEqual(res["state"], "failed")
+            for said in (says, "a.cs", "1-merge-main.md", "sb/m-1"):
+                self.assertIn(said, res["note"])
+            self.hub.unlock(self.lock, "sb-hub landing game/m#1")
+
     def test_an_integrator_past_its_limit_is_broken_whatever_it_wrote(self):
         res = self.judge("works", over=True)
         self.assertEqual(res["state"], "retry")

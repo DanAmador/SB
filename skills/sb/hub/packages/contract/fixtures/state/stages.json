@@ -135,6 +135,8 @@
      {
       "agent": "main",
       "at": 1794528001.0,
+      "log": "1.log",
+      "log_from": 0,
       "model": "sonnet",
       "note": "starting",
       "state": "running",
@@ -159,6 +161,8 @@
      {
       "agent": "main",
       "at": 1794528004.0,
+      "log": "1.log",
+      "log_from": 0,
       "model": "sonnet",
       "note": "starting",
       "state": "running",
@@ -183,6 +187,8 @@
      {
       "agent": "main",
       "at": 1794528007.0,
+      "log": "1.log",
+      "log_from": 0,
       "model": "opus",
       "note": "starting",
       "state": "running",
@@ -215,6 +221,8 @@
      {
       "agent": "main",
       "at": 1794528011.0,
+      "log": "1.log",
+      "log_from": 0,
       "model": "sonnet",
       "note": "starting",
       "state": "running",
