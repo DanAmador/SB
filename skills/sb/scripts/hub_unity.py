@@ -919,8 +919,8 @@ class UnityKind(hub_kinds.PlainKind):
                                  stage["sha"], checks)
             if verdict == "no unity":
                 return runner.result(item, "recheck", why + "; backed out, it lands again", run, stage["sha"], checks)
-            return unity_failed(runner.again(item, run, "{}; its landing was backed out.{}".format(why, tell),  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
-                                           stage["sha"], checks))
+            return unity_failed(runner.stage_again(item, run, landing, "{}; its landing was backed out.{}".format(why, tell),  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
+                                                   checks))
         failed = runner.after_landing(landing, sbqueue.after_landing(t["checks"]), checks)
         if failed:
             passed, reason = failed
@@ -928,7 +928,7 @@ class UnityKind(hub_kinds.PlainKind):
                 return runner.fail(item, run, "the Unity pass: " + reason + tell, stage["sha"], checks)
             if passed is None:
                 return runner.result(item, "recheck", reason.splitlines()[0], run, stage["sha"], checks)
-            return unity_failed(runner.again(item, run, reason + tell, stage["sha"], checks))  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
+            return unity_failed(runner.stage_again(item, run, landing, reason + tell, checks))  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
         if stage.get("tree"):
             hub_git.drop_tree(repo, stage["tree"], stage.get("branch") or "")
         run["landed_on"] = stage["before"]
@@ -1132,6 +1132,12 @@ class UnityKind(hub_kinds.PlainKind):
                     broken = k
                     continue
                 why = hub_git.rebase_tree(tree_i, tip) if tip else "the checkout has no commit"
+                if why and why.startswith(hub_git.CONFLICT):  # no try: it lands alone, through the merge fixer (ticket 344)
+                    pre_done[k] = {"key": k, "res": sup.runner.result(
+                        it_i, "recheck", "could not land yet: {}: {}".format(hub_git.MERGE_WAITS, why), sub_i,
+                        hub_git.worktree_commit(tree_i, repo, tip))}
+                    broken = k
+                    continue
                 if why:
                     pre_done[k] = {"key": k, "res": sup.runner.again(it_i, sub_i, "could not land: " + why, None, [])}
                     broken = k

@@ -12,9 +12,10 @@ import threading
 import time
 import uuid
 import traceback
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Mapping, NotRequired, Sequence, TypedDict, cast
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NotRequired, Sequence, TypedDict, cast
 
 import sbhub_snapshot
 import sbqueue
@@ -215,6 +216,9 @@ class Supervisor:
         self.repo_checks = {}  # repo -> lock: one repo's checks and landings run one at a time, as in the tick
         self._mine = threading.local()  # (key, check id) of the check this thread runs: its writes carry that id
         self.runner.on_landing = self._landing_begun
+        # item key -> the account whose merge fixer settles its landing's conflict now (ticket 344), its repo's lock free
+        self.fixing: dict[str, str] = {}
+        self.runner.fixer_agent, self.runner.aside, self.runner.cut_off = self._fixer_pick, self._aside, self._agent_stopped
         self.note_path = None  # wayfinder/runs/hub-now.md: `serve` sets it; tests leave the vault alone
         self.note_seen = (None, 0, "")  # (the queue's shape at the last write, when, the text written)
         # the hourly tidy of the hub's old work folders (ticket 251): `serve` turns it on; tests of other things never
@@ -1297,7 +1301,7 @@ class Supervisor:
         repo = str((run.get("t") or {}).get("repo") or item.get("repo") or "")
         self._mine.check = (key, cid)
         try:
-            with self.repo_checks.setdefault(repo, threading.Lock()):
+            with self._turn(repo):
                 hub_base._CHECKING.key = key
                 try:
                     if recheck:
@@ -1334,6 +1338,65 @@ class Supervisor:
             if self.checkers.get(key) is threading.current_thread() or not self.check_async:
                 self.checkers.pop(key, None)
             self.hub.queue_kick.set()  # what waited on it may start now
+
+    @contextmanager
+    def _turn(self, repo: str) -> Iterator[None]:
+        """This check thread's turn on its repo's lock (repo_checks); _aside lets go of it in between."""
+        lock = self.repo_checks.setdefault(repo, threading.Lock())
+        lock.acquire()
+        self._mine.turn = lock
+        try:
+            yield
+        finally:
+            if self._mine.turn is not None:
+                lock.release()
+            self._mine.turn = None
+
+    @contextmanager
+    def _aside(self, ticket: str, agent: str) -> Iterator[None]:
+        """TicketRun.aside (ticket 344): while the merge fixer of `ticket` runs on `agent`, its repo's lock is free, so
+        other tickets are checked and land; it is taken again before anything goes on. The owner's Stop ends the wait
+        for it (StopAsked), and then it stays free."""
+        mine = getattr(self._mine, "check", None)
+        key, lock = mine[0] if mine else ticket, getattr(self._mine, "turn", None)
+        with self.hub._lock:
+            self.fixing[key] = agent
+        self._update(key, note="its commits conflict with main; the merge fixer settles that on {}".format(agent))
+        if lock is not None:
+            self._mine.turn = None
+            lock.release()
+        self.hub.queue_kick.set()  # what waited on its repo may start now
+        try:
+            yield
+        finally:
+            with self.hub._lock:  # from here it waits for its repo as any check does
+                self.fixing.pop(key, None)
+            while lock is not None and not lock.acquire(timeout=0.5):
+                if key in hub_base._STOP_ASKED:
+                    raise hub_base.StopAsked(key)
+            self._mine.turn = lock
+            self._update(key, note="the merge fixer ended; its checks run")
+
+    def _fixer_pick(self, run: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """The account a landing's merge fixer runs on (ticket 344), measured as the queue measures room: the ticket's
+        own first when it can run one, else the freest of those that can, Claude's before others, the pool's before
+        the rest installed (as a review's, _review_pick). None: none is free."""
+        with self.hub._lock:
+            installed = {k: dict(v) for k, v in (self.hub._data.get("installed") or {}).items()}
+            q = self.hub._data["queue"]
+            load = self._load([i for i in q["items"] if i["state"] == "running"])
+            pool = hub_usage.pool(q)
+        for rv in list(self.reviews.values()):  # a running review takes a worker's place on its agent
+            load.setdefault(str(rv.get("agent") or ""), [0, 0.0])[0] += 1
+        best: tuple[tuple[Any, ...], str, dict[str, Any]] | None = None
+        for name, inst in installed.items():
+            score = self._fit(name, inst, hub_git.MERGE_FIX_MODEL, load, self.hub.now())[0] if hub_run.can_fix(inst) else None
+            if score is None:
+                continue
+            rank = (name == run.get("agent"), hub_agents.driver_for(inst).kind == "claude", name in pool, score)
+            if best is None or rank > best[0]:
+                best = (rank, name, inst)
+        return (best[1], best[2]) if best else None
 
     def _landing_begun(self, key: str, sha: str) -> None:
         """TicketRun.on_landing: its checks passed and its work goes into the checkout now. Saved as `landing` with
@@ -1590,6 +1653,13 @@ class Supervisor:
             if first:  # one alert, not one a minute
                 threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: {}".format(
                     key, hub_base.firstline(res["note"])))).start()
+            return
+        if state == "recheck" and hub_git.MERGE_WAITS in (res.get("note") or ""):  # its conflict, no account free (ticket 344)
+            now = self.hub.now()  # from a chat's landing it only needs a check's thread, which may start at once
+            at = now if item.get("state") == "handed" else now + hub_base.RECHECK_EVERY
+            self._update(key, state="recheck", ended=None, commit=res["commit"] or item.get("commit"), pid=None,
+                         pid_start=None, started=None, rechecks=None, recheck_at=at, checked=None,
+                         note=res["note"] + "; no try spent")
             return
         if state == "handed":  # the checks passed: it waits, rebased on its branch, for the chat that lands it
             self._update(key, state="handed", ended=None, commit=res["commit"], checked=res.get("checked"), pid=None,
@@ -3022,6 +3092,10 @@ class Supervisor:
             l = load.setdefault(i.get("runner"), [0, 0.0])
             l[0] += 1
             l[1] += max(0.0, hub_usage._cost(inst, hub_usage._tier(i.get("model")))[0] - rise)
+        for name in self.fixing.values():  # a merge fixer is a worker of its account
+            l = load.setdefault(name, [0, 0.0])
+            l[0] += 1
+            l[1] += hub_usage._cost(self.hub._data["installed"].get(name) or {}, hub_git.MERGE_FIX_MODEL)[0]
         return load
 
     @staticmethod
@@ -3250,11 +3324,14 @@ class Supervisor:
             landed = {i["key"] for i in q["items"] if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))}
             load, par = self._load(running), {}
             busy = {}  # repo -> the paths of each worktree ticket running in it; None for one in the checkout itself
+            aside = {}  # repo -> those a merge fixer has now: their files stay taken, their place is free (ticket 344)
             first = self._retry_first(q["items"], by)
             # one being checked or landed still holds its repo: its checks may run in the checkout itself
             for i in [i for i in q["items"] if i["state"] in hub_base.BUSY]:  # a layer ticket holds its repo against every ticket outside the stack (None)
                 busy.setdefault(i.get("repo"), []).append(
                     hub_git.claim_paths(i.get("repo"), list(i.get("paths") or [])) if i.get("tree") and not i.get("layer") else None)
+                if i["key"] in self.fixing:
+                    aside[i.get("repo")] = aside.get(i.get("repo"), 0) + 1
 
             def parallel(repo: str | None) -> int:
                 if repo not in par:
@@ -3264,7 +3341,8 @@ class Supervisor:
 
             def room(repo: str | None, paths: Iterable[str] | None) -> bool:  # a repo is free, or runs worktree tickets none of whose paths meet these
                 b = busy.get(repo) or []
-                return not b or (parallel(repo) > len(b) and None not in b
+                n = parallel(repo)  # one at a time may run in the checkout itself, where the fixed one lands: it waits
+                return not b or (n > len(b) - (aside.get(repo, 0) if n > 1 else 0) and None not in b
                                  and not any(hub_git.paths_overlap(hub_git.claim_paths(repo, paths), x) for x in b))
 
             def take(name: str, need: float) -> None:  # what this pass started counts against its agent at once

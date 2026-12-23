@@ -20,6 +20,8 @@ from unittest import mock
 from test_hub_runner import TEMPLATES, RunnerCase, git, go, make_repo
 import hub_git
 import hub_run
+import hub_undo
+import hub_unity
 import hub_usage
 import sbhub
 from sbhub import Hub, Supervisor
@@ -31,7 +33,7 @@ def tearDownModule():
     TEMPLATES.clear()
 
 
-class WorktreeTest(RunnerCase):
+class WorktreeCase(RunnerCase):
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "one/sub/")),)
 
     def setUp(self):
@@ -46,11 +48,17 @@ class WorktreeTest(RunnerCase):
         out = git(self.repo, "worktree", "list", "--porcelain")
         return [l[len("worktree "):] for l in out.splitlines() if l.startswith("worktree ")]
 
+    def workers(self, key="repo/one#1"):
+        """The ticket's worker runs: what was launched for it, its merge fixers left out."""
+        return [l for l in self.launched if l["key"] == key and not l["brief"].startswith("# Merge ")]
+
     def spread(self):
         """Each ticket on its own account."""
         self.hub.queue_item_agent("repo/one#2", "spare")
         self.hub.queue_item_agent("repo/one#3", "third")
 
+
+class WorktreeTest(WorktreeCase):
     def test_finished_worktree_tickets_land_on_the_checkout_and_their_worktrees_go(self):
         self.tick_all()
         self.spread()
@@ -76,7 +84,8 @@ class WorktreeTest(RunnerCase):
         self.assertEqual(self.open_tickets(), {})
 
     def test_a_conflicting_ticket_keeps_its_commit_and_land_again_lands_it_without_rerunning_its_worker(self):
-        # A conflicting commit lands on main while the worker runs in its worktree; TRIES_MAX=1 so it fails after try 1.
+        # A conflicting commit lands on main while the worker runs in its worktree, and the merge fixer gives up (the
+        # fake one's default): the ticket fails for the owner with tries left and no worker re-run (ticket 344).
         orig_launcher = self.hub.launcher
         conflicted = []
 
@@ -85,18 +94,25 @@ class WorktreeTest(RunnerCase):
                 conflicted.append(add_commit(self.repo, "one/done.txt", "the owner's line\n", "owner conflict"))
             return orig_launcher(inst, brief, *a, **kw)
 
-        with mock.patch.object(hub_usage, "TRIES_MAX", 1):
-            self.hub.launcher = launch_and_conflict
-            self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
-            self.hub.night_start(drain=False)  # an open run stays open when a ticket fails, so Land again is there
-            self.until(lambda: self.state_of("repo/one#1") == "failed")
+        self.assertGreater(hub_usage.TRIES_MAX, 1)
+        self.hub.launcher = launch_and_conflict
+        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        self.hub.night_start(drain=False)  # an open run stays open when a ticket fails, so Land again is there
+        self.until(lambda: self.state_of("repo/one#1") == "failed")
 
         item = self.items()["repo/one#1"]
+        [run_dir] = {Path(l["log"]).parent for l in self.launched}
+        self.assertIn("conflicts in one/done.txt", item["note"])  # the files, the fixer's report
+        self.assertIn("1-merge-main.md", item["note"])
+        self.assertIn("VERDICT: stuck", (run_dir / "1-merge-main.md").read_text())
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), conflicted[0])  # main is as it was
+        self.assertEqual((self.repo / "one" / "done.txt").read_text(), "the owner's line\n")
+        self.assertEqual(self.trees(), [str(self.repo), item["tree"]])  # the fixer's worktree is gone
         tree_head = git(item["tree"], "rev-parse", "HEAD")
         self.assertEqual(item["commit"], tree_head)
         self.assertTrue(hub_git.landing_failed(item))
         self.assertIn("conflict", item["note"])
-        self.assertEqual([l for l in self.launched if l["key"] == "repo/one#1"], self.launched[:1])
+        self.assertEqual(len(self.workers()), 1)
 
         # Once main no longer conflicts, Land again puts the ticket back to its checks and lands the kept commit
         # without starting the worker a second time.
@@ -105,7 +121,7 @@ class WorktreeTest(RunnerCase):
         self.assertEqual(self.state_of("repo/one#1"), "recheck")
         self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertIn("work for repo/one/001", (self.repo / "one" / "done.txt").read_text())
-        self.assertEqual(len([l for l in self.launched if l["key"] == "repo/one#1"]), 1)
+        self.assertEqual(len(self.workers()), 1)
 
     def test_loading_saved_state_fills_missing_commit_for_kept_worktree_with_work_only(self):
         # Start from a real saved state.json produced by Hub: a failed ticket saved before this change has a kept
@@ -288,6 +304,173 @@ class BlameTest(RunnerCase):
 
     def compiles(self):
         return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+
+
+class ConflictLandingTest(WorktreeCase):
+    """Ticket 344: a landing that conflicts with main goes to the merge fixer, not to a new worker run. The conflict is
+    a real one: main gains a commit on the file while the ticket's worker runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner = []  # the owner's commits, made as a worker starts
+        self.conflict_for = {"repo/one#1"}
+        launch = self.hub.launcher
+
+        def launcher(inst, brief, repo, model, env, log, **kw):
+            if env["SB_HUB_AGENT"] in self.conflict_for:
+                self.conflict_for.discard(env["SB_HUB_AGENT"])
+                self.owner.append(add_commit(self.repo, "one/done.txt", "the owner's line\n", "owner's change"))
+            return launch(inst, brief, repo, model, env, log, **kw)
+        self.hub.launcher = launcher
+        for k in ("FAKE_MERGE", "FAKE_MERGE_WAIT", "FAKE_MERGE_CALLS"):
+            self.addCleanup(os.environ.pop, k, None)
+        os.environ["FAKE_MERGE"] = "both"
+
+    def fixers(self):
+        return [l for l in self.launched if l["brief"].startswith("# Merge ")]
+
+    def both_sides(self):
+        text = (self.repo / "one" / "done.txt").read_text()
+        self.assertIn("the owner's line", text)
+        self.assertIn("work for repo/one/001", text)
+        self.assertNotIn("<<<<", text)
+
+    def test_a_conflict_goes_to_the_fixer_and_lands_with_both_sides_and_one_worker_run(self):
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        item = self.items()["repo/one#1"]
+        self.both_sides()
+        self.assertEqual((len(self.workers()), len(self.fixers())), (1, 1))
+        self.assertLessEqual(item.get("tries") or 0, 1)
+        sha = item["commit"]
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), sha)
+        self.assertEqual(git(self.repo, "rev-parse", sha + "^1"), self.owner[0])  # one merge on top of main
+        self.assertEqual(hub_git.main_merge(self.repo, sha), {
+            "ticket": "repo/one/001", "files": "one/done.txt", "report": "1-merge-main.md"})
+        [review] = self.reviewed  # reviewed as any landing, on the ticket's own change
+        self.assertIn("+work for repo/one/001", review["brief"])
+        self.assertNotIn("+the owner's line", review["brief"])
+        self.assertEqual(self.trees(), [str(self.repo)])
+        self.assertEqual(git(self.repo, "branch", "--list", "sb/*"), "")
+
+    def test_another_ticket_of_the_repo_starts_and_lands_while_the_fixer_runs(self):
+        self.sup.check_async = True  # as `serve` runs it: checks on threads of their own
+        go_on = self.root / "go-on"
+        os.environ["FAKE_MERGE_WAIT"] = str(go_on)
+        self.addCleanup(go_on.touch)
+        self.only(1)
+        self.until(lambda: self.sup.fixing.get("repo/one#1") and self.fixers())
+        self.assertEqual(self.state_of("repo/one#1"), "checking")
+        self.hub.queue_add(["repo/one#2"], account="spare")  # its own account: a fixer fills its place on "main"
+        self.until(lambda: self.state_of("repo/one#2") in ("landed", "done"))
+        self.assertIn("repo/one#1", self.sup.fixing)  # the fixer still runs
+        self.assertIn("work for repo/one/002", (self.repo / "two" / "done.txt").read_text())
+        b = git(self.repo, "rev-parse", "HEAD")
+        go_on.touch()
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.both_sides()  # main moved on meanwhile: merged again, on top of B, by the hub alone
+        sha = self.items()["repo/one#1"]["commit"]
+        self.assertEqual(git(self.repo, "rev-parse", sha + "^1"), b)
+        self.assertEqual((len(self.workers()), len(self.fixers())), (1, 1))
+        self.assertTrue((self.repo / "two" / "done.txt").exists())
+
+    def test_stop_ends_the_fixer_and_leaves_the_repos_lock_free(self):
+        os.environ["FAKE_MERGE_WAIT"] = str(self.root / "never")
+        self.sup.check_async = True
+        self.only(1)
+        self.until(lambda: self.sup.fixing.get("repo/one#1") and self.fixers())
+        th, tree = self.sup.checkers["repo/one#1"], self.items()["repo/one#1"]["tree"]
+        self.assertTrue(self.hub.queue_stop("repo/one#1", "not now", self.hub.state()["queue"]["version"])["ok"])
+        self.until(lambda: self.state_of("repo/one#1") == "skipped")
+        th.join(30)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(self.sup.fixing, {})
+        self.assertFalse(self.sup.repo_checks[str(self.repo)].locked())
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.owner[0])
+        self.assertEqual(self.trees(), [str(self.repo), tree])  # its work kept, the fixer's worktree gone
+
+    def test_a_codex_tickets_conflict_waits_for_a_claude_account_and_is_settled_there(self):
+        with self.hub._lock:
+            claude = self.hub._data["installed"]
+            self.hub._data["installed"] = {"cx": {"kind": "codex", "dir": str(self.root / ".codex-cx"), "model": None,
+                                                  "limited_until": None}}
+            self.hub._data["queue"]["agent"] = "cx"
+        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        self.hub.night_start(drain=False)
+        self.until(lambda: self.state_of("repo/one#1") == "recheck")
+        item = self.items()["repo/one#1"]
+        self.assertIn(hub_git.MERGE_WAITS, item["note"])
+        self.assertIn("no try spent", item["note"])
+        tries = item.get("tries")
+        self.assertEqual(self.fixers(), [])
+        self.assertEqual(git(item["tree"], "rev-parse", "HEAD"), item["commit"])  # its work is kept
+        with self.hub._lock:  # a Claude account is there again
+            self.hub._data["installed"].update(claude)
+        self.clock.t += sbhub.RECHECK_EVERY + 1
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "done"))
+        self.both_sides()
+        [worker], [fixer] = self.workers(), self.fixers()
+        self.assertEqual((worker["agent"]["kind"], fixer["agent"]["kind"]), ("codex", "claude"))
+        self.assertEqual(self.items()["repo/one#1"].get("tries"), tries)
+
+    def test_a_fixer_that_hits_its_limit_makes_way_for_another_account(self):
+        os.environ.update(FAKE_MERGE="limit,both", FAKE_MERGE_CALLS=str(self.root / "merge-calls"))
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "done"))
+        self.both_sides()
+        one, two = self.fixers()
+        self.assertNotEqual(one["agent"]["dir"], two["agent"]["dir"])
+        self.assertEqual(len(self.workers()), 1)
+
+    def test_a_handed_ticket_that_conflicts_is_settled_by_the_fixer_and_waits_for_its_chat_again(self):
+        self.conflict_for = set()  # main moves only once the ticket waits for its chat
+        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        self.hub.night_start(drain=False)
+        self.hub.join("int-1", "integrator")
+        self.until(lambda: self.state_of("repo/one#1") == "handed")
+        main = add_commit(self.repo, "one/done.txt", "the owner's line\n", "owner's change")
+        self.hub.integrate("repo/one#1", "int-1", "land", "reads well")
+        self.until(lambda: self.fixers() and self.state_of("repo/one#1") == "handed")
+        self.assertEqual(self.items()["repo/one#1"]["handed"]["to"], "int-1")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), main)  # nothing lands before the chat has seen the merge
+        self.hub.integrate("repo/one#1", "int-1", "land", "still reads well")
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.both_sides()
+        self.assertEqual((len(self.workers()), len(self.fixers())), (1, 1))
+
+    def test_checks_that_fail_on_the_settled_merge_stop_it_for_the_owner(self):
+        # the merge the fixer made breaks a check that passed before it: no worker is run on what it did not write
+        self.sb("mapset", "repo/one", "checks=test ! -e broken.txt")
+        os.environ["FAKE_MERGE"] = "break"
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "failed")
+        item = self.items()["repo/one#1"]
+        for said in ("broken.txt", "one/done.txt", "1-merge-main.md", item["branch"]):
+            self.assertIn(said, item["note"])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.owner[0])
+        self.assertEqual(item["commit"], git(item["tree"], "rev-parse", "HEAD"))
+        self.assertEqual(len(self.workers()), 1)
+
+    def test_backing_out_a_landing_made_by_a_merge_takes_out_its_own_changes_only(self):
+        # the real landing, made by the fixer flow, then a later commit of main's on another file
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        sha = self.items()["repo/one#1"]["commit"]
+        later = add_commit(self.repo, "two/later.txt", "later\n", "a later change")
+        got = hub_run.landing_of(self.repo, ["one/done.txt"], later)
+        self.assertEqual((got["key"], got["before"], got["sha"]), ("repo/one#1", self.owner[0], sha))
+        tree, branch = self.root / "again", "sb/again"
+        err = hub_undo.undo_landing({**got, "repo": str(self.repo), "tree": str(tree), "branch": branch}, "it broke")
+        self.assertIsNone(err)
+        self.assertEqual((self.repo / "one" / "done.txt").read_text(), "the owner's line\n")
+        self.assertTrue((self.repo / "two" / "later.txt").exists())
+        self.assertEqual(git(self.repo, "diff", self.owner[0], "HEAD", "--", "one"), "")
+        # its work is on its branch again, on top of the revert, for its next landing
+        self.assertEqual(git(tree, "rev-parse", "HEAD^"), git(self.repo, "rev-parse", "HEAD"))
+        text = (tree / "one" / "done.txt").read_text()
+        self.assertIn("work for repo/one/001", text)
+        self.assertIn("the owner's line", text)
+        self.assertIn("Ticket: repo/one/001", git(tree, "log", "-1", "--format=%B"))
 
 
 def temp_repo(case, name="r"):
@@ -478,6 +661,35 @@ class RekeyTest(unittest.TestCase):
         h._rekey([{"map": "repo/one", "num": 1}])
         self.assertEqual(items[0]["key"], "repo/one#1")
         h._save.assert_not_called()
+
+
+class UnityBundleConflictTest(unittest.TestCase):
+    """A Unity bundle's ticket that conflicts with main costs no try: it waits to land alone, through the merge fixer."""
+
+    def test_the_conflicting_ticket_is_a_recheck_with_its_commit_kept(self):
+        repo = temp_repo(self)
+        base = git(repo, "rev-parse", "HEAD")
+        work = repo.parent / "work"
+        git(repo, "worktree", "add", "-q", "-b", "sb/work", str(work), base)
+        sha = add_commit(work, "one/done.txt", "work\n", "A\n\nTicket: repo/one/001")
+        main = add_commit(repo, "one/done.txt", "the owner's line\n", "owner")
+        t = {"map": "repo/one", "num": 1, "title": "A", "repo": str(repo), "paths": ["one/"], "checks": []}
+        sup, b = mock.Mock(), {"keys": ["repo/one#1"], "done": []}
+        sup.hub.home = repo.parent / "hub"
+        sup._member_item.side_effect = lambda item, run, t, tree, branch: {"key": "repo/one#1", "tree": tree}
+        sup.runner.result.side_effect = lambda item, state, note, run, sha=None, checks=(): {
+            "state": state, "note": note, "commit": sha}
+        kind = object.__new__(hub_unity.UnityKind)
+        with mock.patch.object(hub_unity.UnityKind, "record", return_value=None), \
+                mock.patch.object(hub_unity, "owner_in_unity", return_value=""):
+            kind.land_bundle(sup, {"key": "repo/one#1", "repo": str(repo)}, {"folder": str(repo.parent), "log": "x"},
+                             b, [t], {"repo/one#1": sha}, False, None, False)
+        [done] = b["done"]
+        self.assertEqual((done["res"]["state"], done["res"]["commit"]), ("recheck", sha))
+        self.assertIn(hub_git.MERGE_WAITS, done["res"]["note"])
+        self.assertIn("one/done.txt", done["res"]["note"])
+        sup.runner.again.assert_not_called()
+        self.assertEqual(git(repo, "rev-parse", "HEAD"), main)
 
 
 class HeldBuildsTest(unittest.TestCase):

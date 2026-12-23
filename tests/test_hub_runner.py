@@ -2501,7 +2501,7 @@ class ReviewRetryTest(RunnerCase):
         self.assertEqual(len(rv), 2)
         self.assertIn("Commits {} (the first try) and {} (the second try)".format(first, second), rv[1])
         self.assertIn("judge both tries' commits together", rv[1])
-        self.assertIn("show {} {}`".format(first, second), rv[1])
+        self.assertIn("show --first-parent {} {}`".format(first, second), rv[1])
         self.assertNotIn(1, self.open_tickets())  # resolved
         done = self.ticket_text(1)
         self.assertIn(second, done)
@@ -2560,7 +2560,7 @@ class ReviewRetryTest(RunnerCase):
         self.assertEqual(len(rv), 3)
         self.assertIn("This is the ticket's third and last try.", rv[2])
         self.assertIn("Commits {}, {} and {} (each try's, oldest first)".format(first, second, third), rv[2])
-        self.assertIn("show {} {} {}`".format(first, second, third), rv[2])
+        self.assertIn("show --first-parent {} {} {}`".format(first, second, third), rv[2])
         self.assertNotIn(1, self.open_tickets())  # resolved
 
     def test_the_third_try_goes_after_everything_else_queued(self):

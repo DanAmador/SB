@@ -103,6 +103,37 @@ class ChatTakeTest(RunnerCase):
         self.assertIn("sbhub.py done repo/one#1 --agent chat-a", "\n".join(back_lines("chat-a", [item])))
         self.assertEqual(self.launched, [])
 
+    def conflict(self, text):
+        """The owner commits another version of the ticket's file to main."""
+        f = Path(self.repo) / "one" / "done.txt"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+        git(self.repo, "add", "one/done.txt")
+        git(self.repo, "commit", "-q", "-m", "owner's change")
+
+    def test_a_chats_own_conflict_goes_back_to_it_with_no_fixer_and_lands_once_the_chat_merged(self):
+        # ticket 344: the chat is there to settle it, so no merge fixer runs and no try is spent
+        self.start(1)
+        self.hub.join("chat-a", "implementer")
+        got = self.hub.take_ticket("chat-a", "repo/one#1")
+        self.build(got)
+        self.conflict("the owner's line\n")
+        self.hub.ticket_done("chat-a", "repo/one#1")
+        self.until(lambda: "chat_back" in self.items()["repo/one#1"])
+        item = self.items()["repo/one#1"]
+        self.assertEqual((item["state"], item["runner"], item["tries"]), ("running", sbhub.CHAT_RUNNER, 0))
+        for said in ("one/done.txt", "Merge main into " + got["branch"], got["tree"]):
+            self.assertIn(said, item["chat_back"])
+        self.assertNotIn("fixer", item["chat_back"])
+        self.assertEqual(self.launched, [])
+        self.assertEqual(git(got["tree"], "status", "--porcelain"), "")  # its worktree is as the chat left it
+        subprocess.run(["git", "-C", got["tree"], "merge", "-q", "main"], capture_output=True)  # stops on the conflict
+        (Path(got["tree"]) / "one" / "done.txt").write_text("the owner's line\nbuilt by a chat\n")
+        git(got["tree"], "commit", "-q", "-am", "merge main")
+        self.hub.ticket_done("chat-a", "repo/one#1")
+        self.until(lambda: self.state_of("repo/one#1") in ("landed", "review", "done"))
+        self.assertEqual((self.repo / "one" / "done.txt").read_text(), "the owner's line\nbuilt by a chat\n")
+
     def test_a_chat_that_leaves_gives_its_ticket_back_and_a_worker_goes_on_from_its_work(self):
         self.start(1)
         self.hub.join("chat-a", "implementer")

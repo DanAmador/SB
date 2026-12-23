@@ -853,7 +853,7 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
                        f"earlier review ({redo.get('review') or 'not kept'}) and the second built on it: judge both "
                        f"tries' commits together, as one piece of work, against the Done when.") if redo else "",
         "commit_line": commit_line,
-        "diff_cmd": "`git -C {} show {}`".format(repo, " ".join(shas)) if shas else "",
+        "diff_cmd": "`git -C {} show --first-parent {}`".format(repo, " ".join(shas)) if shas else "",
         "diff": diff.strip() or "(no change)", "report_path": str(report_path),
         "report": report_text.strip() or "(the worker wrote no report)", "review_file": str(review_file),
         "play": "### Its In Play lines\n\n{}\n\nIts screenshots go in: {}\n".format(
@@ -1123,14 +1123,24 @@ def _owned_test(f, paths):
 def _merged_top(repo, sha, run):
     """The commit to land for the ticket commit `sha` (ticket 308): HEAD when every commit after `sha` on the
     branch's own line is a merge (main merged in to clear conflicts), else `sha`. A merge carries no trailer, and
-    landing the older commit would leave main's newest commits out, so the landing raced main and gave up."""
-    r = run(["git", "-C", str(repo), "rev-list", "--first-parent", f"{sha}..HEAD"], capture_output=True, text=True)
+    landing the older commit would leave main's newest commits out, so the landing raced main and gave up. A merge the
+    hub wrote to settle a landing's conflict (hub_git.landing_merge_msg, ticket 344) has main as its first parent:
+    the branch's own line goes on at its second."""
+    head, top = "", "HEAD"
+    while True:
+        r = run(["git", "-C", str(repo), "log", "-1", "--format=%H %P%x1f%B", top], capture_output=True, text=True)
+        ids, _, body = (r.stdout or "").partition("\x1f")
+        ids = ids.split() if r.returncode == 0 else []
+        if len(ids) < 3 or not re.search(r"^Conflict-of: ", body, re.M):
+            break
+        head, top = head or ids[0], ids[2]
+    r = run(["git", "-C", str(repo), "rev-list", "--first-parent", f"{sha}..{top}"], capture_output=True, text=True)
     line = [c for c in (r.stdout or "").split() if c] if r.returncode == 0 else []
     if not line:
-        return sha
-    plain = run(["git", "-C", str(repo), "rev-list", "--first-parent", "--no-merges", f"{sha}..HEAD"],
+        return head or sha
+    plain = run(["git", "-C", str(repo), "rev-list", "--first-parent", "--no-merges", f"{sha}..{top}"],
                 capture_output=True, text=True)
-    return line[0] if plain.returncode == 0 and not (plain.stdout or "").strip() else sha
+    return (head or line[0]) if plain.returncode == 0 and not (plain.stdout or "").strip() else sha
 
 
 def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None, unity=None):

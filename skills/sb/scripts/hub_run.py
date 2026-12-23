@@ -10,7 +10,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, TypeVar, cast
@@ -327,7 +329,8 @@ def landing_of(repo: str | Path, files: Sequence[str], upto: str, since: str | N
     # the Ticket line, wherever it sits in the message (a worker may put Co-Authored-By after it)
     rows = [r.split("\x1f") for r in hub_git._git(repo, "log", "--first-parent", "-n", "400", span, "--format=%H\x1f%B\x1e")
             .split("\x1e")]
-    rows = [(r[0].strip(), (re.findall(r"^Ticket: *(\S+) *$", r[1], re.M) or [""])[-1])
+    # a merge the hub wrote to settle the ticket's conflict (hub_git.landing_merge_msg) is that ticket's landing too
+    rows = [(r[0].strip(), (re.findall(r"^(?:Ticket|Conflict-of): *(\S+) *$", r[1], re.M) or [""])[-1])
             for r in rows if len(r) == 2 and r[0].strip()]
     at = next((n for n, (sha, _) in enumerate(rows) if sha == last), None)
     if at is None or not rows[at][1]:
@@ -672,6 +675,12 @@ def stop_of(run: Mapping[str, Any], now: float) -> StopRecord | None:
     return None if until is None else {"kind": "limit", "agent": run["agent"], "until": until}
 
 
+def can_fix(inst: Mapping[str, Any]) -> bool:
+    """Whether an installed agent can run a landing's merge fixer: it must commit the merge itself."""
+    drv = hub_agents.driver_for(inst)
+    return drv.kind not in hub_usage.NO_SESSION and not drv.hub_commits(inst)
+
+
 def judged_while_down(t: Mapping[str, Any], over: bool) -> bool:
     """A ticket judged even while its repo's tool does not answer: a research ticket has no stage (ticket 193), and
     a run past its limit fails whatever the tool says. Any other waits, no try spent (ticket 189)."""
@@ -704,6 +713,12 @@ class TicketRun:
         # (key, sha): its checks passed and its work goes into the checkout or its layer now. The Supervisor saves
         # the item as `landing` with the commit, so a restart knows a landing that already happened
         self.on_landing: Callable[[str, str], object] = lambda key, sha: None
+        # a landing's conflict (ticket 344): the account its merge fixer runs on, (name, entry) or None when none is free;
+        # `aside(key, name)` is held while it runs: the Supervisor's lets go of the repo's lock meanwhile; `cut_off`
+        # hears of an account that stopped at its limit or logged out
+        self.fixer_agent: Callable[[Mapping[str, Any]], tuple[str, dict[str, Any]] | None] = self._any_fixer
+        self.aside: Callable[[str, str], AbstractContextManager[object]] = lambda key, name: nullcontext()
+        self.cut_off: Callable[[StopRecord], object] = lambda stop: None
         self.kinds = hub_kinds.Kinds()  # what each repo's kind adds to its runs (hub_kinds; the one place it is picked)
 
     @staticmethod
@@ -999,7 +1014,8 @@ class TicketRun:
             reason += "\n" + saved[0].upper() + saved[1:] + "."
         if passed is None:
             return self.result(item, "recheck", reason.splitlines()[0], run, sha, checks)
-        if run.get("stack_failed"):  # its work is on its layer: no try can undo that, the owner merges up by hand
+        # its work is on its layer, or its conflict was not settled (ticket 344): the owner's, never a worker's again
+        if run.get("stack_failed") or run.get("merge_failed"):
             return self.fail(item, run, reason, sha, checks)
         if tree and not passed:
             reason += "\nIts work stays on branch {} in {}.".format(branch, tree)
@@ -1099,25 +1115,31 @@ class TicketRun:
             run["agent"], why, "" if auth else " (until {})".format(hub_usage._hm(until)))
         return {**self.result(item, "stopped", note, run, checks=checks, stop=stop), "stops": stops}
 
-    def hand(self, t: Mapping[str, Any], run: Mapping[str, Any], tree: str) -> Landed:
+    def hand(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> Landed:
         """(passed, reason, sha, checks) of a worktree ticket handed to a chat: its commits rebased onto the
         checkout's newest commit and its checks run there, in its worktree; nothing lands."""
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
         checks: list[CheckRecord] = []
         layer = sbqueue.layer_of(t)
-        head = hub_git.layer_tip(t["repo"], layer) if layer else hub_git._git(t["repo"], "rev-parse", "HEAD")
+        if not layer:
+            stops = self._on_main(t, run, tree)
+            if stops:
+                return stops[0], "could not hand it over: " + stops[1], stops[2], checks
+        head = hub_git.layer_tip(t["repo"], layer) if layer else hub_git._git(tree, "merge-base", "HEAD", hub_git._git(
+            t["repo"], "rev-parse", "HEAD"))
         why = (hub_git.rebase_tree(tree, head, "its layer " + layer if layer else "the checkout's branch") if head else
                "its layer branch {} is gone".format(layer) if layer else "the checkout has no commit")
         if why:
             return False, "could not hand it over: " + why, hub_git.worktree_commit(tree, t["repo"], head) if head else None, checks
         passed, reason, sha = sbqueue.verdict({**t, "checks": sbqueue.before_landing(t["checks"])}, tree, head,
                                               run=hub_base._recording(checks), report=report, first_base=run.get("first_base"))
-        return passed, reason, sha, checks
+        return self._as_merged(t, run, tree, passed, reason, sha) + (checks,)
 
     def landed_by(self, item: Mapping[str, Any], run: dict[str, Any], ask: Mapping[str, Any]) -> RunResult:
         """The result of landing a handed ticket its chat reviewed (ticket 172): landed like any worktree ticket, then
         resolved as the chat's review (no Opus review follows); one that could not land yet waits for the chat again."""
         t, tree = run["t"], run.get("tree")
+        run["no_fixer"] = True  # this runs in the queue's own pass, which never waits for a merge fixer
         changed = self.done_when_changed(item, run)
         if changed:  # ticket 268: nothing lands while its Done when is not the one its run was handed
             return changed
@@ -1126,11 +1148,13 @@ class TicketRun:
         if run.get("integrate"):  # its stage starts, as for any landing
             return {**self.result(item, "integrate", self.stage_starts(t), run, sha, checks),
                     "integrate": run["integrate"], "t": t}
+        if passed is None and hub_git.MERGE_WAITS in reason:  # settled on its check's thread, then the chat's again
+            return self.result(item, "recheck", hub_base.firstline(reason), run, sha, checks)
         if passed is None:
             return {**self.result(item, "handed", "not landed yet ({}); ask again".format(hub_base.firstline(reason)),
                                   run, sha, checks),
                     "checked": reason, "to": ask["by"]}
-        if run.get("stack_failed"):
+        if run.get("stack_failed") or run.get("merge_failed"):
             return self.fail(item, run, reason, sha, checks)
         if not passed:
             return self.again(item, run, reason, sha, checks)
@@ -1180,6 +1204,7 @@ class TicketRun:
         to `to`, or, with no chat to hand it to, landed the hub's way (its map's Opus review judges it). One whose
         checks fail or could not run is `chat`: back to the chat that builds it, its work kept, no try spent."""
         t, tree, chat = run["t"], run["tree"], item.get("agent")
+        run["no_fixer"] = "chat"  # the chat is still there: it settles a conflict itself
         passed, reason, sha, checks = (self.hand if to else self.land)(t, run, tree)
         self.report_checks(t, run, passed, reason, sha, checks)
         if passed and to:
@@ -1354,10 +1379,11 @@ class TicketRun:
             locked = locked or ("" if nothing or not run.get("recheck") else self.held_up(t, touched))
             if locked:  # before its checks run: they would only run again once the lock is gone
                 return None, "could not land yet: " + locked, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
-            head = hub_git._git(t["repo"], "rev-parse", "HEAD")
-            why = hub_git.rebase_tree(tree, head) if head else "the checkout has no commit"
-            if why:
-                return False, "could not land: " + why, hub_git.worktree_commit(tree, t["repo"], head) if head else None, checks
+            stops = self._on_main(t, run, tree)
+            if stops:
+                return stops[0], ("could not land: " if stops[0] is False else "could not land yet: ") + stops[1], stops[2], checks
+            # what it sits on: main may have moved since, which the fast-forward below finds (MOVED)
+            head = hub_git._git(tree, "merge-base", "HEAD", hub_git._git(t["repo"], "rev-parse", "HEAD"))
             # main moved while its checks ran: when no file main gained since is one of its own or beside one, it lands
             # on top at once, unchecked again; the after-landing checks judge the two together (they back it out)
             gained = set(hub_git._git(t["repo"], "diff", "--name-only", checked, head).split()) if checked else None
@@ -1376,10 +1402,12 @@ class TicketRun:
                 passed, reason, sha = sbqueue.verdict(first, tree, head, run=hub_base._recording(checks), report=report,
                                                         first_base=run.get("first_base"))
                 checked = head
+            passed, reason, sha = self._as_merged(t, run, tree, passed, reason, sha)
             elsewhere = broken_elsewhere(reason, hub_git._git(tree, "diff", "--name-only", head, sha).split()) \
                 if passed is False and sha else []
             if elsewhere and self.check_main(t["repo"], {"cmd": _failed_cmd(reason), "after": False}, head) is False:
                 # the newest commit it was rebased on does not build either: not this ticket's try
+                run.pop("merge_failed", None)
                 self.build_mark(t["repo"], errors=compile_errors(reason)[1], by=sbqueue.key(t), held={
                     "cmd": _failed_cmd(reason), "after": False, "files": elsewhere, "head": head,
                     "at": self.hub.now()})
@@ -1406,7 +1434,7 @@ class TicketRun:
             if landing and why is None:
                 failed = self.after_landing(landing, after, checks)  # pyright: ignore[reportArgumentType]  # landing is the dict here; pyright widens it with list
                 if failed:
-                    return failed + (sha, checks)
+                    return self._as_merged(t, run, t["repo"], failed[0], failed[1], sha) + (checks,)
             elif locked:
                 self.hub.unlock(kind.lock(t["repo"]), hub_git._landing_by(locked))  # pyright: ignore[reportArgumentType]  # locked is a landing dict here; untyped caller widens it with list
             if why == hub_git.MOVED:
@@ -1419,7 +1447,200 @@ class TicketRun:
                 return False, "could not land: " + why, sha, checks
             hub_git.drop_tree(t["repo"], tree, run.get("branch") or "")
             return passed, reason, sha, checks
-        return False, "could not land: the checkout kept gaining commits ({} tries)".format(hub_git.LAND_TRIES), sha, checks
+        return (None if hub_git.main_merge(tree) else False,  # a settled conflict never costs a try
+                "could not land: the checkout kept gaining commits ({} tries)".format(hub_git.LAND_TRIES), sha, checks)
+
+    # ---- a landing that conflicts with main (ticket 344): the merge fixer settles it on the ticket's branch ----
+
+    def _on_main(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> tuple[bool | None, str, str | None] | None:
+        """The ticket's worktree brought on top of the checkout's newest commit: rebased, or, when that conflicts or its
+        branch holds an earlier settled conflict, main merged into its branch (_settle), again while main moves on.
+        None once it is, else (passed, why, sha): None waits with no try spent, False with run["merge_failed"] is the
+        owner's to settle, any other False is a failed try."""
+        repo = t["repo"]
+        for _ in range(2 * hub_git.LAND_TRIES):
+            head = hub_git._git(repo, "rev-parse", "HEAD")
+            if not head:
+                return False, "the checkout has no commit", None
+            if hub_git._git_run(tree, "merge-base", "--is-ancestor", head, "HEAD")[0] == 0:
+                return None
+            if not hub_git.merged_since(tree, head):
+                why = hub_git.rebase_tree(tree, head)
+                if not why:
+                    return None
+                if not why.startswith(hub_git.CONFLICT):
+                    return False, why, hub_git.worktree_commit(tree, repo, head)
+            stops = self._settle(t, run, tree, head)
+            if stops:
+                return stops + (hub_git.worktree_commit(tree, repo, head),)
+        return None, "main kept gaining commits while its conflict was settled", hub_git._git(tree, "rev-parse", "HEAD") or None
+
+    def _settle(self, t: Mapping[str, Any], run: dict[str, Any], tree: str, head: str) -> tuple[bool | None, str] | None:
+        """Main's commit `head` merged into the ticket's branch in a worktree of its own (hub_git.merge_fixed), a
+        conflict settled there by the merge fixer. Only the ticket's branch moves. None once it did, else (passed, why)
+        as _on_main gives them. The landing checks it afterwards, as any commit."""
+        repo, num = t["repo"], int(t["num"])
+        branch = run.get("branch") or hub_git._git(tree, "symbolic-ref", "--short", "HEAD")
+        main = hub_git._git(repo, "symbolic-ref", "-q", "--short", "HEAD") or "main"
+        folder = Path(run["log"]).parent if run.get("log") else Path(self.hub.home)
+        patch = hub_git.set_aside(tree)  # what is unsaved there is not the ticket's work, and would stop the move
+        try:
+            for _ in range(hub_git.LAND_TRIES):  # an account that stops at its limit makes way for the next
+                tip = hub_git._git(tree, "rev-parse", "HEAD")
+                earlier = hub_git.merged_since(tree, head) or {}
+                n = 1
+                while (report := folder / "{}-merge-main{}.md".format(num, "-{}".format(n) if n > 1 else "")).exists() \
+                        or report.with_suffix(".log").exists():
+                    n += 1
+                ticket = "{}/{:03d}".format(t["map"], num)
+                stem = Path(hub_git.tree_of(self.hub.home, repo, t["map"], num)[0])
+                # a name of its own each time: a fixer a restarted hub left behind never writes into the next one's
+                where = stem.parent / "merge-main-{}-{}".format(stem.name, uuid.uuid4().hex[:6])
+                state: dict[str, Any] = {}
+
+                def fixer(at: str | Path, clash: list[str]) -> str | None:
+                    state["files"] = clash
+                    return self._run_landing_fixer(t, run, main, branch, head, tip, clash, at, report, state)
+
+                def msg(clash: list[str]) -> str:
+                    files = [f for f in earlier.get("files", "").split(", ") if f] + state.get("files", [])
+                    return hub_git.landing_merge_msg(branch, ticket, list(dict.fromkeys(files)),
+                                                     report if "files" in state else earlier.get("report"))
+                why = hub_git.merge_fixed(repo, main, branch, head, tip, [], where, [], fixer, report, msg=msg)
+                if not why:
+                    hub_git.follow_submodules(repo, tree, tip, hub_git._git(tree, "rev-parse", "HEAD"))
+                    patch = None  # kept beside the worktree, as after a rebase
+                    return None
+                if state.get("next"):
+                    continue
+                if state.get("waits"):
+                    return None, state["waits"]
+                run["merge_failed"] = True
+                return False, "{}. No worker runs again for it: its work stays on branch {} in {}. Merge main into it " \
+                              "there, then press Recheck.".format(why, branch, tree)
+            return None, "{}: every account it was given stopped".format(hub_git.MERGE_WAITS)
+        finally:
+            if patch and hub_git._git_run(tree, "apply", "--index", str(patch))[0] == 0:
+                patch.unlink(missing_ok=True)
+
+    def _as_merged(self, t: Mapping[str, Any], run: dict[str, Any], tree: str, passed: bool | None, reason: str,
+                   sha: str | None) -> tuple[bool | None, str, str | None]:
+        """A verdict on a branch that ends in a settled conflict: the merge is the commit that lands, its reason names
+        the files and the fixer's report, and a check that fails on it is the owner's, never a worker's
+        (run["merge_failed"]). Any other verdict is given back as it is. After a landing `tree` is the checkout."""
+        tip = sha if tree == t["repo"] else hub_git._git(tree, "rev-parse", "HEAD")
+        got = hub_git.main_merge(tree, tip) if sha and tip else None
+        if not got:
+            return passed, reason, sha
+        folder = Path(run["log"]).parent if run.get("log") else Path(self.hub.home)
+        said = "its conflict with main in {} was settled by the merge fixer ({})".format(
+            got["files"], folder / got["report"])
+        if passed is False:
+            run["merge_failed"] = True
+            said += "; what failed is that merge, so no worker runs again: its work stays on branch {} in {}".format(
+                run.get("branch"), run.get("tree"))
+        return passed, "{}\n{}.".format(reason, said[:1].upper() + said[1:]), tip
+
+    def stage_again(self, item: Mapping[str, Any], run: dict[str, Any], landing: Mapping[str, Any], reason: str,
+                    checks: Sequence[CheckRecord]) -> RunResult:
+        """A landing its stage or the checks after it backed out: another try, or, when it was a settled conflict
+        (_as_merged), the owner's, with no worker run again."""
+        run = {**run, "tree": landing.get("tree"), "branch": landing.get("branch")}
+        _, reason, sha = self._as_merged(run["t"], run, landing["repo"], False, reason, landing["sha"])
+        return (self.fail if run.get("merge_failed") else self.again)(item, run, reason, sha, checks)
+
+    def _any_fixer(self, run: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """fixer_agent with no queue behind it: the ticket's own agent when it can run the fixer, else the first
+        installed one that can."""
+        with self.hub._lock:
+            installed = {k: dict(v) for k, v in (self.hub._data.get("installed") or {}).items()}
+        own = run.get("agent") or ""
+        entries = [(own, dict(run.get("inst") or installed.get(own) or {}))] + sorted(installed.items())
+        return next(((n, e) for n, e in entries if e and can_fix(e)), None)
+
+    def _run_landing_fixer(self, t: Mapping[str, Any], run: Mapping[str, Any], main: str, branch: str, head: str, tip: str,
+                           files: Sequence[str], tree: str | Path, report: Path, state: dict[str, Any]) -> str | None:
+        """Start the merge fixer of a landing's conflict in `tree` and wait for it, the repo's lock let go meanwhile
+        (`aside`): None when it ended by itself, else why not. state["waits"]: why the ticket waits instead of
+        stopping for the owner; state["next"]: its account stopped, so another one is tried."""
+        key, named = sbqueue.key(t), ", ".join(files[:5])
+
+        def waits(why: str) -> str:
+            state["waits"] = "{} ({}): {}".format(hub_git.MERGE_WAITS, named, why)
+            return why
+        if run.get("no_fixer") == "chat":  # no fixer comes: the chat that builds it is told what to do
+            state["waits"] = "its commits conflict with {} on {} in {}. Merge {} into {} in its worktree {}, settle " \
+                             "it there, then say it is done again".format(head[:9], main, named, main, branch, run.get("tree"))
+            return state["waits"]
+        if run.get("no_fixer"):
+            return waits("it runs next")
+        if self.stopping():
+            return waits("the hub is stopping")
+        got = self.fixer_agent(run)
+        if not got:
+            return waits("no account that can run it is free")
+        name, inst = got
+        lines = sbqueue.before_landing(t["checks"])
+        brief = hub_git.LAND_FIX.read_text(encoding="utf-8").format(
+            low=main, up=branch, repo_name=Path(t["repo"]).name, tree=tree, repo=t["repo"], title=t["title"],
+            sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3="{:03d}".format(int(t["num"])),
+            files=", ".join("`{}`".format(f) for f in files) or "(git named none)", low_sha=head, up_sha=tip,
+            base_sha=hub_git._git(t["repo"], "merge-base", head, tip) or tip,
+            worker_report=report.with_name("{}.md".format(int(t["num"]))),
+            checks="\n".join("   - `{}`".format(c) for c in lines) or
+            "   - (none: the ticket names no checks; it must still build)", minutes=hub_git.MERGE_FIX_MINUTES, out=report)
+        env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
+               "SB_HUB_RUN": str(report.parent)}
+        log = report.with_suffix(".log")
+        with self.aside(key, name):
+            try:
+                p = self.hub.launcher(inst, brief, str(tree), hub_git.MERGE_FIX_MODEL, env, str(log))
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+                state["waits"] = "the merge fixer could not start on {}: {}".format(name, e)
+                return state["waits"]
+            ended = self._wait_fixer(p)
+        if ended == "the hub is stopping":
+            return waits(ended)
+        stop = stop_of({"log": str(log), "agent": name}, self.hub.now()) if not report.is_file() else None
+        if stop:  # not the conflict's fault: the next free account starts afresh
+            self.cut_off(stop)
+            state["next"] = True
+            return "stopped " + STOP_WHY[stop["kind"]]
+        if ended:
+            return ended
+        try:
+            said = report.read_text(encoding="utf-8", errors="replace").rstrip().splitlines()[-1:]
+        except OSError:
+            said = []
+        return "said it is stuck" if said and said[0].strip().endswith("VERDICT: stuck") else None
+
+    def _wait_fixer(self, p: subprocess.Popen[Any]) -> str | None:
+        """Wait for a landing's merge fixer: None when it ended by itself, else why it was stopped. The owner's Stop ends
+        it as it ends a check (hub_base.stop_checks) and raises StopAsked."""
+        key = getattr(hub_base._CHECKING, "key", None)
+        end = time.time() + hub_git.MERGE_FIX_MINUTES * 60
+        with hub_base._CHECK_LOCK:
+            asked = key in hub_base._STOP_ASKED
+            if key is not None:
+                hub_base._LIVE_CHECKS.setdefault(key, set()).add(p)
+        try:
+            while not asked:
+                try:
+                    p.wait(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self.stopping():
+                        return "the hub is stopping"
+                    if time.time() >= end:
+                        return "ran past {} minutes and was stopped".format(hub_git.MERGE_FIX_MINUTES)
+        finally:
+            hub_agents._kill_group(p, grace=3 if p.poll() is None else 0)  # also whatever it left running
+            with hub_base._CHECK_LOCK:
+                hub_base._LIVE_CHECKS.get(key or "", set()).discard(p)
+                asked = key in hub_base._STOP_ASKED
+        if asked:
+            raise hub_base.StopAsked(key)
+        return None
 
     def stage_starts(self, t: Mapping[str, Any]) -> str:
         """A landed ticket's note as its kind's stage starts."""
@@ -1836,7 +2057,9 @@ class TicketRun:
             shas = [c for c in dict.fromkeys((*hub_usage.redo_commits(redo), sha)) if c]
             diff = ""
             for c in shas:
-                rc2, one, err2 = hub_git._git_run(t["repo"], "show", "--stat", "--patch", "--format=fuller", c)
+                # --first-parent: a merge that settled a conflict shows the ticket's own change, not main's (ticket 344)
+                rc2, one, err2 = hub_git._git_run(t["repo"], "show", "--first-parent", "--stat", "--patch",
+                                                  "--format=fuller", c)
                 if rc2 != 0:
                     raise ValueError("git show {} failed: {}".format(c[:9], hub_base.firstline(err2)))
                 diff += one

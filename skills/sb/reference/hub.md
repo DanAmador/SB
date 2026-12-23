@@ -388,11 +388,13 @@ Finished work has one door into a repo's session branch. Seven rules, each held 
    Tests: `test_chat_guard.py` `test_a_commit_in_the_main_folder_of_a_running_repo_is_refused`, and
    `test_hub_runner.py` `test_a_landing_refused_over_unsaved_files_rechecks_naming_them_and_touches_nothing`.
 3. **Landing is one move.** Rebase onto the session branch in the ticket's own worktree, run its checks there,
-   then fast-forward the session branch. No stash, no merge commit, no reset, no restoring files.
+   then fast-forward the session branch. No stash, no reset, no restoring files, and no merge commit but the one
+   that settles a conflict (below).
    Test: `test_hub_runner.py` `test_once_the_file_is_cleared_its_recheck_lands_it_rebased_onto_the_moved_branch`.
 4. **Undo names its commits.** A back-out is one revert of exactly the ticket's commits and its integrator's, each
    on an `Undoes:` line, never "everything since"; the ticket's own commits are then put back on its branch by
-   id, so its next try carries them. A stage a restarted hub adopts lands or backs out the same way.
+   id, so its next try carries them (a landing that settled a conflict goes back as one commit with its own change).
+   A stage a restarted hub adopts lands or backs out the same way.
    Tests: `test_hub_unity_stage.py` `test_a_back_out_undoes_only_the_ticket_and_its_integrator_never_a_commit_made_meanwhile`,
    and `test_a_running_stage_adopted_after_a_restart_backs_out_by_name_and_the_retry_carries_its_work`.
 5. **Work lives in one place until it lands: its own branch.** No `save/` branches, no stashes. A branch or
@@ -403,6 +405,35 @@ Finished work has one door into a repo's session branch. Seven rules, each held 
 7. **The hub never switches on its own code mid-landing.** A landed hub change waits until no landing of that
    repo runs, then switches on with one build and one restart.
    Test: `test_hub_rebuild.py` `test_it_waits_while_a_ticket_of_the_repo_is_landing`.
+
+### When a landing conflicts
+
+A ticket whose commits conflict with the session branch costs no try and no new worker run (ticket 344).
+
+1. **The merge fixer settles it.** It is the agent that settles conflicts in a stack, with a brief of its own
+   (`templates/merge-landing.md`). It works in its own worktree, merges the session branch's newest commit into the
+   ticket's branch, and settles only the conflict. Its report is `<num>-merge-main.md` in the run folder.
+2. **Only the ticket's branch moves.** The hub takes one merge commit of the two tips, nothing else, and writes it
+   again with the session branch as its first parent and three lines: `Conflict-of:`, `Conflict-in:` and
+   `Conflict-report:`. So `<sha>^..<sha>` is the ticket's own change, for its review, its stamp and its back-out.
+3. **Then it lands as any ticket does**: before-landing checks, after-landing checks, the Unity stage, the review.
+   If the session branch moved on meanwhile, the hub merges it in again, and the fixer runs only on a new conflict.
+4. **Others go on.** The fixer runs without the repo's lock, so other tickets start and land. The ticket's own paths
+   stay taken. A repo that runs one ticket at a time starts no other until it is settled.
+5. **Which account.** The ticket's own when it can commit a merge, else another that can, Claude's first. A
+   Codex worker in its sandbox cannot, so its conflict goes to a Claude account. With none free the ticket waits
+   as `recheck`, no try spent.
+6. **When it is not settled**, the ticket fails for the owner and no worker runs again. That is when the fixer says
+   `VERDICT: stuck`, runs past its 30 minutes, or leaves anything but that merge, and when a check or the Unity
+   stage fails on the settled merge, before or after it landed. The note names the files, the fixer's report and the
+   branch that keeps the work. Merge the session branch into it there, or clear what clashes, then press Recheck or
+   Land again.
+
+A ticket a chat builds itself goes back to that chat, which merges the session branch in: no fixer runs. One that
+waits for its chat's review is settled by the fixer, then waits for that chat again.
+
+A check that fails with no conflict still costs a try. In a bundle, a ticket that conflicts leaves it and
+settles its conflict at its own recheck. Tests: `test_hub_worktrees.py` `ConflictLandingTest`.
 
 ### Project kinds
 
