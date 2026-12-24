@@ -499,7 +499,9 @@ class Dummy:
 SAMPLES = {
     "wave": ["repo/one#1", "repo/one#2"],  # hub_supervisor: the queued tickets of one chain, landing together (ticket 275)
     "wave_held": True,  # hub_run: its checks passed, it waits for the wave's last ticket
-    "wave_clean": True,  # hub_supervisor: its own review found its work clean
+    # hub_supervisor: true once its own review found its work clean, null until then; the null put a night's update back
+    # on the previous build (2026-12-24)
+    "wave_clean": None,
     "wave_look": {"look": "- It works.: look", "lines": ["- It works.: look"]},  # hub_supervisor: kept for its resolve
     "wave_after": "/tmp/hub/worktrees/repo-one-001",  # hub_supervisor: the worktree of the ticket before it
     "recheck_due": True,  # hub_state fire_timer: its recheck timer fired
