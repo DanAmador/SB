@@ -19,6 +19,8 @@ and never fail a session when it is down.
                                       ask the owner; prints the chosen option, or the
                                       default at the deadline or with the hub down
   sbhub.py state                      the hub's state as JSON ({} when it is down)
+  sbhub.py night-summary [--night ID] one night in a few thousand tokens: its tickets and each account's use (the
+                                      live night, else the newest)
   sbhub.py send   --to A "text"       queue a message for a session or worker; its own hook
                                       delivers it (mid-turn, at the end of its turn, or with
                                       the next prompt)

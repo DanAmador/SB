@@ -782,6 +782,42 @@ export type Night = z.infer<typeof Night>;
 
 export const NightsAnswer = z.strictObject({ nights: z.array(Night) });
 export const NightDetail = z.strictObject({ night: Night.extend({ items: z.array(QueueItem) }) });
+/** One ticket in the night summary; a field it does not have is left out. */
+export const NightSummaryTicket = z.strictObject({
+  key: z.string(),
+  title: z.string().optional(),
+  map: z.string(),
+  /** The item's state, or "not reached". */
+  state: z.string(),
+  /** The note's first line. */
+  note: z.string().optional(),
+  commit: z.string().optional(),
+  checks: z.array(z.strictObject({ command: z.string(), result: z.enum(["pass", "fail"]) })).optional(),
+  look: z.strictObject({ lines: z.array(z.string()), note: z.string().nullable() }).optional(),
+  run: z.string().optional(),
+  report: z.string().optional(),
+});
+/** An account's use (0 to 1) and reset times as local "YYYY-MM-DD HH:MM". */
+export const NightSummaryAccount = z.strictObject({
+  name: z.string(),
+  five_hour: z.number().optional(),
+  five_hour_resets: z.string().optional(),
+  seven_day: z.number().optional(),
+  seven_day_resets: z.string().optional(),
+  read: z.string().optional(),
+  login: z.literal("expired").optional(),
+  limited_until: z.string().optional(),
+});
+/** GET /api/night-summary: what the morning job reads of one night, in a few thousand tokens. */
+export const NightSummary = z.strictObject({
+  night: z.strictObject({ id: z.string(), name: z.string(), state: NightState, how: NightHow.optional(), started: z.string(), ended: z.string().optional() }).nullable(),
+  tickets: z.array(NightSummaryTicket),
+  /** The tickets with nothing to tell but their state: map, then state, then ticket numbers. */
+  rest: z.record(z.string(), z.record(z.string(), z.array(z.number().int()))),
+  accounts: z.array(NightSummaryAccount),
+  /** Other nights that ended in the last day. */
+  other_nights: z.array(z.string()),
+});
 export const NightAnswer = z.strictObject({ ok: z.literal(true), night: Night });
 export const NightStartBody = z.strictObject({ name: z.string().nullable().optional(), by: z.string().nullable().optional(), drain: z.boolean().optional() });
 export const NightRenameBody = z.strictObject({ name: z.string() });

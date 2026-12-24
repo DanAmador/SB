@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -17,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Sequence, TextIO, TypedDict
+from typing import Any, Mapping, Sequence, TextIO, TypedDict
 
 import sbinbox
 import sbruns
@@ -70,6 +71,79 @@ def _exit_for_restart() -> None:
     os._exit(1)
 
 
+def state_etag(state: Mapping[str, Any]) -> str:
+    """The version of what /api/state says: a hash of it without its clock. The queue's own `version` does not move
+    for an agent's report, a question, a lock or a usage reading, so it cannot be used. `tickets_read.at` moves at
+    every read of the ticket list and the page shows it only while that read fails, so it counts only then."""
+    same = {k: v for k, v in state.items() if k != "now"}
+    read = same.get("tickets_read")
+    if read and read.get("failing_since") is None:
+        same["tickets_read"] = {**read, "at": None}
+    return '"{}"'.format(hashlib.sha1(json.dumps(same, sort_keys=True).encode("utf-8")).hexdigest()[:20])
+
+
+NOTE_MAX = 300  # a ticket's note in the night summary: its first line, this much of it
+
+
+def _clock(at: object) -> str | None:
+    return datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M") if isinstance(at, (int, float)) else None
+
+
+def _summary_ticket(item: Mapping[str, Any]) -> dict[str, Any]:
+    """One ticket of the night, with only what it has: a ticket that never ran is its key, map and state."""
+    key = item["key"]
+    out = {"key": key, "title": item.get("title"), "map": key.rsplit("#", 1)[0], "state": item["state"],
+           "note": hub_base.firstline(item.get("note"))[:NOTE_MAX], "commit": item.get("commit"),
+           "checks": [{"command": c.get("cmd"), "result": "pass" if c.get("code") == 0 else "fail"}
+                      for c in item.get("checks") or []],
+           "look": item.get("look"), "run": item.get("run")}
+    report = Path(item["run"]) / "{}.md".format(key.rsplit("#", 1)[-1]) if item.get("run") else None
+    if report is not None and report.is_file():
+        out["report"] = str(report)
+    return {k: v for k, v in out.items() if v not in (None, "", [])}
+
+
+def night_summary(hub: hub_state.Hub, nid: str | None = None) -> dict[str, Any]:
+    """GET /api/night-summary: what the morning job needs of one night, in a few thousand tokens. Without `nid`, the
+    night that is live or stopping, else the newest. No log, prompt or cleared item is in it. KeyError: no such night.
+    A ticket with nothing to tell but its state is a number under its map and state, in `rest`."""
+    nights = hub.nights()["nights"]  # newest first
+    if nid is None:
+        nid = next((n["id"] for n in nights if n["state"] != "ended"), nights[0]["id"] if nights else None)
+    state = hub.state()
+    night: dict[str, Any] | None = None
+    tickets: list[dict[str, Any]] = []
+    rest: dict[str, dict[str, list[int]]] = {}
+    if nid is not None:
+        got: Mapping[str, Any] = hub.night(nid)["night"]
+        night = {k: v for k, v in (("id", got["id"]), ("name", got["name"]), ("state", got["state"]),
+                                   ("how", got["how"]), ("started", _clock(got["started"])),
+                                   ("ended", _clock(got["ended"]))) if v is not None}
+        rows = [_summary_ticket(i) for i in got.get("items") or [] if i.get("kind") == "ticket"]
+        rows += [_summary_ticket({**n, "state": "not reached"}) for n in got["not_reached"] if "#" in n["key"]]
+        for row in rows:
+            num = row["key"].rsplit("#", 1)[-1]
+            if set(row) == {"key", "map", "state"} and num.isdigit():
+                rest.setdefault(row["map"], {}).setdefault(row["state"], []).append(int(num))
+            else:
+                tickets.append(row)
+    accounts = []
+    for name, entry in (state.get("installed") or {}).items():
+        if entry.get("hidden"):
+            continue
+        usage = entry.get("usage") or {}
+        out = {"name": name, "five_hour": usage.get("five_hour"),
+               "five_hour_resets": _clock(usage.get("five_hour_resets")), "seven_day": usage.get("seven_day"),
+               "seven_day_resets": _clock(usage.get("seven_day_resets")), "read": _clock(usage.get("at")),
+               "login": entry.get("login"),
+               "limited_until": _clock(entry.get("limited_until"))
+               if (entry.get("limited_until") or 0) > state["now"] else None}
+        accounts.append({k: v for k, v in out.items() if v is not None})
+    # a fresh run splits one night in two: the others that ended in the last day are named, to be asked for too
+    also = [n["id"] for n in nights if n["id"] != nid and (n["ended"] or 0) > state["now"] - 86400]
+    return {"night": night, "tickets": tickets, "rest": rest, "accounts": accounts, "other_nights": also}
+
+
 EVENT_WAIT = 600  # a page write waits this long for its row to be applied before it answers "still applying"
 EVENT_ANSWER_WAIT = 10  # the most POST /api/events waits before it answers with the row as it is
 
@@ -79,6 +153,19 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
         def log_message(self, *args: object) -> None:
             pass
 
+        def hung_up(self, e: OSError) -> None:
+            """The caller closed the connection first: one line, no traceback."""
+            self.close_connection = True
+            print("sb hub: {} {} hung up before the answer ({})".format(
+                getattr(self, "command", None) or "a request", getattr(self, "path", "").split("?", 1)[0],
+                type(e).__name__), file=sys.stderr, flush=True)
+
+        def handle(self) -> None:
+            try:
+                super().handle()
+            except ConnectionError as e:  # reset while its request was still being read
+                self.hung_up(e)
+
         def send(self, code: int, body: object, ctype: str = "application/json",
                  headers: Sequence[tuple[str, str]] = ()) -> None:
             if not isinstance(body, bytes):
@@ -86,19 +173,20 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
             if self.command == "POST":  # what a write changed is on disk before its caller hears back (the saver
                 hub.flush()  # thread writes it outside the lock, ticket 241): another copy reading state.json sees it
             self.send_response(code)
-            self.send_header("Content-Type", ctype)
+            if code != 304:  # "nothing changed" has no body to describe
+                self.send_header("Content-Type", ctype)
             for k, v in headers:
                 self.send_header(k, v)
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Length", str(len(body)))
+            if code != 304:
+                self.send_header("Content-Length", str(len(body)))
             try:
                 self.end_headers()
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError) as e:  # the caller gave up first (ticket 241): one line
-                self.close_connection = True
-                print("sb hub: {} {} hung up before the answer ({})".format(
-                    self.command, self.path.split("?", 1)[0], type(e).__name__), file=sys.stderr, flush=True)
+                if code != 304:
+                    self.wfile.write(body)
+            except ConnectionError as e:  # the caller gave up first (ticket 241)
+                self.hung_up(e)
 
         def send_file(self, path: Path, ctype: str) -> None:
             """A whole file, or the one byte range asked for (a phone plays a video only from ranges)."""
@@ -124,7 +212,18 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                 return
             path = self.path.split("?", 1)[0]
             if path == "/api/state":
-                self.send(200, hub.state())
+                state = hub.state()
+                tag = state_etag(state)
+                if self.headers.get("If-None-Match") == tag:
+                    self.send(304, b"", headers=[("ETag", tag)])
+                else:
+                    self.send(200, state, headers=[("ETag", tag)])
+            elif path == "/api/night-summary":
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    self.send(200, night_summary(hub, (parse_qs(urlsplit(self.path).query).get("night") or [None])[0]))
+                except KeyError:
+                    self.send(404, {"ok": False, "error": "no such night"})
             elif path == "/api/phone":
                 self.send(200, sbhub_lan.phone_info(), headers=[("Cache-Control", "no-store")])
             elif path == "/api/event":

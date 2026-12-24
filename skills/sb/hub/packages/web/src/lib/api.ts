@@ -59,18 +59,34 @@ async function errorOf(r: Response): Promise<HubError> {
   return new HubError(said ?? `the hub said ${String(r.status)}`, r.status);
 }
 
+/** The last full answer of GET /api/state, kept for the hub's "nothing changed" (304). */
+let kept: { tag: string; data: RouteAnswer<"GET /api/state">; problem: string | null; at: number } | null = null;
+
 /** A JSON GET, with its query string; `path` for a route with a name in it (/api/quick/:id). */
 export async function get<K extends JsonGet>(route: K, query?: Record<string, string>, path?: string): Promise<RouteAnswer<K>> {
   const qs = query ? `?${new URLSearchParams(query).toString()}` : "";
-  const r = await fetch(`${BASE}${path ?? pathOf(route)}${qs}`, { cache: "no-store" });
+  const had = route === "GET /api/state" ? kept : null;
+  const r = await fetch(`${BASE}${path ?? pathOf(route)}${qs}`, { cache: "no-store", ...(had ? { headers: { "If-None-Match": had.tag } } : {}) });
+  if (r.status === 304 && had) {
+    noteProblem(route, had.problem);
+    // the hub's clock is not part of the tag: it runs on here, so durations on the page keep counting
+    return { ...had.data, now: had.data.now + (Date.now() - had.at) / 1000 } as RouteAnswer<K>;
+  }
   if (!r.ok) throw await errorOf(r);
   const body: unknown = await r.json();
   const problem = r.headers.get(PROBLEM_HEADER);
   noteProblem(route, problem);
+  const data = read<K>(route, r.status, body, problem);
+  const tag = route === "GET /api/state" ? r.headers.get("ETag") : null;
+  if (route === "GET /api/state") kept = tag === null ? null : { tag, data: data as RouteAnswer<"GET /api/state">, problem, at: Date.now() };
+  return data;
+}
+
+function read<K extends JsonGet>(route: K, status: number, body: unknown, problem: string | null): RouteAnswer<K> {
   // the server passed on an answer the contract refuses: draw what the hub sent, and the banner names the field
-  if (problem === null) return parse(route, r.status, body) as RouteAnswer<K>;
+  if (problem === null) return parse(route, status, body) as RouteAnswer<K>;
   try {
-    return parse(route, r.status, body) as RouteAnswer<K>;
+    return parse(route, status, body) as RouteAnswer<K>;
   } catch {
     return body as RouteAnswer<K>;
   }

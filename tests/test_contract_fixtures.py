@@ -458,6 +458,8 @@ class ContractFixturesTest(unittest.TestCase):
         self.subs[live] = "night-fixture"
         self.subs[nights[1]["id"]] = "night-fixture-first"
         self.record("night", "/api/night?id=" + live)
+        summary = self.record("night-summary", "/api/night-summary?night=" + nights[1]["id"])
+        self.assertTrue(any(t.get("commit") and t.get("checks", [{}])[0].get("command") for t in summary["tickets"]), summary)
         self.record("night-unknown", "/api/night?id=nope", status=404)
         self.record("night-start-refused", "/api/night/start", {"name": 5}, 400)  # a second start is refused too: test_hub_queue
         stopped = self.record("night-stop", "/api/night/stop", {"mode": "after"})["night"]

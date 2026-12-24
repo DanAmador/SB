@@ -138,3 +138,24 @@ describe("the age of the ticket list (ticket 356)", () => {
     expect(screen.queryByTestId("tickets-read")).toBeNull();
   });
 });
+
+describe("a state that has not changed (ticket 279)", () => {
+  it("asks with the last ETag, and on the hub's 304 keeps the board it has", async () => {
+    const asked: (string | null)[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
+      if (!input.startsWith("/api/state")) return Promise.resolve(json({ ok: false }, 404));
+      const tag = new Headers(init?.headers).get("If-None-Match");
+      asked.push(tag);
+      // as hub_http.py answers: the state with its tag, then 304 with no body to a request carrying it
+      if (tag === '"v1"') return Promise.resolve(new Response(null, { status: 304, headers: { ETag: '"v1"' } }));
+      return Promise.resolve(new Response(JSON.stringify(real("state.json")), { headers: { "Content-Type": "application/json", ETag: '"v1"' } }));
+    }));
+    app();
+    await waitFor(() => { expect(screen.queryByTestId("home-list")).not.toBeNull(); }, { timeout: 4000 });
+    const shown = screen.getByTestId("home-list").textContent;
+    await waitFor(() => { expect(asked.filter((t) => t === '"v1"').length).toBeGreaterThanOrEqual(2); }, { timeout: 8000 });
+    expect(asked[0]).toBeNull();
+    expect(screen.getByTestId("home-list").textContent).toBe(shown);
+    expect(screen.queryByText(/The hub is not answering/)).toBeNull();
+  }, 20000);
+});

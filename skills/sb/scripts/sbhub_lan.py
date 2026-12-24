@@ -117,7 +117,7 @@ def make_handler(secret, hub_port):
             self.send_response(code)
             if body:
                 self.send_header("Content-Type", ctype)
-            for k in ("Accept-Ranges", "Content-Range"):  # a video's byte ranges, passed through from the hub
+            for k in ("Accept-Ranges", "Content-Range", "ETag"):  # a video's byte ranges, the state's tag: the hub's own
                 if ranges is not None and ranges.get(k):
                     self.send_header(k, ranges[k])
             self.send_header("Content-Length", str(len(body)))
@@ -140,8 +140,9 @@ def make_handler(secret, hub_port):
 
         def forward(self, rest, body=None):
             headers = {"Content-Type": "application/json"} if body is not None else {}
-            if body is None and self.headers.get("Range"):
-                headers["Range"] = self.headers["Range"]
+            for k in ("Range", "If-None-Match"):
+                if body is None and self.headers.get(k):
+                    headers[k] = self.headers[k]
             req = urllib.request.Request("http://127.0.0.1:{}{}".format(hub_port, rest), body, headers)
             try:
                 with urllib.request.urlopen(req, timeout=10) as r:

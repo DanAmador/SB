@@ -1,11 +1,15 @@
 """sbhub's Hub: agents, locks and questions with defaults, kept in a state file."""
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+from hub_http import night_summary  # noqa: E402
 from sbhub import Hub, event_report  # noqa: E402
+
+RUNNING = Path(__file__).resolve().parent / "fixtures" / "hub-state-running.json"
 
 
 class HubTest(unittest.TestCase):
@@ -375,6 +379,66 @@ class HubTest(unittest.TestCase):
         h.lock("port", "s1")
         self.t += 700
         self.assertEqual(set(h.state()["locks"]), {"editor", "port"})
+
+
+class NightSummaryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def test_a_night_of_three_items_gives_state_commit_checks_and_use_and_no_prompt_or_log(self):
+        h = Hub(self.home, now=lambda: 1_800_000_000.0)
+        run = self.home / "run"
+        run.mkdir()
+        (run / "1.md").write_text("## In plain words\nREPORT-TEXT\n")
+        checks = [{"cmd": "make test", "code": 0, "secs": 3, "tail": "LOG-TAIL"},
+                  {"cmd": "make lint", "code": 1, "secs": 1, "tail": "LOG-TAIL"}]
+        with h._lock:
+            night = h._night_start("Tonight")
+            common = {"night": night["id"], "log": "/logs/LOG-PATH.log", "prompt": "PROMPT-TEXT"}
+            h._data["queue"]["items"] += [
+                {**h._item("repo/one#1"), **common, "title": "First", "state": "done", "commit": "a" * 40,
+                 "checks": checks[:1], "run": str(run), "look": {"lines": ["In Play: it moves"], "note": "/v/Play.md"}},
+                {**h._item("repo/one#2"), **common, "title": "Second", "state": "failed",
+                 "note": "the check failed\nLOG-TEXT", "checks": checks},
+                {**h._item("repo/one#3"), **common, "title": "Third", "state": "queued"}]
+            h._data["queue"]["cleared"] = [{**h._item("repo/one#9"), "state": "done", "title": "CLEARED"}]
+            h._data["installed"]["main"] = {"kind": "claude", "dir": None, "model": None, "limited_until": None,
+                                            "usage": {"five_hour": 0.4, "five_hour_resets": 1_800_003_600.0,
+                                                      "seven_day": 0.1, "seven_day_resets": None, "at": 1_800_000_000.0}}
+        got = night_summary(h)
+        first, second, third = got["tickets"]
+        self.assertEqual((first["state"], first["commit"], first["checks"], first["report"], first["look"]["note"]),
+                         ("done", "a" * 40, [{"command": "make test", "result": "pass"}], str(run / "1.md"), "/v/Play.md"))
+        self.assertEqual((second["state"], second["note"], [c["result"] for c in second["checks"]]),
+                         ("failed", "the check failed", ["pass", "fail"]))
+        self.assertEqual((third["key"], third["title"], third["map"], third["state"]),
+                         ("repo/one#3", "Third", "repo/one", "queued"))
+        [main] = [a for a in got["accounts"] if a["name"] == "main"]
+        self.assertEqual((main["five_hour"], main["seven_day"]), (0.4, 0.1))
+        self.assertTrue(main["five_hour_resets"])
+        said = json.dumps(got)
+        for hidden in ("PROMPT-TEXT", "LOG-PATH", "LOG-TAIL", "LOG-TEXT", "REPORT-TEXT", "CLEARED"):
+            self.assertNotIn(hidden, said)
+        with self.assertRaises(KeyError):
+            night_summary(h, "night-nope")
+
+    def test_the_recorded_running_state_sums_up_to_under_a_tenth_of_it(self):
+        recorded = json.loads(RUNNING.read_text(encoding="utf-8"))
+        items = recorded["queue"]["items"]
+        nid = next(i["night"] for i in items if i.get("night"))
+        # the recording is of /api/state, which names the night on its items and leaves the night itself out
+        night = {"id": nid, "name": "Recorded", "started": recorded["now"] - 3600, "by": None, "state": "live",
+                 "ended": None, "how": None, "not_reached": []}
+        (self.home / "state.json").write_text(json.dumps(
+            {**recorded, "nights": [night], "queue": {**recorded["queue"], "version": 1, "seeded": True,
+                                                      "agent": None, "night": nid}}), encoding="utf-8")
+        got = night_summary(Hub(self.home, now=lambda: recorded["now"]))
+        listed = [t["key"] for t in got["tickets"]] + ["{}#{}".format(m, n) for m, states in got["rest"].items()
+                                                       for nums in states.values() for n in nums]
+        self.assertEqual(sorted(listed), sorted(i["key"] for i in items if i.get("night") == nid and i["kind"] == "ticket"))
+        self.assertLess(len(json.dumps(got)), len(json.dumps(recorded)) / 10)
 
 
 def hook(sid, name, **kw):

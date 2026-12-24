@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime
@@ -1158,6 +1159,16 @@ def cmd_state(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_night_summary(a: argparse.Namespace) -> int:
+    """sbhub night-summary: GET /api/night-summary on one compact line, for the morning job."""
+    code, out = call(a.port, "/api/night-summary" + ("?" + urllib.parse.urlencode({"night": a.night}) if a.night else ""))
+    if code != 200:
+        print("sbhub: {}".format(out.get("error") or "not running"), file=sys.stderr)
+        return 2
+    print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
 def cmd_events(a: argparse.Namespace) -> int:
     """The hub's record (hub_events), read from the file itself: it answers with the hub down."""
     since = a.since.timestamp() if a.since else None
@@ -1197,6 +1208,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("--wait", {"type": float, "default": 600}))
     add("state")
     add("status")
+    add("night-summary", ("--night", {}))
     add("events", ("--ticket", {}), ("--since", {"type": datetime.fromisoformat}), ("--json", {"action": "store_true"}))
     add("send", ("--to", {"required": True}), ("text", {}))
     add("queue", ("action", {"nargs": "?", "default": "show"}), ("rest", {"nargs": "*"}),
@@ -1220,6 +1232,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.cmd == "status":
         return cmd_status(a)
+    if a.cmd == "night-summary":
+        return cmd_night_summary(a)
     if a.cmd == "events":
         return cmd_events(a)
     if a.cmd == "serve":

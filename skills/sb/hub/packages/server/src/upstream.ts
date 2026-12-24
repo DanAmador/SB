@@ -15,7 +15,7 @@ export interface Reply extends Answer {
 }
 
 /** Headers passed back to the caller as the hub sent them. */
-const KEPT = ["accept-ranges", "content-range"] as const;
+const KEPT = ["accept-ranges", "content-range", "etag"] as const;
 
 export type Upstream = (f: Forward) => Promise<Reply>;
 

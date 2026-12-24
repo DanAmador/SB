@@ -21,6 +21,7 @@ const OTHER_ROUTES = {
   "GET /api/trail": json({ 200: s.Trail, 404: s.ApiError }),
   "GET /api/nights": json({ 200: s.NightsAnswer }),
   "GET /api/night": json({ 200: s.NightDetail, 404: s.ApiError }),
+  "GET /api/night-summary": json({ 200: s.NightSummary, 404: s.ApiError }),
   "GET /api/runs": json({ 200: s.RunsPage }),
   "GET /api/history": json({ 200: s.HistoryPage, 400: s.ApiError }),
   "GET /api/run": json({ 200: s.RunDetail, 404: s.ApiError }),

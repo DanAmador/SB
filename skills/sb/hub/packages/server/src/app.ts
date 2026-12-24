@@ -32,7 +32,6 @@ const SAFETY = { "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff" 
 
 function answer(status: number, body: Buffer | string, contentType: string, extra: Readonly<Record<string, string>> = {}): Response {
   const bytes = typeof body === "string" ? Buffer.from(body) : body;
-  // 204 and 304 carry no body; the hub never answers them, so every answer here has one.
   return new Response(new Uint8Array(bytes), { status, headers: { "Content-Type": contentType, ...extra, ...SAFETY } });
 }
 
@@ -118,6 +117,8 @@ export function createApp(o: AppOptions): Hono {
     if (body !== undefined && c.req.path === "/api/quick" && origin !== undefined && local.includes(c.req.header("host") ?? "")) headers.origin = origin;
     const range = c.req.header("range");
     if (range !== undefined) headers.range = range;
+    const known = c.req.header("if-none-match");
+    if (known !== undefined) headers["if-none-match"] = known;
     if (body !== undefined) headers["content-type"] = "application/json";
     let reply: Reply;
     try {
@@ -125,6 +126,8 @@ export function createApp(o: AppOptions): Hono {
     } catch {
       return error(503, "the hub is starting or its Python half is down");
     }
+    // "nothing changed" has no body to link or check, and Response refuses one
+    if (reply.status === 304) return new Response(null, { status: 304, headers: { ...reply.headers, ...SAFETY } });
     if (check) {
       reply = withLinks(c.req.method, path, reply);
       const v: Verdict = checkAnswer(c.req.method, path, reply);

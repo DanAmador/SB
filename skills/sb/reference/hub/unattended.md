@@ -14,7 +14,8 @@ review links), so nothing is cleared by hand. `POST /api/night/stop {mode: "afte
 nothing new, lets what runs finish and be judged, then ends the night as `stopped`; the tickets it never reached
 leave the line, stay open and not queued, and are listed on the night as `not_reached` (queuing while it stops is
 refused). A night whose queue stop time passes ends as `stop_time`. `GET /api/nights` lists nights newest first with
-counts; `GET /api/night?id=` gives one with its items. A queue saved before nights loads as one ended night, `Before
+counts; `GET /api/night?id=` gives one with its items, and `GET /api/night-summary?night=` (`sbhub night-summary
+[--night]`) gives the little of it the morning job reads. A queue saved before nights loads as one ended night, `Before
 runs`, plus a live night for what was queued or running. The final review and the run note belong to the live night.
 
 ## Running it unattended

@@ -6,6 +6,8 @@ import io
 import json
 import os
 import re
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -232,6 +234,76 @@ class SlowAnswerTest(unittest.TestCase):
     def test_a_write_that_never_arrived_says_so(self):
         out = sbhub._read_back(self.serve(0)[1], 0, {}, lambda q: False, "queued x")
         self.assertEqual(out, 1)
+
+
+def fetch(port, tag=None):
+    """(status, ETag, body) of GET /api/state, sent with If-None-Match when `tag` is given."""
+    req = urllib.request.Request("http://127.0.0.1:{}/api/state".format(port),
+                                 headers={"If-None-Match": tag} if tag else {})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, r.headers.get("ETag"), r.read()
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code, e.headers.get("ETag"), e.read()
+
+
+class NothingChangedTest(unittest.TestCase):
+    def serve(self, **kw):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        hub = sbhub.Hub(tmp.name, run=lambda: json.dumps([ONE]), **kw)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), sbhub.make_handler(hub))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return hub, server.server_address[1]
+
+    def test_the_tag_answers_304_until_something_changes(self):
+        clock = iter(range(1_800_000_000, 1_900_000_000))
+        hub, port = self.serve(now=lambda: float(next(clock)))  # the clock moves at every read: not a change
+        code, tag, body = fetch(port)
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["queue"] is not None and tag)
+        self.assertEqual(fetch(port, tag), (304, tag, b""))
+        hub.queue_add(["repo/one#1"])
+        code, after, body = fetch(port, tag)
+        self.assertEqual((code, [i["key"] for i in json.loads(body)["queue"]["items"]]), (200, ["repo/one#1"]))
+        self.assertNotEqual(after, tag)
+        hub.report({"agent": "a", "state": "working"})  # an agent's report does not move the queue's version
+        self.assertEqual(fetch(port, after)[0], 200)
+
+    def test_a_caller_that_hangs_up_mid_answer_leaves_one_line_and_no_traceback(self):
+        hub, port = self.serve()
+        hub.state = lambda: {"now": 1.0, "big": "x" * 30_000_000}  # far more than the socket's buffers hold
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            s = socket.create_connection(("127.0.0.1", port), timeout=30)
+            s.sendall("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n".format(port).encode())
+            self.assertTrue(s.recv(100))
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close with a reset
+            s.close()
+            wait_for(lambda: "hung up" in out.getvalue(), 30)
+            time.sleep(0.3)  # anything else the server had to say
+        lines = out.getvalue().strip().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("GET /api/state hung up before the answer", lines[0])
+
+
+class ThroughTheServerTest(HubCase):
+    """The TypeScript server in front of a real Python hub."""
+    ts = True
+
+    def test_the_tag_goes_up_and_304_comes_down_and_night_summary_passes_the_contract(self):
+        code, tag, body = wait_for(lambda: (got := fetch(self.port))[0] == 200 and got, 30)
+        self.assertTrue(tag, body[:200])
+        self.assertEqual(fetch(self.port, tag), (304, tag, b""))
+        with urllib.request.urlopen("http://127.0.0.1:{}/api/night-summary".format(self.port), timeout=30) as r:
+            self.assertIsNone(r.headers.get("X-Hub-Problem"))
+            self.assertIsNone(json.loads(r.read())["night"])
+        p = subprocess.run([sys.executable, SCRIPT, "night-summary", "--port", str(self.port)],
+                           capture_output=True, text=True, timeout=60, env=self.env)
+        self.assertEqual((p.returncode, json.loads(p.stdout)["tickets"]), (0, []), p.stderr)
 
 
 if __name__ == "__main__":

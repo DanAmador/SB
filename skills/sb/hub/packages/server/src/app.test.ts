@@ -370,3 +370,15 @@ describe("links by vault name", () => {
     expect(JSON.stringify(body)).not.toContain(encodeURIComponent(vault));
   });
 });
+
+describe("nothing changed", () => {
+  it("passes If-None-Match up and the hub's 304 down, with its ETag and no body", async () => {
+    const { call, sent, logged } = setup(() => ({ status: 304, contentType: "", body: Buffer.alloc(0), headers: { etag: '"abc"' } }));
+    const r = await call("/api/state", { headers: { "if-none-match": '"abc"' } });
+    expect(sent[0]?.headers["if-none-match"]).toBe('"abc"');
+    expect(r.status).toBe(304);
+    expect(r.headers.get("etag")).toBe('"abc"');
+    expect(await r.text()).toBe("");
+    expect(logged).toEqual([]);
+  });
+});

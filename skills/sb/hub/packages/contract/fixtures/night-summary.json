@@ -1,0 +1,49 @@
+{
+  "body": {
+    "accounts": [
+      {
+        "name": "main"
+      },
+      {
+        "name": "spare"
+      },
+      {
+        "name": "agy"
+      },
+      {
+        "name": "codex"
+      }
+    ],
+    "night": {
+      "ended": "2026-11-13 01:00",
+      "how": "finished",
+      "id": "night-fixture-first",
+      "name": "Night of 2026-11-13, 01:00",
+      "started": "2026-11-13 01:00",
+      "state": "ended"
+    },
+    "other_nights": [],
+    "rest": {},
+    "tickets": [
+      {
+        "checks": [
+          {
+            "command": "true",
+            "result": "pass"
+          }
+        ],
+        "commit": "29bcff914f5018bfbabf0733ef6d12a82f7b7335",
+        "key": "repo/one#1",
+        "map": "repo/one",
+        "note": "resolved, commit 29bcff914",
+        "report": "/fixture/Vault/wayfinder/repo/runs/2026-11-13-one/1.md",
+        "run": "/fixture/Vault/wayfinder/repo/runs/2026-11-13-one",
+        "state": "done",
+        "title": "A"
+      }
+    ]
+  },
+  "contentType": "application/json",
+  "route": "GET /api/night-summary",
+  "status": 200
+}
