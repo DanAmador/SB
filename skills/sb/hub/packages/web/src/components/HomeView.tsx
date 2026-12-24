@@ -1,7 +1,7 @@
 /**
  * Home, the view a bare link opens (tickets 334, 347): one sentence on how the run is going, then the one list of what
  * waits for you, each thing once: work not landed, fell short, questions, accounts in trouble; then, folded with
- * their count, the tickets that need a talk (ticket 247), those that need a decision and what landed. Above the list, the box for plain words.
+ * their count, the tickets that need a decision and what landed. Above the list, the box for plain words.
  */
 import { IconAlertTriangle, IconArrowRight, IconChecks, IconLock, IconPlayerPlay } from "@tabler/icons-react";
 import { useEffect, useRef } from "react";
@@ -20,7 +20,6 @@ import { DecideLine } from "./DecideLine.tsx";
 import { groupBy, MarkSeen, RunList, RunSection } from "./EndedRuns.tsx";
 import { NotLandedSection } from "./NotLanded.tsx";
 import { QuestionCard, TakeDefaults } from "./QuestionCard.tsx";
-import { TalkLine } from "./TalkLine.tsx";
 
 export function HomeView({ w, projects }: { w: Waits; projects: readonly [string, number][] }): React.JSX.Element {
   const { state, scope, tickets, writes, down, busy } = useBoard();
@@ -33,7 +32,7 @@ export function HomeView({ w, projects }: { w: Waits; projects: readonly [string
     if (wantsList()) list.current?.scrollIntoView({ block: "start" });
   }, [loaded]);
   const trouble = w.signedOut.length + w.badWidgets.length;
-  const nothing = h.runs.length + h.notLanded.length + h.questions.length + h.decisions.length + w.talk.length + trouble === 0;
+  const nothing = h.runs.length + h.notLanded.length + h.questions.length + h.decisions.length + trouble === 0;
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 sm:gap-3" data-testid="home">
       <section aria-label="How the run is going" className="flex flex-col gap-1 rounded-xl border bg-card px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
@@ -93,16 +92,6 @@ export function HomeView({ w, projects }: { w: Waits; projects: readonly [string
           </section>
         )}
         {trouble > 0 && <Trouble w={w} />}
-        {w.talk.length > 0 && (
-          <Folded id="talk" title="Needs a talk" count={w.talk.length}>
-            <p className="pb-2 text-sm text-muted-foreground">The queue leaves these out: each cannot run alone until its reasons are settled.</p>
-            <ul aria-label="Tickets that need a talk" className="flex flex-col divide-y border-t">
-              {w.talk.map((t) => (
-                <TalkLine key={tkey(t)} t={t} />
-              ))}
-            </ul>
-          </Folded>
-        )}
         {h.decisions.length > 0 && (
           <Folded id="decide" title="Tickets that need a decision" count={h.decisions.length}>
             <p className="pb-2 text-sm text-muted-foreground">Design questions no worker can settle. They wait days, not minutes, so the tab does not count them.</p>

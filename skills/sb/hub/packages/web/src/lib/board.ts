@@ -702,9 +702,6 @@ export interface Waits {
   readonly done: readonly QueueItem[];
   /** Open tickets in state "waits for you": design work a worker cannot do. */
   readonly tickets: readonly TicketRow[];
-  /** Open tickets the queue leaves out as not ready (sbmap's not_ready, as the hub judges it), with their reasons;
-   * not those queued or running. Listed, not counted, like the decision tickets. */
-  readonly talk: readonly TicketRow[];
   readonly signedOut: readonly string[];
   readonly badWidgets: readonly { project: string; panel: string; label: string; value: string }[];
   /**
@@ -763,7 +760,6 @@ export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix:
   const failed = qv.failed.filter((i) => fresh(i) && !(i.state === "skipped" && i.note.startsWith("no longer open")));
   const done = qv.done.filter(fresh);
   const waiting = (tickets ?? []).filter((t) => t.state === "waits for you" && !ix.live.has(tkey(t)));
-  const talk = (tickets ?? []).filter((t) => (t.not_ready ?? []).length > 0 && !ix.live.has(tkey(t)));
   const badWidgets: Waits["badWidgets"][number][] = [];
   for (const [project, panels] of Object.entries(state.providers)) {
     for (const p of panels) {
@@ -779,7 +775,6 @@ export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix:
     failed,
     done,
     tickets: waiting,
-    talk,
     signedOut,
     badWidgets,
     count: open + foldBehind(failed).length + signedOut.length + badWidgets.length,
@@ -923,8 +918,7 @@ export function scopeWaits(w: Waits, s: Scope, state: Pick<State, "agents" | "al
   const failed = scopeItems(s, w.failed);
   const done = scopeItems(s, w.done);
   const tickets = w.tickets.filter((t) => ticketInScope(s, t));
-  const talk = w.talk.filter((t) => ticketInScope(s, t));
   const badWidgets = w.badWidgets.filter((b) => s.map === "" && (s.project === "" || folder(b.project) === s.project));
   const open = questions.filter(([, q]) => q.answer === null).length;
-  return { questions, failed, done, tickets, talk, signedOut: [], badWidgets, count: open + foldBehind(failed).length + badWidgets.length };
+  return { questions, failed, done, tickets, signedOut: [], badWidgets, count: open + foldBehind(failed).length + badWidgets.length };
 }
