@@ -19,7 +19,7 @@ Refresh with `python3 tools/layout.py`; `tests/test_agents_page.py` fails when a
 - hub_state.py: a stuck queue worker 396-3315, Hub 540-3280, Hub.__init__ 541-638, Hub.ticket_action 2806-2915
 - hub_supervisor.py: Supervisor 152-3465, Supervisor._apply 1461-1577, Supervisor._start_pass 2938-3171, Supervisor._set_waits 3222-3328
 - hub_unity.py: the owner working in 540-716, the Unity kind 717-1621, UnityKind 728-1621, UnityKind.land_bundle 1025-1214
-- hub_usage.py: pacing 84-771, session_usage 444-533
+- hub_usage.py: pacing 85-869, session_usage 488-622
 - sbmap.py: read commands 651-1226, write commands 1393-2081, migration 2392-2994, is a ticket ready 2995-3417
 - sbqueue.py: only a ready ticket 102-245, stack layers 246-520, bundles 521-1228, review_section 683-791
 

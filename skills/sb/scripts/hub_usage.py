@@ -2,6 +2,7 @@
 """Usage and pacing: limit messages, readings of each account's windows, tiers, models and retry briefs."""
 from __future__ import annotations
 
+import glob
 import json
 import math
 import os
@@ -441,13 +442,63 @@ def codex_run_cost(home: str | Path | None, log_text: str) -> float | None:
     return max(0.0, got[-1]["five_hour"] - got[0]["five_hour"])
 
 
-def session_usage(path: str | os.PathLike[str] | None, start: int = 0) -> dict[str, Any]:
+CLAUDE_EDITS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+AGY_EDITS = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+             "sed_file", "notebook_edit")
+
+
+def _run_note(path: Any) -> bool:
+    """A worker's own progress note or report (a map's run folder): writing it is no first edit of the work."""
+    p = str(path or "")
+    return "/wayfinder/" in p and "/runs/" in p
+
+
+def _stamp(d: Mapping[str, Any]) -> float | None:
+    try:
+        return datetime.fromisoformat(str(d.get("timestamp") or d.get("written_at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _codex_first_edit(home: str | Path | None, thread: str, since: float | None) -> dict[str, Any]:
+    """first_edit_secs and first_edit_tokens of a Codex thread, from its session file (`codex exec --json` stamps no
+    line and gives no usage per request); only lines from `since` on count, so a resumed thread's earlier try does
+    not. {} when it changed no file."""
+    root = Path(home or Path.home() / ".codex") / "sessions"
+    for f in sorted(root.glob("*/*/*/rollout-*-{}.jsonl".format(glob.escape(thread)))):
+        began, tokens = None, 0
+        for line in _codex_lines(f):
+            try:
+                d = json.loads(line)
+                at, p = _stamp(d), d.get("payload") or {}
+                if at is None or (since is not None and at < since - 5):
+                    continue
+                began = at if began is None else began
+                if d.get("type") == "token_usage_record":
+                    tokens += int((p.get("usage") or {}).get("input_tokens") or 0)
+                item = p.get("item") or {}
+                if p.get("type") == "item_completed" and item.get("type") == "FileChange" \
+                        and not all(_run_note(c) for c in item.get("changes") or {}):
+                    return {"first_edit_secs": round(at - began, 1), "first_edit_tokens": tokens}
+            except (ValueError, TypeError, AttributeError):
+                continue
+    return {}
+
+
+def session_usage(path: str | os.PathLike[str] | None, start: int = 0, codex_home: str | Path | None = None,
+                  since: float | None = None) -> dict[str, Any]:
     """What one session (a worker's try, a review, an integrator) used, read from its stream-json log from byte
     `start`: {tokens_in (not from the cache), tokens_out, cache_read, cache_write, turns, max_context (the most
     input one request held), model, cost_usd}. A key its program's log does not give is left out; {} when the log
     cannot be read. Claude's `result` lines carry what the session used since the one before (so a resumed session
     counts once, and subagents count); what no `result` covers (a killed worker) is summed from its answers, whose
-    output count is only partial."""
+    output count is only partial.
+
+    first_edit_secs and first_edit_tokens: the seconds and input tokens (cached ones too) up to the first file edit,
+    a run note aside; absent when there was none. Claude: its first Edit or Write, or first command
+    whose result says it changed a file (`bashEditDiff`), from the log's first stamped line.
+    Codex: its first file change (`_codex_first_edit`). agy stamps no time, so its seconds are its steps' own
+    durations added up."""
     try:
         with open(path, "rb") as f:  # pyright: ignore[reportCallIssue, reportArgumentType]  # None raises TypeError, caught below
             f.seek(start)
@@ -460,6 +511,11 @@ def session_usage(path: str | os.PathLike[str] | None, start: int = 0) -> dict[s
     turns: set[str] = set()
     steps: dict[int, tuple[int, ...]] = {}  # agy's answers, by step
     largest, cost, model, counted, agy_total = 0, None, None, False, False
+    edited: dict[str, Any] = {}
+    began, thread = None, ""
+    asked: dict[str, int] = {}  # each request's whole input, by message id
+    worked: dict[int, float] = {}  # agy's step durations, by step
+    calls: dict[str, dict[str, Any]] = {}  # what a first edit made by each tool call would record, by its id
 
     def add(four: tuple[int, ...]) -> None:
         for k, v in zip(keys, four):
@@ -476,6 +532,9 @@ def session_usage(path: str | os.PathLike[str] | None, start: int = 0) -> dict[s
         if not isinstance(d, dict):
             continue
         t, event = d.get("type"), d.get("event")
+        began = _stamp(d) if began is None else began
+        if t == "thread.started":
+            thread = str(d.get("thread_id") or "")
         if t == "system" and d.get("subtype") == "init":
             model = d.get("model") or model
         elif t == "assistant" and isinstance(d.get("message"), dict):
@@ -485,9 +544,28 @@ def session_usage(path: str | os.PathLike[str] | None, start: int = 0) -> dict[s
             if isinstance(u, dict):
                 got = four(u, "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
                 pending[mid] = got
+                asked[mid] = got[0] + got[2] + got[3]
                 if not d.get("parent_tool_use_id"):
                     turns.add(mid)
                     largest = max(largest, got[0] + got[2] + got[3])
+            blocks = m.get("content") if isinstance(m.get("content"), list) else []
+            for b in blocks:
+                if edited or not isinstance(b, dict) or b.get("type") != "tool_use":
+                    continue
+                here: dict[str, Any] = {"first_edit_tokens": sum(asked.values())}
+                at = _stamp(d)
+                if at is not None and began is not None:
+                    here["first_edit_secs"] = round(at - began, 1)
+                calls[str(b.get("id"))] = here
+                if b.get("name") in CLAUDE_EDITS and not _run_note((b.get("input") or {}).get("file_path")):
+                    edited = here
+        elif t == "user" and not edited and isinstance(d.get("tool_use_result"), dict):
+            diff = d["tool_use_result"].get("bashEditDiff")  # Claude Code's own record of what a command wrote
+            files = diff.get("files") if isinstance(diff, dict) else None
+            if files and not all(_run_note(f.get("filePath")) for f in files if isinstance(f, dict)):
+                content = (d.get("message") or {}).get("content")
+                for b in content if isinstance(content, list) else []:
+                    edited = edited or calls.get(str(b.get("tool_use_id")) if isinstance(b, dict) else "", {})
         elif t == "result":
             use = d.get("model_usage_since_last_result")
             if not isinstance(use, dict):
@@ -509,6 +587,14 @@ def session_usage(path: str | os.PathLike[str] | None, start: int = 0) -> dict[s
             model = d["init"].get("model") or model
         elif event == "step_update" and isinstance(d.get("step_update"), dict):
             s = d["step_update"]
+            if s.get("state") == "DONE" and s.get("duration_seconds") is not None:
+                worked[s.get("step_index", len(worked))] = float(s["duration_seconds"])
+            if not edited and s.get("tool_name") in AGY_EDITS:
+                params = (s.get("tool_info") or {}).get("parameters") or {}
+                if not _run_note(params.get("Path") or params.get("TargetFile")):
+                    edited = {"first_edit_tokens": sum(g[0] + g[2] for g in steps.values())}
+                    if worked:
+                        edited["first_edit_secs"] = round(sum(worked.values()), 1)
             if s.get("state") == "DONE" and s.get("step_type") == "agent_response" and isinstance(s.get("usage"), dict):
                 got = four(s["usage"], "input_tokens", "output_tokens", "cache_read_tokens", "")
                 steps[s.get("step_index", len(steps))] = got
@@ -528,6 +614,9 @@ def session_usage(path: str | os.PathLike[str] | None, start: int = 0) -> dict[s
         out["model"] = model
     if cost is not None:
         out["cost_usd"] = round(cost, 4)
+    if thread and not edited:
+        edited = _codex_first_edit(codex_home, thread, since)
+    out.update(edited)
     return out
 
 
@@ -536,7 +625,7 @@ def session_record(kind: str, run: Mapping[str, Any], at: float, now: float, acc
     it started and ended, where in the log it began and which account ran it."""
     start = run.get("start") or 0
     rec: dict[str, Any] = {"kind": kind, "at": at, "ended": now, "account": account, "model": model, "log_from": start}
-    rec.update(session_usage(run.get("log"), start))
+    rec.update(session_usage(run.get("log"), start, (run.get("inst") or {}).get("dir"), at))
     return rec
 
 

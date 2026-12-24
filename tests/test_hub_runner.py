@@ -1612,6 +1612,83 @@ class SessionUseTest(RunnerCase):
         self.assertEqual([(s["kind"], s["tokens_out"], s["cost_usd"]) for s in got], [("worker", 900, 0.25)] * 2 + [("review", 900, 0.25)])
 
 
+class FirstEditTest(unittest.TestCase):
+    """How long a session read, and on how many input tokens, before its first file edit (hub_usage.session_usage)."""
+    REAL = Path.home() / "Documents" / "Second Brain" / "wayfinder" / "sk4te" / "runs" / "2026-12-22-hits-land"
+    THREAD = "01a29da6-46f7-77f1-901f-e6e85f1ec4f4"  # 2308.log's
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def read(self, lines, **kw):
+        f = self.dir / "w.log"
+        f.write_text("".join(json.dumps(d) + "\n" for d in lines), encoding="utf-8")
+        got = sbhub.hub_usage.session_usage(f, **kw)
+        return got.get("first_edit_secs"), got.get("first_edit_tokens")
+
+    @staticmethod
+    def said(second, mid, tool, **given):
+        return {"type": "assistant", "timestamp": "2026-12-20T10:00:{:02d}.000Z".format(second), "message": {
+            "id": mid, "model": "claude-x", "usage": {"input_tokens": 10, "cache_read_input_tokens": 90},
+            "content": [{"type": "tool_use", "id": "t-" + mid, "name": tool, "input": given}]}}
+
+    @unittest.skipUnless((REAL / "2277.log").is_file(), "the real run is not on this machine")
+    def test_a_real_claude_log_gives_the_seconds_and_tokens_before_its_first_edit(self):
+        got = sbhub.hub_usage.session_usage(self.REAL / "2277.log")  # its progress note, written first, is not it
+        self.assertEqual((got["first_edit_secs"], got["first_edit_tokens"]), (450.8, 4021316))
+
+    @unittest.skipUnless((REAL / "2308.log").is_file() and list(Path.home().glob(
+        ".codex/sessions/2026/12/22/rollout-*-" + THREAD + ".jsonl")), "the real Codex run is not on this machine")
+    def test_a_real_codex_log_gives_them_from_its_session_file(self):
+        got = sbhub.hub_usage.session_usage(self.REAL / "2308.log")
+        self.assertEqual((got["first_edit_secs"], got["first_edit_tokens"]), (181.2, 2526210))
+
+    def test_no_edit_records_none_and_not_zero(self):
+        self.assertEqual(self.read([self.said(0, "a", "Read"), self.said(30, "b", "Bash", command="ls")]), (None, None))
+
+    def test_a_file_a_command_wrote_counts_and_a_run_note_does_not(self):
+        note = "/v/wayfinder/m/runs/n/1-progress.md"
+        wrote = {"type": "user", "tool_use_result": {"bashEditDiff": {"files": [{"filePath": "/r/a.py"}]}},
+                 "message": {"content": [{"type": "tool_result", "tool_use_id": "t-c"}]}}
+        lines = [self.said(0, "a", "Read"), self.said(10, "b", "Write", file_path=note),
+                 self.said(20, "c", "Bash", command="cat > a.py"), wrote, self.said(40, "d", "Edit", file_path="/r/a.py")]
+        self.assertEqual(self.read(lines), (20.0, 300))
+
+    def codex(self, *items):
+        day = self.dir / "codex" / "sessions" / "2026" / "12" / "20"
+        day.mkdir(parents=True, exist_ok=True)
+        rows = [{"timestamp": "2026-12-20T10:{}.000Z".format(at), "type": kind, "payload": payload}
+                for at, kind, payload in items]
+        (day / "rollout-2026-12-20T10-00-00-th.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return self.read([{"type": "thread.started", "thread_id": "th"}], codex_home=self.dir / "codex")
+
+    def test_a_codex_file_change_is_timed_from_the_session_file_and_none_without_one(self):
+        asked = ("00:05", "token_usage_record", {"usage": {"input_tokens": 700, "cached_input_tokens": 500}})
+        start = ("00:00", "session_meta", {})
+        change = ("00:12", "event_msg", {"type": "item_completed", "item": {
+            "type": "FileChange", "changes": {"/r/a.py": {"type": "update"}}}})
+        self.assertEqual(self.codex(start, asked, change), (12.0, 700))
+        self.assertEqual(self.codex(start, asked), (None, None))
+
+    def test_a_resumed_codex_thread_counts_from_this_try(self):
+        since = datetime.fromisoformat("2026-12-20T10:10:00+00:00").timestamp()
+        change = {"type": "item_completed", "item": {"type": "FileChange", "changes": {"/r/a.py": {}}}}
+        self.codex(("00:00", "event_msg", change), ("10:00", "event_msg", {}), ("10:30", "event_msg", change))
+        self.assertEqual(self.read([{"type": "thread.started", "thread_id": "th"}],
+                                   codex_home=self.dir / "codex", since=since), (30.0, 0))
+
+    def test_agy_adds_up_its_steps_own_seconds(self):
+        def step(n, **more):
+            return {"event": "step_update", "step_update": {"step_index": n, "state": "DONE", **more}}
+        lines = [step(1, step_type="agent_response", duration_seconds=4,
+                      usage={"input_tokens": 50, "cache_read_tokens": 150, "output_tokens": 9}),
+                 step(2, step_type="tool", tool_name="read_file", duration_seconds=1.5),
+                 step(3, step_type="tool", tool_name="write_file", tool_info={"parameters": {"Path": "/r/a.py"}})]
+        self.assertEqual(self.read(lines), (5.5, 200))
+
+
 class ReviewTest(RunnerCase):
     """The second pass: once a ticket's commit and checks passed, an Opus session (the fake reviewer) judges it
     against its Done when, and only `finished` resolves it."""
