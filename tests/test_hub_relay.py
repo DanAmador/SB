@@ -26,6 +26,7 @@ from helpers import VaultCase  # noqa: E402
 from light_hub import LightCase  # noqa: E402
 from test_hub_runner import RunnerCase, tearDownModule  # noqa: E402,F401
 
+LONG = 180  # seconds before a wait is a failure: at load 30 one run took over 60 s; one that works ends at once
 THERE = [sys.executable, "-c", hub_relay.BOOT.split('"')[1]]  # what ssh runs over there, without ssh
 
 # the worker over there: does what WORKER (a Python line) says, in its worktree, told its brief on stdin
@@ -86,7 +87,7 @@ class RelayCase(unittest.TestCase):
         """(exit code, the log) of one run whose worker does `worker`."""
         with open(self.folder / "7.log", "wb") as log:
             code = subprocess.run(self.job(brief), stdout=log, stderr=log, env={**self.env, "WORKER": worker},
-                                  timeout=60).returncode
+                                  timeout=LONG).returncode
         return code, (self.folder / "7.log").read_text()
 
     def head(self):
@@ -120,7 +121,7 @@ assert subprocess.run([*tool, "comment", "repo/other", "001", "--text", "no"], c
                          [["comment", "repo/map", "007", "--text", "R: kept"]])
         self.assertNotIn(str(self.tree), json.loads(next(x for x in log.splitlines() if '"brief"' in x))["brief"])
         self.assertEqual(sh("git", "for-each-ref", "refs/sb", cwd=self.repo), "")
-        for _ in range(100):  # over there the ticket's folders go once all of it is here
+        for _ in range(20 * LONG):  # over there the ticket's folders go once all of it is here
             if not list((self.home / "trees").iterdir()):
                 break
             time.sleep(0.05)
@@ -177,14 +178,15 @@ time.sleep(4); (run / "7.md").write_text("done")
         pid = self.root / "pid"
         with open(self.folder / "7.log", "wb") as log:
             p = subprocess.Popen(self.job(), stdout=log, stderr=log, env={**self.env, "WORKER": (
-                worker + "\npathlib.Path({!r}).write_text(str(os.getpid())); time.sleep(60)".format(str(pid)))})
-        end = time.time() + 30
+                worker + "\npathlib.Path({!r}).write_text(str(os.getpid())); time.sleep(600)".format(str(pid)))})
+        end = time.time() + LONG
         while not (pid.exists() and pid.read_text() and until()) and time.time() < end:
             time.sleep(0.05)
         worker = int(pid.read_text())
         pid.unlink()
         p.send_signal(signal.SIGTERM)
-        self.assertEqual(p.wait(10), 143)
+        self.assertEqual(p.wait(LONG), 143)
+        end = time.time() + LONG
         while sbhub.hub_agents._pid_exists(worker) and time.time() < end:
             time.sleep(0.05)
         self.assertFalse(sbhub.hub_agents._pid_exists(worker))
@@ -429,13 +431,13 @@ class VaultTest(VaultCase):
     def test_a_slow_search_by_meaning_is_stopped_whole_and_answered_by_words(self):
         slow = self.vault.parent / "slow.py"
         slow.write_text("import subprocess, sys, time\nif '--words' in sys.argv: print('by words'); sys.exit()\n"
-                        "p = subprocess.Popen(['sleep', '60']); open({!r}, 'w').write(str(p.pid)); time.sleep(60)".format(
+                        "p = subprocess.Popen(['sleep', '600']); open({!r}, 'w').write(str(p.pid)); time.sleep(60)".format(
                             str(slow) + ".pid"))
         self.spec["sbmap"] = [sys.executable, str(slow)]
-        with mock.patch.object(relay_vault, "FIND_SECONDS", 1.5):
+        with mock.patch.object(relay_vault, "FIND_SECONDS", 5):
             got = self.ask("wiki", "find", "guard")
         self.assertEqual((got.code, got.text.splitlines()[-1]), (0, "by words"))
-        for _ in range(50):
+        for _ in range(10 * LONG):
             left = subprocess.run(["ps", "-o", "stat=", "-p", Path(str(slow) + ".pid").read_text()], capture_output=True, text=True).stdout.strip()
             if not left or left.startswith("Z"):
                 break
