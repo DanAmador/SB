@@ -164,7 +164,7 @@ On Linux, `--linger` also starts it at boot and keeps it running after logout.
 
 `status` and `uninstall` do the rest. A project's own `.sb/providers/` scripts run only after
 `python3 skills/sb/scripts/sbhub.py trust <project path>`
-([hub.md](skills/sb/reference/hub.md)).
+([providers.md](skills/sb/reference/hub/providers.md)).
 
 The hub also runs **tonight's queue**: tick tickets on the page (or `/sb tonight` queues them),
 press Resume, and each ticket runs through a headless `claude -p` worker, is checked by its map's

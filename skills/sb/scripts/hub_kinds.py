@@ -7,7 +7,7 @@ kind (`Kinds.of(repo)`) what a worker's brief adds, whether a landing waits, whe
 which lock it holds, what to do with a result first, and what to watch between ticks; a check line that names its
 tool (`unity: ...`) goes to the kind that runs it (`Kinds.for_line`). PlainKind answers "nothing to do" to every
 question; hub_unity.UnityKind is the Unity Editor's. A new kind subclasses PlainKind, answers what differs and is
-registered with `register` (reference/hub.md, "Project kinds")."""
+registered with `register` (reference/hub/landing.md, "Project kinds")."""
 from __future__ import annotations
 
 import contextlib

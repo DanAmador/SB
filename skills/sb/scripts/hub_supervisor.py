@@ -1029,7 +1029,7 @@ class Supervisor:
             elif not ok and not was:
                 who = "Codex" if drv.kind == "codex" else drv.kind
                 text = ("{}'s sandbox does not start for {}: {}. On Ubuntu 24.04 and later, allow bubblewrap user "
-                        "namespaces with an AppArmor profile for /usr/bin/bwrap (reference/hub.md), or set the "
+                        "namespaces with an AppArmor profile for /usr/bin/bwrap (reference/hub/queue.md), or set the "
                         "entry's sandbox to {}.").format(who, n, why or "it did not start", drv.sandbox_off)
                 self.hub.report({"agent": "sandbox:" + n, "name": who + " sandbox on " + n, "role": "orchestrator",
                                  "state": "needs you", "note": text})

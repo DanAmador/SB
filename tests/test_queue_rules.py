@@ -426,7 +426,7 @@ class VerdictTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("codegraph"), "codegraph is not installed")
     def test_a_check_runs_only_the_tests_codegraph_finds_and_falls_back_with_no_index(self):
-        # the recipe in reference/hub.md, on a real indexed repo: a change to src/a.py reaches tests/test_a.py only
+        # the recipe in reference/hub/queue.md, on a real indexed repo: a change to src/a.py reaches tests/test_a.py only
         pick = ('t=$(printf "%s\\n" "$SB_CHANGED" | codegraph affected --stdin -q 2>/dev/null); '
                 'if [ -n "$t" ]; then echo "$t" > picked; else echo fast > picked; fi')
         (self.repo / "src").mkdir()

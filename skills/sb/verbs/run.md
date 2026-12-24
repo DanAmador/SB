@@ -6,7 +6,7 @@ owner until they say stop. When the owner is about to leave instead, use [tonigh
 it queues, starts a run that ends by itself, and exits.
 
 This chat is the run's integrator, not its operator: the hub starts the workers, runs their checks
-and hands each finished ticket here ([hub.md](../reference/hub.md), *Joining a run*). Your id for
+and hands each finished ticket here ([hub/landing.md](../reference/hub/landing.md), *A finished ticket goes to its chat*). Your id for
 every command below is this session's id (`$SB_HUB_AGENT` when set). Without a running hub
 (`scripts/sbhub_service.sh status`), say so and offer [tonight](tonight.md)'s *No hub* path.
 

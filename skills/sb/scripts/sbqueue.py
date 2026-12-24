@@ -1272,7 +1272,7 @@ def unreachable_unity(cwd, text):
 def _run_checks(checks, cwd, run, changed="", unity=None):
     """None when every check exits 0, else the first failure in words (starting NOT_RUN when it exited 75).
     SB_CHANGED holds the files the ticket's commit changed, one per line, so a check can test only what they reach
-    (`codegraph affected --stdin`, see reference/hub.md). A Unity line goes to `unity(line, cwd, run)` (the hub's
+    (`codegraph affected --stdin`, see reference/hub/queue.md). A Unity line goes to `unity(line, cwd, run)` (the hub's
     runner, same answer as this); with none it could not run."""
     env = {**os.environ, "SB_CHANGED": changed}
     for cmd in checks:

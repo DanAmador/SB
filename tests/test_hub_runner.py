@@ -508,7 +508,7 @@ class RunnerCase(unittest.TestCase):
 
 
 class DirtyMainFolderTest(RunnerCase):
-    """Rule 2 (hub.md, Landing): only landings change the main folder. A landing git refuses over unsaved changes
+    """Rule 2 (hub/landing.md, Landing): only landings change the main folder. A landing git refuses over unsaved changes
     there is a plain recheck naming the files: no try spent, the file left as it was, its branch kept, and no wait
     of its own; it lands at a recheck once they are cleared, or fails for the owner after RECHECKS_MAX."""
     MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/")),)

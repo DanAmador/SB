@@ -68,7 +68,7 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
      and write what stays open as `--not-decided`; the worker never settles it.
    - `--done-when` names something a command can check (a test, a script's output, a file), so the
      hub's queue can run the ticket alone. Checks have three layers: the ticket's own, the map's,
-     then the repo's `.sb/checks` ([hub.md](../reference/hub.md)). If the repo has no `.sb/checks`,
+     then the repo's `.sb/checks` ([hub/queue.md](../reference/hub/queue.md)). If the repo has no `.sb/checks`,
      agree its fast loop with the owner in the design session, then write and commit the file (one
      command per line). Set the map's `checks` (`sbmap mapset <map> checks="cmd; cmd"`) only when this
      map needs something different. A Done when item no command can check is judged by the reviewer.

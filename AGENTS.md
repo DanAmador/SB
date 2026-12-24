@@ -5,7 +5,7 @@ Skills, hooks and a local hub (queue, runner, board) for running tickets from an
 ## Folders
 - `skills/sb/scripts/`: the Python tools: `sbmap.py` (maps and tickets), `sbqueue.py`, `sbhub.py` + `hub_*.py` (the hub core).
 - `skills/sb/hub/packages/`: pnpm workspace: `contract` (zod schemas, shared types), `server`, `web` (board page, Playwright e2e).
-- `skills/sb/{verbs,reference,templates,hooks}/`: slash-verb prompts, docs (`reference/contract.md`, `hub.md`), `guard_git.py`.
+- `skills/sb/{verbs,reference,templates,hooks}/`: slash-verb prompts, docs (`reference/contract.md`, `hub.md`, the index of `hub/`), `guard_git.py`.
 - `tests/`: unittest, one `test_*.py` per area; `fixtures/` holds the tracked contract fixtures. `tools/layout.py` makes the map below.
 - `agents/`, `mods/`, `output-styles/`, `obsidian/`: sub-agent prompts, Claude mods, output style, vault snippets.
 

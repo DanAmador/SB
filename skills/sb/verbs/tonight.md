@@ -2,7 +2,7 @@
 
 The owner is about to leave the machine. Make the frontier runnable, queue it on the hub, get
 **one** "go" while the owner is here, and leave: the hub runs the queue unattended
-([hub.md](../reference/hub.md), *Tonight's queue*). No orchestrator session stays up. Default
+([hub/queue.md](../reference/hub/queue.md), *Tonight's queue*). No orchestrator session stays up. Default
 window: 8 h. Default maps: this repo's open maps, in the order `sbmap maps` lists; several repos
 queue into the same hub. When the owner stays and lands the work with this chat, use
 [run](run.md) instead: it starts a run that ends only on Stop and joins this chat as its integrator.
