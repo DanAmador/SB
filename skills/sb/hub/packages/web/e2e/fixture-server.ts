@@ -187,6 +187,25 @@ const shortOne: Raw<TicketItem> = {
   note: "judged partly by the Opus review after its third try: The empty list says so: not met: nothing is drawn when the list is empty",
 };
 
+/** One finished run per outcome, as hub_outcomes.stamp names them (ticket 056; tests/test_hub_outcomes.py, ENDS). POST
+ * /api/__outcomes puts them in the queue instead of its items. */
+const ENDS: readonly [string, string, QueueItem["state"], Partial<Raw<TicketItem>>][] = [
+  ["demo/board#1", "Draw the header", "failed", { outcome: "needs_you", note: "needs you: plug in the headset and play level 2" }],
+  ["demo/board#2", "Drag a ticket into the queue", "failed", { outcome: "broken_checkout", note: "could not land: the folder has unsaved changes", commit: "89abcdef01234567", tree: "/vault/trees/board-2" }],
+  ["demo/board#3", "Sort the list", "failed", { outcome: "partly", note: "judged partly: the empty list draws nothing", commit: "abcdef0123456789", landed_at: start - 900, verdict: "partly" }],
+  ["demo/board#5", "Name the worker", "failed", { outcome: "not_met", note: "judged not met: no name is shown", commit: "bcdef01234567890", landed_at: start - 800, verdict: "not met" }],
+  ["demo/batch#5", "Batch E", "failed", { outcome: "failed", note: "check failed: pnpm test" }],
+  ["demo/board#8", "Keep the scroll position", "failed", { outcome: "no_commit", note: "no commit after 85bfcc87b" }],
+  ["demo/batch#1", "Batch A", "failed", { outcome: "timeout", note: "ran past 90 minutes" }],
+  ["demo/batch#2", "Batch B", "failed", { outcome: "no_check", note: "the hub could not check it: the editor is closed", commit: "cdef012345678901" }],
+  ["demo/batch#3", "Batch C", "failed", { outcome: "interrupted", note: "the hub restarted" }],
+  ["demo/batch#4", "Batch D", "skipped", { outcome: "not_run", note: "blocked: after Batch A" }],
+  ["demo/board#7", "Show who runs what", "done", { outcome: "done", commit: "0123456789abcdef" }],
+  ["other/site#3", "Play the cart sound", "done", { outcome: "unproven", commit: "123456789abcdef0", look: { lines: ["the sound was not played"], note: null } }],
+  ["other/site#4", "Check the shop's checkout", "done", { outcome: "already_done", commit: "23456789abcdef01", already: true }],
+];
+const outcomeItems = (): Raw<TicketItem>[] => ENDS.map(([key, title, state, more], n) => ({ ...item(key, state), kind: "ticket", title, started: start - 2400, ended: start - 100 * (n + 1), run: RUN, log: `${RUN}/o.log`, ...more }));
+
 // ---- runs: a live one (the queue above) and an ended one the owner stopped, with two tickets it never reached ----
 interface NightRec { id: string; name: string; started: number; by: string | null; state: "live" | "stopping" | "ended"; ended: number | null; how: "finished" | "stopped" | "stop_time" | null; not_reached: { key: string; title: string }[]; drain: boolean }
 const oldItems = (): Raw<QueueItem>[] => [
@@ -286,7 +305,7 @@ const runs: Record<string, unknown>[] = [
   run("demo/board#6", "Fix the sheet's focus", 900, { outcome: "failed", reason: "ended without a commit", commit: null, model: "opus", tries: 2 }),
   run("other/site#4", "Pick the shop's fonts", 800, { outcome: "failed", reason: "pnpm test failed", account: "spare", commit: null }),
   run("demo/board#2", "Drag a ticket into the queue", 86400 + 3600, { pictures: ["drag.png"], commit: "abcdef0123456789" }),
-  run("demo/board#1", "Draw the header", 86400 * 3, { outcome: "skipped", reason: "someone else had claimed it", commit: null, account: null, model: null }),
+  run("demo/board#1", "Draw the header", 86400 * 3, { outcome: "not_run", reason: "someone else had claimed it", commit: null, account: null, model: null }),
   run("demo/board#0", "Wire up the very first sketch", 86400 * 20, { outcome: "unknown", commit: "9999999aaaaaaa", account: null, model: null }),
 ];
 const colours = ["#3b82f6", "#16a34a", "#f59e0b"];
@@ -717,6 +736,7 @@ createServer((req, res) => {
     }
     if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__behind") { queue.items = [...queue.items.filter((i) => !behind.some((b) => b.key === i.key)), ...behind]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__outcomes") { queue.items = outcomeItems(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__short") { queue.items = [...queue.items.filter((i) => i.key !== shortOne.key), shortOne]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/answer") { answered = { answer: AnswerBody.parse(await body(req)).answer, at: now() }; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }

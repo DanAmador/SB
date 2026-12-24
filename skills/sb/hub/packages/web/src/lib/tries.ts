@@ -4,7 +4,7 @@
  */
 import type { QueueItem, Run, Stage } from "@sb-hub/contract";
 import { firstLine, plainReason } from "./board.ts";
-import { itemStatus, runStatus, type StatusTone } from "./status.ts";
+import { itemStatus, runStatus, stateOf, type StatusTone } from "./status.ts";
 import type { WhoOf } from "./who.ts";
 
 /** 950, "12k", "3.4M": a token count short enough for a line. */
@@ -195,7 +195,7 @@ function fromCount(i: Item | null, run: RunOf | null): HappenedRow[] {
   const started = i?.started ?? run?.started ?? null;
   const ended = i?.ended ?? run?.ended ?? null;
   let total: number;
-  if (i === null) total = run === null || (run.outcome === "skipped" && started === null) ? 0 : Math.max(1, run.tries);
+  if (i === null) total = run === null || (run.outcome === "not_run" && started === null) ? 0 : Math.max(1, run.tries);
   else if (i.state === "queued" || (i.state === "skipped" && started === null) || (i.state === "failed" && i.tries > 0)) total = i.tries;
   else total = i.tries + 1;
   const rows: HappenedRow[] = [];
@@ -208,7 +208,7 @@ function fromCount(i: Item | null, run: RunOf | null): HappenedRow[] {
     }
     const account = i === null ? (run?.account ?? null) : (i.runner ?? i.agent);
     const st = run === null ? null : runStatus(run);
-    const end: End = i !== null ? endNow(i) : { end: [st?.words, run?.reason].filter(Boolean).join(": "), tone: st?.tone ?? "muted", failed: run?.outcome === "failed" };
+    const end: End = i !== null ? endNow(i) : { end: [st?.words, run?.reason].filter(Boolean).join(": "), tone: st?.tone ?? "muted", failed: run !== null && run.outcome !== "unknown" && stateOf(run.outcome) === "failed" };
     rows.push({ ...base, who: { runner: account, model: i?.model ?? run?.model }, account, at: started, secs: started !== null && ended !== null ? Math.max(0, ended - started) : null, ...end, running: i?.state === "running" });
   }
   return rows;

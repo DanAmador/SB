@@ -13,6 +13,7 @@ and `auth` print Codex's JSON events instead):
   stray    commit a file outside the ticket's paths, with the trailer, exit 0
   commit-limit  commit as `commit` does, then print a usage-limit line and exit 1
   nothing  commit nothing, exit 1
+  needs-you  commit nothing, write the report with a `## Needs you` heading, exit 0
   no-change  commit nothing, write the report the brief names with a `## No change needed` heading, exit 0
   limit    print a usage-limit line, exit 1 (with FAKE_WORKER_RESET set, first a rate_limit_event whose 5-hour
            window is rejected until then)
@@ -518,6 +519,12 @@ def main():
         with open(report, "w", encoding="utf-8") as f:
             f.write("# {}\n\n## No change needed\n\nIt already works: the fake looked.\n".format(ticket))
         result({"type": "result", "subtype": "success", "is_error": False, "result": "no change needed"})
+        return 0
+    if mode == "needs-you":
+        report = re.search(r"^- Write your report to (\S+?):", brief, re.M).group(1)
+        with open(report, "w", encoding="utf-8") as f:
+            f.write("# {}\n\n## Needs you\n\nPlug in the headset.\n".format(ticket))
+        result({"type": "result", "subtype": "success", "is_error": False, "result": "needs the owner"})
         return 0
     if mode == "nothing":
         result({"type": "result", "subtype": "success", "is_error": True, "result": "gave up"})

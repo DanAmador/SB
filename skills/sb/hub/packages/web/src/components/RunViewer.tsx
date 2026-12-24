@@ -1,5 +1,5 @@
 /** A run beside the History list: what it was, then Pictures, Checks, Report and Log, and the three things to do next. */
-import { IconArrowLeft, IconBan, IconCircleCheck, IconGitCommit, IconHelpCircle, IconNotebook, IconPlayerPlay, IconTicket, IconX } from "@tabler/icons-react";
+import { IconArrowLeft, IconCircleCheck, IconHelpCircle, IconNotebook, IconPlayerPlay, IconTicket, IconX } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import type * as React from "react";
 import type { Run, RunDetail } from "@sb-hub/contract";
@@ -11,7 +11,7 @@ import { mediaUrl } from "@/lib/api.ts";
 import { hm, plural, seenKey } from "@/lib/board.ts";
 import { minutesOf, searchLog } from "@/lib/history.ts";
 import { useRun } from "@/lib/hub.ts";
-import { canQueueAgain, runStatus, type StatusKind } from "@/lib/status.ts";
+import { canQueueAgain, runStatus, stateOf } from "@/lib/status.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { cn } from "@/lib/utils";
 import { who } from "@/lib/who.ts";
@@ -19,15 +19,13 @@ import { Empty, ToneIcon, WhoLabels } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { isClip, PictureViewer } from "./PictureViewer.tsx";
-import { GoodEnough } from "./EndedRuns.tsx";
+import { endedIcon, GoodEnough, OutcomeStep } from "./EndedRuns.tsx";
 import { WhatHappened } from "./WhatHappened.tsx";
-
-const ENDED_ICON: Readonly<Partial<Record<StatusKind | "unknown", typeof IconCircleCheck>>> = { done: IconCircleCheck, landed: IconGitCommit, short: IconX, stopped: IconBan };
 
 export function RunViewer({ run }: { run: Run }): React.JSX.Element {
   const { ix, enqueue, down, writes, state } = useBoard();
   const link = useLink();
-  const mark = run.outcome !== "done" || run.ended === null || state.seen.includes(seenKey(run)) ? null : seenKey(run);
+  const mark = run.outcome === "unknown" || stateOf(run.outcome) !== "done" || run.ended === null || state.seen.includes(seenKey(run)) ? null : seenKey(run);
   // opening a done run is looking at it: it leaves Home; failed and stopped runs stay until dealt with
   useEffect(() => {
     if (mark !== null) void writes.seen([mark]);
@@ -56,7 +54,7 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
         <Badge tone={st.tone === "muted" ? "neutral" : st.tone} className="gap-1 text-sm">
-          <ToneIcon icon={ENDED_ICON[st.kind] ?? IconHelpCircle} tone={st.tone} label={st.words} />
+          <ToneIcon icon={st.kind === "unknown" ? IconHelpCircle : endedIcon(shown.outcome, st.kind)} tone={st.tone} label={st.words} />
           {st.words}
         </Badge>
         <WhoLabels who={who(state.installed, { runner: shown.account, model: shown.model, stages: item?.stages })} />
@@ -81,7 +79,9 @@ export function RunViewer({ run }: { run: Run }): React.JSX.Element {
       <div className="flex flex-wrap gap-2">
         {/* its work landed: the main button closes the ticket; running it again would pay for finished work */}
         {landed && open && <GoodEnough i={shown} size="sm" />}
-        {(shown.outcome === "unknown" || canQueueAgain({ state: shown.outcome, landed_at: shown.landed_at })) && (
+        {shown.outcome === "needs_you" && open && <OutcomeStep i={shown} action="answer" />}
+        {shown.outcome === "no_check" && <OutcomeStep i={shown} action="recheck" />}
+        {(shown.outcome === "unknown" || canQueueAgain({ state: stateOf(shown.outcome), outcome: shown.outcome, landed_at: shown.landed_at, commit: shown.commit })) && (
           <Button size="sm" variant="brand" disabled={down || !again} title={again ? "Queue this ticket again" : "Its ticket is not open any more"} onClick={() => { void enqueue(run.key); }}>
             <IconPlayerPlay aria-hidden />
             Run again

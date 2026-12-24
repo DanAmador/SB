@@ -23,6 +23,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import hub_outcomes
+
 NAME = "events.jsonl"
 ENDED = ("done", "failed", "skipped")
 USE = ("cost_usd", "tokens_in", "tokens_out", "cache_read", "cache_write", "model")
@@ -79,13 +81,17 @@ def unreported(item: Mapping[str, Any], kinds: tuple[str, ...], since: float,
     return s
 
 
-def _outcome(state: str) -> str | None:
-    """How a step that left an item in `state` ended, in today's words: done, failed, skipped, or none (it asks)."""
+def _outcome(item: Mapping[str, Any], state: str) -> str | None:
+    """How a step that left an item in `state` ended, as an outcome code (hub_outcomes), or none (it asks, or waits).
+    A step that led on went well; a finished item says its own; one back in the queue says why this try did not make
+    it."""
+    if state in ENDED:
+        return item.get("outcome") or hub_outcomes.finished_outcome(item)
     if state in OUTCOMES_AFTER:
         return "done"
-    if state in ("failed", "queued"):  # back in the queue: this try did not make it
-        return "failed"
-    return "skipped" if state == "skipped" else None
+    if state == "queued":
+        return hub_outcomes.why(str(item.get("note") or ""))
+    return "no_check" if state == "recheck" else None
 
 
 def moved(home: str | os.PathLike[str], item: Mapping[str, Any], was: Mapping[str, Any] | None,
@@ -116,14 +122,14 @@ def moved(home: str | os.PathLike[str], item: Mapping[str, Any], was: Mapping[st
         kinds = {"running": ("worker", "integrator"), "review": ("review",)}.get(str(before))
         use = unreported(item, kinds, (was or {}).get("at") or 0, set() if reported is None else reported) if kinds else None
         line("integrator ended" if use and use["kind"] == "integrator" else ended, try_=(was or {}).get("try"),
-             outcome=_outcome(str(state)), reason=note, use=use)
+             outcome=_outcome(item, str(state)), reason=note, use=use)
     if state == "queued":
         line("queued", try_=cur.get("try"), reason=note)
     elif state == "running":
         line("started", try_=cur.get("try"), reason=str(item.get("runner") or "") or None)
     elif state in ENDED:
         each = [s["cost_usd"] for s in item.get("sessions") or [] if s.get("cost_usd") is not None]
-        line("closed", try_=cur.get("try"), outcome=str(state), reason=note,
+        line("closed", try_=cur.get("try"), outcome=_outcome(item, str(state)), reason=note,
              total=round(sum(each), 4) if each else cost)
         costs.pop(key, None)
 

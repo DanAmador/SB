@@ -64,7 +64,7 @@ test("Open the run on a failed ticket on Home opens the run and keeps the ticket
   await expect(page).toHaveURL(/run=other%2Fsite%234/);
   const panel = page.getByRole("region", { name: "Run", exact: true });
   await expect(panel).toBeVisible();
-  await expect(panel.getByText("fell short")).toBeVisible();
+  await expect(panel.getByText("failed", { exact: true })).toBeVisible();
   if (shots !== "") await page.screenshot({ path: join(shots, "open-run-failed.png"), fullPage: true });
 
   await page.goBack();
@@ -147,7 +147,7 @@ test.describe("against a real hub's history.db", () => {
     await page.goto(`/next/?view=history&run=${encodeURIComponent(failedKey)}`);
     const panel = page.getByRole("region", { name: "Run", exact: true });
     await expect(panel).toBeVisible();
-    await expect(panel.getByText("fell short")).toBeVisible();
+    await expect(panel.getByText("failed", { exact: true })).toBeVisible();
     await expect(page.getByRole("list", { name: "Runs" })).toHaveCount(0);
 
     // Opening a failed run on the real hub must not mark it seen

@@ -13,6 +13,8 @@ import sys
 import time
 from pathlib import Path
 
+import hub_outcomes
+
 PRIORITY = "SABCDEF"
 SBMAP = Path(__file__).resolve().parent / "sbmap.py"
 CHECK_TIMEOUT = 30 * 60  # a full run may first wait 10 minutes for another (tests/heavy_slot.py) and takes 10 to 20
@@ -877,6 +879,8 @@ REVIEW_TICKET_TEMPLATE = REVIEW_TEMPLATE.with_name("review-ticket.md")
 VERDICTS = ("finished", "partly", "not met")
 DIFF_MAX = 60000  # characters of the commit's diff handed to the review inline; the rest it reads with git
 NO_CHANGE = re.compile(r"^#{1,6}\s*No change needed\s*$", re.M | re.I)
+# the worker's other typed result: only the owner can get it done (hardware, a ruling, wider scope, a playtest)
+NEEDS_YOU = re.compile(r"^#{1,6}[ \t]*Needs you[ \t]*$\s*(.*)", re.M | re.I)
 
 
 FORM = re.compile(r"^<!-- form: ([\w ]+?)\.\s.*?-->\n+", re.M | re.S)
@@ -1284,17 +1288,23 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
     log = r.stdout
     entries = [e.strip("\n").split("\x00", 1) for e in log.split("\x01") if e.strip()]
     sha = next((s.strip() for s, body in entries if any(wanted.fullmatch(l.strip()) for l in body.splitlines())), None)
+    earlier = ""
     if not sha and first_base and first_base != base_sha:
         r2 = run(["git", "-C", str(repo), "log", f"{first_base}..HEAD", "--format=%H%x00%B%x01"],
                  capture_output=True, text=True)
         if r2.returncode == 0:
             es = [e.strip("\n").split("\x00", 1) for e in r2.stdout.split("\x01") if e.strip()]
             sha = next((s.strip() for s, body in es if any(wanted.fullmatch(l.strip()) for l in body.splitlines())), None)
+            earlier = "; " + hub_outcomes.EARLIER if sha else ""
     if not sha and t.get("type") == "research" and report and Path(report).is_file() and Path(report).stat().st_size:
         return True, "research: no commit needed, the findings are in the worker's report", None
     if not sha and report and Path(report).is_file() and NO_CHANGE.search(Path(report).read_text(encoding="utf-8",
                                                                                                   errors="replace")):
         return True, "no change needed: the worker made no commit and says why in its report", None
+    asked = NEEDS_YOU.search(Path(report).read_text(encoding="utf-8", errors="replace")) if (
+        not sha and report and Path(report).is_file()) else None
+    if asked:
+        return False, "{} {}".format(hub_outcomes.NEEDS_YOU, asked[1].split("\n", 1)[0].strip() or "see the report"), None
     if not entries and not sha:
         return False, f"no commit after {base_sha[:9]}", None
     if not sha:
@@ -1324,7 +1334,7 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
         if not (failed.startswith(NOT_RUN) or SETUP_WRONG in failed):  # a check that never ran did not touch them
             return False, failed + "\n" + note, sha
     if not failed:
-        return True, "commit and checks all good" + outside, sha
+        return True, "commit and checks all good" + outside + earlier, sha
     if SETUP_WRONG in failed:  # never reaches Unity from here: no retry, no clean copy
         where = {"ticket": "the ticket's own `checks`", "map": "the map's `checks`",
                  "repo": "the repo's .sb/checks"}.get(t.get("checks_from"), "the ticket, its map or the repo")
@@ -1350,7 +1360,7 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
         return (None if again.startswith(NOT_RUN) else False), again, sha
     shown = ", ".join(dirty[:5]) + (f" and {len(dirty) - 5} more" if len(dirty) > 5 else "")
     return True, ("commit and checks all good; the checks passed on a clean copy of the commit, because "
-                  f"other uncommitted work in the shared folder breaks them there ({shown})" + outside), sha
+                  f"other uncommitted work in the shared folder breaks them there ({shown})" + outside + earlier), sha
 
 
 NO_INSTANCE = re.compile(r"EDITOR_NOT_RUNNING|No Pipeline instance found for project", re.I)

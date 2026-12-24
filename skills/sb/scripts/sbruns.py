@@ -6,18 +6,20 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
+import hub_outcomes
+
+QUIET = ("done", "unproven", "already_done")  # its work is there: no reason to give
 MEDIA_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm"}
 MEDIA_MAX = 6
 MEDIA_BYTES = 8 << 20
 LOG_SHOWN = 256 << 10  # the end of a log that api/run carries
-OUTCOMES = {"done": "done", "failed": "failed", "skipped": "skipped"}
 
 
 def plain_reason(note, outcome):
     """A run's reason in plain words, as the board says it (board.ts plainReason)."""
     first = next((l.strip() for l in (note or "").splitlines() if l.strip()), "")
     if not first:
-        return "" if outcome == "done" else ("skipped, no reason recorded" if outcome == "skipped" else "no reason recorded")
+        return "" if outcome in QUIET else ("skipped, no reason recorded" if outcome == "not_run" else "no reason recorded")
     if first.startswith("no commit after "):
         return "ended without a commit"
     m = re.fullmatch(r"check failed: (.+)", first)
@@ -139,12 +141,13 @@ def _run(vault, key, item, vr):
     folder = item.get("run") or vr.get("folder")
     log = item.get("log") or vr.get("log")
     state = item.get("state")
-    outcome = OUTCOMES.get(state) or vr.get("outcome") or "unknown"  # pyright: ignore[reportArgumentType]
+    # an item from before outcomes is read the way the hub would name it now
+    outcome = item.get("outcome") or hub_outcomes.finished_outcome(item) or vr.get("outcome") or "unknown"
     note = item.get("note") if item else vr.get("reason", "")
     started, ended = item.get("started"), item.get("ended") or vr.get("ended")
     return {"key": key, "title": item.get("title") or vr.get("title") or "{} ticket {}".format(map_, num),
             "project": map_.split("/")[0] if "/" in map_ else map_.split("-")[0], "map": map_,
-            "outcome": outcome, "reason": plain_reason(note, outcome) if outcome in ("failed", "skipped") or (outcome == "unknown" and note) else "",
+            "outcome": outcome, "reason": plain_reason(note, outcome) if outcome not in QUIET and (outcome != "unknown" or note) else "",
             "account": item.get("runner") or item.get("agent"), "model": item.get("model"), "started": started, "ended": ended,
             "landed_at": item.get("landed_at"),  # its work is in the code, whatever its outcome says
             "refused": item.get("refused", 0), "refused_lines": item.get("refused_lines", []),
@@ -154,7 +157,7 @@ def _run(vault, key, item, vr):
 
 
 def _all(vault, items):
-    queue = {i["key"]: i for i in items if i.get("kind") == "ticket" and i.get("state") in OUTCOMES}
+    queue = {i["key"]: i for i in items if i.get("kind") == "ticket" and i.get("state") in hub_outcomes.FINISHED}
     # a key can be in the list and in the log of cleared items: the newest end wins
     for i in items:
         k = i.get("key")

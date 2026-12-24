@@ -513,6 +513,7 @@ SAMPLES = {
     "result": "failed",
     "stops": 1,
     "digested": True,  # hub_supervisor: its report was read
+    "already": True,  # hub_outcomes.stamp: the commit that counts is an earlier try's (ticket 056)
     "held": "repo",
     "unity_down": "/repo/one",
     "unity_hangs": 1,  # hub_supervisor._apply: its own Unity stage left Unity not answering (2026-12-07)

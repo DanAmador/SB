@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast, overload
 
 import hub_events
+import hub_outcomes
 import hub_history
 import sbinbox
 import sbqueue
@@ -777,6 +778,7 @@ class Hub:
         for item in (q.get("items") or []) + (q.get("cleared") or []) + [
                 i for n in self._data.get("nights") or [] for i in n.get("items") or []]:
             was = (item.get("stages") or [None])[-1]
+            hub_outcomes.stamp(item)
             note_stage(item, now)
             hub_events.moved(self.home, item, was, self.event_costs, self.now, self.event_reported)
         if self.sole_writer:

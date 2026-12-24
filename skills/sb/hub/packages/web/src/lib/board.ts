@@ -2,7 +2,7 @@
  * The board's grouping rules, pure: what goes in Questions, which sessions are yours, what is ready, queued,
  * running, done and failed. The views only draw what these return; board.test.ts pins every rule.
  */
-import { SILENT, statusKind, tallyStatus, workerHealth, type StatusCounts, type WorkerHealth } from "./status.ts";
+import { SILENT, quietRun, statusKind, tallyStatus, workerHealth, type StatusCounts, type WorkerHealth } from "./status.ts";
 import { TRIES_MAX, type AgentRow, type Build, type Installed, type Links, type MapTicket, type Message, type Question, type QueueItem, type State, type TicketRow } from "@sb-hub/contract";
 import { bundleOf, bundleTitle } from "./bundle.ts";
 
@@ -757,7 +757,10 @@ export function waitsFor(state: State, tickets: readonly TicketRow[] | null, ix:
   const qv = queueView(state);
   const fresh = (i: QueueItem): boolean => !seen.has(seenKey(i));
   // A run skipped because its ticket closed asks nothing of the owner: it stays in History, not here.
-  const failed = qv.failed.filter((i) => fresh(i) && !(i.state === "skipped" && i.note.startsWith("no longer open")));
+  const ended = qv.failed.filter((i) => fresh(i) && !(i.state === "skipped" && i.note.startsWith("no longer open")));
+  // an outcome that asks nothing stays out; a ticket only waiting behind one that does stays, folded under it
+  const waits = new Set(foldBehind(ended).filter((r) => !quietRun(r.item)).flatMap((r) => [r.item, ...r.behind]));
+  const failed = ended.filter((i) => waits.has(i));
   const done = qv.done.filter(fresh);
   const waiting = (tickets ?? []).filter((t) => t.state === "waits for you" && !ix.live.has(tkey(t)));
   const badWidgets: Waits["badWidgets"][number][] = [];
@@ -803,6 +806,7 @@ export function plainReason(i: Pick<QueueItem, "note" | "state"> & Partial<Pick<
     return text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 1).trimEnd()}…` : text;
   }
   if (!first) return i.state === "skipped" ? "skipped, no reason recorded" : "no reason recorded";
+  if (first.startsWith("needs you: ")) return first.slice("needs you: ".length, REASON_MAX);
   if (first.startsWith("no commit after ")) return "ended without a commit";
   const check = /^check failed: (.+)$/.exec(first);
   if (check) {

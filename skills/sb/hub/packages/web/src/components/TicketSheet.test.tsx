@@ -64,7 +64,7 @@ describe("the ticket sheet of a ticket whose work landed", () => {
     await within(sheet).findByRole("button", { name: "Finish it" });
     expect(within(sheet).queryByRole("button", { name: "Good enough, close it" })).toBeNull();
     expect(within(sheet).queryByRole("button", { name: "Queue it" })).toBeNull();
-    expect(within(sheet).getByTestId("sheet-badge").textContent).toBe("landed, needs your look");
+    expect(within(sheet).getByTestId("sheet-badge").textContent).toBe("landed, partly met");
     expect(within(sheet).queryByText(/^Failed/)).toBeNull();
     // the actions say what they set in plain words
     expect(within(sheet).getByRole("button", { name: "Model" })).not.toBeNull();

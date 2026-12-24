@@ -45,6 +45,45 @@ test("the bare link opens Home: the run's sentence, what needs you, what landed 
   expect(errors).toEqual([]);
 });
 
+test("Waits for you is grouped by outcome, each row with its words and next step; the rest do not wait", async ({ page, request }) => {
+  await request.post("/api/__outcomes");
+  await page.goto("/next/");
+  const list = page.getByTestId("home").getByTestId("home-list");
+  await expect(list.locator("section h2")).toHaveText(["Not landed", "Needs you", "Partly met", "Not met", "Failed", "Failed, no commit", "Failed, out of time", "Questions", "Tickets that need a decision", "Landed"]);
+  const row = (key: string) => list.locator(`li[data-key='${key}']`);
+  await expect(row("demo/board#1").getByRole("button", { name: "Answer" })).toBeVisible();
+  await expect(row("demo/board#1").getByText("plug in the headset and play level 2").first()).toBeVisible();
+  await expect(row("demo/board#8").getByRole("button", { name: "Run again" })).toBeVisible();
+  await expect(row("demo/board#3").getByRole("button", { name: "Finish it" })).toBeVisible();
+  // a check that could not run, an interrupted run and one never started ask nothing of the owner
+  for (const key of ["demo/batch#2", "demo/batch#3", "demo/batch#4"]) await expect(row(key)).toHaveCount(0);
+  if (shots !== "") {
+    await page.screenshot({ path: join(shots, "waits-1440.png"), fullPage: true });
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.screenshot({ path: join(shots, "waits-375.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await list.getByRole("heading", { name: "Landed", exact: true }).click();
+  await expect(row("other/site#3").getByRole("button", { name: "Mark finished" })).toBeVisible();
+  // the Run view keeps every ended run, with its outcome's words and its own next step
+  await page.goto("/next/?view=run");
+  const ran = (key: string) => page.locator(`li[data-key='${key}']`).first();
+  await page.getByRole("tab", { name: /^Maps/ }).click();
+  // a project whose maps all finished is folded, and so is each finished map in it
+  const night = page.getByRole("region", { name: "The night, map by map" });
+  for (const fold of ["demo", "Finished, nothing left to run"]) await night.locator("summary", { hasText: fold }).first().click();
+  for (const name of ["The demo board", "The batch map"]) {
+    const head = night.getByRole("region", { name, exact: true }).locator("button[aria-expanded]").first();
+    if ((await head.getAttribute("aria-expanded")) === "false") await head.click();
+  }
+  await expect(ran("demo/batch#2").getByRole("button", { name: "Recheck" })).toBeVisible();
+  await expect(ran("demo/batch#2").getByText("check could not run")).toBeVisible();
+  await expect(ran("demo/batch#3").getByText("interrupted", { exact: true })).toBeVisible();
+  await expect(ran("demo/board#1").getByRole("button", { name: "Answer" })).toBeVisible();
+  await expect(ran("demo/batch#2").getByRole("button", { name: "Run again" })).toHaveCount(0);
+  if (shots !== "") await page.screenshot({ path: join(shots, "run-view-1440.png"), fullPage: true });
+});
+
 const pictureSizes = [["home-1440.png", 1440, 900], ["home-375.png", 375, 812]] as const;
 
 test("three tabs; each waiting ticket once; tickets behind a failed one fold under it; one button a row, the rest in its menu", async ({ page, request }) => {

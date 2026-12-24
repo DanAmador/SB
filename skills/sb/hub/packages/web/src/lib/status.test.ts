@@ -53,7 +53,7 @@ describe("one recorded night reads the same on every part of the page", () => {
   it("never offers to run the landed ticket again; its main button is Finish it", () => {
     const a = state.queue.items.find((i) => i.key === "repo/one#1");
     if (a === undefined) throw new Error("no landed item");
-    expect(itemStatus(a)).toEqual({ kind: "landed", words: "landed, needs your look", tone: "warn", action: "finish it" });
+    expect(itemStatus(a)).toEqual({ kind: "landed", words: "landed, partly met", tone: "bad", action: "finish it" });
     expect(canQueueAgain(a)).toBe(false);
   });
 });
@@ -103,7 +103,7 @@ describe("the one status function", () => {
 
 describe("a run as /api/runs tells it", () => {
   it("reads as its queue item does: landed work never as fell short", () => {
-    expect([{ outcome: "failed", landed_at: 5 }, { outcome: "failed" }, { outcome: "failed", landed_at: null }, { outcome: "done", landed_at: 5 }, { outcome: "skipped" }, { outcome: "unknown" }].map((r) => runStatus(r as Parameters<typeof runStatus>[0]).kind)).toEqual(["landed", "short", "short", "done", "stopped", "unknown"]);
+    expect([{ outcome: "failed", landed_at: 5 }, { outcome: "failed" }, { outcome: "failed", landed_at: null }, { outcome: "done", landed_at: 5 }, { outcome: "not_run" }, { outcome: "unknown" }].map((r) => runStatus(r as Parameters<typeof runStatus>[0]).kind)).toEqual(["landed", "short", "short", "done", "stopped", "unknown"]);
   });
 });
 

@@ -7,7 +7,7 @@ import type { Night, QueueItem, State, TicketRow } from "@sb-hub/contract";
 import { ago, EVERYTHING, folder, foldBehind, isScoped, landedShort, mapInScope, plural, queueView, scopeItems, seenKey, tkey, type FailedRow, type Scope, type Waits } from "./board.ts";
 import { nightWords } from "./history.ts";
 import { liveItems } from "./night.ts";
-import { statusLine, tallyStatus, workKept } from "./status.ts";
+import { OUTCOMES, statusLine, tallyStatus, workKept } from "./status.ts";
 
 export type Unlanded = NonNullable<State["unlanded"]>[number];
 
@@ -161,12 +161,31 @@ function notLandedOf(state: State, runs: readonly FailedRow[], kept: readonly Fa
   return [...rows.values()].sort((a, b) => b.at - a.at || num(b) - num(a) || a.id.localeCompare(b.id));
 }
 
+export interface OutcomeGroup {
+  readonly id: string;
+  readonly title: string;
+  readonly rows: readonly FailedRow[];
+}
+
+/** Runs that fell short, a group per outcome in the order OUTCOMES names them; runs without one last, together. */
+export function byOutcome(rows: readonly FailedRow[]): OutcomeGroup[] {
+  const groups: OutcomeGroup[] = [];
+  for (const [code, { words }] of Object.entries(OUTCOMES)) {
+    const its = rows.filter((r) => r.item.outcome === code);
+    if (its.length > 0) groups.push({ id: `outcome-${code}`, title: words.charAt(0).toUpperCase() + words.slice(1), rows: its });
+  }
+  const rest = rows.filter((r) => r.item.outcome === undefined);
+  if (rest.length > 0) groups.push({ id: "short", title: rest.some((r) => r.item.state === "skipped") ? "Fell short or stopped" : "Fell short", rows: rest });
+  return groups;
+}
+
 /** Everything Home shows. `w` is what waits (scopeWaits' answer when a project is picked), `scope` that pick. */
 export function homeOf(state: State, w: Waits, nights: readonly Night[] | null, scope: Scope = EVERYTHING): Home {
   const { sentence, run } = runSentence(state, nights);
   const rows = foldBehind(w.failed);
-  const look = rows.filter((r) => landedShort(r.item));
-  const failed = rows.filter((r) => !landedShort(r.item));
+  // landed work the review judged partly or not met waits for you by its outcome; without one it sits under Landed
+  const look = rows.filter((r) => landedShort(r.item) && r.item.outcome === undefined);
+  const failed = rows.filter((r) => !look.includes(r));
   const kept = (r: FailedRow): boolean => workKept(r.item);
   const done = scopeItems(scope, landedOf(state, new Set(state.seen)));
   const listed = new Set(w.failed.map((i) => i.key));

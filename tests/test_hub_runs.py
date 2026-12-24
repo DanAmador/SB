@@ -50,7 +50,7 @@ class RunsTest(unittest.TestCase):
         runs = sbruns.list_runs(self.vault, items)["runs"]
         self.assertEqual([r["key"] for r in runs], ["proj/one#7", "proj/one#8"])  # a running item and a job are not runs
         self.assertEqual((runs[0]["outcome"], runs[0]["commit"], runs[0]["pictures"], runs[0]["reason"]), ("done", "fff0000", ["a.png"], ""))
-        self.assertEqual((runs[1]["outcome"], runs[1]["reason"]), ("skipped", "someone else had claimed it"))
+        self.assertEqual((runs[1]["outcome"], runs[1]["reason"]), ("not_run", "someone else had claimed it"))
 
     def test_a_key_in_the_cleared_log_too_keeps_its_newest_end(self):
         items = [item("proj/one#8", "failed", ended=100.0, note="no commit after abc"), item("proj/one#8", "done", ended=900.0)]

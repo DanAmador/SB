@@ -26,7 +26,7 @@ import { SteerBlock } from "./SteerBlock.tsx";
 import { AccountPicker } from "./AccountPicker.tsx";
 import { useBoard } from "./context.tsx";
 import { WhatHappened } from "./WhatHappened.tsx";
-import { FinishActions, GoodEnough, LandAgain } from "./EndedRuns.tsx";
+import { FinishActions, GoodEnough, LandAgain, OutcomeStep } from "./EndedRuns.tsx";
 
 /** The ticket's last queue item: on the line, else the cleared one that ended last. Exported for its test. */
 export const lastItem = (items: readonly QueueItem[], cleared: readonly QueueItem[] | undefined, key: string): QueueItem | null =>
@@ -237,6 +237,13 @@ function QueueActions({ itemKey }: { itemKey: string }): React.JSX.Element | nul
   if (i?.state === "running") return <RunningActions itemKey={itemKey} waiting={false} />;
   if (i?.state === "recheck") return <RunningActions itemKey={itemKey} waiting={true} />; // its only way out of the queue
   if (i?.kind === "job" || t === undefined) return null;
+  if (i !== null && i.outcome === "no_check" && !qv.live.has(itemKey)) {
+    return (
+      <Block title="The check could not run">
+        <OutcomeStep i={i} action="recheck" />
+      </Block>
+    );
+  }
   // it fell short with work to go on from: closing, landing and starting afresh are in the menu beside it
   if (i !== null && itemStatus(i).action === "finish it" && !qv.live.has(itemKey) && addable(t, ix)) {
     return (
@@ -259,7 +266,8 @@ function QueueActions({ itemKey }: { itemKey: string }): React.JSX.Element | nul
   const again = i !== null && itemStatus(i).action === "land again"; // its commit waits: landing it costs no worker
   const at = qv.queuedKeys.indexOf(itemKey);
   // Queue it only for a ticket that never ran or ended without landed work: never one in checks or waiting for them
-  if (!queued && (qv.live.has(itemKey) || !addable(t, ix) || !canQueueAgain(i))) return null;
+  // a run that asked for the owner is queued from here once they have answered
+  if (!queued && (qv.live.has(itemKey) || !addable(t, ix) || !(canQueueAgain(i) || i?.outcome === "needs_you"))) return null;
   return (
     <Block title="Queue">
       <div className="flex flex-wrap items-center gap-2">

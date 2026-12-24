@@ -38,13 +38,18 @@ export function NotLandedSection({ rows }: { rows: readonly NotLanded[] }): Reac
         {landing === r.id ? "Landing…" : "Land"}
       </Button>
     );
-  const facts = (r: NotLanded): React.ReactNode => (
-    <span className="min-w-0 text-xs break-words text-muted-foreground">
-      <span data-testid="not-landed-why" className={r.reason === "failed" ? "font-medium text-destructive" : "font-medium text-warn"}>{r.reason}</span>
-      {r.commits > 0 && ` · ${plural(r.commits, "commit")} on `}
-      {r.commits > 0 && <code className="font-mono">{r.branches.join(", ")}</code>}
-    </span>
-  );
+  const facts = (r: NotLanded): React.ReactNode => {
+    // a run with an outcome says in its own line why: "failed" under "checkout broken" would contradict it
+    const why = r.run?.item.outcome === undefined ? r.reason : "";
+    if (why === "" && r.commits === 0) return null;
+    return (
+      <span className="min-w-0 text-xs break-words text-muted-foreground">
+        {why !== "" && <span data-testid="not-landed-why" className={why === "failed" ? "font-medium text-destructive" : "font-medium text-warn"}>{why}</span>}
+        {r.commits > 0 && `${why === "" ? "" : " · "}${plural(r.commits, "commit")} on `}
+        {r.commits > 0 && <code className="font-mono">{r.branches.join(", ")}</code>}
+      </span>
+    );
+  };
   return (
     <section aria-labelledby="not-landed-title" data-testid="home-not-landed" className="flex flex-col gap-2">
       <SectionTitle

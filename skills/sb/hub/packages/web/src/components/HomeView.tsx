@@ -1,6 +1,6 @@
 /**
  * Home, the view a bare link opens (tickets 334, 347): one sentence on how the run is going, then the one list of what
- * waits for you, each thing once: work not landed, fell short, questions, accounts in trouble; then, folded with
+ * waits for you, each thing once: work not landed, what fell short by its outcome, questions, accounts in trouble; then, folded with
  * their count, the tickets that need a decision and what landed. Above the list, the box for plain words.
  */
 import { IconAlertTriangle, IconArrowRight, IconChecks, IconLock, IconPlayerPlay } from "@tabler/icons-react";
@@ -9,7 +9,7 @@ import type * as React from "react";
 import { Button } from "@/components/ui/button";
 import { folder, isScoped, projOf, seenKey, tkey, type Waits } from "@/lib/board.ts";
 import { READONLY } from "@/lib/api.ts";
-import { homeOf } from "@/lib/home.ts";
+import { byOutcome, homeOf } from "@/lib/home.ts";
 import { useNights } from "@/lib/hub.ts";
 import { setLink, wantsList } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
@@ -78,7 +78,9 @@ export function HomeView({ w, projects }: { w: Waits; projects: readonly [string
         </div>
         {nothing && !h.quiet && <Empty>{isScoped(scope) ? "Nothing waits for you in this project." : "Nothing waits for you."}</Empty>}
         <NotLandedSection rows={h.notLanded} />
-        <RunSection id="short" title={h.fellShort.some((r) => r.item.state === "skipped") ? "Fell short or stopped" : "Fell short"} rows={h.fellShort} />
+        {byOutcome(h.fellShort).map((g) => (
+          <RunSection key={g.id} id={g.id} title={g.title} rows={g.rows} />
+        ))}
         {h.questions.length > 0 && (
           <section aria-labelledby="questions-title" className="flex flex-col gap-2">
             <SectionTitle aside={<TakeDefaults />}>

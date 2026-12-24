@@ -110,6 +110,7 @@
           "kind": "ticket",
           "night": "night-fixture",
           "note": "stopped by you: It edits the wrong checkout.. No file is left changed in the checkout /fixture/repo.",
+          "outcome": "not_run",
           "pid": null,
           "pid_start": null,
           "refused": 2,

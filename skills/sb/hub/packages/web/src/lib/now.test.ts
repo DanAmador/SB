@@ -44,7 +44,7 @@ describe("dayBlocks", () => {
     expect(blocks.map((b) => [b.key, b.lane, b.start - FROM, b.end - FROM, b.words])).toEqual([
       ["a#1", 0, 0, 3600, "done"],
       ["a#2", 1, 1800, 7200, "done"],
-      ["a#3", 0, 7200, 9000, "fell short"],
+      ["a#3", 0, 7200, 9000, "failed"],
       ["a#9", 1, 8000, TO - FROM, "running"],
     ]);
     expect(lanes).toBe(2);

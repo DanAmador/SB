@@ -2,14 +2,14 @@
  * An ended run as a row, for Home's sections: what it is and why it ended, one main button from its status, and a menu
  * for the rest. Also the two main buttons the ticket sheet and the run viewer share.
  */
-import { IconBan, IconCheck, IconChecks, IconCircleCheck, IconDots, IconExternalLink, IconGitCommit, IconPlayerTrackNext, IconLayoutSidebarRight, IconNotebook, IconRefresh, IconX } from "@tabler/icons-react";
+import { IconBan, IconCheck, IconChecks, IconCircleCheck, IconCircleDashedCheck, IconCircleHalf2, IconCircleX, IconClockX, IconDots, IconExternalLink, IconFileOff, IconFolderX, IconGitCommit, IconHandStop, IconHelpCircle, IconHistory, IconPlayerTrackNext, IconLayoutSidebarRight, IconMessageReply, IconNotebook, IconPlugOff, IconRefresh, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import type * as React from "react";
-import type { QueueItem } from "@sb-hub/contract";
+import type { Outcome, QueueItem } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ago, canTickAgain, hm, itemProject, itemTitle, plainReason, plural, seenKey, type FailedRow } from "@/lib/board.ts";
-import { canQueueAgain, hasLanded, itemStatus, workKept, type StatusKind } from "@/lib/status.ts";
+import { canQueueAgain, hasLanded, itemStatus, workKept, type MainAction, type StatusKind, type StatusTone } from "@/lib/status.ts";
 import { cn } from "@/lib/utils";
 import { setLink, useLink, writeLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
@@ -18,6 +18,81 @@ import { useBoard } from "./context.tsx";
 
 /** An ended run's icon; its words and colour are the one status function's. */
 const ENDED_ICON: Partial<Record<StatusKind, typeof IconCircleCheck>> = { done: IconCircleCheck, landed: IconGitCommit, short: IconX, stopped: IconBan };
+
+const TONE_TEXT: Readonly<Record<StatusTone, string>> = { ok: "text-ok", warn: "text-warn", bad: "text-destructive", brand: "text-brand", muted: "text-muted-foreground" };
+
+/** Each outcome's own icon (ticket 056). */
+const OUTCOME_ICON: Readonly<Record<Outcome, typeof IconCircleCheck>> = {
+  done: IconCircleCheck,
+  unproven: IconCircleDashedCheck,
+  already_done: IconHistory,
+  needs_you: IconHandStop,
+  partly: IconCircleHalf2,
+  not_met: IconCircleX,
+  failed: IconX,
+  no_commit: IconFileOff,
+  timeout: IconClockX,
+  broken_checkout: IconFolderX,
+  no_check: IconHelpCircle,
+  interrupted: IconPlugOff,
+  not_run: IconBan,
+};
+
+/** An ended run's icon: its outcome's, else its status's. */
+export const endedIcon = (outcome: Outcome | "unknown" | undefined, kind: StatusKind): typeof IconCircleCheck =>
+  outcome === undefined || outcome === "unknown" ? (ENDED_ICON[kind] ?? IconX) : OUTCOME_ICON[outcome];
+
+/** The next steps only an outcome has; null for any other. */
+export function OutcomeStep({ i, action }: { i: Pick<QueueItem, "key" | "ended">; action: MainAction }): React.JSX.Element | null {
+  const { writes, down, busy } = useBoard();
+  if (action === "recheck") {
+    return (
+      <Button size="xs" variant="brand" disabled={down || busy} title="Runs the check or review that could not run; the worker does not run again" onClick={() => { void writes.ticket("recheck", { key: i.key }, "Its checks run again now.").then(say); }}>
+        <IconRefresh aria-hidden />
+        Recheck
+      </Button>
+    );
+  }
+  if (action === "mark finished") {
+    return (
+      <Button size="xs" variant="outline" title="Moves it to History" onClick={() => { void writes.seen([seenKey(i)]); }}>
+        <IconCheck aria-hidden />
+        Mark finished
+      </Button>
+    );
+  }
+  if (action === "answer") {
+    return (
+      <Button size="xs" variant="brand" title="Opens its ticket: say what it asks for there" onClick={() => { setLink({ t: i.key }); }}>
+        <IconMessageReply aria-hidden />
+        Answer
+      </Button>
+    );
+  }
+  return null;
+}
+
+/** A finished run's next step by its outcome, for the views that have no row button of their own. Nothing for a run
+ * without an outcome, one with no next step, or one already marked finished. */
+export function NextStep({ i }: { i: QueueItem }): React.JSX.Element | null {
+  const { state, ix, enqueue, down, busy } = useBoard();
+  if (i.outcome === undefined) return null;
+  const { action } = itemStatus(i);
+  if (action === "mark finished") return state.seen.includes(seenKey(i)) ? null : <OutcomeStep i={i} action={action} />;
+  if (i.kind !== "ticket") return null;
+  if (action === "recheck" || action === "answer") return <OutcomeStep i={i} action={action} />;
+  if (!canTickAgain(i, ix)) return null;
+  if (action === "finish it") return <FinishIt itemKey={i.key} size="xs" />;
+  if (action === "good enough") return <GoodEnough i={i} size="xs" />;
+  if (action === "land again") return <LandAgain itemKey={i.key} size="xs" />;
+  if (action !== "queue it" || !canQueueAgain(i)) return null;
+  return (
+    <Button size="xs" variant="brand" disabled={down || busy} onClick={() => { void enqueue(i.key); }}>
+      <IconRefresh aria-hidden />
+      Run again
+    </Button>
+  );
+}
 
 /** Every run in some rows, the folded ones too: what a Mark seen marks. */
 const runsOf = (rows: readonly FailedRow[]): QueueItem[] => rows.flatMap((r) => [r.item, ...r.behind]);
@@ -152,10 +227,17 @@ export function RunLine({ row, project, brief, land }: { row: FailedRow; project
   const again = open && canQueueAgain(i);
   // a run that fell short with work to go on from: closing, landing and starting afresh are in the menu
   const finish = open && st.action === "finish it";
-  const main = finish ? "finish it" : land !== undefined ? "land" : done ? "looks good" : open && st.action === "good enough" ? "good enough" : open && st.action === "land again" ? "land again" : again ? "run again" : "open";
+  const own = st.action === "mark finished" || st.action === "recheck" || (st.action === "answer" && i.kind === "ticket");
+  const main = finish ? "finish it" : land !== undefined ? "land" : own ? "outcome" : done ? "looks good" : open && st.action === "good enough" ? "good enough" : open && st.action === "land again" ? "land again" : again ? "run again" : "open";
   const reason = done ? "" : plainReason(i);
   const meta = (
     <span className="shrink-0 text-muted-foreground">
+      {i.outcome !== undefined && (
+        <>
+          <span data-outcome={i.outcome} className={cn("font-medium", TONE_TEXT[st.tone])}>{st.words}</span>
+          {" · "}
+        </>
+      )}
       {project && `${itemProject(i, t)} · `}
       {i.commit !== null && (
         <>
@@ -176,7 +258,7 @@ export function RunLine({ row, project, brief, land }: { row: FailedRow; project
   return (
     <li data-key={i.key} data-status={st.kind} data-details={i.key} className="flex gap-3 px-4 py-2">
       <div className="pt-1">
-        <ToneIcon icon={ENDED_ICON[st.kind] ?? IconX} tone={st.tone} label={st.words} />
+        <ToneIcon icon={endedIcon(i.outcome, st.kind)} tone={st.tone} label={st.words} />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -185,6 +267,7 @@ export function RunLine({ row, project, brief, land }: { row: FailedRow; project
             <RowTitle i={i}>{title}</RowTitle>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {main === "outcome" && <OutcomeStep i={i} action={st.action} />}
             {main === "finish it" && <FinishIt itemKey={i.key} size="xs" />}
             {main === "land" && land?.button}
             {main === "good enough" && <GoodEnough i={i} size="xs" />}

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { HistoryPage, NightsAnswer, State, addLinks, type QueueItem } from "@sb-hub/contract";
 import { foldBehind, ticketIndex, waitsFor, withCleared } from "./board.ts";
-import { homeOf, runSentence, type Home } from "./home.ts";
+import { byOutcome, homeOf, runSentence, type Home } from "./home.ts";
 
 const FIX = join(import.meta.dirname, "../../../contract/fixtures");
 const SCRIPTS = join(import.meta.dirname, "../../../../../scripts");
@@ -80,8 +80,9 @@ describe("Home from the hub's recorded state", () => {
     const its = NightsAnswer.parse(night("nights.json")).nights;
     const h = homeOf(s, waitsFor(s, [], ticketIndex([], s), new Set()), its);
     expect(h.sentence).toBe(`${its[0]?.name ?? ""} is going: 1 done · 1 landed, need your look.`);
-    expect(keys(h.landed).slice(0, h.look)).toEqual(["repo/one#1"]);
-    expect(keys([...h.unlanded, ...h.short])).toEqual([]);
+    // the review judged it partly met, so it waits under that outcome, not folded under Landed (ticket 056)
+    expect(byOutcome(h.fellShort).map((g) => [g.title, keys(g.rows)])).toEqual([["Partly met", ["repo/one#1"]]]);
+    expect([h.look, keys(h.landed).includes("repo/one#1")]).toEqual([0, false]);
   });
 
   it("lists each ticket with work on a branch once, from hub_git's own rows, newest first, not what a worker is on", () => {

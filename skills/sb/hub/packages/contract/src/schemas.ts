@@ -309,7 +309,19 @@ export type SessionUse = z.infer<typeof sessionUse>;
 // named, so the route table writes the name, not the whole shape, into its declaration (TS7056)
 export const SessionUse: z.ZodType<SessionUse> = sessionUse;
 
+/** How a finished run ended (ticket 056), set by the hub from the verdict and the worker's typed result; the list and
+ * what each means is hub_outcomes.py's. `state` stays what the queue works by. */
+export const Outcome = z.enum([
+  "done", "unproven", "already_done", "needs_you", "partly", "not_met", "failed", "no_commit", "timeout",
+  "broken_checkout", "no_check", "interrupted", "not_run",
+]);
+export type Outcome = z.infer<typeof Outcome>;
+
 const itemFields = {
+  /** Only on a finished item (state done, failed or skipped); absent on one written before ticket 056. */
+  outcome: Outcome.optional(),
+  /** The commit that counts is an earlier try's (its outcome is then already_done). */
+  already: z.boolean().optional(),
   key: z.string(),
   agent: z.string().nullable(),
   state: ItemState,
@@ -841,7 +853,7 @@ export const Trail = z.strictObject({
 export type Trail = z.infer<typeof Trail>;
 
 /** How a run ended; unknown for a run in the vault the queue never judged. */
-export const RunOutcome = z.enum(["done", "failed", "skipped", "unknown"]);
+export const RunOutcome = z.enum([...Outcome.options, "unknown"]);
 export type RunOutcome = z.infer<typeof RunOutcome>;
 
 /** One run of one ticket, from the queue's items and the vault's run folders. */

@@ -3,7 +3,7 @@
  * night list, History, the map head, Home and the ticket sheet all draw what these return, so a night's numbers agree
  * on every part of the page and a ticket whose work landed never offers to pay for running it again. Pure: no React.
  */
-import type { AgentRow, QueueItem, Run } from "@sb-hub/contract";
+import type { AgentRow, Outcome, QueueItem, Run } from "@sb-hub/contract";
 
 /** How a queue item stands, in the order the counts line names them. */
 export const STATUS_KINDS = ["done", "landed", "running", "asks", "checking", "waiting", "next", "short", "stopped"] as const;
@@ -15,9 +15,10 @@ export type StatusTone = "ok" | "warn" | "bad" | "brand" | "muted";
 /**
  * The one button a status leads with. finish it: one more try from the work that is there, told only what is
  * missing; good enough: close the ticket with the work that landed; land again: its commit waits in its kept worktree and
- * only its landing failed; queue it: run the worker (again); none: nothing to press.
+ * only its landing failed; queue it: run the worker (again); recheck: run the check or review that could not run;
+ * mark finished: it is done, move it to History; answer: it asks the owner for something; none: nothing to press.
  */
-export type MainAction = "finish it" | "good enough" | "land again" | "queue it" | "none";
+export type MainAction = "finish it" | "good enough" | "land again" | "queue it" | "recheck" | "mark finished" | "answer" | "none";
 
 /** The badge tone that draws each status tone. */
 export const BADGE_TONE: Readonly<Record<StatusTone, "ok" | "warn" | "bad" | "brand" | "neutral">> = { ok: "ok", warn: "warn", bad: "bad", brand: "brand", muted: "neutral" };
@@ -58,6 +59,33 @@ export const STATUS_TONE: Readonly<Record<StatusKind, StatusTone>> = {
   stopped: "warn",
 };
 
+/**
+ * How a finished run ended (ticket 056): its words, its colour (one per group: landed, sent back, landing trouble or the
+ * owner's turn, not the ticket's fault or not run), whether it waits for the owner, and whether Run again is offered
+ * (only for a run that left no finished work).
+ */
+export const OUTCOMES: Readonly<Record<Outcome, { readonly words: string; readonly tone: StatusTone; readonly waits: boolean; readonly again: boolean }>> = {
+  needs_you: { words: "needs you", tone: "warn", waits: true, again: false },
+  broken_checkout: { words: "checkout broken", tone: "warn", waits: true, again: false },
+  partly: { words: "partly met", tone: "bad", waits: true, again: false },
+  not_met: { words: "not met", tone: "bad", waits: true, again: false },
+  failed: { words: "failed", tone: "bad", waits: true, again: true },
+  no_commit: { words: "failed, no commit", tone: "bad", waits: true, again: true },
+  timeout: { words: "failed, out of time", tone: "bad", waits: true, again: true },
+  done: { words: "done", tone: "ok", waits: false, again: false },
+  unproven: { words: "done, not proven", tone: "ok", waits: false, again: false },
+  already_done: { words: "already done", tone: "ok", waits: false, again: false },
+  no_check: { words: "check could not run", tone: "muted", waits: false, again: false },
+  interrupted: { words: "interrupted", tone: "muted", waits: false, again: true },
+  not_run: { words: "not run", tone: "muted", waits: false, again: true },
+};
+
+/** A run whose outcome says it asks nothing of the owner; one without an outcome waits as it did before. */
+export const quietRun = (i: { readonly outcome?: Outcome | undefined }): boolean => i.outcome !== undefined && !OUTCOMES[i.outcome].waits;
+
+/** The item state an outcome reads as, for a run that carries no state (History's runs). */
+export const stateOf = (o: Outcome): "done" | "failed" | "skipped" => (o === "done" || o === "unproven" || o === "already_done" ? "done" : o === "not_run" ? "skipped" : "failed");
+
 /** Its work is in the code: the hub ended it failed because the second pass said partly or not met, not because it broke. */
 export const hasLanded = (i: { readonly landed_at?: number | null | undefined }): boolean => (i.landed_at ?? 0) > 0;
 
@@ -97,6 +125,7 @@ export interface StatusOf {
   readonly unreviewed?: unknown;
   readonly checked?: string | null | undefined;
   readonly note?: string | undefined;
+  readonly outcome?: Outcome | undefined;
 }
 
 /** A failed run whose commit waits in its kept worktree and is not on main: it could not land, or a check broke. */
@@ -115,22 +144,51 @@ export function canFinish(i: StatusOf): boolean {
   return Boolean(i.commit) && !i.unreviewed && !i.checked && !why.includes("press Recheck") && !NOT_TO_FINISH.some((w) => why.includes(w));
 }
 
-/** An item's words, colour and main button. */
+/** The button by state alone. */
+function byState(i: StatusOf, kind: StatusKind): MainAction {
+  return canFinish(i) ? "finish it" : kind === "landed" ? "good enough" : kind === "short" ? (workKept(i) ? "land again" : "queue it") : kind === "stopped" && !hasLanded(i) ? "queue it" : "none";
+}
+
+/** The button an outcome leads with. */
+function byOutcome(o: Outcome, i: StatusOf, kind: StatusKind): MainAction {
+  if (o === "needs_you") return "answer";
+  if (o === "no_check") return "recheck";
+  if (o === "unproven" || o === "already_done") return "mark finished";
+  // nothing to finish in the ticket: what broke is where it lands
+  if (o === "broken_checkout" && !hasLanded(i)) return workKept(i) ? "land again" : "queue it";
+  return byState(i, kind);
+}
+
+/** An item's words, colour and main button: its outcome's once it has one. */
 export function itemStatus(i: StatusOf): ItemStatus {
   const kind = statusKind(i);
-  const action: MainAction =
-    canFinish(i) ? "finish it" : kind === "landed" ? "good enough" : kind === "short" ? (workKept(i) ? "land again" : "queue it") : kind === "stopped" && !hasLanded(i) ? "queue it" : "none";
-  return { kind, words: STATUS_WORDS[kind], tone: STATUS_TONE[kind], action };
+  const o = i.outcome;
+  if (o === undefined) return { kind, words: STATUS_WORDS[kind], tone: STATUS_TONE[kind], action: byState(i, kind) };
+  return { kind, words: outcomeWords(o, i), tone: outcomeTone(o, i), action: byOutcome(o, i, kind) };
 }
+
+/** A failed run whose work landed is in the code all the same: it asks for a look, not for a repair. */
+const landedFailed = (o: Outcome, i: { readonly landed_at?: number | null | undefined }): boolean => o === "failed" && hasLanded(i);
+
+/** 'landed, partly met' says at once that the work is in the code. */
+const outcomeWords = (o: Outcome, i: { readonly landed_at?: number | null | undefined }): string =>
+  landedFailed(o, i) ? STATUS_WORDS.landed : (o === "partly" || o === "not_met") && hasLanded(i) ? `landed, ${OUTCOMES[o].words}` : OUTCOMES[o].words;
+
+const outcomeTone = (o: Outcome, i: { readonly landed_at?: number | null | undefined }): StatusTone => (landedFailed(o, i) ? STATUS_TONE.landed : OUTCOMES[o].tone);
 
 /**
  * Can the owner pay for this ticket to run: it never ran (no item), or its last run ended without work that landed.
- * Live items (queued, running, in checks, waiting) and finished work never can.
+ * Live items (queued, running, in checks, waiting) and finished work never can. With an outcome: only one that left no
+ * finished work, or a broken checkout with no commit to land.
  */
-export function canQueueAgain(i: { readonly state: string; readonly landed_at?: number | null | undefined } | null | undefined): boolean {
+export function canQueueAgain(
+  i: { readonly state: string; readonly landed_at?: number | null | undefined; readonly outcome?: Outcome | undefined; readonly commit?: string | null | undefined } | null | undefined,
+): boolean {
   if (i === null || i === undefined) return true;
   const k = statusKind(i);
-  return (k === "short" || k === "stopped") && !hasLanded(i);
+  if ((k !== "short" && k !== "stopped") || hasLanded(i)) return false;
+  const o = i.outcome;
+  return o === undefined || OUTCOMES[o].again || (o === "broken_checkout" && !i.commit);
 }
 
 export type StatusCounts = Record<StatusKind, number>;
@@ -155,8 +213,8 @@ export const ENDED_KINDS: readonly StatusKind[] = ["done", "landed", "short", "s
 /** A run as /api/runs tells it: its outcome and whether its work landed. A vault run nobody judged reads 'unknown'. */
 export function runStatus(r: Pick<Run, "outcome" | "landed_at">): { readonly kind: StatusKind | "unknown"; readonly words: string; readonly tone: StatusTone } {
   if (r.outcome === "unknown") return { kind: "unknown", words: "unknown", tone: "muted" };
-  const kind = statusKind({ state: r.outcome, landed_at: r.landed_at });
-  return { kind, words: STATUS_WORDS[kind], tone: STATUS_TONE[kind] };
+  const kind = statusKind({ state: stateOf(r.outcome), landed_at: r.landed_at });
+  return { kind, words: outcomeWords(r.outcome, r), tone: outcomeTone(r.outcome, r) };
 }
 
 // ---- a worker's health ----

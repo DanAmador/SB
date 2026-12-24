@@ -9,13 +9,14 @@ import type * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ago, sessionOf, brokenBuilds, hubLines, type HubFields, dur, endsAt, firstLine, hm, itemTitle, mapTitle, plainReason, plural, projOf, tryOf, showOf, ticketInScope, type Waits } from "@/lib/board.ts";
-import { HEALTH_TONE, HEALTH_WORDS, STATUS_TONE, type StatusTone } from "@/lib/status.ts";
+import { HEALTH_TONE, HEALTH_WORDS, itemStatus, STATUS_TONE, type StatusTone } from "@/lib/status.ts";
 import { healthOf, liveRecord, liveState, MARK_WORDS, nightBlocks, nightLine, pairNight, type MapPair, type Mark, type NightBlock, type NightRow, type Pairing } from "@/lib/night.ts";
 import { helperCards, sessionCards, type SessionCard } from "@/lib/sessions.ts";
 import { RUN_TABS, setLink, useLink } from "@/lib/link.ts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { Empty, FileLinks, Fold, SectionTitle, ToneIcon } from "./bits.tsx";
+import { endedIcon, NextStep } from "./EndedRuns.tsx";
 import { RowTitle } from "./BundleTitle.tsx";
 import { bundleOf } from "@/lib/bundle.ts";
 import { ReviewNow, RowMenu, TickBar, TickBox, WaitReason } from "./RunControls.tsx";
@@ -382,16 +383,18 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
   const title = itemTitle(i, t);
   // its worker finished and the hub has not moved it on yet: no running ring
   const over = r.mark === "running" && worker !== undefined && healthOf(worker) === "ended";
-  const [Ic, tone] = over ? [IconHourglass, HEALTH_TONE.finished] as const : MARKS[r.mark];
+  // a finished run reads by its outcome: its own icon, colour and words
+  const own = i.outcome === undefined ? null : itemStatus(i);
+  const [Ic, tone] = over ? [IconHourglass, HEALTH_TONE.finished] as const : own !== null ? [endedIcon(i.outcome, own.kind), own.tone] as const : MARKS[r.mark];
   const can = !down && !busy;
   const account = i.runner ?? i.agent ?? state.queue.agent ?? "";
   return (
     <li data-key={i.key} data-mark={r.mark} {...(worker ? { "data-worker": healthOf(worker) } : {})} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
       {r.mark === "next" && <TickBox itemKey={i.key} title={title} />}
-      <ToneIcon icon={Ic} tone={tone} label={over ? HEALTH_WORDS.finished : MARK_WORDS[r.mark]} spin={r.mark === "running" && !over} />
+      <ToneIcon icon={Ic} tone={tone} label={over ? HEALTH_WORDS.finished : (own?.words ?? MARK_WORDS[r.mark])} spin={r.mark === "running" && !over} />
       <div className={cn("min-w-0 flex-1", bundleOf(i) === null ? "basis-48" : "basis-[calc(100%-4rem)] sm:basis-64")}>
         <RowTitle item={i} title={title} className="line-clamp-2" />
-        {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p data-testid="row-reason" className={cn("line-clamp-2 text-xs break-words", r.mark === "short" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
+        {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p data-testid="row-reason" className={cn("line-clamp-2 text-xs break-words", (own === null ? r.mark === "short" : own.tone === "bad") ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
         {r.mark === "next" && <WaitReason item={i} />}
         {holdWords(i) !== null && <p className="truncate text-xs text-muted-foreground">{`Review waits: ${holdWords(i) ?? ""}`}</p>}
         {r.mark === "running" && worker === undefined && (
@@ -432,7 +435,8 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
         )}
         {(r.mark === "done" || r.mark === "landed" || r.mark === "short" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && (
           <>
-            <span>{MARK_WORDS[r.mark]}</span>
+            <span data-outcome={i.outcome}>{own?.words ?? MARK_WORDS[r.mark]}</span>
+            <NextStep i={i} />
             <FileLinks item={i} />
             {i.ended != null && <span className="tabular-nums">{ago(state.now, i.ended)}</span>}
           </>

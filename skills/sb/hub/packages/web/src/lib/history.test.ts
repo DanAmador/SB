@@ -17,7 +17,7 @@ const run = (key: string, more: Partial<Run> = {}): Run => ({
 const runs = [
   run("a/one#1", { title: "Draw the header", pictures: ["x.png"] }),
   run("a/one#2", { title: "Fix the sheet", outcome: "failed", reason: "ended without a commit", commit: null, account: "spare", model: "opus" }),
-  run("a/two#3", { title: "Pick fonts", outcome: "skipped", reason: "someone else had claimed it", ended: NOW - 86400 }),
+  run("a/two#3", { title: "Pick fonts", outcome: "not_run", reason: "someone else had claimed it", ended: NOW - 86400 }),
   run("b/site#4", { title: "Write copy", outcome: "unknown", commit: "ffff000", account: null, model: null, ended: NOW - 86400 * 3 }),
 ];
 

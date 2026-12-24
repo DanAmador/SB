@@ -1172,11 +1172,12 @@ class TicketRun:
         same = len(last) == hub_usage.SAME_MAX and len(set(last)) == 1
         stuck = hub_git.UNDO_FAILED in reason  # its work is still in the checkout: another try would land on top of it
         setup = sbqueue.SETUP_WRONG in reason  # the check can never reach Unity from here: no try changes that (ticket 188)
+        asked = reason.startswith(hub_outcomes.NEEDS_YOU)  # only the owner can get it done: no try changes that
         # an account that left its work unsaved is not given the ticket again (ticket 270)
         not_on = list(item.get("not_on") or [])
         if reason.startswith(UNSAVED_WORK) and run.get("agent") and run["agent"] not in not_on:
             not_on.append(run["agent"])
-        if len(fails) < hub_usage.TRIES_MAX and not same and not stuck and not setup:
+        if len(fails) < hub_usage.TRIES_MAX and not same and not stuck and not setup and not asked:
             model = "opus" if len(fails) + 1 >= hub_usage.OPUS_FROM else fails[-1]["model"]
             self.release(item["key"])
             retry: RetryAsk = {"model": model, "reason": reason, "fails": fails, "not_on": not_on}
@@ -1185,6 +1186,7 @@ class TicketRun:
                 retry=retry)
         why = ("its landing could not be backed out" if stuck else
                "its check is set up wrong, so another try cannot pass" if setup else
+               "the worker said only you can get it done" if asked else
                "the same failure {} tries in a row with no new commit".format(hub_usage.SAME_MAX) if same else
                "{} tries, the most it gets".format(len(fails)))
         every = "\n".join("try {} ({}): {}{}".format(n, f["model"], f["why"], ", commit " + f["commit"][:9]  # pyright: ignore[reportOptionalSubscript]  # guarded by f.get("commit") below
@@ -2381,6 +2383,7 @@ class TicketRun:
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
 import hub_agents  # noqa: E402
+import hub_outcomes  # noqa: E402
 import hub_git  # noqa: E402
 import hub_providers  # noqa: E402
 import hub_rebuild  # noqa: E402

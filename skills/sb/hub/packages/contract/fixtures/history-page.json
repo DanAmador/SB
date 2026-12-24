@@ -9,6 +9,7 @@
         "kind": "ticket",
         "night": "night-fixture-2",
         "note": "taken out of the queue by you (it was recheck)",
+        "outcome": "not_run",
         "pid": null,
         "pid_start": null,
         "rechecks": 6,
