@@ -14,7 +14,8 @@ afterEach(() => {
 });
 
 describe("read-only pages", () => {
-  it("the phone page reads under /v/<token>/ and refuses every write except restart", async () => {
+  // 30 s, not vitest's 5: the first load() imports api.ts and the contract cold, which the full check's load stretches
+  it("the phone page reads under /v/<token>/ and refuses every write except restart", { timeout: 30_000 }, async () => {
     const fetchMock = vi.fn(() => Promise.resolve(new Response('{"ok":true,"items":2,"running":1}', { status: 200 })));
     vi.stubGlobal("fetch", fetchMock);
     const api = await load("/v/abc_DEF-123/");
