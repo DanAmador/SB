@@ -578,12 +578,14 @@ describe("nightGraph's layout pass (ticket 221): linked boxes side by side, y st
     const more = its.slice(0, 22).map((i) => ({ ...i, key: `${i.key}0`, started: i.started == null ? i.started : i.started + 86400, ended: i.ended == null ? i.ended : i.ended + 86400 })) as QueueItem[];
     const input = nightInput([...its, ...more]);
     expect(nightGraph(input).boxes).toHaveLength(150);
-    // The fastest of five: at load 50 one pass took 100 ms while the machine was busy elsewhere (2026-12-07).
+    // This thread's own CPU time, not the clock, which also counts the wait for a core: beside the hub's whole check
+    // the fastest of five read 270 ms on the clock (2026-12-24). The fastest of five leaves out the warm-up.
     let best = Infinity;
     for (let i = 0; i < 5; i++) {
-      const t = performance.now();
+      const before = process.threadCpuUsage();
       nightGraph(input);
-      best = Math.min(best, performance.now() - t);
+      const { user, system } = process.threadCpuUsage(before);
+      best = Math.min(best, (user + system) / 1000);
     }
     expect(best).toBeLessThan(50);
   });
