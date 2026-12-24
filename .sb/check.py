@@ -78,7 +78,7 @@ REACHES = {
     "skills/sb/scripts/sbhub_snapshot.py": "hub_snapshot",
     "skills/sb/scripts/sbmap.py": "tracker ticket_fields sbmap_ready sbmap_areas sbmap_guess_paths sbmap_names "
                                   "sbmap_show_last sbmap_check_repo sorting move uri close info map_blockers route "
-                                  "lanes cross_map_blockers start_here",
+                                  "lanes cross_map_blockers",
     "skills/sb/scripts/sbqueue.py": "queue_rules queue_ready queue_facts ready reviews check_setup_wrong repo_checks",
     "skills/sb/scripts/sbruns.py": "hub_runs hub_feed",
     "skills/sb/scripts/wiki_bridge.py": "wiki_bridge wiki_tickets",

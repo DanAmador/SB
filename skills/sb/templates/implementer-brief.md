@@ -3,15 +3,10 @@ cheap code search (`sem find <name>` first, `sem impact` and `sem diff` for a ch
 
 ## The ticket
 
-<the ticket's title>
-Start here: <the ticket's `## Start here` lines, verbatim; leave the line out when it has none>
-
 Why: <the ticket's `why`>. Leave alone: <its `Not this ticket`, or the neighbouring tickets'
 paths>.
 
 <the ticket file's full body, or its path if the brief would exceed ~4k tokens>
-
-More work than this ticket asks for: file it with sbmap new --found-in <this ticket>, say so in your report, and do not do it here.
 
 ## What the wiki already knows
 
