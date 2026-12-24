@@ -441,6 +441,111 @@ def codex_run_cost(home: str | Path | None, log_text: str) -> float | None:
     return max(0.0, got[-1]["five_hour"] - got[0]["five_hour"])
 
 
+def session_usage(path: str | os.PathLike[str] | None, start: int = 0) -> dict[str, Any]:
+    """What one session (a worker's try, a review, an integrator) used, read from its stream-json log from byte
+    `start`: {tokens_in (not from the cache), tokens_out, cache_read, cache_write, turns, max_context (the most
+    input one request held), model, cost_usd}. A key its program's log does not give is left out; {} when the log
+    cannot be read. Claude's `result` lines carry what the session used since the one before (so a resumed session
+    counts once, and subagents count); what no `result` covers (a killed worker) is summed from its answers, whose
+    output count is only partial."""
+    try:
+        with open(path, "rb") as f:  # pyright: ignore[reportCallIssue, reportArgumentType]  # None raises TypeError, caught below
+            f.seek(start)
+            text = f.read().decode("utf-8", "replace")
+    except (OSError, TypeError):
+        return {}
+    keys = ("tokens_in", "tokens_out", "cache_read", "cache_write")
+    total = dict.fromkeys(keys, 0)
+    pending: dict[str, tuple[int, ...]] = {}  # answers no `result` has covered yet, by message id
+    turns: set[str] = set()
+    steps: dict[int, tuple[int, ...]] = {}  # agy's answers, by step
+    largest, cost, model, counted, agy_total = 0, None, None, False, False
+
+    def add(four: tuple[int, ...]) -> None:
+        for k, v in zip(keys, four):
+            total[k] += v
+
+    def four(u: Mapping[str, Any], *names: str) -> tuple[int, ...]:
+        return tuple(int(u.get(n) or 0) if n else 0 for n in names)
+
+    for line in text.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        t, event = d.get("type"), d.get("event")
+        if t == "system" and d.get("subtype") == "init":
+            model = d.get("model") or model
+        elif t == "assistant" and isinstance(d.get("message"), dict):
+            m = d["message"]
+            u, mid = m.get("usage"), str(m.get("id"))
+            model = model or m.get("model")
+            if isinstance(u, dict):
+                got = four(u, "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+                pending[mid] = got
+                if not d.get("parent_tool_use_id"):
+                    turns.add(mid)
+                    largest = max(largest, got[0] + got[2] + got[3])
+        elif t == "result":
+            use = d.get("model_usage_since_last_result")
+            if not isinstance(use, dict):
+                use = d.get("modelUsage")
+            if isinstance(use, dict):
+                pending.clear()
+                counted = True
+                for u in use.values():
+                    if isinstance(u, dict):
+                        add(four(u, "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"))
+                        cost = (cost or 0.0) + float(u.get("costUSD") or 0)
+        elif t == "turn.completed" and isinstance(d.get("usage"), dict):  # Codex: its input includes the cached
+            u = d["usage"]
+            cached = int(u.get("cached_input_tokens") or 0)
+            counted = True
+            add((int(u.get("input_tokens") or 0) - cached, int(u.get("output_tokens") or 0), cached,
+                 int(u.get("cache_write_input_tokens") or 0)))
+        elif event == "init" and isinstance(d.get("init"), dict):
+            model = d["init"].get("model") or model
+        elif event == "step_update" and isinstance(d.get("step_update"), dict):
+            s = d["step_update"]
+            if s.get("state") == "DONE" and s.get("step_type") == "agent_response" and isinstance(s.get("usage"), dict):
+                got = four(s["usage"], "input_tokens", "output_tokens", "cache_read_tokens", "")
+                steps[s.get("step_index", len(steps))] = got
+                largest = max(largest, got[0] + got[2])
+        elif event == "result" and isinstance(d.get("result"), dict) and isinstance(d["result"].get("usage"), dict):
+            counted = agy_total = True
+            add(four(d["result"]["usage"], "input_tokens", "output_tokens", "cache_read_tokens", ""))
+    for got in pending.values():
+        add(got)
+    if not agy_total:
+        for got in steps.values():
+            add(got)
+    out: dict[str, Any] = dict(total) if counted or pending or steps else {}
+    if turns or steps:
+        out.update(turns=len(turns) + len(steps), max_context=largest)
+    if model:
+        out["model"] = model
+    if cost is not None:
+        out["cost_usd"] = round(cost, 4)
+    return out
+
+
+def split_session(rec: Mapping[str, Any], shares: list[float]) -> list[dict[str, Any]]:
+    """One session's record cut into each ticket's by `shares` (a bundle's, or a map review's): the counts and the
+    cost by share, the rounding on the last so the parts add up to the whole; the rest the same, `shared` how many."""
+    out = [dict(rec, shared=len(shares)) for _ in shares]
+    for k in ("tokens_in", "tokens_out", "cache_read", "cache_write", "turns", "cost_usd"):
+        if rec.get(k) is None or not out:
+            continue
+        whole = rec[k]
+        cut = [round(whole * s, 4) if k == "cost_usd" else int(whole * s) for s in shares]
+        cut[-1] = whole - sum(cut[:-1])
+        for part, v in zip(out, cut):
+            part[k] = round(v, 4) if k == "cost_usd" else v
+    return out
+
+
 def codex_sandbox_ok(agent: Mapping[str, Any]) -> tuple[bool, str]:
     """(ok, why): whether `codex sandbox -- true` runs under the account's CODEX_HOME. On Linux Codex sandboxes with
     bubblewrap, which Ubuntu 24.04 and later refuse user namespaces unless an AppArmor profile allows it: every

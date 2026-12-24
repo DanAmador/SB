@@ -77,6 +77,9 @@ const QUEUE_ROUTES = {
   "POST /api/queue/agent_max": post(s.QueueAgentMaxBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/agent_hide": post(s.QueueAgentHideBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/options": post(s.QueueOptionsBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+} as const satisfies Record<string, RouteSpec>;
+
+const QUEUE_JOB_ROUTES = {
   "POST /api/queue/job": post(s.QueueJobBody, { 200: s.QueueJobAnswer }),
   "POST /api/queue/integrate": post(s.QueueIntegrateBody, { 200: s.QueueIntegrateAnswer }),
   "POST /api/queue/land": post(s.QueueLandBody, { 200: s.QueueLandAnswer }),
@@ -88,8 +91,8 @@ const QUEUE_ROUTES = {
   "POST /api/queue/item_agent": post(s.QueueItemAgentBody, { 200: s.QueueAnswer }),
 } as const satisfies Record<string, RouteSpec>;
 
-/** Two lists joined by name: written out as one, the type is longer than TypeScript will put in a declaration (TS7056). */
-export const ROUTES: typeof OTHER_ROUTES & typeof QUEUE_ROUTES = { ...OTHER_ROUTES, ...QUEUE_ROUTES };
+/** Lists joined by name: written out as one, the type is longer than TypeScript will put in a declaration (TS7056). */
+export const ROUTES: typeof OTHER_ROUTES & typeof QUEUE_ROUTES & typeof QUEUE_JOB_ROUTES = { ...OTHER_ROUTES, ...QUEUE_ROUTES, ...QUEUE_JOB_ROUTES };
 
 export type RouteName = keyof typeof ROUTES;
 

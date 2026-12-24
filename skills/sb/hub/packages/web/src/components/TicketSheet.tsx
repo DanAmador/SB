@@ -17,6 +17,7 @@ import { BADGE_TONE, canQueueAgain, hasLanded, itemStatus, type StatusTone } fro
 import { useTicketDetail } from "@/lib/hub.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
+import { usedWords } from "@/lib/tries.ts";
 import { cn } from "@/lib/utils";
 import { who } from "@/lib/who.ts";
 import { Checks, Pictures, StateIcon, WhoLabels } from "./bits.tsx";
@@ -115,6 +116,7 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
   const badge = sheetBadge(t, i, ix, liveOf(state), d?.open === false);
   const st = i ? itemStatus(i) : null;
   const isJob = i?.kind === "job";
+  const used = usedWords(i?.sessions);
   let status = "";
   if (i) {
     if (i.state === "running") {
@@ -158,6 +160,7 @@ function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
               <WhoLabels who={who(state.installed, i)} />
             </p>
             <p className="text-sm">{status}</p>
+            {used !== null && <p className="text-sm text-muted-foreground" data-testid="used">Used {used}</p>}
             {st?.kind === "waiting" && <p className="text-sm text-warn">{firstLine(i.note)}</p>}
             {(st?.kind === "landed" || st?.kind === "short" || st?.kind === "stopped") && <p className={cn("text-sm", st.tone === "bad" ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
             <Checks checks={i.checks ?? []} />

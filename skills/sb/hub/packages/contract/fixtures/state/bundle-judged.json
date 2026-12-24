@@ -88,6 +88,13 @@
       "repo/one#3"
      ],
      "name": "trio",
+     "session": {
+      "account": "main",
+      "at": 1794528000.0,
+      "ended": 1794528000.0,
+      "kind": "worker",
+      "model": "sonnet"
+     },
      "total": {
       "account": "main",
       "check_minutes": 0,

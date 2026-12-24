@@ -283,6 +283,31 @@ export const Stage = z.strictObject({
 });
 export type Stage = z.infer<typeof Stage>;
 
+/** What one session on an item used (hub_usage.session_usage, ticket 276): a worker's try, a review, an integrator or
+ * a fixer. A count its program's log does not give is absent, never zero. `shared` is how many tickets the session was
+ * split between (a bundle, a map's review). */
+const sessionUse = z.strictObject({
+  kind: z.enum(["worker", "review", "integrator", "fixer"]),
+  at: Seconds,
+  ended: Seconds,
+  account: z.string().nullable(),
+  model: z.string(),
+  tokens_in: z.number().int().optional(),
+  tokens_out: z.number().int().optional(),
+  cache_read: z.number().int().optional(),
+  cache_write: z.number().int().optional(),
+  turns: z.number().int().optional(),
+  max_context: z.number().int().optional(),
+  cost_usd: z.number().optional(),
+  shared: z.number().int().optional(),
+  /** Seconds and input tokens from the session's start to its first file edit; both absent when it edited nothing. */
+  first_edit_secs: z.number().optional(),
+  first_edit_tokens: z.number().int().optional(),
+});
+export type SessionUse = z.infer<typeof sessionUse>;
+// named, so the route table writes the name, not the whole shape, into its declaration (TS7056)
+export const SessionUse: z.ZodType<SessionUse> = sessionUse;
+
 const itemFields = {
   key: z.string(),
   agent: z.string().nullable(),
@@ -379,6 +404,8 @@ const itemFields = {
     cache_read: z.number().optional(),
     cost_usd: z.number().optional(),
   }).optional(),
+  /** Every session that ran on it, oldest first; kept through later tries and into history.db. */
+  sessions: z.array(SessionUse).optional(),
   /** obsidian:// links to its notes, added by the TypeScript server (links.ts). */
   links: Links,
 };
@@ -522,6 +549,8 @@ export const TicketItem = z.strictObject({
     done: z.array(z.record(z.string(), z.unknown())).optional(),
     cut: z.string().nullable().optional(),
     total: z.record(z.string(), z.unknown()).optional(),
+    /** The worker session, waiting to be split between its tickets. */
+    session: SessionUse.optional(),
     /** What the hub judged before the integrator ran (per ticket), and the commit each ticket made. */
     pre_done: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
     commits: z.record(z.string(), z.unknown()).optional(),

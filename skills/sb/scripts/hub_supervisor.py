@@ -1137,11 +1137,23 @@ class Supervisor:
 
     def _add_spend(self, item: Item, run: Run, res: Result | None = None, over: bool = False) -> None:
         """Add this try's cost (worker minutes, check minutes, tokens from its part of the log) to the item's
-        `spend`; it goes on the ticket's note when the item ends (_note_spend)."""
+        `spend`; it goes on the ticket's note when the item ends (_note_spend). The session itself (_session_of) is
+        appended to the item's `sessions`, which no later try or requeue drops."""
         with self.hub._lock:
             cur = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), None)
             prev = dict((cur or {}).get("spend") or {})
-        self._update(item["key"], spend=self._spend_of(item, run, res, prev))
+            had = list((cur or {}).get("sessions") or [])
+        self._update(item["key"], spend=self._spend_of(item, run, res, prev), sessions=had + [self._session_of(item, run)])
+
+    def _session_of(self, item: Item, run: Run) -> dict[str, Any]:
+        """One worker's or integrator's session as the item keeps it: what hub_usage.session_usage reads in its part
+        of the log, with when it started and ended and which account ran it."""
+        rec: dict[str, Any] = {"kind": "integrator" if item.get("integrate") else "worker",
+                               "at": item.get("started") or self.hub.now(), "ended": self.hub.now(),
+                               "account": run.get("agent") or item.get("runner"),
+                               "model": item.get("model") or (run.get("t") or {}).get("tier") or "sonnet"}
+        rec.update(hub_usage.session_usage(run.get("log"), run.get("start") or 0))
+        return rec
 
     def _spend_of(self, item: Item, run: Run, res: Result | None = None, prev: Mapping[str, Any] | None = None) -> Spend:
         """This try's cost added to `prev` (an item's `spend` so far): see _add_spend."""
@@ -2058,7 +2070,8 @@ class Supervisor:
             if stop:
                 self._agent_stopped(stop)
             b.update(done=[], cut=cut or (hub_usage.ran_past(self.limit) if over else "{} stopped {}".format(
-                run.get("agent"), hub_run.STOP_WHY[stop["kind"]]) if stop else None), total=self._spend_of(item, run))
+                run.get("agent"), hub_run.STOP_WHY[stop["kind"]]) if stop else None), total=self._spend_of(item, run),
+                     session=self._session_of(item, run))
             self._update(key, bundle=b)
         tree, base = run.get("tree"), run.get("base")
         inst = run.get("inst") or self.hub._data["installed"].get(run.get("agent") or "") or {}
@@ -2130,6 +2143,7 @@ class Supervisor:
             text = ""
         parts = sbqueue.split_spend(b["total"], sbqueue.turn_shares(text, rows)) if b.get("total") else [None] * len(rows)
         kept = [d["key"] for d in b["done"] if d.get("note") and commits.get(d["key"])]
+        cuts = hub_usage.split_session(b["session"], sbqueue.turn_shares(text, rows)) if b.get("session") else []
         made, apply_ = [], []
         for d, t, part in zip(b["done"], tickets, parts):
             k = d["key"]
@@ -2148,6 +2162,8 @@ class Supervisor:
                 part["check_minutes"] = round(part.get("check_minutes", 0) + sum(  # pyright: ignore[reportArgumentType]  # split_spend (sbqueue, untyped) reads as ints; check_minutes is a float
                     c.get("secs") or 0 for c in res.get("checks") or []) / 60, 4)
                 it["spend"] = part
+            if cuts:
+                it["sessions"] = list(item.get("sessions") or []) + [cuts[len(made)]]
             made.append(it)
         me = threading.current_thread()
         with self.hub._lock:

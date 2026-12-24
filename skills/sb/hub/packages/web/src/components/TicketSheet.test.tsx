@@ -71,3 +71,21 @@ describe("the ticket sheet of a ticket whose work landed", () => {
     expect(within(sheet).getByRole("button", { name: "Checks for the map" })).not.toBeNull();
   });
 });
+
+describe("the ticket sheet of a ticket whose sessions were counted", () => {
+  it("adds up their tokens and turns and shows the largest context", async () => {
+    const s = night("state.json") as { queue: { items: { key: string; sessions?: unknown[] }[]; cleared?: { key: string; sessions?: unknown[] }[] } };
+    // the records as hub_usage.session_usage read them from two real logs (a Claude worker, then a Codex one)
+    const sessions = [
+      { kind: "worker", at: 1, ended: 2, account: "main", model: "claude-opus-5-6", tokens_in: 67263, tokens_out: 264587, cache_read: 10008404, cache_write: 2016315, turns: 89, max_context: 166883, cost_usd: 23.5317 },
+      { kind: "worker", at: 3, ended: 4, account: "codex", model: "opus", tokens_in: 149774, tokens_out: 14647, cache_read: 4890426, cache_write: 0 },
+    ];
+    for (const item of [...s.queue.items, ...(s.queue.cleared ?? [])]) if (item.key === "repo/one#1") item.sessions = sessions;
+    const was = fetch;
+    vi.stubGlobal("fetch", vi.fn((input: string) => (input.startsWith("/api/state") ? Promise.resolve(json(addLinks("GET /api/state", s, bare))) : was(input))));
+    setLink({ t: "repo/one#1" });
+    render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
+    const used = await within(await screen.findByRole("dialog")).findByTestId("used");
+    expect(used.textContent).toBe("Used 17.4M tokens · 89 turns · largest context 167k · $23.53");
+  });
+});

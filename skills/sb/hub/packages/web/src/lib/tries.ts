@@ -7,6 +7,33 @@ import { firstLine, plainReason } from "./board.ts";
 import { itemStatus, runStatus, type StatusTone } from "./status.ts";
 import type { WhoOf } from "./who.ts";
 
+/** 950, "12k", "3.4M": a token count short enough for a line. */
+export function countWords(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 999_500) return `${String(Math.round(n / 1000))}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+/** What every session on an item used, in one line: tokens of all four kinds, turns, the largest context any turn
+ * held, the cost. A count no session recorded is left out; null when none recorded any. */
+export function usedWords(sessions: QueueItem["sessions"]): string | null {
+  const all = sessions ?? [];
+  type Session = (typeof all)[number];
+  const nums = (f: (s: Session) => number | undefined): number[] => all.map(f).filter((n): n is number => n !== undefined);
+  const sum = (ns: readonly number[]): number => ns.reduce((a, b) => a + b, 0);
+  const tokens = (["tokens_in", "tokens_out", "cache_read", "cache_write"] as const).flatMap((k) => nums((s) => s[k]));
+  const turns = nums((s) => s.turns);
+  const largest = nums((s) => s.max_context);
+  const cost = nums((s) => s.cost_usd);
+  const words = [
+    tokens.length > 0 ? `${countWords(sum(tokens))} tokens` : null,
+    turns.length > 0 ? `${String(sum(turns))} turns` : null,
+    largest.length > 0 ? `largest context ${countWords(Math.max(...largest))}` : null,
+    cost.length > 0 ? `$${sum(cost).toFixed(2)}` : null,
+  ].filter((w) => w !== null);
+  return words.length > 0 ? words.join(" · ") : null;
+}
+
 export interface TryRow {
   readonly k: "try";
   readonly id: string;

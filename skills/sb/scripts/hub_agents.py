@@ -327,7 +327,9 @@ class ClaudeDriver(AgentDriver):
     def parse_spend(self, d: Mapping[str, Any]) -> tuple[int, int, int, float] | None:
         if d.get("type") != "result":
             return None
-        use = d.get("model_usage_since_last_result") or d.get("modelUsage")
+        use = d.get("model_usage_since_last_result")
+        if not isinstance(use, dict):  # an older CLI: its modelUsage is the whole session's, resumed parts included
+            use = d.get("modelUsage")
         if not isinstance(use, dict):
             return None
         tin = tout = cache = 0

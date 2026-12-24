@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import signal
 import subprocess
 import sys
@@ -1563,6 +1564,52 @@ class SpendTest(RunnerCase):
         self.assertIn("check_minutes", p)
         for k in ("tokens_in", "tokens_out", "cache_read", "cost_usd"):
             self.assertNotIn(k, p)
+
+
+class SessionUseTest(RunnerCase):
+    """Every session on an item keeps what it used (ticket 276), through later tries and into history.db."""
+
+    @staticmethod
+    def answer(mid, i, o, read, write, parent=None):
+        return json.dumps({"type": "assistant", "parent_tool_use_id": parent, "message": {
+            "id": mid, "model": "claude-opus-5-6", "usage": {
+                "input_tokens": i, "output_tokens": o, "cache_read_input_tokens": read,
+                "cache_creation_input_tokens": write}}})
+
+    def logs(self, *lines):
+        f = self.root / "lines.jsonl"
+        f.write_text("".join(l + "\n" for l in lines), encoding="utf-8")
+        os.environ["FAKE_LOG_FILE"] = str(f)
+
+    def test_an_ended_worker_leaves_its_sums_turns_and_largest_context(self):
+        # an answer with two content blocks is two lines with one id and one usage: counted once
+        self.logs(self.answer("m1", 100, 10, 1000, 200), self.answer("m1", 100, 10, 1000, 200),
+                  self.answer("m2", 5, 20, 5000, 300), self.answer("m3", 7, 30, 3000, 0))
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") in ("done", "failed"))
+        [s] = self.items()["repo/one#1"]["sessions"]
+        self.assertEqual({k: s[k] for k in ("kind", "tokens_in", "tokens_out", "cache_read", "cache_write", "turns",
+                                            "max_context", "model", "account")},
+                         {"kind": "worker", "tokens_in": 112, "tokens_out": 60, "cache_read": 9000, "cache_write": 500,
+                          "turns": 3, "max_context": 5305, "model": "claude-opus-5-6", "account": "main"})
+        self.assertNotIn("cost_usd", s)  # no result line said one
+
+    def test_two_tries_both_stay_on_the_item_and_in_history_db(self):
+        self.logs(self.answer("m1", 100, 10, 0, 0),
+                  json.dumps({"type": "result", "is_error": False, "model_usage_since_last_result": {"claude-opus-5-6": {
+                      "inputTokens": 100, "outputTokens": 900, "cacheReadInputTokens": 0,
+                      "cacheCreationInputTokens": 0, "costUSD": 0.25}}}))
+        self.mode = "nothing"
+        self.only(1)
+        self.until(lambda: self.launched)
+        self.mode = "commit"
+        self.until(lambda: not self.hub.nights()["nights"] == [] and self.state_of("repo/one#1") == "done")
+        con = sqlite3.connect(self.root / "hub" / "history.db")
+        self.addCleanup(con.close)
+        [(row,)] = con.execute("SELECT json FROM items WHERE key = 'repo/one#1'").fetchall()
+        got = json.loads(row)["sessions"]
+        self.assertEqual(got, self.items()["repo/one#1"]["sessions"])
+        self.assertEqual([(s["kind"], s["tokens_out"], s["cost_usd"]) for s in got], [("worker", 900, 0.25)] * 2)
 
 
 class ReviewTest(RunnerCase):

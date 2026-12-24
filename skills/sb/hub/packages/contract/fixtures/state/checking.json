@@ -93,6 +93,15 @@
     "runner": "main",
     "session": "00000000-0000-0000-0000-000000000000",
     "session_dir": "/tmp/sb/.claude-main",
+    "sessions": [
+     {
+      "account": "main",
+      "at": 1794528000.0,
+      "ended": 1794528000.0,
+      "kind": "worker",
+      "model": "sonnet"
+     }
+    ],
     "spend": {
      "account": "main",
      "check_minutes": 0,

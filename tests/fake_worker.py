@@ -80,7 +80,7 @@ there, its lines split on `|` (default `- They fit together: nothing to change.`
 Printed as `claude -p --output-format stream-json` does: the result is the last line. FAKE_WORKER_USAGE="0.30>0.45"
 adds a rate_limit_event with 5-hour use 0.30 at the start and 0.45 just before the result (resetsAt from
 FAKE_WORKER_RESET, weekly use from FAKE_WORKER_WEEK, default 0.1). The hub's usage probe (`-p "reply ok"`)
-answers at once, whatever the mode.
+answers at once, whatever the mode. FAKE_LOG_FILE: a file of stream lines every session prints first.
 
 Run as `agy -p` (its argv has --dangerously-skip-permissions) it prints agy's own stream-json instead, the shapes of
 fixtures/agy (captured from the real CLI): a `result` event whose `usage` counts AGY_USAGE tokens. FAKE_AGY_MODE, when
@@ -417,6 +417,9 @@ def main():
     if brief == "reply ok":  # the hub's usage probe (the runner tests' harness answers it in-process: PROBE_REPLY)
         print(PROBE_REPLY)
         return 0
+    if os.environ.get("FAKE_LOG_FILE"):  # stream lines a test wrote (usage, tool calls), printed before anything else
+        with open(os.environ["FAKE_LOG_FILE"], encoding="utf-8") as f:
+            print(f.read(), end="", flush=True)
     if brief.startswith("# Bring ") and "You are the sb hub's integrator" in brief:
         return integrator(brief)
     review = re.findall(r"^Write your review to: (.+)$", brief, re.M)
