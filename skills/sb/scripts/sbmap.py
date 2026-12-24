@@ -32,7 +32,8 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         on the ticket's paths (else found by its title), as a brief carries
     sbmap.py lanes    <map> [--max 2] [--json]
                                         open tickets split into parallel lanes by their paths and
-                                        blockers, the rest serial (ticket 009's rule)
+                                        blockers, the rest serial (ticket 009's rule); then each open ticket
+                                        it left out and the outside blocker holding it
     sbmap.py tickets  [--repo <path>] [--map <map> [--open]] --json
                                         every open or claimed ticket of every open map as one JSON list:
                                         tier, checks (the ticket's, else the map's), open blockers, map order;
@@ -54,10 +55,11 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         paste it, never type one (the file: absolute, or vault-relative).
                                         --vault: by vault name and vault path, for the phone (the Mac's
                                         Claude Desktop opens the default path form, not this one)
-    sbmap.py check    [<map>]           lint: unknown blockers, cycles, missing Answers or Decisions,
-                                        legacy fields, a repo that is no absolute folder, and (Obsidian
-                                        running) broken links; with no map, every map's repo only (the
-                                        hub skips the tickets of a map whose repo is not absolute)
+    sbmap.py check    [<map>]           lint: unknown blockers, cycles (across maps too), missing Answers
+                                        or Decisions, legacy fields, a repo that is no absolute folder, and
+                                        (Obsidian running) broken links; with no map, every map's repo (the
+                                        hub skips the tickets of a map whose repo is not absolute) and every
+                                        loop of blockers
     sbmap.py fixrepos                   sets every map whose repo is no absolute folder to the folder its
                                         sibling maps (same wayfinder/<repo>/) name
     sbmap.py verify   <map>             every mermaid block parses in Obsidian's own renderer
@@ -122,6 +124,8 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         and names=a,b (as --names; empty drops it)
     sbmap.py claim    <map> <NNN> --by "<session or harness/model>" [--no-sync]
     sbmap.py block    <map> <NNN> <refs, comma separated: numbers, map folder names, or none> [--no-sync]
+                                        a map is every open or claimed ticket of it; a link that closes a
+                                        loop, across maps too, is refused
     sbmap.py move     <map> <NNN> --to <map> [--no-sync]
                                         the ticket to another map of its project: same number, every
                                         link in the vault rewritten, a Moved from comment; refuses a claimed one
@@ -627,11 +631,19 @@ class Map:
             return Map(f3)
         return None
 
+    def open_tickets(self):
+        """The tickets a blocked_by entry naming this map waits for: its open and claimed ones, none once it is
+        resolved."""
+        if self.status == "resolved":
+            return []
+        return [t for t in self.order() if t.status in ("open", "claimed")]
+
     def blocker(self, ref):
-        """(label, cleared, ticket-or-None) for one blocked_by entry."""
+        """(label, cleared, ticket-or-None) for one blocked_by entry. A whole map is cleared once it has no
+        open_tickets."""
         x = self.resolve_ref(ref)
         if isinstance(x, Map):
-            return f"map: {x.title}", x.status == "resolved", None
+            return f"map: {x.title}", not x.open_tickets(), None
         if isinstance(x, Ticket):
             return f"{x.id} {x.title}", x.status in CLEARED, x
         return str(ref), False, None
@@ -949,8 +961,8 @@ def route_state(t):
 
 def route(goal):
     """The open tickets `goal` still needs, across every map: {goal, nodes, edges, cleared, waves}.
-    A node is a ticket (`<map>#<num>`) or a whole map (`map:<name>`, one node for now); a cleared
-    blocker is counted, not followed."""
+    A node is a ticket (`<map>#<num>`) or a reference that names nothing (`missing:<ref>`); a whole map stands
+    for its open tickets. A cleared blocker (a map with no open ticket too) is counted, not followed."""
     nodes, edges, cleared, maps = {}, [], set(), {}
 
     def visit(t):
@@ -963,25 +975,26 @@ def route(goal):
         home = maps.setdefault(folder, Map(folder))
         for ref in t.blocked_by:
             x = home.resolve_ref(ref)
-            if isinstance(x, Ticket):
-                b = route_node(x)
-                if x.status in CLEARED or is_ruled(x):
-                    cleared.add(b)
-                    continue
-                visit(x)
-            elif isinstance(x, Map):
-                b = f"map:{x.rel_name}"
-                if x.status == "resolved":
-                    cleared.add(b)
-                    continue
-                nodes.setdefault(b, {"map": x.rel_name, "num": None, "title": x.title,
-                                     "status": "open", "blocked_by": []})
-            else:
+            if x is None:
                 b = f"missing:{ref}"
                 nodes.setdefault(b, {"map": "", "num": None, "title": str(ref), "status": "missing", "blocked_by": []})
-            if b not in nodes[k]["blocked_by"]:
-                nodes[k]["blocked_by"].append(b)
-                edges.append({"from": b, "to": k})
+                wait(k, b)
+                continue
+            needs = x.open_tickets() if isinstance(x, Map) else [x]
+            if not needs and isinstance(x, Map):
+                cleared.add(f"map:{x.rel_name}")
+            for u in needs:
+                b = route_node(u)
+                if u.status in CLEARED or is_ruled(u):
+                    cleared.add(b)
+                    continue
+                visit(u)
+                wait(k, b)
+
+    def wait(k, b):
+        if b not in nodes[k]["blocked_by"]:
+            nodes[k]["blocked_by"].append(b)
+            edges.append({"from": b, "to": k})
 
     visit(goal)
     depth, active = {}, set()
@@ -1085,6 +1098,40 @@ def overlap(a, b):
                for x in map(PurePosixPath, a) for y in map(PurePosixPath, b))
 
 
+def same_ticket(a, b):
+    """Two Ticket objects of one file; two repos' maps can each have a ticket of one number."""
+    return a is not None and b is not None and a.path.resolve() == b.path.resolve()
+
+
+def held_tickets(m, lanes, serial):
+    """[(ticket, [(holder, through)])] for each open ticket the plan left out: what holds it from outside the lanes
+    (another map's ticket or whole map, a claimed ticket, a reference to nothing), and `through` the left-out
+    ticket of this map that waits on it, when that is not the ticket itself."""
+    planned = {t.num for group in lanes + [serial] for t in group}
+    left = {t.num: t for t in m.order() if t.status == "open" and t.num not in planned}
+
+    def holders(t, top, seen):
+        for ref in t.blocked_by:
+            x = m.resolve_ref(ref)
+            _, cleared, _ = m.blocker(ref)
+            if cleared:
+                continue
+            through = None if t is top else t.id
+            if isinstance(x, Map):
+                yield f"map {x.rel_name} (open: {', '.join(route_node(u) for u in x.open_tickets())})", through
+            elif x is None:
+                yield f"'{ref}' (names no ticket or map)", through
+            elif same_ticket(left.get(x.num), x):
+                if x.num not in seen:
+                    seen.add(x.num)
+                    yield from holders(left[x.num], top, seen)
+            elif not same_ticket(m.tickets.get(x.num), x) or x.status != "open":
+                claimed = " (claimed)" if x.status == "claimed" else ""
+                yield f"{route_node(x)} {x.title}{claimed}", through
+
+    return [(t, list(dict(holders(t, t, {t.num})).items())) for t in left.values()]
+
+
 def plan_lanes(m, most=2):
     """The lane split ticket 009 decided: open tickets in map order, each placed once its blockers
     are cleared or placed. A ticket joins the lane it conflicts with (shared paths or a blocker),
@@ -1097,7 +1144,7 @@ def plan_lanes(m, most=2):
         progress = False
         for t in list(waiting):
             blocks = [m.blocker(b) for b in t.blocked_by]
-            if not all(cleared or (x and x.num in placed) for _, cleared, x in blocks):
+            if not all(cleared or (x and same_ticket(placed.get(x.num), x)) for _, cleared, x in blocks):
                 continue
             mine = {x.num for _, cleared, x in blocks if x and not cleared}
             clash = lambda group: any(u.num in mine or overlap(u.paths, t.paths) for u in group)
@@ -1123,6 +1170,8 @@ def cmd_lanes(args):
                       "paths": sorted({p for t in lane for p in t.paths})} for i, lane in enumerate(lanes)],
            "serial": [t.num for t in serial],
            "needs_paths": [t.num for t in serial if not t.paths]}
+    held = held_tickets(m, lanes, serial)
+    out["held"] = [{"ticket": t.num, "by": [h for h, _ in by]} for t, by in held]
     if "--json" in args:
         print(json.dumps(out))
         return
@@ -1134,6 +1183,11 @@ def cmd_lanes(args):
         print("serial, after every lane:")
         for t in serial:
             print(f"  {t.id} {t.title}" + ("  (needs paths)" if not t.paths else ""))
+    if held:
+        print("left out, held from outside the lanes:")
+        for t, by in held:
+            why = "; ".join(h + (f" (through {via})" if via else "") for h, via in by)
+            print(f"  {t.id} {t.title}  <- {why or 'a loop of blockers (sbmap check)'}")
 
 
 def next_number(m):
@@ -1268,12 +1322,17 @@ def repo_problem(m):
 
 
 def check_repos():
-    """`sbmap check` with no map: every map of the vault, for its repo."""
-    bad = [(m, repo_problem(m)) for m in all_maps() if m.has_fm and repo_problem(m)]
+    """`sbmap check` with no map: every map of the vault, for its repo and for loops of blockers."""
+    maps = all_maps()
+    bad = [(m, repo_problem(m)) for m in maps if m.has_fm and repo_problem(m)]
     for m, why in bad:
         print(f"{rel(m.folder)}: {why}")
+    loops = wait_loops([t for m in maps if not m.archived for t in m.order()])
+    for line in loops:
+        print(line)
     print(f"{len(bad)} map(s) with a repo that is not an absolute folder")
-    sys.exit(1 if bad else 0)
+    print(f"{len(loops)} loop(s) of blockers")
+    sys.exit(1 if bad or loops else 0)
 
 
 def cmd_fixrepos(args):
@@ -1338,25 +1397,7 @@ def cmd_check(args):
             problems.append(f"{t.id}: unknown status '{t.status}'")
         if t.type not in SHAPES:
             problems.append(f"{t.id}: unknown type '{t.type}'")
-    # cycles, within the map
-    graph = {}
-    for t in m.tickets.values():
-        graph[t.num] = [x.num for x in (m.resolve_ref(b) for b in t.blocked_by)
-                        if isinstance(x, Ticket) and x.num in m.tickets]
-    seen, stack = set(), set()
-
-    def visit(n, path):
-        if n in stack:
-            problems.append("cycle: " + " -> ".join(f"{x:03d}" for x in path + [n]))
-            return
-        if n in seen:
-            return
-        seen.add(n); stack.add(n)
-        for b in graph.get(n, []):
-            visit(b, path + [n])
-        stack.discard(n)
-    for n in graph:
-        visit(n, [])
+    problems += wait_loops(m.order(), m)
     # broken links, from Obsidian's own link index
     unresolved = obsidian("unresolved", "verbose", "format=tsv")
     folder = rel(m.folder) + "/"
@@ -2213,18 +2254,59 @@ def cmd_claim(args):
         os.close(lock)  # closing frees the kernel lock
 
 
-def loops_back(m, start, goal):
-    """True when ticket `goal` already waits (directly or through others) for ticket `start`, in this map."""
-    todo, seen = [goal], set()
-    while todo:
-        n = todo.pop()
-        if n == start:
-            return True
-        if n in seen or n not in m.tickets:
+def wait_reader():
+    """waits(t): the tickets `t` waits on directly, of any map. A whole map stands for its open tickets, and only for
+    a ticket not yet cleared: the map a closed ticket once waited for holds nothing now."""
+    homes, read = {}, {}
+
+    def waits(t):
+        k = t.path.resolve()
+        if k not in read:
+            folder = route_folder(t)
+            home = homes.get(folder) or homes.setdefault(folder, Map(folder))
+            read[k] = [u for ref in t.blocked_by for u in stands_for(home.resolve_ref(ref), t)]
+        return read[k]
+
+    return waits
+
+
+def stands_for(x, waiter):
+    """The tickets a resolved blocked_by entry of ticket `waiter` means."""
+    if isinstance(x, Map):
+        return x.open_tickets() if waiter.status not in CLEARED else []
+    return [x] if isinstance(x, Ticket) else []
+
+
+def wait_loop(start, first, waits):
+    """[start, ..., start]: the shortest way ticket `start`, waiting on the tickets `first`, waits on itself; None
+    when it does not."""
+    goal, seen, queue = start.path.resolve(), set(), [[start, t] for t in first]
+    for chain in queue:  # grows as it is read
+        k = chain[-1].path.resolve()
+        if k == goal:
+            return chain
+        if k not in seen:
+            seen.add(k)
+            queue += [chain + [t] for t in waits(chain[-1])]
+    return None
+
+
+def wait_name(t, m=None):
+    """A ticket in a named chain: its number on map `m`, its key `<map>#<num>` anywhere else."""
+    return t.id if m and route_folder(t).resolve() == m.folder.resolve() else route_node(t)
+
+
+def wait_loops(tickets, m=None):
+    """One `cycle: a -> b -> a` line (a waits on b) for each loop of blockers through one of `tickets`, across maps."""
+    waits, named, out = wait_reader(), set(), []
+    for t in tickets:
+        if t.path.resolve() in named:
             continue
-        seen.add(n)
-        todo += [x.num for x in (m.resolve_ref(b) for b in m.tickets[n].blocked_by) if isinstance(x, Ticket)]
-    return False
+        chain = wait_loop(t, waits(t), waits)
+        if chain:
+            named |= {u.path.resolve() for u in chain}
+            out.append("cycle: " + " -> ".join(wait_name(u, m) for u in chain))
+    return out
 
 
 def split_refs(text):
@@ -2241,12 +2323,16 @@ def cmd_block(args):
     refs = split_refs(args[2])
     props = dict(t.props)
     props["blocked_by"] = blocked_links(m, refs)
+    waits = wait_reader()
     for r in refs:
         x = m.resolve_ref(r)
-        if isinstance(x, Ticket) and x.path == t.path:
+        if isinstance(x, Ticket) and x.path.resolve() == t.path.resolve():
             sys.exit(f"sbmap: {t.id} cannot wait for itself")
-        if isinstance(x, Ticket) and x.num in m.tickets and loops_back(m, t.num, x.num):
-            sys.exit(f"sbmap: {t.id} cannot wait for {x.id}: {x.id} already waits for {t.id}, so it would be a loop")
+        chain = wait_loop(t, stands_for(x, t), waits)
+        if chain:
+            what = f"map {x.rel_name}" if isinstance(x, Map) else wait_name(chain[1], m)
+            sys.exit(f"sbmap: {t.id} cannot wait for {what}, it would be a loop: "
+                     + " waits for ".join(wait_name(u, m) for u in chain))
     t.save(props)
     print(f"{t.id} blocked by: {', '.join(props['blocked_by']) or 'nothing'}")
     if "--no-sync" not in args:
@@ -3569,6 +3655,16 @@ def queue_ref(m, ref, t_b):
     return t_b.num if other == m.rel_name else "{}#{}".format(other, t_b.num)
 
 
+def queue_blockers(m, ref):
+    """[(the queue's reference, cleared)] for one blocked_by entry of map `m`: a whole map is each of its open
+    tickets by its key `<map>#<num>`, so none once it has none."""
+    x = m.resolve_ref(ref)
+    if isinstance(x, Map):
+        return [(f"{x.rel_name}#{u.num}", False) for u in x.open_tickets()]
+    _, cleared, t_b = m.blocker(ref)
+    return [(queue_ref(m, ref, t_b), cleared)]
+
+
 def map_tickets(m):
     """One map as the page draws it: its words, checks (its own, and the repo's .sb/checks its tickets fall back to)
     and link, and every ticket in map order, closed ones too."""
@@ -3733,8 +3829,7 @@ def queue_rows(m):
     for i, t in enumerate(m.order()):
         if t.status not in ("open", "claimed") or (t.status == "open" and is_ruled(t)):
             continue
-        blockers = [(queue_ref(m, ref, t_b), cleared)
-                    for ref in t.blocked_by for _, cleared, t_b in [m.blocker(ref)]]
+        blockers = list(dict.fromkeys(b for ref in t.blocked_by for b in queue_blockers(m, ref)))
         sec = sections(t.body)
         own = t.props.get("checks") or []
         checks, checks_from = (own, "ticket") if isinstance(own, list) and own else (m.props.get("checks") or [], "map")
