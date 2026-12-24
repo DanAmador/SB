@@ -5,7 +5,6 @@ Background: {background}
 
 Implement one ticket, alone, in {repo} on {branch}, unattended.
 {title}.
-Start here:{start_here}
 Why: {why}
 Do: {question}
 Rulings on this ticket (they win over the Do line):{rulings}
@@ -66,7 +65,6 @@ To compare with a clean tree (before and after, say), never `git stash`, `checko
 <!-- form: bundle ticket. One ticket of a bundle's prompt, filled from that ticket alone; a line whose value is empty
      is dropped. -->
 ## {position}. {title} (ticket {num3})
-Start here:{start_here}
 Why: {why}
 Do: {question}
 Rulings on this ticket (they win over the Do line):{rulings}

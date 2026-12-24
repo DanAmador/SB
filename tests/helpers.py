@@ -15,8 +15,6 @@ from pathlib import Path
 
 SBMAP = Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts" / "sbmap.py"
 TODAY = date.today().isoformat()
-# tickets a test files today are not held to `## Start here`, which most tests are not about; test_start_here.py is
-os.environ["SB_START_HERE_SINCE"] = "9999-12-31"
 
 
 def rewrite_done_when(vault, map_name, num, text):
