@@ -12,7 +12,10 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Sequence, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, Sequence, TypedDict
+
+if TYPE_CHECKING:
+    from typing import NotRequired
 
 
 SBMAP = Path(__file__).resolve().parent / "sbmap.py"
@@ -108,6 +111,8 @@ class CheckRecord(TypedDict):
     code: int | None  # None: it timed out
     secs: float
     tail: str  # its last CHECK_TAIL output lines
+    not_judged: NotRequired[str]  # it exited 0 but its last line says NOT JUDGED (sbqueue.not_judged): that line
+    skipped: NotRequired[str]  # it did not run: why (a compile of a commit already compiled clean, ticket 256)
 
 
 def _recording(checks: list[CheckRecord], done: Callable[[CheckRecord], None] | None = None) -> Callable[..., subprocess.CompletedProcess[Any]]:
@@ -126,12 +131,31 @@ def _recording(checks: list[CheckRecord], done: Callable[[CheckRecord], None] | 
                 done(checks[-1])
             raise
         out = ((r.stdout or "") + (r.stderr or "")).splitlines()[-CHECK_TAIL:]
-        checks.append({"cmd": cmd, "code": r.returncode, "secs": round(time.time() - began, 1),
-                       "tail": "\n".join(line[:300] for line in out)})
+        rec: CheckRecord = {"cmd": cmd, "code": r.returncode, "secs": round(time.time() - began, 1),
+                            "tail": "\n".join(line[:300] for line in out)}
+        said = sbqueue.not_judged(r.stdout) or sbqueue.not_judged(r.stderr) if r.returncode == 0 else None
+        if said:
+            rec["not_judged"] = said[:300]
+        checks.append(rec)
         if done:
             done(checks[-1])
         return r
     return run
+
+
+def check_lines(checks: Sequence[CheckRecord]) -> list[str]:
+    """Each check as the report shows it: its command, exit code (or skipped, or not judged), time and output tail."""
+    lines: list[str] = []
+    for c in checks:
+        if c.get("skipped"):
+            lines += ["", "- `{}`: skipped, {}".format(c["cmd"], c.get("skipped"))]
+            continue
+        how = "timed out" if c["code"] is None else "exit {}".format(c["code"])
+        if c.get("not_judged"):
+            how += ", not judged"
+        lines += ["", "- `{}`: {}, {} s".format(c["cmd"], how, c["secs"]), "", "  ```",
+                  *("  " + l for l in c["tail"].splitlines()), "  ```"]
+    return lines
 
 
 def hub_checks_section(passed: bool | None, reason: str, sha: str | None, checks: Sequence[CheckRecord],
@@ -147,9 +171,7 @@ def hub_checks_section(passed: bool | None, reason: str, sha: str | None, checks
         lines.append("No check ran ({}).".format("the ticket has no check commands: the Opus review of its Done when "
                                                  "is its only check" if passed and reason.startswith("commit and checks")
                                                  else "the verdict stopped before the checks"))
-    for c in checks:
-        lines += ["", "- `{}`: {}, {} s".format(c["cmd"], "timed out" if c["code"] is None else "exit {}".format(c["code"]),
-                                              c["secs"]), "", "  ```", *("  " + l for l in c["tail"].splitlines()), "  ```"]
+    lines += check_lines(checks)
     m = re.search(r"^## Self-checks[^\n]*\n(.*?)(?=^## |\Z)", report_text or "", re.M | re.S)
     lines += ["", "### The worker's self-checks", "", (m.group(1).strip() if m and m.group(1).strip() else "none reported"), ""]
     return "\n".join(lines)
@@ -364,3 +386,4 @@ LOG_TAIL = 65536  # the end of a worker's log that is searched for a limit messa
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
 import hub_agents  # noqa: E402
+import sbqueue  # noqa: E402

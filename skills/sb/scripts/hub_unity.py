@@ -775,6 +775,17 @@ class PopupRecord(TypedDict, total=False):
     asked: str | None  # that question's id
 
 
+def live_words(unjudged: str | None, checks: Iterable[CheckRecord]) -> str:
+    """What a landed ticket's record adds when its worktree compile said NOT JUDGED (`unjudged`: its lines), or '':
+    whether one of `checks`, its after-landing lines, compiled it on the main folder and judged it."""
+    if not unjudged:
+        return ""
+    ran = any(sbqueue.is_compile_line(c["cmd"]) and c["code"] == 0 and not c.get("skipped") and not c.get("not_judged")
+              for c in checks)
+    return "; not judged in its worktree ({}), {}".format(
+        unjudged, "so the live check compiled it" if ran else "and no after-landing check compiled it")
+
+
 class UnityKind(hub_kinds.PlainKind):
     """A Unity project (ProjectSettings/ProjectVersion.txt): its workers never drive the Editor; each landing holds
     the repo's Unity lock through an integrator's stage on the main folder; its Editor is watched for dialogs and for
@@ -936,7 +947,10 @@ class UnityKind(hub_kinds.PlainKind):
                 return runner.result(item, "recheck", why + "; backed out, it lands again", run, stage["sha"], checks)
             return unity_failed(runner.stage_again(item, run, landing, "{}; its landing was backed out.{}".format(why, tell),  # pyright: ignore[reportArgumentType, reportReturnType]  # unity_failed takes and returns the result as dict[str, Any]
                                                    checks))
-        failed = runner.after_landing(landing, sbqueue.after_landing(t["checks"]), checks)
+        for sha in hub_run.clean_compiles(hub_run.compiles_file(folder, num)):
+            runner.keep_compile(repo, sha, "the integrator of {}".format(stage["key"]))
+        unjudged = stage.get("not_judged")  # its worktree compile could not judge it: no kept compile is trusted
+        failed = runner.after_landing(landing, sbqueue.after_landing(t["checks"]), checks, trust=not unjudged)
         if failed:
             passed, reason = failed
             if stage.get("only"):
@@ -951,15 +965,21 @@ class UnityKind(hub_kinds.PlainKind):
         # the compile and the play are two facts, each tied to the commit it ran on (ticket 257): the integrator
         # played `head`; the after-landing checks compiled what the checkout holds once they passed
         compiled = {"sha": hub_git._git(repo, "rev-parse", "HEAD") or head, "at": now}
+        said, live = live_words(unjudged, checks), "".join(
+            "; {} skipped: {}".format(c["cmd"], c.get("skipped")) for c in checks if c.get("skipped"))
         if verdict == "works":
+            checked = "the integrator's verdict: works" + said + live
+            runner.report_after(t, run, checked, checks)
             played = {"sha": head, "at": now, "by": "integrator", "report": str(report) if report.is_file() else None}
             return {**runner.result(item, "landed", "landed and played in Unity on {}; the Opus review judges it with its "
-                                  "map's next batch".format(head[:9]), run, head, checks),
-                    "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
+                                  "map's next batch".format(head[:9]) + said, run, head, checks),
+                    "checked": checked, "compiled": compiled, "played": played}
         why = stage.get("unplayed") or "the integrator ended with no verdict"
         what, note = unplayed_outcome(why, bool(stage.get("only")), bool(sbqueue.play_lines(t.get("done_when"))),
                                       compiled["sha"], tell)
-        nothing = "the after-landing checks (compile only): nothing was played"
+        note += said
+        nothing = "the after-landing checks (compile only): nothing was played" + said + live
+        runner.report_after(t, run, nothing, checks)
         if what == "owner":  # a Unity pass that played nothing: the owner's again, never a second pass in a row
             return {**runner.fail(item, run, note, head, checks), "compiled": compiled}
         if what == "waits":  # it needs a play: it waits for an integrator that can give it one
@@ -997,7 +1017,10 @@ class UnityKind(hub_kinds.PlainKind):
                 landed=landed, lock=unity_lock(repo),
                 sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3=nnn,
                 done_when=t.get("done_when") or "(none written)", minutes=INTEGRATE_MINUTES,
-                report=res.get("report") or folder / "{}.md".format(num), out=folder / "{}-integrate.md".format(num))
+                report=res.get("report") or folder / "{}.md".format(num), out=folder / "{}-integrate.md".format(num),
+                compiled="{} {} compiled --file {} --".format(  # the hub's own Python: a bare python3 may be older
+                    shlex.quote(sys.executable), shlex.quote(str(hub_base.SBHUB)),
+                    shlex.quote(str(hub_run.compiles_file(folder, num)))))
             env = {"SB_HUB_AGENT": key, "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(sup.runner.port),
                    "SB_HUB_RUN": str(folder), "SB_HUB_UNITY": "integrator",
                    hub_base.LOCK_BY_ENV: hub_git._landing_by(stage)}
@@ -1165,11 +1188,13 @@ class UnityKind(hub_kinds.PlainKind):
                 checks_i: list[hub_base.CheckRecord] = []
                 before_t = {**t, "checks": sbqueue.before_landing(t["checks"])}
                 report_i = folder / "{}.md".format(int(t["num"]))
+                unjudged_i: list[str] = []
                 passed, reason_i, sha_i = sbqueue.verdict(before_t, tree_i, tip, run=sup.runner.recording(checks_i, k),
-                                                          report=report_i, first_base=run.get("base"))
+                                                          report=report_i, first_base=run.get("base"), unjudged=unjudged_i)
                 if passed and sha_i:
                     candidates.append({"key": k, "t": t, "tree": tree_i, "branch": branch_i, "before": tip,
-                                       "sha": sha_i, "checks": checks_i, "reason": reason_i})
+                                       "sha": sha_i, "checks": checks_i, "reason": reason_i,
+                                       "not_judged": "; ".join(unjudged_i)})
                     tip = sha_i
                 else:
                     sup.runner.report_checks(t, sub_i, passed, reason_i, sha_i, checks_i)
@@ -1273,7 +1298,8 @@ class UnityKind(hub_kinds.PlainKind):
                 "folder": str(folder),
                 "log": str(folder / "{}-integrate.log".format(lead_num)),
                 "members": [{"key": c["key"], "before": c["before"], "sha": c["sha"],
-                             "checks": c["checks"], "reason": c["reason"]} for c in candidates],
+                             "checks": c["checks"], "reason": c["reason"],
+                             "not_judged": c.get("not_judged")} for c in candidates],
             }
             self.integrate_bundle(sup, item, run, b, candidates, stage)
             return
@@ -1413,28 +1439,29 @@ class UnityKind(hub_kinds.PlainKind):
                 sub_m = {**worker_run, "t": t, "tree": None, "branch": None, "landed_on": m["before"]}
                 last_good = (len(members) - 1) if fail_idx is None else (fail_idx - 1)
                 m_checks = list(m.get("checks") or []) + (list(stage.get("compile_checks") or []) if idx == last_good else [])
+                said = live_words(m.get("not_judged"), stage.get("compile_checks") or [])
                 if v == "works":
                     played = {"sha": head, "at": now, "by": "integrator",
                               "report": str(report) if report.is_file() else None}
                     res_m: Mapping[str, Any] = {**sup.runner.result(
                         it_m, "landed", "landed and played in Unity on {}; the Opus review judges it with its map's "
-                        "next batch".format(head[:9]), sub_m, m["sha"], m_checks),
-                        "checked": "the integrator's verdict: works", "compiled": compiled, "played": played}
+                        "next batch".format(head[:9]) + said, sub_m, m["sha"], m_checks),
+                        "checked": "the integrator's verdict: works" + said, "compiled": compiled, "played": played}
                 else:
                     why_u = stage.get("unplayed") or "the integrator ended with no verdict"
                     if sbqueue.play_lines(t.get("done_when")):
                         res_m = {**sup.runner.result(
                             it_m, "landed", "landed and compiled on {}, not played in Unity: {}; it waits for an "
-                            "integrator to play its In Play lines".format(compiled["sha"][:9], why_u),
+                            "integrator to play its In Play lines".format(compiled["sha"][:9], why_u) + said,
                             sub_m, m["sha"], m_checks),
-                            "unplayed": why_u, "checked": "the after-landing checks (compile only): nothing was played",
+                            "unplayed": why_u, "checked": "the after-landing checks (compile only): nothing was played" + said,
                             "compiled": compiled}
                     else:
                         res_m = {**sup.runner.result(
                             it_m, "landed", "landed and compiled on {}, nothing played in Unity ({}); the Opus review "
-                            "judges it with its map's next batch".format(compiled["sha"][:9], why_u),
+                            "judges it with its map's next batch".format(compiled["sha"][:9], why_u) + said,
                             sub_m, m["sha"], m_checks),
-                            "compiled": compiled, "checked": "the after-landing checks (compile only): nothing was played"}
+                            "compiled": compiled, "checked": "the after-landing checks (compile only): nothing was played" + said}
                 b["done"].append({"key": k, "res": res_m})
             elif idx == fail_idx:
                 _, finding = verdicts[k]

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+import hub_base  # noqa: E402
 import sbruns  # noqa: E402
 
 REPORT = ("# 7: An older run\n\nCommit: abc1234 (branch sb/one)\n\n## Hub checks\n\n"
@@ -42,6 +43,15 @@ class RunsTest(unittest.TestCase):
         self.assertEqual((run["outcome"], run["commit"], run["pictures"], run["reason"]),
                          ("failed", "abc1234", ["a.png"], "pnpm test failed"))
         self.assertEqual(run["ended"], 500)
+
+    def test_a_check_that_was_not_judged_is_read_back_from_the_section_the_hub_wrote(self):
+        checks = []
+        hub_base._recording(checks)("echo 'compile-here: NOT JUDGED: an .asmdef changed'; echo warning >&2", shell=True,
+                                    capture_output=True, text=True)
+        section = hub_base.hub_checks_section(True, "commit and checks all good", "abc1234", checks, None, "2026-12-24 02:00")
+        (read,) = sbruns._hub_checks("# 7: x\n\n" + section)
+        self.assertEqual(read, checks[0])
+        self.assertEqual(read["not_judged"], "compile-here: NOT JUDGED: an .asmdef changed")
 
     def test_queue_items_and_the_vault_merge_newest_first(self):
         items = [item("proj/one#7", "done", ended=2000.0, run=str(self.folder), commit="fff0000"),

@@ -32,6 +32,24 @@ AFTER_LANDING = "after-landing: "
 # takes the repo's Unity lock for that one command (a recompile, Play). Both keep their mark so the hub knows the kind.
 UNITY = "unity: "
 UNITY_SESSION = "unity-session: "
+# a check that exits 0 but whose last line says NOT JUDGED (sk4te's tools/compile-here, when an .asmdef or the package
+# list changed) could not judge the code: no pass, no failure. The ticket goes on to the live check, the after-landing
+# compile in the Editor, which then always runs (ticket 256), and its record says not judged.
+NOT_JUDGED = re.compile(r"\bNOT JUDGED\b")
+# an after-landing line that compiles (sk4te's `python3 .sb/checks-compile.py`, a `tools/compile`, a `unity-session:
+# recompile`): the hub skips it on a commit it already saw compile clean in the Editor (hub_run.TicketRun.after_landing)
+COMPILE_LINE = re.compile(r"compile", re.I)
+
+
+def not_judged(out):
+    """The last non-blank line of a check's output when it says NOT JUDGED, else None."""
+    last = next((l.strip() for l in reversed((out or "").splitlines()) if l.strip()), "")
+    return last if NOT_JUDGED.search(last) else None
+
+
+def is_compile_line(cmd):
+    """True for a check line that compiles the code (its command names a compile)."""
+    return bool(COMPILE_LINE.search(cmd))
 
 
 def is_unity_line(cmd):
@@ -1271,14 +1289,16 @@ def _merged_top(repo, sha, run):
     return (head or line[0]) if plain.returncode == 0 and not (plain.stdout or "").strip() else sha
 
 
-def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None, unity=None):
+def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None, unity=None, unjudged=None):
     """(passed, reason, sha): `passed` is None when a check exited 75 (could not run: neither passed nor failed, the
     commit stands). A trailered commit after base_sha and every check green. Files changed outside the
     ticket's paths are allowed (a change may need them) and named in the reason. A research ticket that made no
     commit passes on its written report alone (`report`, the worker's report file). A retry starts from HEAD, so an
     earlier try's commit sits behind base_sha: when nothing new carries the trailer, `first_base` (the item's first
-    base) is searched too, and a trailered commit there stands as the ticket's commit."""
+    base) is searched too, and a trailered commit there stands as the ticket's commit. `unjudged`, a list: each check
+    that passed while saying NOT JUDGED is added to it as "<cmd>: <its last line>", and a pass says so."""
     num = int(t["num"])
+    unjudged = [] if unjudged is None else unjudged
     # a ticket moved to another map keeps its commit: the trailer may name the map it was on (same project, same number)
     wanted = re.compile(rf"Ticket: {re.escape(t['map'].split('/')[0])}/[^/\s]+/0*{num}")
     r = run(["git", "-C", str(repo), "log", f"{base_sha}..HEAD", "--format=%H%x00%B%x01"],
@@ -1321,7 +1341,7 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
     changed = run(["git", "-C", str(repo), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", own],
                   capture_output=True, text=True).stdout.strip()
     before = _dirty_state(repo, run)
-    failed = _run_checks(t["checks"], repo, run, changed, unity)
+    failed = _run_checks(t["checks"], repo, run, changed, unity, unjudged)
     after = _dirty_state(repo, run)
     # a file the checks touched: dirty now and not as it was before (new, or already dirty and rewritten)
     touched = sorted(f for f, st in after.items() if before.get(f) != st)
@@ -1334,7 +1354,7 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
         if not (failed.startswith(NOT_RUN) or SETUP_WRONG in failed):  # a check that never ran did not touch them
             return False, failed + "\n" + note, sha
     if not failed:
-        return True, "commit and checks all good" + outside + earlier, sha
+        return True, "commit and checks all good" + outside + earlier + unjudged_note(unjudged), sha
     if SETUP_WRONG in failed:  # never reaches Unity from here: no retry, no clean copy
         where = {"ticket": "the ticket's own `checks`", "map": "the map's `checks`",
                  "repo": "the repo's .sb/checks"}.get(t.get("checks_from"), "the ticket, its map or the repo")
@@ -1353,14 +1373,21 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
     if clean is None:
         return False, failed, sha
     try:
-        again = _run_checks(t["checks"], clean, run, changed, unity)
+        del unjudged[:]  # the clean copy's run is the one that counts
+        again = _run_checks(t["checks"], clean, run, changed, unity, unjudged)
     finally:
         _drop_clean_copy(repo, clean, run)
     if again:
         return (None if again.startswith(NOT_RUN) else False), again, sha
     shown = ", ".join(dirty[:5]) + (f" and {len(dirty) - 5} more" if len(dirty) > 5 else "")
     return True, ("commit and checks all good; the checks passed on a clean copy of the commit, because "
-                  f"other uncommitted work in the shared folder breaks them there ({shown})" + outside + earlier), sha
+                  f"other uncommitted work in the shared folder breaks them there ({shown})" + outside + earlier +
+                  unjudged_note(unjudged)), sha
+
+
+def unjudged_note(unjudged):
+    """The words a pass adds for its checks that said NOT JUDGED, or ''."""
+    return "; not judged: {}".format("; ".join(unjudged)) if unjudged else ""
 
 
 NO_INSTANCE = re.compile(r"EDITOR_NOT_RUNNING|No Pipeline instance found for project", re.I)
@@ -1372,11 +1399,12 @@ def unreachable_unity(cwd, text):
     return bool(NO_INSTANCE.search(text or "")) and (Path(str(cwd)) / ".git").is_file()
 
 
-def _run_checks(checks, cwd, run, changed="", unity=None):
+def _run_checks(checks, cwd, run, changed="", unity=None, unjudged=None):
     """None when every check exits 0, else the first failure in words (starting NOT_RUN when it exited 75).
     SB_CHANGED holds the files the ticket's commit changed, one per line, so a check can test only what they reach
     (`codegraph affected --stdin`, see reference/hub/queue.md). A Unity line goes to `unity(line, cwd, run)` (the hub's
-    runner, same answer as this); with none it could not run."""
+    runner, same answer as this); with none it could not run. A check that exits 0 saying NOT JUDGED passes here
+    and is added to `unjudged` (a list) as "<cmd>: <its last line>"."""
     env = {**os.environ, "SB_CHANGED": changed}
     for cmd in checks:
         if is_unity_line(cmd):
@@ -1403,6 +1431,9 @@ def _run_checks(checks, cwd, run, changed="", unity=None):
             if r.returncode == EX_TEMPFAIL:
                 return f"{NOT_RUN}: {cmd} exited {EX_TEMPFAIL} (the tool it needs did not answer)\n{tail}"
             return f"check failed: {cmd}\n{tail}"
+        said = not_judged(r.stdout) or not_judged(r.stderr)
+        if said and unjudged is not None:
+            unjudged.append("{}: {}".format(cmd, said))
     return None
 
 

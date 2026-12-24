@@ -1,5 +1,5 @@
 /** A run beside the History list: what it was, then Pictures, Checks, Report and Log, and the three things to do next. */
-import { IconArrowLeft, IconCircleCheck, IconHelpCircle, IconNotebook, IconPlayerPlay, IconTicket, IconX } from "@tabler/icons-react";
+import { IconArrowLeft, IconHelpCircle, IconNotebook, IconPlayerPlay, IconTicket, IconX } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import type * as React from "react";
 import type { Run, RunDetail } from "@sb-hub/contract";
@@ -15,7 +15,7 @@ import { canQueueAgain, runStatus, stateOf } from "@/lib/status.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { cn } from "@/lib/utils";
 import { who } from "@/lib/who.ts";
-import { Empty, ToneIcon, WhoLabels } from "./bits.tsx";
+import { CheckIcon, checkWords, Empty, ToneIcon, WhoLabels } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { isClip, PictureViewer } from "./PictureViewer.tsx";
@@ -148,10 +148,10 @@ function CheckList({ checks }: { checks: RunDetail["checks"] }): React.JSX.Eleme
       {checks.map((c, n) => (
         <li key={`${c.cmd}-${String(n)}`} className="flex flex-col gap-1 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
-            {c.code === 0 ? <ToneIcon icon={IconCircleCheck} tone="ok" label="passed" /> : <ToneIcon icon={IconX} tone="bad" label="failed" />}
+            <CheckIcon check={c} />
             <code className="font-mono break-all">{c.cmd}</code>
           </div>
-          <p className="text-muted-foreground">{`${c.code === null ? "timed out" : `exit code ${String(c.code)}`} · ${String(Math.round(c.secs))} s`}</p>
+          <p className="text-muted-foreground">{checkWords(c)}</p>
           {c.tail !== "" && <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-muted-foreground">{c.tail}</pre>}
         </li>
       ))}

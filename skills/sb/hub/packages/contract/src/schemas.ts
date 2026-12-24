@@ -246,6 +246,10 @@ export const CheckRun = z.strictObject({
   code: z.number().int().nullable(),
   secs: z.number(),
   tail: z.string(),
+  /** It exited 0 but its last line, kept here, says NOT JUDGED: neither a pass nor a failure of the code. */
+  not_judged: z.string().optional(),
+  /** It did not run, and why: a compile of a commit already compiled clean (ticket 256). */
+  skipped: z.string().optional(),
 });
 export type CheckRun = z.infer<typeof CheckRun>;
 
@@ -618,6 +622,8 @@ export type RepoLoad = z.infer<typeof RepoLoad>;
  * any ticket's files. */
 export const Build = z.strictObject({
   green: z.string().optional(),
+  /** The newest clean compiles in the Editor, by commit: the hub does not compile such a commit again (ticket 256). */
+  compiled: z.array(z.strictObject({ sha: z.string(), by: z.string(), at: Seconds })).optional(),
   errors: z.array(z.string()).optional(),
   errors_by: z.string().nullable().optional(),
   errors_at: Seconds.optional(),

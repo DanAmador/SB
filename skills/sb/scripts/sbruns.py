@@ -83,14 +83,16 @@ def _links(vault, key, folder, log):
 
 
 def _hub_checks(text):
-    """The checks the hub appended to a report (`## Hub checks`): [{cmd, code, secs, tail}]."""
+    """The checks the hub appended to a report (`## Hub checks`): [{cmd, code, secs, tail}], and `not_judged` on one
+    that said so."""
     m = re.search(r"^## Hub checks[^\n]*\n(.*?)(?=^## |\Z)", text or "", re.M | re.S)
     out = []
     if not m:
         return out
-    for c in re.finditer(r"^- `(.+?)`: (timed out|exit (-?\d+)), ([\d.]+) s\n(?:\n  ```\n(.*?)\n  ```)?", m[1], re.M | re.S):
-        tail = "\n".join(l[2:] if l.startswith("  ") else l for l in (c[5] or "").splitlines())
-        out.append({"cmd": c[1], "code": None if c[3] is None else int(c[3]), "secs": float(c[4]), "tail": tail})
+    for c in re.finditer(r"^- `(.+?)`: (timed out|exit (-?\d+))(, not judged)?, ([\d.]+) s\n(?:\n  ```\n(.*?)\n  ```)?", m[1], re.M | re.S):
+        tail = "\n".join(l[2:] if l.startswith("  ") else l for l in (c[6] or "").splitlines())
+        out.append({"cmd": c[1], "code": None if c[3] is None else int(c[3]), "secs": float(c[5]), "tail": tail,
+                    **({"not_judged": next((l for l in reversed(tail.splitlines()) if "NOT JUDGED" in l), "")} if c[4] else {})})
     return out
 
 

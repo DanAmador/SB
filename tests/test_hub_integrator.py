@@ -9,6 +9,7 @@ import unittest
 
 from helpers import go  # noqa: E402  (puts the scripts on the path)
 from light_hub import LightCase  # noqa: E402
+from test_hub_worktrees import SK4TE_CHECKS  # noqa: E402
 from test_hub_runner import START, TEMPLATES, RunnerCase, git  # noqa: E402
 import hub_unity  # noqa: E402
 import sbhub  # noqa: E402
@@ -383,12 +384,16 @@ class TwoMapsTest(RunnerCase):
         self.assertEqual(self.items()["repo/one#1"]["tries"], 1)
 
 
-class PlayedTest(RunnerCase):
-    """The one hub test of an integrator: it fixes a landed ticket, and the play is recorded with its commit apart from
-    the compile (ticket 257). What the hub makes of a ticket nobody played (Codex cannot run an integrator, the
-    integrator could not start, it ended with no verdict) is PlayedDecisionTest below. Same harness as
-    test_hub_unity_stage (tests/fake_worker.py is the worker and the integrator); the ticket's Done when is written
-    through sbmap, as the hub really reads it."""
+# sk4te's tools/compile-here, run on 2026-12-05 in a folder with no saved Editor build: it exits 0 and its last line
+# says NOT JUDGED (the same words it prints when an .asmdef or the package list changed)
+COMPILE_HERE_NOT_JUDGED = ("compile-here: NOT JUDGED: the main folder /private/tmp/sb256-ch has no saved Editor build "
+                           "(Library/Bee/artifacts/*EDbg.dag); open it in Unity once")
+
+
+class UnityPlayCase(RunnerCase):
+    """A Unity project (sk4te's .sb/checks, a fake Editor compile) whose ticket ends in a Unity stage; the ticket's
+    Done when is written through sbmap, as the hub really reads it. Same harness as test_hub_unity_stage
+    (tests/fake_worker.py is the worker and the integrator). It has no tests of its own."""
     MAPS = (("repo/one", "game", ("A", "one/"), ("B", "two/")),)
     PLAY = "In Play: the player jumps, the console clean."
 
@@ -429,6 +434,12 @@ class PlayedTest(RunnerCase):
         import json
         return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
 
+
+class PlayedTest(UnityPlayCase):
+    """The hub test of an integrator's play: it fixes a landed ticket, and the play is recorded with its commit apart from
+    the compile (ticket 257). What the hub makes of a ticket nobody played (Codex cannot run an integrator, the
+    integrator could not start, it ended with no verdict) is PlayedDecisionTest below."""
+
     def test_a_claude_ticket_that_played_records_the_play_with_its_commit_apart_from_the_compile(self):
         before = git(self.repo, "rev-parse", "HEAD")
         self.only(1)
@@ -445,6 +456,69 @@ class PlayedTest(RunnerCase):
         self.assertEqual(compiled["sha"], ran["head"])  # the compile's own commit, as the compile recorded it
         self.assertNotEqual(played["sha"], before)
         self.assertNotIn("unplayed", item)
+
+
+class CompileOnceTest(UnityPlayCase):
+    """A landed commit is compiled in the Editor once (ticket 256): the integrator compiles through `sbhub.py compiled`,
+    which keeps the result with the commit; the after-landing compile of that same commit is skipped, naming the
+    commit it trusted. A fix on top changes the commit and the compile runs again; a ticket whose worktree compile
+    said NOT JUDGED goes to the live check, which always runs, and its record says not judged."""
+
+    def landed(self):
+        """(what the hub checked after the Unity stage, as the run's report keeps it, the landed commit)"""
+        self.only(1)
+        self.until(lambda: (self.items()["repo/one#1"].get("played") or {}).get("sha"))
+        report = (self.Path(self.items()["repo/one#1"]["run"]) / "1.md").read_text()
+        return report[report.index("## Hub checks after the Unity stage"):], git(self.repo, "rev-parse", "HEAD")
+
+    def test_a_commit_the_integrator_compiled_clean_is_not_compiled_again_and_the_line_names_it(self):
+        self.os.environ["FAKE_INTEGRATE_COMPILE"] = "after"
+        self.addCleanup(self.os.environ.pop, "FAKE_INTEGRATE_COMPILE", None)
+        after, head = self.landed()
+        [ran] = self.compiles()  # the integrator's compile, through the hub; no second one after it
+        self.assertEqual(ran["head"], head)
+        self.assertIn("python3 .sb/checks-compile.py skipped: the integrator of repo/one#1 already compiled {} clean"
+                      .format(head[:12]), after)
+        self.assertIn("- `python3 .sb/checks-compile.py`: skipped, the integrator of repo/one#1 already compiled "
+                      + head[:12], after)
+        [kept] = self.hub.state()["queue"]["builds"][str(self.repo)]["compiled"]
+        self.assertEqual((kept["sha"], kept["by"]), (head, "the integrator of repo/one#1"))
+        self.assertEqual(self.hub.state()["locks"], {})
+
+    def test_a_fix_committed_after_the_integrators_compile_is_compiled_again(self):
+        self.os.environ["FAKE_INTEGRATE_COMPILE"] = "before"
+        self.addCleanup(self.os.environ.pop, "FAKE_INTEGRATE_COMPILE", None)
+        after, head = self.landed()
+        first, second = self.compiles()
+        self.assertNotEqual(first["head"], head)  # the integrator compiled before its fix
+        self.assertEqual(second["head"], head)  # the hub compiled the commit with the fix on top
+        self.assertNotIn("skipped", after)
+        compiled = [c["sha"] for c in self.hub.state()["queue"]["builds"][str(self.repo)]["compiled"]]
+        self.assertEqual(compiled[-1], head)  # its own clean compile is kept with the commit too
+
+    def test_a_worktree_compile_that_says_not_judged_goes_to_the_live_check_and_the_record_says_so(self):
+        (self.repo / ".sb" / "compile-here.py").write_text("print({!r})\n".format(COMPILE_HERE_NOT_JUDGED))
+        (self.repo / ".sb" / "checks").write_text("python3 .sb/compile-here.py\n" + SK4TE_CHECKS)
+        git(self.repo, "add", ".sb")
+        git(self.repo, "commit", "-q", "-m", "a worktree compile that cannot judge")
+        self.os.environ["FAKE_INTEGRATE_COMPILE"] = "after"  # even a clean compile by the integrator is not trusted for it
+        self.addCleanup(self.os.environ.pop, "FAKE_INTEGRATE_COMPILE", None)
+        after, head = self.landed()
+        self.assertEqual([c["head"] for c in self.compiles()], [head, head])  # the live check ran after all
+        self.assertIn("not judged in its worktree (python3 .sb/compile-here.py: " + COMPILE_HERE_NOT_JUDGED,
+                      after)
+        self.assertNotIn("skipped", after)
+        report = (self.Path(self.items()["repo/one#1"]["run"]) / "1.md").read_text()
+        self.assertIn("- `python3 .sb/compile-here.py`: exit 0, not judged", report)
+
+    def test_the_after_landing_lines_that_do_not_compile_still_run_on_a_trusted_commit(self):
+        (self.repo / ".sb" / "checks").write_text(SK4TE_CHECKS + "after-landing: echo other line ran\n")
+        git(self.repo, "commit", "-q", "-m", "one more after-landing line", "--", ".sb")
+        self.os.environ["FAKE_INTEGRATE_COMPILE"] = "after"
+        self.addCleanup(self.os.environ.pop, "FAKE_INTEGRATE_COMPILE", None)
+        after, _ = self.landed()
+        self.assertEqual(len(self.compiles()), 1)
+        self.assertIn("- `echo other line ran`: exit 0", after)
 
 
 if __name__ == "__main__":

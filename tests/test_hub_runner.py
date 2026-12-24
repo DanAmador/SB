@@ -126,6 +126,7 @@ def built_template(maps):
 def tearDownModule():
     for t in TEMPLATES.values():
         t.cleanup()
+    TEMPLATES.clear()  # a module run after this one (test_hub_integrator) builds its own, never a deleted one
 
 
 class Clock:
@@ -4582,6 +4583,62 @@ class RebuildBeforeReviewTest(ReviewUnitCase):
             with mock.patch.object(self.rebuild, "loaded", lambda repo, sha: True):  # the commit this hub started on
                 self.assertIsNone(self.sup.runner.rebuild_after(self.repo, "a" * 40, "b" * 40))
         self.assertEqual(self.calls, ["restart"])
+
+
+class RecordCompileTest(unittest.TestCase):
+    """`sbhub.py compiled --file F -- <command>` (ticket 256): runs the project's compile and keeps its result with the
+    commit it compiled; only a clean compile of exactly that commit is `clean`, the one the hub may trust."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name) / "game"
+        self.repo.mkdir()
+        for a in (("init", "-q"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
+            subprocess.run(["git", "-C", str(self.repo), *a], check=True)
+        (self.repo / "A.cs").write_text("class A {}\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "A.cs"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-q", "-m", "a"], check=True)
+        self.head = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True,
+                                   text=True).stdout.strip()
+        self.file = Path(self.tmp.name) / "1-compiles.jsonl"
+
+    def compile(self, script):
+        """The real command, as the integrator runs it: exit code and the line it kept."""
+        r = subprocess.run([sys.executable, str(SCRIPT), "compiled", "--file", str(self.file), "--", "sh", "-c",
+                            script], cwd=self.repo, capture_output=True, text=True)
+        return r, sbhub.hub_run.read_compiles(self.file)[-1]
+
+    def test_a_clean_compile_is_kept_with_its_commit_and_prints_what_the_command_printed(self):
+        r, kept = self.compile("echo compiled")
+        self.assertEqual((r.returncode, r.stdout), (0, "compiled\n"))
+        self.assertEqual((kept["sha"], kept["clean"], kept["cmd"]), (self.head, True, "sh -c 'echo compiled'"))
+
+    def test_errors_not_judged_or_uncommitted_code_is_never_clean(self):
+        r, kept = self.compile("echo 'A.cs(1,1): error CS1002'; exit 1")
+        self.assertEqual((r.returncode, kept["clean"], kept["why"]), (1, False, "it exited 1"))
+        _, kept = self.compile("echo 'compile-here: NOT JUDGED: an .asmdef changed'")
+        self.assertEqual((kept["clean"], kept["why"]), (False, "it said: compile-here: NOT JUDGED: an .asmdef changed"))
+        (self.repo / "A.cs").write_text("class A { int x; }\n")
+        _, kept = self.compile("true")
+        self.assertEqual((kept["clean"], kept["why"]), (False, "code not committed: A.cs"))
+
+    def test_a_scene_unity_wrote_during_play_does_not_spoil_it(self):
+        (self.repo / "Main.unity").write_text("scene\n")
+        _, kept = self.compile("true")
+        self.assertTrue(kept["clean"])
+
+    def test_the_newest_compile_of_a_commit_is_the_one_that_counts(self):
+        self.compile("true")
+        self.assertEqual(sbhub.hub_run.clean_compiles(self.file), [self.head])
+        self.compile("exit 1")
+        self.assertEqual(sbhub.hub_run.clean_compiles(self.file), [])
+
+    def test_a_command_that_does_not_exist_keeps_nothing(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "compiled", "--file", str(self.file), "--", "no-such-compile"],
+                           cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual((r.returncode, self.file.exists()), (127, False))
+        self.assertIn("did not start", r.stderr)
 
 
 if __name__ == "__main__":

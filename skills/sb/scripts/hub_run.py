@@ -169,9 +169,17 @@ class HeldBuild(TypedDict):
     at: NotRequired[float]
 
 
+class CompileRecord(TypedDict):
+    """One clean compile in the Editor, with the commit it compiled (TicketRun.keep_compile, ticket 256)."""
+    sha: str
+    by: str  # who compiled it: "the integrator of <key>", "the after-landing check of <key>"
+    at: float
+
+
 class BuildRecord(TypedDict, total=False):
     """What the hub knows of a repo's build (build_mark), kept in the queue's `builds` by repo."""
     green: str  # the newest commit whose after-landing checks passed
+    compiled: list[CompileRecord]  # the newest COMPILES_KEPT clean compiles, by commit: a green mark keeps them
     errors: list[str]  # the last compile errors seen, at most 10
     errors_by: str | None
     errors_at: float
@@ -245,6 +253,89 @@ for them. Build what the rest of the Done when needs; the review marks these `no
 that is wrong.
 {lines}
 """
+
+
+# ---- a commit is compiled in the Editor once (ticket 256): the integrator runs its compile through `sbhub.py compiled`
+# (record_compile), which keeps the result with the commit it compiled in the run folder's <num>-compiles.jsonl. When
+# its stage ends, a clean compile of the commit the checkout holds is kept in the repo's build record, and the
+# after-landing compile line is skipped for that commit (TicketRun.after_landing), saying which commit it trusted. A
+# fix on top changes the commit, so the compile runs again. A ticket whose worktree compile said NOT JUDGED trusts no
+# earlier compile: its after-landing compile always runs.
+COMPILES_KEPT = 20
+# a dirty file of these kinds means the Editor compiled something other than the commit
+CODE_FILE = re.compile(r"\.(?:cs|asmdef|asmref|rsp|dll)$|^Packages/")
+
+
+def compiles_file(folder: str | Path, num: int | str) -> Path:
+    """Where `sbhub.py compiled` keeps a stage's compiles: the run folder's <num>-compiles.jsonl."""
+    return Path(folder) / "{}-compiles.jsonl".format(int(num))
+
+
+def record_compile(path: str | Path, cmd: Sequence[str], cwd: str | Path | None = None,
+                   run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> int:
+    """`sbhub.py compiled --file F -- <command>`: run the project's own compile command in `cwd`, print what it printed,
+    and add one JSON line to `path`: {sha, clean, code, cmd, at, why}. `clean` only when it exited 0, its last line did
+    not say NOT JUDGED, the commit was the same before and after, and no code file was left uncommitted (then the
+    Editor compiled exactly that commit). Returns the command's exit code."""
+    here = str(cwd or os.getcwd())
+
+    def head() -> str:
+        return hub_git._git(here, "rev-parse", "HEAD")
+
+    def dirty() -> list[str]:
+        try:  # not hub_git._git: it strips the first line's leading status column
+            r = subprocess.run(["git", "-C", here, "status", "--porcelain", "-z", "--untracked-files=normal"],
+                               capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            return ["unknown ({})".format(e)]
+        if r.returncode:
+            return ["unknown ({})".format(hub_base.firstline(r.stderr or "git status failed"))]
+        return [e[3:] for e in r.stdout.split("\0") if len(e) > 3 and CODE_FILE.search(e[3:])]
+
+    before, uncommitted = head(), dirty()
+    try:
+        r = run(list(cmd), cwd=here, capture_output=True, text=True)
+    except OSError as e:
+        print("sbhub compiled: {} did not start: {}".format(cmd[0], e), file=sys.stderr)
+        return 127
+    sys.stdout.write(r.stdout or "")
+    sys.stderr.write(r.stderr or "")
+    said = sbqueue.not_judged(r.stdout) or sbqueue.not_judged(r.stderr)
+    after = head()
+    why = ("it exited {}".format(r.returncode) if r.returncode else "it said: " + said if said else
+           "the commit changed while it compiled" if after != before else
+           "code not committed: " + ", ".join(uncommitted[:5]) if uncommitted else "")
+    line = {"sha": before, "clean": not why, "code": r.returncode, "cmd": shlex.join(cmd), "at": time.time(),
+            "why": why}
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+    except OSError as e:
+        print("sbhub compiled: could not keep the result in {}: {}".format(path, e), file=sys.stderr)
+    return r.returncode
+
+
+def read_compiles(path: str | Path) -> list[dict[str, Any]]:
+    """The lines record_compile wrote to `path`, oldest first; a line that is not JSON is passed over."""
+    out: list[dict[str, Any]] = []
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        try:
+            got = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(got, dict):
+            out.append(cast("dict[str, Any]", got))
+    return out
+
+
+def clean_compiles(path: str | Path) -> list[str]:
+    """The commits `path` (record_compile's) says compiled clean: the newest compile of a commit is the one that counts."""
+    newest = {str(c.get("sha") or ""): bool(c.get("clean")) for c in read_compiles(path)}
+    return [sha for sha, clean in newest.items() if sha and clean]
 
 
 def checklist_path(run_folder: str | Path, now: float) -> Path:
@@ -1464,6 +1555,7 @@ class TicketRun:
         after = sbqueue.after_landing(t["checks"])
         first = {**t, "checks": sbqueue.before_landing(t["checks"])}
         checks: list[CheckRecord] = []
+        unjudged: list[str] = []  # what its last full checks could not judge: a quick landing keeps it
         sha: str | None = None
         kind = self.kinds.of(t["repo"])
         checked: str | None = None  # the checkout's commit its full checks last passed on
@@ -1507,13 +1599,14 @@ class TicketRun:
                 if passed:
                     reason = ("commit and checks all good (on {}; main gained {} file(s) since, none of its own, so "
                               "it landed on top unchecked again)").format(checked[:9], len(gained))  # pyright: ignore[reportOptionalSubscript]  # gained is set only with checked
+                    reason += sbqueue.unjudged_note(unjudged)
             else:
                 if full >= hub_git.LAND_TRIES:
                     break
                 full += 1
-                checks = []
+                checks, unjudged = [], []
                 passed, reason, sha = sbqueue.verdict(first, tree, head, run=self.recording(checks), report=report,
-                                                        first_base=run.get("first_base"))
+                                                        first_base=run.get("first_base"), unjudged=unjudged)
                 checked = head
             passed, reason, sha = self._as_merged(t, run, tree, passed, reason, sha)
             elsewhere = broken_elsewhere(reason, hub_git._git(tree, "diff", "--name-only", head, sha).split()) \
@@ -1530,6 +1623,9 @@ class TicketRun:
             if sha:
                 self.on_landing(sbqueue.key(t), sha)
             stage = kind.stage(t["repo"])
+            if unjudged:  # the live check judges it, never a kept compile (ticket 256)
+                reason += (", so the live check compiles it after landing" if after or stage else
+                           ", and this repo has no live check to compile it")
             landing = (after or stage) and sha and {"key": sbqueue.key(t), "repo": str(t["repo"]), "before": head,
                                                     "sha": sha, "tree": str(tree), "branch": run.get("branch") or ""}
             # a kind's lines alone take no lock here: one that needs it takes it for its one command (line)
@@ -1543,9 +1639,11 @@ class TicketRun:
                 run["landed_on"] = head
             if locked and why is None and stage:  # its stage: the lock stays held until the stage's run ends
                 run["integrate"] = {**locked, "dirty": hub_undo.dirty_files(t["repo"])}  # pyright: ignore[reportGeneralTypeIssues]  # locked is the landing dict here; pyright widens `landing` with list
+                if unjudged:
+                    run["integrate"]["not_judged"] = "; ".join(unjudged)
                 return True, reason, sha, checks
             if landing and why is None:
-                failed = self.after_landing(landing, after, checks)  # pyright: ignore[reportArgumentType]  # landing is the dict here; pyright widens it with list
+                failed = self.after_landing(landing, after, checks, trust=not unjudged)  # pyright: ignore[reportArgumentType]  # landing is the dict here; pyright widens it with list
                 if failed:
                     return self._as_merged(t, run, t["repo"], failed[0], failed[1], sha) + (checks,)
             elif locked:
@@ -1823,7 +1921,8 @@ class TicketRun:
                 return "{} is held by {}".format(key, got.get("held_by"))
             time.sleep(hub_git.LAND_LOCK_POLL)
 
-    def after_landing(self, landing: Landing, cmds: Sequence[str], checks: list[CheckRecord]) -> tuple[bool | None, str] | None:
+    def after_landing(self, landing: Landing, cmds: Sequence[str], checks: list[CheckRecord],
+                      trust: bool = True) -> tuple[bool | None, str] | None:
         """Run the after-landing checks in the checkout, which holds the ticket's work now; then let go of the repo's
         lock. None when they pass, else (passed, reason): False when one failed (the landing is reverted, the ticket
         tried again or failed as any failed check), None when one could not run (reverted too: it lands again at
@@ -1831,8 +1930,25 @@ class TicketRun:
         A compile that fails only in files this landing did not touch blames the earlier landing that last touched
         them since the build was last green: that one is backed out (and queued again through `backed_out`), the
         checks run again, and this ticket stays landed when they pass. A landing that cannot be backed out holds
-        its map and the tickets touching its files (hold_undo), not the repo's lock."""
+        its map and the tickets touching its files (hold_undo), not the repo's lock.
+        A compile line (sbqueue.is_compile_line) is skipped when the checkout's commit was already compiled clean in
+        the Editor (compiled_clean: the integrator's compile, ticket 256), with a line naming the commit it trusted;
+        `trust` False (a ticket whose worktree compile was not judged) runs it whatever was kept. A shell compile line
+        that runs, passes and judged is kept as a clean compile of that commit; a Unity line never is, as its command
+        may only have started the compile (sk4te's `sb_compile` answers an id at once)."""
         repo = landing["repo"]
+        now = hub_git._git(repo, "rev-parse", "HEAD")
+        known = self.compiled_clean(repo, now) if trust else None
+        if known:
+            skip = [c for c in cmds if sbqueue.is_compile_line(c)]
+            for c in skip:
+                why = "{} already compiled {} clean at {}".format(known["by"], now[:12],
+                                                                 datetime.fromtimestamp(known["at"]).strftime("%H:%M"))
+                checks.append({"cmd": c, "code": 0, "secs": 0.0, "tail": "", "skipped": why})
+                print("sb hub queue: {}: after-landing compile skipped, trusted commit {}: {}".format(
+                    landing["key"], now[:12], why), file=sys.stderr, flush=True)
+            cmds = [c for c in cmds if c not in skip]
+        compiles = [c for c in cmds if sbqueue.is_compile_line(c) and not sbqueue.is_unity_line(c)]
         lock = self.kinds.of(repo).lock(repo)
         self.checking(landing, True)  # a hub that stops now backs it out (Supervisor._unland), lock or none
         if self.kinds.lockless(cmds):  # a kind's lines only: the lock is free until one of them needs it
@@ -1844,7 +1960,10 @@ class TicketRun:
             if failed and not failed.startswith(sbqueue.NOT_RUN):
                 failed = self._blame_earlier(landing, failed, set(changed.split()), cmds, checks)
             if not failed:
-                self.build_mark(repo, green=hub_git._git(repo, "rev-parse", "HEAD"))
+                green = hub_git._git(repo, "rev-parse", "HEAD")
+                self.build_mark(repo, green=green)
+                if compiles and green == now and not any(c.get("not_judged") for c in checks):
+                    self.keep_compile(repo, green, "the after-landing check of {}".format(landing["key"]))
                 return None
             files, lines = compile_errors(failed)
             elsewhere = [] if failed.startswith(sbqueue.NOT_RUN) else broken_elsewhere(failed, changed.split())
@@ -1982,8 +2101,11 @@ class TicketRun:
             q = self.hub._data["queue"]
             b = q.setdefault("builds", {}).setdefault(str(repo), {})
             if green:
+                kept = b.get("compiled")
                 b.clear()
                 b["green"] = green
+                if kept:
+                    b["compiled"] = kept
             if errors:
                 b.update(errors=list(errors)[:10], errors_by=by, errors_at=self.hub.now())
             if broken:
@@ -1992,6 +2114,22 @@ class TicketRun:
                 b["held"] = held
             q["version"] += 1
             self.hub._save()
+
+    def keep_compile(self, repo: str | Path, sha: str, by: str) -> None:
+        """Keep a clean Editor compile of `sha` in the repo's build record (the newest COMPILES_KEPT)."""
+        with self.hub._lock:
+            q = self.hub._data["queue"]
+            b = q.setdefault("builds", {}).setdefault(str(repo), {})
+            kept = [c for c in b.get("compiled") or [] if c.get("sha") != sha]
+            b["compiled"] = (kept + [{"sha": sha, "by": by, "at": self.hub.now()}])[-COMPILES_KEPT:]
+            q["version"] += 1
+            self.hub._save()
+
+    def compiled_clean(self, repo: str | Path, sha: str) -> CompileRecord | None:
+        """The kept clean Editor compile of `sha` in `repo`, or None."""
+        if not sha:
+            return None
+        return next((c for c in reversed(self.build_of(repo).get("compiled") or []) if c.get("sha") == sha), None)
 
     def check_main(self, repo: str | Path, held: HeldBuild, head: str) -> bool | None:
         """Whether the check that held `repo` passes on its newest commit `head` now: True, False, or None when it
@@ -2046,6 +2184,25 @@ class TicketRun:
                 text = text[:text.index("\n## Hub checks\n")].rstrip("\n") + "\n"
             stamp = datetime.fromtimestamp(self.hub.now()).strftime("%Y-%m-%d %H:%M")
             report.write_text(text + hub_base.hub_checks_section(passed, reason, sha, checks, text, stamp), encoding="utf-8")
+        except OSError as e:
+            print("sb hub queue: report for {}: {}".format(t["map"], e), file=sys.stderr, flush=True)
+
+    def report_after(self, t: Mapping[str, Any], run: Mapping[str, Any], checked: str,
+                     checks: Sequence[CheckRecord]) -> None:
+        """Append what the hub checked once a Unity stage ended (`checked`, and each after-landing check, run or
+        skipped) to the worker's report in the run folder, after its `## Hub checks`; a second stage replaces it."""
+        folder = run.get("folder") or (Path(run["log"]).parent if run.get("log") else None)
+        if not folder:
+            return
+        report = Path(folder) / "{}.md".format(int(t["num"]))
+        head = "\n## Hub checks after the Unity stage\n"
+        try:
+            text = report.read_text(encoding="utf-8") if report.exists() else ""
+            if head in text:
+                text = text[:text.index(head)].rstrip("\n") + "\n"
+            stamp = datetime.fromtimestamp(self.hub.now()).strftime("%Y-%m-%d %H:%M")
+            lines = [head, "Checked by the sb hub at {}: {}.".format(stamp, checked), *hub_base.check_lines(checks), ""]
+            report.write_text(text + "\n".join(lines), encoding="utf-8")
         except OSError as e:
             print("sb hub queue: report for {}: {}".format(t["map"], e), file=sys.stderr, flush=True)
 

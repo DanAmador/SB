@@ -12,6 +12,7 @@ import {
   IconPhoto,
   IconPlayerPause,
   IconPlayerPlay,
+  IconPlayerTrackNext,
   IconX,
   IconZzz,
   type Icon,
@@ -106,10 +107,29 @@ export function Fold({
 /** A check exits 75 (EX_TEMPFAIL) when the tool it needs did not answer: it could not run, it did not fail. */
 const EX_TEMPFAIL = 75;
 
+/** How one check reads: a skipped one did not run (its commit was already compiled clean), and one that says NOT JUDGED
+ * exited 0 without judging the code (ticket 256). */
+export function CheckIcon({ check: c }: { check: CheckRun }): React.JSX.Element {
+  if (c.skipped !== undefined) return <ToneIcon icon={IconPlayerTrackNext} tone="muted" label="skipped" />;
+  if (c.not_judged !== undefined) return <ToneIcon icon={IconHelpCircle} tone="warn" label="not judged" />;
+  if (c.code === 0) return <ToneIcon icon={IconCircleCheck} tone="ok" label="passed" />;
+  if (c.code === EX_TEMPFAIL) return <ToneIcon icon={IconBan} tone="warn" label="could not run" />;
+  return <ToneIcon icon={IconX} tone="bad" label="failed" />;
+}
+
+/** What a check's line says after its command: why it was skipped, or its exit code and time. */
+export const checkWords = (c: CheckRun): string =>
+  c.skipped !== undefined
+    ? `skipped: ${c.skipped}`
+    : `${c.not_judged !== undefined ? "not judged, " : ""}${c.code === null ? "timed out" : `exit ${String(c.code)}`} · ${String(Math.round(c.secs))} s`;
+
 export function Checks({ checks }: { checks: readonly CheckRun[] }): React.JSX.Element | null {
   if (checks.length === 0) return null;
   const notRun = checks.filter((c) => c.code === EX_TEMPFAIL).length;
   const bad = checks.filter((c) => c.code !== 0 && c.code !== EX_TEMPFAIL).length;
+  const skipped = checks.filter((c) => c.skipped !== undefined).length;
+  const unjudged = checks.filter((c) => c.not_judged !== undefined).length;
+  const passed = checks.length - skipped - unjudged;
   return (
     <Fold
       summary={
@@ -118,7 +138,9 @@ export function Checks({ checks }: { checks: readonly CheckRun[] }): React.JSX.E
         ) : notRun > 0 ? (
           <span className="font-medium text-warn">{`${String(notRun)} of ${plural(checks.length, "check")} could not run`}</span>
         ) : (
-          <span className="text-ok">{`${plural(checks.length, "check")} passed`}</span>
+          <span className="text-ok">
+            {[`${plural(passed, "check")} passed`, ...(unjudged > 0 ? [`${String(unjudged)} not judged`] : []), ...(skipped > 0 ? [`${String(skipped)} skipped`] : [])].join(", ")}
+          </span>
         )
       }
     >
@@ -126,11 +148,9 @@ export function Checks({ checks }: { checks: readonly CheckRun[] }): React.JSX.E
         {checks.map((c, n) => (
           <li key={`${c.cmd}-${String(n)}`} className="flex flex-col gap-1 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
-              {c.code === 0 ? <ToneIcon icon={IconCircleCheck} tone="ok" label="passed" /> : c.code === EX_TEMPFAIL ? <ToneIcon icon={IconBan} tone="warn" label="could not run" /> : <ToneIcon icon={IconX} tone="bad" label="failed" />}
+              <CheckIcon check={c} />
               <code className="font-mono break-all">{c.cmd}</code>
-              <span className="text-muted-foreground">
-                {c.code === null ? "timed out" : `exit ${String(c.code)}`} · {String(Math.round(c.secs))} s
-              </span>
+              <span className="text-muted-foreground">{checkWords(c)}</span>
             </div>
             {c.tail && <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-muted-foreground">{c.tail}</pre>}
           </li>

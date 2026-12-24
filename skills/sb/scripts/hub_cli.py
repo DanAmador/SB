@@ -1182,8 +1182,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not argv:
         print(__doc__)
         return 0
-    held: list[str] = []  # `hold`'s command: everything after its first `--`, kept from argparse
-    if argv[0] == "hold" and "--" in argv:
+    held: list[str] = []  # `hold`'s or `compiled`'s command: everything after its first `--`, kept from argparse
+    if argv[0] in ("hold", "compiled") and "--" in argv:
         cut = list(argv).index("--")
         argv, held = list(argv[:cut]), list(argv[cut + 1:])
     p = argparse.ArgumentParser(prog="sbhub.py")
@@ -1202,6 +1202,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         *[("--" + f, {}) for f in hub_state.AGENT_FIELDS])
     add("lock", ("key", {}), ("--by", {"required": True}))
     add("unlock", ("key", {}), ("--by", {"required": True}))
+    add("compiled", ("--file", {"required": True}))
     add("hold", ("key", {}), ("--by", {"required": True}), ("--wait", {"type": float, "default": hub_run.REVIEW_LOCK_WAIT}))
     add("ask", ("--agent", {"required": True}), ("--q", {"required": True}),
         ("--options", {"required": True}), ("--default", {"required": True}),
@@ -1249,6 +1250,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_lock(a, a.cmd)
     if a.cmd == "hold":
         return cmd_hold(a, held)
+    if a.cmd == "compiled":
+        if not held:
+            print("sbhub compiled: name the compile command after --", file=sys.stderr)
+            return 2
+        return hub_run.record_compile(a.file, held)
     if a.cmd in ("trust", "untrust"):
         return cmd_trust(a, a.cmd == "trust")
     if a.cmd == "ask":

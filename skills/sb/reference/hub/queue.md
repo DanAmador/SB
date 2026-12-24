@@ -52,6 +52,15 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   backed out too and lands again at its recheck. A hub that stops mid-landing keeps the landing in
   the lock; the next hub backs it out, lets go of the lock and lands the ticket again without its
   worker. A ticket that ran in the checkout itself (no worktree) runs the line there like any other.
+  **A commit is compiled once** (ticket 256): an after-landing line whose command names `compile` is skipped, with a
+  line naming the commit it trusted, when the hub already saw that commit compile clean in the Editor (the repo's
+  build record, `compiled`, newest 20). The integrator compiles through `sbhub.py compiled --file F -- <command>`,
+  which keeps the commit, the exit code and whether it was clean: exit 0, no `NOT JUDGED`, the same commit after and
+  no uncommitted code file. A fix on top changes the commit, so the line runs again; the other after-landing lines
+  always run. A compile run as a `unity:` or `unity-session:` line is never kept: its command may only have started it.
+  **Not judged:** a check that exits 0 with `NOT JUDGED` in its last line (sk4te's `tools/compile-here`) lets the
+  ticket land, and its after-landing compile then always runs, whatever was compiled before. The report and the
+  ticket's record say not judged; a repo with no live check says that instead.
   **Unity lines** (ticket 185; design `wayfinder/sb-workflow/research/unity-editor-queue.md`): two more kinds run
   in the checkout after landing, as Unity commands rather than shell. Unity runs one command at a time already
   (the Pipeline package's exec gate), so the Editor's own queue orders them.
@@ -75,7 +84,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   1. **The worker codes without Unity.** It always runs in its own worktree, and its guard refuses any `unity`
      command (`SB_HUB_UNITY=off`). Its brief asks for a `## Play checks` section in its report.
   2. **The integrator plays it on the checkout.** Once the work lands, the hub keeps the lock `unity:<repo>` and
-     starts an integrator (Opus, `templates/integrate.md`) in the checkout. The integrator compiles, plays the
+     starts an integrator (Opus, `templates/integrate.md`) in the checkout. The integrator compiles through the hub, plays the
      Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
      `VERDICT: works|broken|no unity`.
   3. **The hub judges when it ends.**

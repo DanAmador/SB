@@ -2014,5 +2014,60 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(sup.checkers, {})  # no check started for an item no longer in the queue
 
 
+class NotJudgedTest(unittest.TestCase):
+    """A check that exits 0 but whose last line says NOT JUDGED (sk4te's tools/compile-here when an .asmdef or the
+    package list changed) is neither a pass nor a failure of the code (ticket 256): the verdict passes it on to the
+    live check and says not judged."""
+    # tools/compile-here's own words, as it printed them on 2026-12-05 in a folder with no saved Editor build
+    SAID = ("compile-here: NOT JUDGED: the main folder /private/tmp/sb256-ch has no saved Editor build "
+            "(Library/Bee/artifacts/*EDbg.dag); open it in Unity once")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        run = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)  # noqa: E731
+        run("init", "-q")
+        run("config", "user.email", "t@t")
+        run("config", "user.name", "t")
+        (self.repo / "a.txt").write_text("a\n")
+        run("add", "a.txt")
+        run("commit", "-q", "-m", "base")
+        self.base = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True,
+                                   text=True).stdout.strip()
+        (self.repo / "b.txt").write_text("b\n")
+        run("add", "b.txt")
+        run("commit", "-q", "-m", "work\n\nTicket: game/one/001")
+
+    def verdict(self, *checks):
+        t = {"num": 1, "map": "game/one", "paths": [], "checks": list(checks), "type": "task"}
+        unjudged = []
+        got = sbqueue.verdict(t, self.repo, self.base, unjudged=unjudged)
+        return got, unjudged
+
+    def test_a_check_that_says_not_judged_passes_on_saying_so(self):
+        (passed, reason, _), unjudged = self.verdict("echo {}".format(json.dumps(self.SAID)))
+        self.assertTrue(passed)
+        self.assertEqual(unjudged, ["echo {}: {}".format(json.dumps(self.SAID), self.SAID)])
+        self.assertIn("not judged: echo", reason)
+
+    def test_only_the_last_line_counts_and_stderr_counts_too(self):
+        (_, reason, _), unjudged = self.verdict("echo 'NOT JUDGED earlier'; echo fine")
+        self.assertEqual((unjudged, reason), ([], "commit and checks all good"))
+        (_, _, _), unjudged = self.verdict("echo 'compile-here: NOT JUDGED: setup changed' >&2")
+        self.assertEqual(unjudged, ["echo 'compile-here: NOT JUDGED: setup changed' >&2: compile-here: NOT JUDGED: "
+                                    "setup changed"])
+
+    def test_a_check_that_fails_is_a_failure_whatever_it_says(self):
+        (passed, reason, _), unjudged = self.verdict("echo 'NOT JUDGED'; exit 1")
+        self.assertFalse(passed)
+        self.assertTrue(reason.startswith("check failed"), reason)
+
+    def test_a_compile_line_is_one_that_names_a_compile(self):
+        self.assertTrue(sbqueue.is_compile_line("python3 .sb/checks-compile.py"))
+        self.assertTrue(sbqueue.is_compile_line("unity-session: recompile"))
+        self.assertFalse(sbqueue.is_compile_line("python3 .sb/play-check.py"))
+
+
 if __name__ == "__main__":
     unittest.main()

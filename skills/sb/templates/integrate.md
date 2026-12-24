@@ -27,6 +27,11 @@ again in a later call. A slow command takes `--timeout` in seconds, e.g. `unity 
    prefer the repo's `tools/compile` when it has one, else `unity command sb_check`; a repo with neither writes the
    check as a `[CliCommand]` tagged `sb/check`. Pass `--timeout` to a check that takes long. Then read the console errors since that recompile. Fix every compile error with the smallest change, in any file. The worker could not
    compile.
+   **Run each compile through the hub**, so it keeps the result with the commit it compiled and does not compile that
+   commit a second time after you: put `{compiled}` in front of the command, as in
+   `{compiled} tools/compile`. Your last compile comes after your last commit, with every fix committed: the hub
+   then trusts it, and when you commit a fix after it, the hub compiles once more.
+   Only a command that waits for the compile and fails on its errors goes through it, never one that just starts it.
 3. **Play.** Play each of the report's Play checks and the ticket's Done when, and measure what the ticket promises. Fix what
    does not work, staying inside what the ticket asked for. Stop Play before you edit any file.
 4. **Leave the folder clean.** Commit every change you mean, including the `.meta` files Unity made for new files,

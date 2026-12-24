@@ -15,6 +15,10 @@ and never fail a session when it is down.
                                       run the command while A holds the lock (waits up to S seconds,
                                       default 600, for a busy one: exits 75 when it never got it); freed
                                       when it ends. A map's review plays Unity through it (ticket 255)
+  sbhub.py compiled --file F -- <command>
+                                      run a compile command and keep its result with the commit it
+                                      compiled in F (one JSON line); exits with the command's code. The
+                                      integrator compiles through it, so the hub compiles a commit once (ticket 256)
   sbhub.py ask    --agent A --q "..." --options "a|b|c" --default a [--wait SECONDS]
                                       ask the owner; prints the chosen option, or the
                                       default at the deadline or with the hub down

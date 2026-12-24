@@ -222,7 +222,7 @@ class StageResultTest(SupCase):
                 (hub_git, "drop_tree", lambda *a: self.dropped.append(a)),
                 (hub_unity, "flood_reload", lambda repo, now, run=None: self.flood),
                 (self.sup.runner, "after_landing",
-                 lambda landing, lines, checks: self.after_ran.append((landing, lines)) or self.after)):
+                 lambda landing, lines, checks, trust=True: self.after_ran.append((landing, lines)) or self.after)):
             p = mock.patch.object(target, name, fake)
             p.start()
             self.addCleanup(p.stop)

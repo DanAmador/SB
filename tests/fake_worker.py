@@ -55,6 +55,8 @@ file FAKE_INTEGRATE_DIRTY when set (Unity writing during Play) and writes its re
 `silent` writes no report; `no unity` commits nothing and writes `VERDICT: no unity` (it could not reach the Editor). FAKE_INTEGRATE_SLEEP: seconds it takes first.
 For one ticket, FAKE_INTEGRATE may be a comma list, one mode per integrator call in turn (the last repeats), counted
 from FAKE_INTEGRATE_CALLS: `no unity,works` cannot reach the Editor once, then can.
+FAKE_INTEGRATE_COMPILE runs the repo's .sb/checks-compile.py through the brief's own `sbhub.py compiled` command:
+`before` its fix, `after` it, or not at all (the default).
 
 A brief that names a review file (`Write your review to: <path>`, templates/review-brief.md) makes it the fake
 reviewer instead, whatever the mode (it names one review file per landed ticket, `<num>-review.md`). FAKE_REVIEW
@@ -324,6 +326,13 @@ def integrator(brief):
         with open(calls_path, encoding="utf-8") as f:
             before = sum(1 for line in f if json.loads(line).get("ticket") == ticket)
     mode = modes[min(before, len(modes) - 1)]
+    when = os.environ.get("FAKE_INTEGRATE_COMPILE")
+    compiled = re.search(r"as in\s+`(.+?) tools/compile`", brief).group(1)
+
+    def compile_once():
+        subprocess.run(compiled + " python3 .sb/checks-compile.py", shell=True, check=True)
+    if when == "before":
+        compile_once()
     if mode in ("works", "tried"):
         with open("fix.txt", "a", encoding="utf-8") as f:
             f.write("fix for {}\n".format(ticket))
@@ -332,6 +341,8 @@ def integrator(brief):
         if os.environ.get("FAKE_INTEGRATE_DIRTY"):
             with open(os.environ["FAKE_INTEGRATE_DIRTY"], "a", encoding="utf-8") as f:
                 f.write("written by Unity during Play\n")
+    if when == "after":
+        compile_once()
     if mode != "silent":
         with open(out, "w", encoding="utf-8") as f:
             f.write("## In plain words\n\nPlayed it.\n\nVERDICT: {}\n".format(
