@@ -8,7 +8,7 @@ The hub has merged main's newest commit into the ticket's branch and left that m
 settle the conflict: the ticket's work is done, and what is missing or wrong in it is not yours to change.
 
 - Conflicting files: {files}
-- What main changed since the ticket started: `git log --stat {up_sha}..{low_sha}`
+{submodules}- What main changed since the ticket started: `git log --stat {up_sha}..{low_sha}`
 - What the ticket changed: `git log --stat {low_sha}..{up_sha}`
 - The ticket's own report: `{worker_report}`
 

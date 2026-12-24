@@ -52,7 +52,7 @@ def main(port):
     (VAULT / "wayfinder").mkdir(parents=True)
     sbmap("init", "tries/lab", "--title", "The tries lab", "--why", "A map to read.", "--destination", "Somewhere.", "--repo", str(VAULT))
     for n, t in enumerate(TITLES):
-        sbmap("new", "tries/lab", "--title", t, "--why", "Because.", "--done-when", "1. Command: the test passes.", "--paths", "src/{}/".format(n), "--no-sync")
+        sbmap("new", "tries/lab", "--title", t, "--why", "Because.", "--done-when", "1. Command: the test passes.", "--paths", "src/{}/".format(n), "--start", "src/{}: main".format(n), "--no-sync")
     RUN.mkdir(parents=True, exist_ok=True)
     clock = [time.time() - 10 * 86400]
     h = Hub(HOME, now=lambda: clock[0], run=lambda: "[]")

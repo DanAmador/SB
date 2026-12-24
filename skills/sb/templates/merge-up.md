@@ -8,7 +8,7 @@ each branch of the stack into the one above it, bottom to top. Merging `{low}` i
 the hub has left that merge open here, unfinished:
 
 - Conflicting files: {files}
-- What `{low}` changed since `{up}` last held it: `git log --stat {up_sha}..{low_sha}`
+{submodules}- What `{low}` changed since `{up}` last held it: `git log --stat {up_sha}..{low_sha}`
 - What `{up}` changed on its own: `git log --stat {low_sha}..{up_sha}`
 
 ## How
