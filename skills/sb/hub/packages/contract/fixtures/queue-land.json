@@ -9,10 +9,10 @@
     "ok": true,
     "queued": [
       {
-        "branch": "sb/repo-one-009-2",
-        "key": "repo/one#9",
+        "branch": "sb/repo-one-008-2",
+        "key": "repo/one#8",
         "others": [
-          "sb/repo-one-009"
+          "sb/repo-one-008"
         ]
       }
     ]
@@ -20,7 +20,7 @@
   "contentType": "application/json",
   "request": {
     "keys": [
-      "repo/one#9",
+      "repo/one#8",
       "repo/one#3"
     ]
   },
