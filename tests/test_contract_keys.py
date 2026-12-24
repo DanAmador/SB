@@ -523,13 +523,14 @@ SAMPLES = {
     "compiled": {"sha": "a" * 40, "at": 1_800_000_000.0},
     "played": {"sha": "b" * 40, "at": 1_800_000_000.0, "by": "integrator", "report": "/tmp/1-integrate.md"},
     "redo": {"commit": None, "verdict": "partly", "findings": ["- not met"], "review": None, "base": None,
-             "unity_pass": True},
+             "unity_pass": True, "finish": True},
     "review_run": {"pid": 4242, "pid_start": "Thu Dec  3 06:00:00 2026", "agent": "review-repo-one-1", "log": "/tmp/r.log",
                    "start": 0, "limit": 1800, "fit": None, "at": 1_800_000_000.0, "tree": None, "repo": "/repo/one"},
     "orphaned_from": ["chat-a"],
     "from_chat": True,
     "from_bundle": "pair",
     "land_n": 1,  # hub_state.queue_land: queued only to land its finished branch (ticket 345)
+    "finish": True,  # hub_state.queue_finish: the owner sent it on, one try (ticket 352)
     "chat_back": "check failed",
     "chat_back_at": 1_800_000_000.0,
     "media": ["/tmp/a.png"],

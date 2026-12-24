@@ -1,0 +1,17 @@
+{
+  "body": {
+    "commits": [
+      "4e2c48a456182ace15e6fa9c5a5c383e7b220fc1"
+    ],
+    "key": "repo/one#8",
+    "ok": true,
+    "on": "work",
+    "waits": false
+  },
+  "contentType": "application/json",
+  "request": {
+    "key": "repo/one#8"
+  },
+  "route": "POST /api/queue/finish",
+  "status": 200
+}

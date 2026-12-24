@@ -7,7 +7,7 @@ import type { Night, QueueItem, State, TicketRow } from "@sb-hub/contract";
 import { ago, EVERYTHING, folder, foldBehind, isScoped, landedShort, mapInScope, plural, queueView, scopeItems, seenKey, tkey, type FailedRow, type Scope, type Waits } from "./board.ts";
 import { nightWords } from "./history.ts";
 import { liveItems } from "./night.ts";
-import { itemStatus, statusLine, tallyStatus } from "./status.ts";
+import { statusLine, tallyStatus, workKept } from "./status.ts";
 
 export type Unlanded = NonNullable<State["unlanded"]>[number];
 
@@ -38,7 +38,7 @@ export interface Home {
   readonly sentence: string;
   /** "live", "paused", "stopping" or "none": the tone of the sentence. */
   readonly run: "live" | "paused" | "stopping" | "none";
-  /** The failed runs whose commit is kept and not on main: Run lists them first, with Land again. */
+  /** The failed runs whose commit is kept and not on main: Run lists them first. */
   readonly unlanded: readonly FailedRow[];
   /** The other failed or stopped runs: they fell short, or someone stopped them. */
   readonly short: readonly FailedRow[];
@@ -167,7 +167,7 @@ export function homeOf(state: State, w: Waits, nights: readonly Night[] | null, 
   const rows = foldBehind(w.failed);
   const look = rows.filter((r) => landedShort(r.item));
   const failed = rows.filter((r) => !landedShort(r.item));
-  const kept = (r: FailedRow): boolean => itemStatus(r.item).action === "land again";
+  const kept = (r: FailedRow): boolean => workKept(r.item);
   const done = scopeItems(scope, landedOf(state, new Set(state.seen)));
   const listed = new Set(w.failed.map((i) => i.key));
   const short = failed.filter((r) => !kept(r));

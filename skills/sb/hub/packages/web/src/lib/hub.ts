@@ -246,6 +246,8 @@ export interface Writes {
   clearQuiet: () => Promise<Outcome>;
   /** Land finished work from its branch, no worker run: these tickets', or with none every open ticket's. */
   land: (keys?: string[]) => Promise<Outcome>;
+  /** Finish it: a failed ticket goes on from the work that is there, one try. */
+  finish: (key: string) => Promise<Outcome>;
   /** Start every waiting review at once; the maps it started (keys) come with the outcome. */
   reviewNow: (map?: string) => Promise<Outcome & { started: readonly string[] }>;
   scan: () => Promise<Outcome>;
@@ -373,6 +375,13 @@ export function useWrites(): Writes {
       refresh(false);
       for (const o of outs) if (!o.ok) return { ok: false, words: o.error };
       return { ok: true, words: "Marked seen." };
+    },
+    async finish(key) {
+      const out = await post("POST /api/queue/finish", { key });
+      refresh(true);
+      if (!out.ok) return { ok: false, words: out.error };
+      const told = out.data.on === "review" ? "what the review found missing" : "the check that failed";
+      return { ok: true, words: `Sent on: one more try, told only ${told}. ${out.data.waits ? "Press Start: no run is live." : "It runs next."}` };
     },
     async land(keys) {
       const out = await post("POST /api/queue/land", keys === undefined ? {} : { keys });

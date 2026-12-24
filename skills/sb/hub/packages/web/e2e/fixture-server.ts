@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { AnswerBody, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { AnswerBody, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueFinishBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -180,6 +180,12 @@ const behind: Raw<TicketItem>[] = [
   { ...item("demo/batch#2", "skipped"), kind: "ticket", ended: start - 590, note: STUCK },
   { ...item("demo/batch#3", "skipped"), kind: "ticket", ended: start - 590, note: STUCK },
 ];
+
+/** A ticket whose work landed and whose review found it short, its tries spent (ticket 352): POST /api/__short adds it. */
+const shortOne: Raw<TicketItem> = {
+  ...item("other/site#1", "failed"), kind: "ticket", started: start - 2400, ended: start - 300, landed_at: start - 900, verdict: "partly", tries: 2, commit: "89abcdef01234567", run: RUN, log: `${RUN}/s1.log`,
+  note: "judged partly by the Opus review after its third try: The empty list says so: not met: nothing is drawn when the list is empty",
+};
 
 // ---- runs: a live one (the queue above) and an ended one the owner stopped, with two tickets it never reached ----
 interface NightRec { id: string; name: string; started: number; by: string | null; state: "live" | "stopping" | "ended"; ended: number | null; how: "finished" | "stopped" | "stop_time" | null; not_reached: { key: string; title: string }[]; drain: boolean }
@@ -484,6 +490,16 @@ createServer((req, res) => {
       queue.version += 1;
       { send(res, 200, addLinks("POST /api/queue/set", { ok: true, queue }, ctx)); return; }
     }
+    if (req.method === "POST" && path === "/api/queue/finish") {
+      const b = QueueFinishBody.parse(await body(req));
+      const i = queue.items.find((x) => x.key === b.key);
+      if (i?.state !== "failed" || !i.commit) { send(res, 400, { ok: false, error: `${b.key} has no failed run to go on from: queue it instead` }); return; }
+      const sent = { ...item(b.key, "queued"), commit: i.commit, model: "opus", finish: true, tries: i.tries + 1, note: "sent on with Finish it: one try with what the review found missing" } as Raw<QueueItem>;
+      queue.items = [...queue.items.filter((x) => x !== i && x.state !== "queued"), sent, ...queue.items.filter((x) => x.state === "queued")];
+      queue.version += 1;
+      send(res, 200, { ok: true, key: b.key, on: (i.kind === "ticket" ? i.landed_at ?? 0 : 0) > 0 ? "review" : "work", commits: [i.commit], waits: queue.night === null });
+      return;
+    }
     if (req.method === "POST" && path === "/api/queue/move") {
       const b = QueueMoveBody.parse(await body(req));
       const queued = queue.items.filter((i) => i.state === "queued");
@@ -701,6 +717,7 @@ createServer((req, res) => {
     }
     if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__behind") { queue.items = [...queue.items.filter((i) => !behind.some((b) => b.key === i.key)), ...behind]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__short") { queue.items = [...queue.items.filter((i) => i.key !== shortOne.key), shortOne]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/answer") { answered = { answer: AnswerBody.parse(await body(req)).answer, at: now() }; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__job") { queue.items = [...queue.items.filter((i) => i.key !== closeOff.key), closeOff]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__advance") { advance(); send(res, 200, { ok: true }); return; }

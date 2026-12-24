@@ -590,6 +590,26 @@ def cmd_queue(a: argparse.Namespace) -> int:
         for x in left:
             print("left out: {} ({})".format(x["key"], x["reason"]))
         return 1 if keys and left else 0  # a ticket you named does not land
+    if act == "finish":  # one failed ticket goes on from the work that is there (ticket 352)
+        if len(rest) == 1 and "#" in rest[0]:
+            key = rest[0]
+        elif len(rest) == 2 and rest[1].isdigit():
+            key = "{}#{}".format(rest[0], int(rest[1]))
+        else:
+            print("usage: queue finish <map> <NNN> | queue finish <map#N>", file=sys.stderr)
+            return 1
+        code, out = cli_event(port, "queue/finish", {"key": key})
+        if code == 0:
+            print("sbhub: not running", file=sys.stderr)
+            return 2
+        if not out.get("ok"):
+            print(out.get("error") or "not done (hub answered {})".format(code), file=sys.stderr)
+            return 1
+        print("queued {}: one try on Opus, told {}{}{}".format(
+            out["key"], "what its review found missing" if out["on"] == "review" else "the check that failed",
+            "; it builds on " + ", ".join(c[:9] for c in out["commits"]) if out["commits"] else "",
+            "; no run is live, so it starts with the next one" if out["waits"] else ""))
+        return 0
     code, rows = call(port, "/api/tickets", timeout=70)  # first: it also seeds the queue
     if code == 0:
         print("sbhub: not running", file=sys.stderr)

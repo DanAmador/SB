@@ -50,10 +50,10 @@ describe("one recorded night reads the same on every part of the page", () => {
     for (const k of ENDED_KINDS) expect(new Set(counts.map((c) => (c as Partial<StatusCounts>)[k] ?? 0)).size, k).toBe(1);
   });
 
-  it("never offers to run the landed ticket again; its main button is Good enough", () => {
+  it("never offers to run the landed ticket again; its main button is Finish it", () => {
     const a = state.queue.items.find((i) => i.key === "repo/one#1");
     if (a === undefined) throw new Error("no landed item");
-    expect(itemStatus(a)).toEqual({ kind: "landed", words: "landed, needs your look", tone: "warn", action: "good enough" });
+    expect(itemStatus(a)).toEqual({ kind: "landed", words: "landed, needs your look", tone: "warn", action: "finish it" });
     expect(canQueueAgain(a)).toBe(false);
   });
 });
@@ -83,7 +83,17 @@ describe("the one status function", () => {
       ["failed", "fell short", "bad", "queue it"],
     ]);
     expect(itemStatus(item("failed", { landed_at: 5 })).action).toBe("good enough");
-    expect(itemStatus(item("failed", { tree: "/t", commit: "abc" })).action).toBe("land again");
+  });
+
+  it("leads with Finish it where there is something to finish, and never on a conflict or a run nobody could judge", () => {
+    const act = (more: Partial<QueueItem>): string => itemStatus(item("failed", { tree: "/t", commit: "abc", ...more })).action;
+    expect(act({ landed_at: 5, verdict: "partly" })).toBe("finish it");
+    expect(act({ landed_at: 5, verdict: "not met" })).toBe("finish it");
+    expect(act({ note: "check failed: pnpm test\nIt waits for you after 3 tries, the most it gets. Every try:\ntry 1 (sonnet): could not land: its commits conflict with main" })).toBe("finish it");
+    expect(act({ tree: null, note: "check failed: pnpm test" })).toBe("finish it"); // its commit is in the checkout
+    expect(act({ note: "could not land: its commits conflict with main in a.ts" })).toBe("land again");
+    expect(act({ note: "check failed: x", unreviewed: "no agent" })).toBe("land again");
+    expect(act({ commit: null, note: "no commit after abc" })).toBe("queue it");
   });
 
   it("offers Queue it only for a ticket that never ran or ended without landed work", () => {

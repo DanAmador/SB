@@ -57,11 +57,12 @@ describe("a finished worker's dot", () => {
 });
 
 describe("the ticket sheet of a ticket whose work landed", () => {
-  it("leads with Good enough and has no Queue it button", async () => {
+  it("leads with Finish it, Good enough in its menu, and has no Queue it button", async () => {
     setLink({ t: "repo/one#1" });
     render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
     const sheet = await screen.findByRole("dialog");
-    await within(sheet).findByRole("button", { name: "Good enough, close it" });
+    await within(sheet).findByRole("button", { name: "Finish it" });
+    expect(within(sheet).queryByRole("button", { name: "Good enough, close it" })).toBeNull();
     expect(within(sheet).queryByRole("button", { name: "Queue it" })).toBeNull();
     expect(within(sheet).getByTestId("sheet-badge").textContent).toBe("landed, needs your look");
     expect(within(sheet).queryByText(/^Failed/)).toBeNull();

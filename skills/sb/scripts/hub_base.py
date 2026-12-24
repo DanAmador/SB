@@ -353,6 +353,7 @@ REVIEW_MODEL = "opus"  # the second pass runs on Opus, whichever model did the w
 #             The second try goes first in the queue; the third goes last, on Opus, told the tickets around it; a
 #             third verdict that is not finished leaves the ticket open, waiting for the owner. A redo is a try too
 #             (TRIES_MAX). A verdict never reverts a commit.
+#   finish    the owner's Finish it (Hub.queue_finish): one more try from the work that is there, outside these counts
 LOG_TAIL = 65536  # the end of a worker's log that is searched for a limit message
 
 

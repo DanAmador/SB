@@ -3567,10 +3567,12 @@ class Supervisor:
                         tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
                         paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
                     elif layer or item.get("wave") or parallel(t["repo"]) > 1 or self.kinds.of(t["repo"]).stage(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                            item.get("finish") and item.get("branch") and Path(str(item.get("tree") or "/dev/null")).is_dir()) or (
                             item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
                             hub_agents.driver_for(inst).needs_worktree(inst or {})):  # its own worktree; a later
                         # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
-                        # ticket that failed, which goes on from its commit; a sandboxed agy worker's checkout .git is
+                        # ticket that failed, which goes on from its commit, and one the owner sent on
+                        # with Finish it from its kept worktree; a sandboxed agy worker's checkout .git is
                         # read-only, so its ticket always gets one
                         tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
                                         else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above

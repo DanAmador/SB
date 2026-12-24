@@ -47,6 +47,8 @@ const OVER: ReadonlySet<Stage["state"]> = new Set(["done", "failed", "skipped"])
 const AFTER_WORK: ReadonlySet<Stage["state"]> = new Set(["checking", "landing", "landed", "review", "recheck"]);
 const NEXT_TRY = /^try \d+ of \d+ failed, [^:]*: (.+)$/;
 const JUDGED = /^judged (partly|not met) /;
+/** Hub.queue_finish's note: the owner's Finish it is a new try, not a wait. */
+const SENT_ON = "sent on with Finish it";
 
 /** The stages by run: queued again after it ended, a ticket starts at try 1 again (the hub's _run_stages). */
 export function runsOf(stages: readonly Stage[]): Stage[][] {
@@ -65,7 +67,7 @@ export function runsOf(stages: readonly Stage[]): Stage[][] {
 export function waitWords(s: Pick<Stage, "state" | "note">): string {
   const note = firstLine(s.note);
   if (s.state !== "recheck" && s.state !== "queued" && s.state !== "unclean") return "";
-  if (note === "" || /^frees \d+$/.test(note) || NEXT_TRY.test(note) || JUDGED.test(note)) return "";
+  if (note === "" || /^frees \d+$/.test(note) || NEXT_TRY.test(note) || JUDGED.test(note) || note.startsWith(SENT_ON)) return "";
   const words = note
     .replace(/;.*$/, "")
     .replace(/sb-hub (?:landing|play) .+ holds the Editor$/, "another ticket holds the Editor")

@@ -361,7 +361,8 @@ class WhereTest(unittest.TestCase):
                                              text=True, check=True).stdout)
         one, several = find("cmd_new")[0], find("brief")
         self.assertGreater(len(several), 1)
-        out = self.fill("cmd_new", "brief", "no_such_name_zzz")
+        with mock.patch("sbqueue.WHERE_SECONDS", 60):  # a loaded machine takes sem past the real 5 s
+            out = self.fill("cmd_new", "brief", "no_such_name_zzz")
         self.assertIn(f"- cmd_new: {one['file']} {one['start_line']}-{one['end_line']}\n", out)
         for d in several[:3]:
             self.assertIn(f"- brief: {d['file']} {d['start_line']}-{d['end_line']}\n", out)

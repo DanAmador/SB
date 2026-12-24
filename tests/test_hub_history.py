@@ -442,6 +442,7 @@ class RecordedNightTest(unittest.TestCase):
         self.write(night, items)
         block_history(self.home)  # the hub before the move: it saves once (which notes each item's stage)
         h = self.hub()
+        h._history_backup = False  # that hub made no copy: a second one shows once the clock's second has turned
         with h._lock:
             h._save()
         before, old = h.night(night["id"]), (self.home / "state.json").stat().st_size

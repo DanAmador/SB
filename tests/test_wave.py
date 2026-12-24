@@ -138,6 +138,24 @@ class WaveTest(WaveCase):
         trail = self.trailers()
         self.assertEqual([t for i, t in enumerate(trail) if t not in trail[:i]], ["001", "002", "003"])
 
+    def test_a_failed_second_sent_on_with_finish_it_goes_on_from_its_unlanded_work_and_lands_with_the_first(self):
+        self.chain()
+        bad = self.write_review("bad.md", "- It works.: not met. two/done.txt:1 holds the old text", "Verdict: not met")
+        self.verdicts = {ONE + "#2": [bad] * 3}
+        start = self.head()
+        self.only(1, 2, 3)
+        self.until(lambda: self.item(2).get("state") == "failed" and self.item(3).get("state") == "skipped")
+        was = self.item(2)
+        self.verdicts = {}
+        got = self.hub.queue_finish(ONE + "#2")  # judged short before it landed: its work is on its branch only
+        self.assertEqual((got["on"], got["commits"][-1], self.head()), ("review", was["commit"], start))
+        self.assertEqual((self.item(2)["tree"], self.item(2)["wave"]), (was["tree"], was["wave"]))
+        self.until(lambda: all(self.item(n).get("state") == "done" for n in (1, 2)))
+        self.assertIn(was["commit"], self.launched[-1]["brief"])
+        self.assertEqual([x["key"] for x in self.launched].count(ONE + "#1"), 1)
+        trail = self.trailers()
+        self.assertEqual([t for i, t in enumerate(trail) if t not in trail[:i]], ["001", "002"])
+
     def test_work_that_differs_from_its_blockers_contract_with_its_done_when_met_ends_done_and_says_so(self):
         self.chain()
         self.sb("set", ONE, "001", "contract=- Names: Row.id\\n- Files: one/rows.py", "--no-sync")

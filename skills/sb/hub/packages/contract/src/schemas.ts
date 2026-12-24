@@ -222,6 +222,8 @@ export const Redo = z.strictObject({
   base: z.string().nullable(),
   /** The review wrote `Needs: unity-pass`: the integrator plays it on main (a Unity pass), no worker runs. */
   unity_pass: z.boolean().optional(),
+  /** The owner's Finish it asked for this try (ticket 352): one, told only what is missing. */
+  finish: z.boolean().optional(),
 });
 export type Redo = z.infer<typeof Redo>;
 
@@ -433,6 +435,8 @@ export const TicketItem = z.strictObject({
   /** Queued only to land its finished branch (ticket 345): no worker runs for it, and one repo's land one after the
    * other, lowest first. Gone once it landed or is queued for a worker again. */
   land_n: z.number().int().positive().optional(),
+  /** The owner sent it on with Finish it (ticket 352): one try from the work that is there, then it waits again. */
+  finish: z.boolean().optional(),
   /** The accounts its next tries never run on: each ended a try with no commit and its work left unsaved
    * (ticket 270). With none other in the pool, it waits for one. */
   not_on: z.array(z.string()).optional(),
@@ -1259,6 +1263,18 @@ export const QueueLandAnswer = z.strictObject({
   /** `key`: the ticket, or the branch when no ticket is known for it. */
   left_out: z.array(z.strictObject({ key: z.string(), reason: z.string() })),
 });
+/** Finish it (ticket 352; `sbhub queue finish`): one failed ticket goes on from the work that is there, one try. */
+export const QueueFinishBody = z.strictObject({ key: z.string() });
+export const QueueFinishAnswer = z.strictObject({
+  ok: z.literal(true),
+  key: z.string(),
+  /** What the worker is told: what its last review found missing, or the check that failed. */
+  on: z.enum(["review", "work"]),
+  /** Its tries' commits the worker builds on, oldest first. */
+  commits: z.array(z.string()),
+  /** No run is live: it starts with the next one. */
+  waits: z.boolean(),
+});
 /** Each ticket of the map left out, with why: it needs the owner, has no done-when or checks, is claimed, or waits
  * on a map that is not queued. */
 export const QueueMapAnswer = QueueAnswer.extend({
@@ -1312,7 +1328,7 @@ export const EventRow = z.strictObject({
 export type EventRow = z.infer<typeof EventRow>;
 const EVENT_KINDS: readonly string[] = [
   "timer/fire", "queue/set", "queue/add", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
-  "queue/agent", "queue/agents", "queue/agent_max", "queue/agent_hide", "queue/options", "queue/job", "queue/integrate", "queue/land", "queue/remove_job", "queue/stop",
+  "queue/agent", "queue/agents", "queue/agent_max", "queue/agent_hide", "queue/options", "queue/job", "queue/integrate", "queue/land", "queue/finish", "queue/remove_job", "queue/stop",
   "queue/item_agent", "night/start", "night/stop", "night/rename", "night/fresh", "run/integrate", "run/take", "run/done",
   ...TicketAction.options.map((a) => `ticket/${a}`),
 ];

@@ -90,6 +90,7 @@ class RedoAsk(TypedDict):
     review: str | None
     base: str | None
     unity_pass: NotRequired[bool]  # the integrator plays it on main, no worker codes it again
+    finish: NotRequired[bool]  # the owner sent it on (Hub.queue_finish): one try, told only what is missing
 
 
 class LookNote(TypedDict):
@@ -864,7 +865,7 @@ class TicketRun:
         log = str(folder / "{}.log".format(int(t["num"])))
         # a stop, a restart or the review's one more try goes on with the try's own session (an opus retry is a new
         # one); with none to go on with, it starts afresh as below
-        last = hub_usage.redo_n(item.get("redo")) >= 2  # the review's third try: a session of its own, not the one that missed twice
+        last = hub_usage.redo_n(item.get("redo")) >= 2 and not item.get("finish")  # the review's third try: a session of its own, not the one that missed twice
         going_on = item.get("resume") or asked or item.get("redo") and not item.get("retry") and not last
         redo = item.get("redo")
         if last and redo:
@@ -1157,13 +1158,16 @@ class TicketRun:
         its kept work with every try's reason, up to TRIES_MAX tries, from OPUS_FROM on Opus; `failed` for the owner
         after the last, or once the same failure came SAME_MAX tries in a row with no new commit. A stop at a limit
         or a logout never gets here: it is no try. An item queued only to land (`land_n`, Hub.queue_land) fails at
-        once: no worker runs for it."""
+        once: no worker runs for it. So does one the owner sent on (`finish`, Hub.queue_finish)."""
         if item.get("land_n"):
             return self.fail(item, run, reason + "\nIt was queued only to land, so no worker runs again: it waits for you.",
                              sha, checks)
         t = run["t"]
         fails: list[FailRecord] = list(item.get("fails") or []) + [{"model": item.get("model") or t.get("tier") or "sonnet",
                                                    "why": hub_base.firstline(reason)[:300], "commit": sha}]
+        if item.get("finish"):  # the owner sent it on: one try, whatever the hub's own count says (ticket 352)
+            return {**self.fail(item, run, reason + "\nYou sent it on with Finish it, which gives one try: it waits for "
+                                "you.", sha, checks), "fails": fails}
         last = [(_fail_class(f["why"]) or f["why"], f["commit"]) for f in fails[-hub_usage.SAME_MAX:]]
         same = len(last) == hub_usage.SAME_MAX and len(set(last)) == 1
         stuck = hub_git.UNDO_FAILED in reason  # its work is still in the checkout: another try would land on top of it
@@ -2285,7 +2289,8 @@ class TicketRun:
         # around it (REDOS_MAX); after that, the ticket waits for the owner. Either way the findings go on the ticket
         # and no commit is reverted.
         nth = hub_usage.redo_n(item.get("redo"))  # reviews that sent it back before this one
-        first = nth < hub_usage.REDOS_MAX and (item.get("tries") or 0) + 1 < hub_usage.TRIES_MAX  # a redo is a try too
+        sent_on = bool(item.get("finish"))  # the owner's Finish it: one try, then it waits again (ticket 352)
+        first = not sent_on and nth < hub_usage.REDOS_MAX and (item.get("tries") or 0) + 1 < hub_usage.TRIES_MAX  # a redo is a try too
         if first and path:  # the next try's review writes <num>-review.md afresh: this one is kept beside it
             kept = Path(path).with_name("{}-review-{}.md".format(int(t["num"]), nth + 1))
             try:
@@ -2307,12 +2312,13 @@ class TicketRun:
                 else "It gets one more try with these findings." if first and not nth else
                 "It gets a third and last try, after everything else queued, told these findings and the tickets "
                 "around it." if first else
+                "You sent it on with Finish it, which gives one try: it waits for you again." if sent_on else
                 "That was its {} try: it waits for the owner.".format(nth_try if nth else "second"))
         who = " {}.".format(rv["note"][:1].upper() + rv["note"][1:]) if rv and rv.get("note") else ""  # ticket 290
         text_c = "The sb hub's review judged this ticket {} against its Done when ({} on agent {}{}). {} {}{}\n  " \
                  "{}\n  Review: {}".format(
                      verdict, item.get("model"), run.get("agent"),
-                     ", {} try".format(nth_try) if nth else "" if first else ", second try", landed, then, who,
+                     ", after Finish it" if sent_on else ", {} try".format(nth_try) if nth else "" if first else ", second try", landed, then, who,
                      "\n  ".join(findings) or "(the review lists no item)", path)
         self.sbmap("comment", t["map"], "{:03d}".format(int(t["num"])), "--text", text_c)
         self.sbmap("set", t["map"], "{:03d}".format(int(t["num"])), "review=" + verdict, "--no-sync")
@@ -2329,8 +2335,8 @@ class TicketRun:
                 else "a third and last try, after everything else queued, told the tickets around it",
                 ": " + not_met[0][2:] if not_met else "")
             return self.result(item, "redo", note[:2000], run, sha, checks, verdict=verdict, review=path, redo=redo)
-        note = "judged {} by the Opus review after its {} try{}".format(
-            verdict, nth_try if nth else "second", ": " + not_met[0][2:] if not_met else "")
+        note = "judged {} by the Opus review after {}{}".format(
+            verdict, "you sent it on" if sent_on else "its {} try".format(nth_try if nth else "second"), ": " + not_met[0][2:] if not_met else "")
         return self.result(item, "failed", note[:2000], run, sha, checks, verdict=verdict, review=path)
 
     def fail(self, item: Mapping[str, Any], run: Mapping[str, Any], reason: str, sha: str | None,

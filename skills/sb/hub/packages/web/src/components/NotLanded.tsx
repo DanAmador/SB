@@ -73,7 +73,7 @@ export function NotLandedSection({ rows }: { rows: readonly NotLanded[] }): Reac
       <ul className="flex flex-col divide-y rounded-xl border bg-card">
         {rows.map((r) =>
           r.run !== null ? (
-            <RunLine key={r.id} row={r.run} project land={{ facts: facts(r), button: button(r) }} />
+            <RunLine key={r.id} row={r.run} project land={{ facts: facts(r), button: button(r), press: r.canLand && landing === null ? () => { land(r.id, [r.key ?? ""]); } : null }} />
           ) : (
             <li key={r.id} data-key={r.key ?? r.id} className="flex gap-3 px-4 py-2">
               <div className="pt-1">
