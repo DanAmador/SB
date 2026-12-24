@@ -108,7 +108,8 @@ export interface SessionCard {
   readonly links: Links | undefined;
 }
 
-const clock = (sec: number): string => new Date(sec * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+/** "HH:MM" of a moment, in 24 hours. */
+export const clock = (sec: number): string => new Date(sec * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
 const projectName = (p: string | undefined): string => (p ?? "").split("/").filter(Boolean).pop() ?? "";
 

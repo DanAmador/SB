@@ -7,6 +7,6 @@ The sb hub is a local web page and API for sb sessions, and it runs tonight's qu
 | [session.md](hub/session.md) | report, ask, lock, joining a run, the chat widgets |
 | [queue.md](hub/queue.md) | tonight's queue: ready tickets, checks, workers, review, bundles, stacks, `sbhub` commands |
 | [landing.md](hub/landing.md) | landing rules, conflicts, project kinds, a joined chat's finished or self-built ticket |
-| [board.md](hub/board.md) | the board, the phone page and note, restarting the hub, quick questions |
+| [board.md](hub/board.md) | the board, the phone page and note, restarting the hub, a session's thread, quick questions |
 | [unattended.md](hub/unattended.md) | nights, background services, a worker's question |
 | [providers.md](hub/providers.md) | what the hub is, and a project's dashboard providers |

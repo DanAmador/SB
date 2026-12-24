@@ -1,8 +1,8 @@
 /**
- * The panel a session or a worker opens from the Run tab: the big map and the last 16 actions. Red dot: a failure in
+ * The panel a session or a worker opens from the Run tab: its thread, the big map and the last 16 actions. Red dot: a failure in
  * the last five minutes; "silent": no report for five minutes or more. The drawing is lot-map's (src/vendor/lot-map, MIT).
  */
-import { IconMail, IconNotebook } from "@tabler/icons-react";
+import { IconNotebook } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import type * as React from "react";
 import type { Trail } from "@sb-hub/contract";
@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { STATIONS } from "@/vendor/lot-map/setup.ts";
 import { Checks } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
+import { Thread } from "./Thread.tsx";
 
 /** Whether the page is dark now: the html element's class, which the theme toggle and the system both set. */
 function useDark(): boolean {
@@ -80,7 +81,7 @@ export function SessionSheet(): React.JSX.Element {
 }
 
 function SessionPanel({ c }: { c: SessionCard }): React.JSX.Element {
-  const { state, openMessage, down, ix } = useBoard();
+  const { state, ix } = useBoard();
   const trail = useTrail(c.id).data;
   const bad = failedLately(trail, state.now);
   const rows = (trail?.actions ?? []).slice(-FEED_ROWS).reverse();
@@ -98,18 +99,7 @@ function SessionPanel({ c }: { c: SessionCard }): React.JSX.Element {
           {c.account !== "" && ` · ${c.account}`}
           {trail?.ctx != null && ` · context ${String(Math.round(trail.ctx))}%`}
         </SheetDescription>
-        <div className="mt-2 flex flex-wrap gap-2">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={down}
-            onClick={() => {
-              openMessage(c.id);
-            }}
-          >
-            <IconMail aria-hidden />
-            Message
-          </Button>
+        <div className="mt-2 flex flex-wrap gap-2 empty:hidden">
           {ticket !== null && (
             <Button asChild size="xs" variant="outline">
               <a href={ticket}>
@@ -132,6 +122,7 @@ function SessionPanel({ c }: { c: SessionCard }): React.JSX.Element {
         </div>
       </SheetHeader>
       <div className="flex flex-col gap-5 px-6 py-4">
+        <Thread c={c} />
         <SessionMap trail={trail} />
         {item?.checks !== undefined && <Checks checks={item.checks} />}
         <section className="flex flex-col gap-1.5">

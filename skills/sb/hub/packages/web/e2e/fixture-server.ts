@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { AnswerBody, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { AnswerBody, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Thread, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type ThreadEntry, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -260,6 +260,9 @@ const FEED: FeedEvent[] = [
   { k: "tool", id: "t2", name: "Edit", arg: "/demo/src/board.ts" },
   { k: "result", id: "t2", ok: true, text: "The file /demo/src/board.ts has been updated successfully." },
 ];
+/** What a session said: the replies the real hub read from a real transcript (the recorded answer), moved to this hub's times. */
+const SAID = Thread.parse((JSON.parse(readFileSync(new URL("../../contract/fixtures/thread.json", import.meta.url), "utf8")) as { body: unknown }).body).entries.filter((e) => e.kind === "reply");
+const saidBy = (agent: string): ThreadEntry[] => (agent === "s-1" || agent === "demo/board#5" ? SAID.map((e, n) => ({ ...e, at: start - 300 + n * 60 })) : []);
 const MORE: FeedEvent[] = [{ k: "tool", id: "t3", name: "Bash", arg: "pnpm vitest run" }];
 /** What each worker's log gained from its messages: every reader is shown each once, as a real log reads (2026-11-27:
  * a parallel spec's page polling demo/board#5 took the reply live.spec waits for, when it was handed out only once). */
@@ -403,6 +406,17 @@ createServer((req, res) => {
       const actions = TRAILS[agent];
       if (actions === undefined) send(res, 404, { ok: false, error: "no trail for that agent" });
       else send(res, 200, Trail.parse({ agent, ctx: agent === "demo/board#5" ? 72 : null, ended: null, actions }));
+      return;
+    }
+    if (req.method === "GET" && path === "/api/thread") {
+      const agent = new URL(req.url ?? "", "http://x").searchParams.get("agent") ?? "";
+      if (!(agent in state().agents)) {
+        send(res, 404, { ok: false, error: "no such session" });
+        return;
+      }
+      const said = saidBy(agent);
+      const sent = Object.entries(messages).flatMap(([id, m]): ThreadEntry[] => (m.to === agent ? [{ kind: "message", id, at: m.at, text: m.text, delivered: m.delivered, lost: null }] : []));
+      send(res, 200, Thread.parse({ agent, known: said.length > 0, entries: [...said, ...sent].sort((a, b) => a.at - b.at) }));
       return;
     }
     if (req.method === "GET" && path === "/api/item/feed") {

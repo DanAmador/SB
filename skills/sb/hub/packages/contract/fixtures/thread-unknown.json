@@ -1,0 +1,9 @@
+{
+  "body": {
+    "error": "no such session",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "route": "GET /api/thread",
+  "status": 404
+}

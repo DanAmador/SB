@@ -1,11 +1,14 @@
 """The live feed of a running worker (sbruns.feed_events, Hub.feed, GET /api/item/feed): its log read as it grows."""
 import json
+import shutil
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+from helpers import HubCase  # noqa: E402
 import sbhub  # noqa: E402
 import sbruns  # noqa: E402
 
@@ -150,6 +153,124 @@ class HubFeedTest(unittest.TestCase):
     def test_an_unknown_item_is_a_key_error(self):
         with self.assertRaises(KeyError):
             self.hub.feed("proj/one#8")
+
+
+SAMPLE = Path(__file__).resolve().parents[1] / "skills/sb/hub/packages/contract/fixtures/transcript.jsonl"  # cut from a real session, its words replaced
+SAID = ["Reading the ticket and the board's tests first.",
+        "**Found it.** The row has two causes:\n\n- the poll drops it\n- `clear()` runs twice", "Both are fixed: 3 files changed."]
+
+
+def reply(n, *texts, at=None, **kw):
+    """The lines one reply leaves in a transcript: each text block a line of its own, sharing the message's id."""
+    return "".join(json.dumps({"type": "assistant", "uuid": "u{}-{}".format(n, b), "timestamp": "2026-12-24T01:{:02d}:{:02d}.000Z".format(*divmod(at or n, 60)),
+                               "message": {"id": "msg_{}".format(n), "content": [{"type": "text", "text": t}]}, **kw}) + "\n"
+                   for b, t in enumerate(texts))
+
+
+class RepliesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.f = Path(tmp.name) / "s.jsonl"
+        self.r = sbruns.Replies()
+
+    def texts(self, path=None):
+        return [x["text"] for x in self.r.read(str(path or self.f))]
+
+    def test_a_real_transcript_reads_as_its_replies_in_order(self):
+        got = self.r.read(str(SAMPLE))
+        self.assertEqual([x["text"] for x in got], SAID)
+        self.assertEqual(got[0]["at"], 1798075275.815)
+
+    def test_it_keeps_the_last_twenty_and_adds_what_the_file_gained(self):
+        self.f.write_text("".join(reply(n, "r{}".format(n)) for n in range(30)))
+        self.assertEqual(self.texts(), ["r{}".format(n) for n in range(10, 30)])
+        with self.f.open("a") as f:
+            f.write(reply(30, "one", "two") + reply(31, "half")[:40])  # a line still being written waits
+        self.assertEqual(self.texts()[-2:], ["r29", "one\n\ntwo"])
+        with self.f.open("a") as f:
+            f.write(reply(31, "half")[40:])
+        self.assertEqual((len(self.texts()), self.texts()[-1]), (20, "half"))
+
+    def test_replies_far_from_the_end_are_found(self):
+        noise = json.dumps({"type": "user", "message": {"content": "x" * 5000}}) + "\n"
+        self.f.write_text(reply(1, "early") + noise * 500 + reply(2, "late"))
+        self.assertGreater(self.f.stat().st_size, 2 * sbruns.REPLIES_FIRST)
+        self.assertEqual(self.texts(), ["early", "late"])
+
+    def test_side_chains_fillers_and_broken_lines_are_left_out(self):
+        filler = json.loads(reply(4, "No response requested."))
+        filler["message"]["model"] = "<synthetic>"
+        self.f.write_text(reply(1, "a") + reply(2, "a helper", isSidechain=True) + 'not json "assistant"\n' + '["assistant"]\n'
+                          + json.dumps(filler) + "\n" + json.dumps({**filler, "uuid": "e", "isApiErrorMessage": True}) + "\n")
+        self.assertEqual(self.texts(), ["a", "No response requested."])  # the second one, an API error
+        own = self.f.with_name("agent-1.jsonl")
+        own.write_text(reply(9, "a helper", isSidechain=True))
+        self.r = sbruns.Replies()
+        self.assertEqual(self.texts(own), ["a helper"])  # its own file is all side chain
+
+    def test_a_file_that_goes_leaves_what_was_kept_and_a_new_session_adds_to_it(self):
+        self.f.write_text(reply(1, "a"))
+        self.texts()
+        self.f.unlink()
+        self.assertEqual(self.texts(), ["a"])
+        new = self.f.with_name("t.jsonl")
+        new.write_text(reply(2, "b"))
+        self.assertEqual(self.texts(new), ["a", "b"])
+
+
+class ThreadTest(HubCase):
+    """GET /api/thread on a real hub, fed by the real hook command."""
+    KEY = "proj/one#7"
+
+    def hook(self, name, transcript, sid="sess-1", **kw):
+        self.env.update(SB_HUB_AGENT=self.KEY, SB_HUB_PARENT="queue")
+        r = self.hub("hook", stdin=json.dumps({"session_id": sid, "cwd": "/work/proj", "hook_event_name": name,
+                                               "transcript_path": str(transcript), **kw}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_thread_is_its_replies_and_the_owners_messages_in_order(self):
+        path = "/api/thread?agent=proj/one%237"
+        mine = Path(self._tmp.name) / "mine.jsonl"
+        shutil.copy(SAMPLE, mine)
+        self.hook("Stop", mine)
+        self.hub("send", "--to", self.KEY, "Leave the CSS alone.")
+        got = self.get(path)
+        self.assertEqual((got["agent"], got["known"]), (self.KEY, True))
+        self.assertEqual(sorted(e["text"] for e in got["entries"] if e["kind"] == "reply"), sorted(SAID))
+        self.assertEqual([e["at"] for e in got["entries"]], sorted(e["at"] for e in got["entries"]))
+        sent = [e for e in got["entries"] if e["kind"] == "message"]
+        self.assertEqual([(e["text"], e["delivered"], e["lost"]) for e in sent], [("Leave the CSS alone.", None, None)])
+        self.hook("PostToolUse", mine, tool_name="Read", tool_input={})
+        self.assertIsNotNone(next(e for e in self.get(path)["entries"] if e["kind"] == "message")["delivered"])
+        # a helper's session that inherited the worker's name does not take the thread over
+        other = Path(self._tmp.name) / "other.jsonl"
+        other.write_text(reply(1, "I am the helper"))
+        self.hook("Stop", other, sid="sess-2")
+        self.assertNotIn("I am the helper", json.dumps(self.get(path)))
+        # the transcript goes: the replies stay; its path is never on the board's state
+        mine.unlink()
+        self.assertEqual(len(self.get(path)["entries"]), 4)
+        self.assertNotIn("transcript", json.dumps(self.get("/api/state")))
+
+    def test_a_subagents_file_is_its_own_and_an_unknown_session_is_a_404(self):
+        self.hook("SessionStart", SAMPLE)
+        self.hook("PreToolUse", SAMPLE, agent_id="w1", tool_name="Read", tool_input={})
+        self.assertEqual(self.get("/api/thread?agent=w1"), {"agent": "w1", "known": False, "entries": []})
+        own = Path(self._tmp.name) / "agent-w1.jsonl"
+        own.write_text(reply(1, "Found three callers.", isSidechain=True))
+        self.hook("SubagentStop", SAMPLE, agent_id="w1", agent_transcript_path=str(own))
+        self.assertEqual([e["text"] for e in self.get("/api/thread?agent=w1")["entries"]], ["Found three callers."])
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.get("/api/thread?agent=nope")
+        self.assertEqual(e.exception.code, 404)
+        e.exception.close()
+
+    def test_a_restarted_hub_reads_the_replies_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            h = sbhub.Hub(Path(d))
+            h.report({"agent": "s", "state": "your turn", "transcript": str(SAMPLE)})
+            self.assertEqual([e["text"] for e in sbhub.Hub(Path(d)).thread("s")["entries"]], SAID)
 
 
 if __name__ == "__main__":
