@@ -45,6 +45,9 @@ A ticket whose commits conflict with the session branch costs no try and no new 
 1. **The merge fixer settles it.** It is the agent that settles conflicts in a stack, with a brief of its own
    (`templates/merge-landing.md`). It works in its own worktree, merges the session branch's newest commit into the
    ticket's branch, and settles only the conflict. Its report is `<num>-merge-main.md` in the run folder.
+   Commits made inside a **submodule** (semantic-graph's `open/`) are merged in that repo first, by the hub alone
+   when nothing clashes there; otherwise the fixer gets the clashing files and settles both repos. A merge that lacks
+   one side's submodule commits is refused. Tests: `test_hub_submodules.py`, the `both_move` ones.
 2. **Only the ticket's branch moves.** The hub takes one merge commit of the two tips, nothing else, and writes it
    again with the session branch as its first parent and three lines: `Conflict-of:`, `Conflict-in:` and
    `Conflict-report:`. So `<sha>^..<sha>` is the ticket's own change, for its review, its stamp and its back-out.

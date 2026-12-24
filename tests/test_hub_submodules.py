@@ -224,6 +224,82 @@ class SubmoduleTreesTest(unittest.TestCase):
         self.assertIn(inner, git(tree, "ls-tree", "HEAD", "open"))
 
 
+    # ---- main moved open/ while a ticket did too (semantra 2026-12-24, three tickets stuck in one evening): the merge's
+    # own worktree was made with the fetching hook, had no open/ of its own, and nothing brought a merge made there home
+
+    def both_move(self, theirs: str, ours: str) -> tuple[Path, str, str]:
+        """(the ticket's tree, main's tip, the ticket's tip): main commits `theirs` in open/ and the ticket `ours`,
+        neither pushed, in a repo that recurses and has semantic-graph's hook."""
+        for k in ("AUTHOR", "COMMITTER"):  # a new clone of open/ has no name of its own set
+            env = mock.patch.dict(os.environ, {"GIT_{}_NAME".format(k): "T", "GIT_{}_EMAIL".format(k): "t@example.com"})
+            env.start()
+            self.addCleanup(env.stop)
+        git(self.repo, "config", "submodule.recurse", "true")
+        hook = self.repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text("#!/bin/sh\ngit -c protocol.file.allow=always submodule update --init --recursive\n")
+        hook.chmod(0o755)
+        tree = self.make_ticket_tree()
+        for at, name in ((self.repo, theirs), (tree, ours)):
+            commit_file(at / "open", name, "from {}\n".format("main" if at == self.repo else "the ticket"), "edit " + name)
+            git(at, "add", "open")
+            git(at, "commit", "-q", "-m", "open/ moves")
+        return tree, git(self.repo, "rev-parse", "HEAD"), git(tree, "rev-parse", "HEAD")
+
+    def settle(self, tree: Path, head: str, tip: str, fixer) -> str | None:
+        at = self.tmp / "trees" / "merge-main"
+        why = hub_git.merge_fixed(self.repo, "main", "sb/t1", head, tip, [], at, [], fixer, self.tmp / "1-merge-main.md",
+                                  msg=lambda files: hub_git.landing_merge_msg("sb/t1", "repo/m/001", files, None))
+        self.assertFalse(at.exists())
+        return why
+
+    def test_main_and_a_ticket_that_both_moved_the_submodule_are_merged_inside_it_with_no_fixer(self):
+        tree, head, tip = self.both_move("packages/web/main.txt", "packages/web/ticket.txt")
+        calls = []
+        self.assertIsNone(self.settle(tree, head, tip, lambda at, files: calls.append(files)))
+        self.assertEqual(calls, [])
+        sha = git(tree, "rev-parse", "HEAD")
+        self.assertEqual(git(tree, "log", "-1", "--format=%P"), "{} {}".format(head, tip))
+        # the ticket's own open/ follows, whole, and the merge lands as any commit
+        self.assertEqual(git(tree, "status", "--porcelain"), "")
+        self.assertIsNone(hub_git.land(self.repo, sha, tree))
+        for name in ("main.txt", "ticket.txt"):
+            self.assertTrue((self.sub / "packages" / "web" / name).is_file(), name)
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--", "open"), "")
+
+    def test_a_clash_inside_the_submodule_goes_to_the_fixer_by_its_files(self):
+        tree, head, tip = self.both_move("packages/web/a.txt", "packages/web/a.txt")
+        calls = []
+
+        def fixer(at, files):
+            calls.append(files)
+            (Path(at) / "open" / "packages" / "web" / "a.txt").write_text("from both\n")
+            git(Path(at) / "open", "commit", "-q", "--no-edit", "-a")
+            git(at, "add", "open")
+            git(at, "commit", "-q", "--no-edit")
+        self.assertIsNone(self.settle(tree, head, tip, fixer))
+        self.assertEqual(calls, [["open/packages/web/a.txt"]])
+        self.assertEqual((tree / "open" / "packages" / "web" / "a.txt").read_text(), "from both\n")
+        self.assertTrue(has(self.sub, git(tree / "open", "rev-parse", "HEAD")))
+
+    def test_a_fixer_that_drops_one_sides_submodule_commits_is_refused(self):
+        tree, head, tip = self.both_move("packages/web/a.txt", "packages/web/a.txt")
+
+        def fixer(at, files):
+            git(Path(at) / "open", "merge", "--abort")
+            git(at, "add", "open")
+            git(at, "commit", "-q", "--no-edit")
+        why = self.settle(tree, head, tip, fixer)
+        self.assertIn("open/ lacks commits of main or sb/t1", why or "")
+        self.assertEqual(git(tree, "rev-parse", "HEAD"), tip)
+
+    def test_the_fixers_brief_says_how_to_merge_inside_the_submodule(self):
+        _, head, tip = self.both_move("packages/web/a.txt", "packages/web/a.txt")
+        said = hub_git.submodule_brief(self.repo, ["open/packages/web/a.txt"], head, tip)
+        self.assertIn("git -C open commit --no-edit", said)
+        self.assertIn(git(self.repo, "ls-tree", head, "open").split()[2], said)
+        self.assertEqual(hub_git.submodule_brief(self.repo, ["packages/a.txt"], head, tip), "")
+
+
 class NoSubmoduleTest(unittest.TestCase):
     def test_a_repo_without_submodules_lands_as_before(self):
         with tempfile.TemporaryDirectory() as t:

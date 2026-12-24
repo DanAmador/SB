@@ -491,12 +491,71 @@ def follow_submodules(repo: str | Path, tree: str | Path, before: str, after: st
     if str(Path(repo).resolve()) == str(Path(tree).resolve()):
         return advance_submodules(tree, before, after)
     for path in submodule_paths(repo):
-        new = _gitlink(tree, after, path)
-        theirs, home = Path(tree) / path, Path(repo) / path
-        if new and _is_repo(theirs) and not _has_commit(theirs, new) and _is_repo(home):
-            _git_run(theirs, "fetch", "--quiet", "--no-tags", str(home.resolve()),
-                     "+refs/heads/*:refs/sb/home/*", "+refs/sb/kept/*:refs/sb/kept/*", timeout=600)
+        _fetch_pin(repo, tree, path, _gitlink(tree, after, path))
     return advance_submodules(tree, before, after)
+
+
+def _fetch_pin(repo: str | Path, tree: str | Path, path: str, pin: str | None) -> None:
+    """Fetch the pinned commit `pin` into the worktree's copy of the submodule at `path`, when that lacks it, from the
+    main checkout's copy (its branches and the commits kept there)."""
+    theirs, home = Path(tree) / path, Path(repo) / path
+    if pin and _is_repo(theirs) and not _has_commit(theirs, pin) and _is_repo(home):
+        _git_run(theirs, "fetch", "--quiet", "--no-tags", str(home.resolve()),
+                 "+refs/heads/*:refs/sb/home/*", "+refs/sb/kept/*:refs/sb/kept/*", timeout=600)
+
+
+def merge_submodules(repo: str | Path, tree: str | Path, low: str, lt: str, ut: str) -> list[str]:
+    """In `tree`, a hub worktree with the merge of `lt` (the tip of `low`) into `ut` open: git leaves a submodule both
+    sides moved as one conflict, its pointer, so the two commits are merged in the submodule's own checkout there. A
+    clean one is committed and staged; one that clashes stays open. The files still conflicting, those inside a
+    submodule under its path."""
+    left = []
+    subs = submodule_paths(repo)
+    for name in _git(tree, "diff", "--name-only", "--diff-filter=U").splitlines():
+        ours, theirs = (_gitlink(tree, ut, name), _gitlink(tree, lt, name)) if name in subs else (None, None)
+        sub = Path(tree) / name
+        if not ours or not theirs or not _is_repo(sub):
+            left.append(name)
+            continue
+        for pin in (ours, theirs):
+            _fetch_pin(repo, tree, name, pin)
+        if _git_run(sub, "checkout", "--quiet", "--detach", ours)[0] != 0:
+            left.append(name)
+            continue
+        # its message says nothing of the parent repo's ticket: the submodule may be a public repo
+        if _git_run(sub, "merge", "--no-ff", "--no-edit", "-m", "Merge " + low, theirs, timeout=600)[0] == 0:
+            _git_run(tree, "add", "--", name)
+        else:
+            left += ["{}/{}".format(name, f) for f in
+                     _git(sub, "diff", "--name-only", "--diff-filter=U").splitlines()] or [name]
+    return left
+
+
+def submodules_short(repo: str | Path, lt: str, ut: str, new: str, tree: str | Path) -> list[str]:
+    """The submodules whose commit in the merge `new` of `lt` and `ut` lacks commits one of the two pinned, though both
+    had moved it since they parted."""
+    base = _git(repo, "merge-base", lt, ut)
+    short = []
+    for path in submodule_paths(repo):
+        pins = [_gitlink(tree, rev, path) for rev in (lt, ut)]
+        got = _gitlink(tree, new, path)
+        if not all(pins) or not got or pins[0] == pins[1] or (base and _gitlink(tree, base, path) in pins):
+            continue
+        if any(_git_run(Path(tree) / path, "merge-base", "--is-ancestor", str(pin), got)[0] != 0 for pin in pins):
+            short.append(path)
+    return short
+
+
+def submodule_brief(repo: str | Path, files: Iterable[str], lt: str, ut: str) -> str:
+    """What a merge fixer is told of the submodules `files` lie in, or "" when none does."""
+    files = list(files)
+    return "".join(
+        "- `{0}/` is a git repo of its own (a submodule), and its merge is open inside it too: `{1}` merged into `{2}`. For a "
+        "file under `{0}/`, run git in there (`git -C {0} diff`, `git -C {0} show <commit>:<path inside {0}/>`). Settle "
+        "it, `git -C {0} add <paths>`, finish that merge with `git -C {0} commit --no-edit`, then `git add {0}` here, before "
+        "the merge commit of this repo. That is two merge commits, one in each repo; the rules below hold in both.\n".format(
+            path, _gitlink(repo, lt, path), _gitlink(repo, ut, path))
+        for path in submodule_paths(repo) if any(f == path or f.startswith(path + "/") for f in files))
 
 
 def advance_submodules(repo: str | Path, before: str, after: str) -> list[str]:
@@ -1503,18 +1562,31 @@ def merge_fixed(repo: str | Path, low: str, up: str, lt: str, ut: str, files: li
         shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
     Path(tree).parent.mkdir(parents=True, exist_ok=True)
-    rc, out, err = _git_run(repo, "worktree", "add", "--detach", "--quiet", tree, ut)
-    if rc != 0:
-        return "{}; the hub could not make a worktree for the merge fixer: {}".format(what, hub_base.firstline(err or out))
     try:
+        for branch, rev in ((low, lt), (up, ut)):  # a commit made in a submodule lives in its own worktree until it is home
+            why = submodules_home(repo, checked_out(repo, branch) or repo, rev)
+            if why:
+                return "{}; {}".format(what, why)
+        rc, out, err = _git_run(repo, *NO_SUBMODULE_FETCH, "worktree", "add", "--detach", "--quiet", tree, ut)
+        why = hub_base.firstline(err or out) if rc != 0 else init_submodules(repo, tree)
+        if why:
+            return "{}; the hub could not make a worktree for the merge fixer: {}".format(what, why)
         ready_tree(repo, tree)
         title = "Merge branch '{}' into {}".format(low, up)
         rc, out, err = _git_run(tree, "merge", "--no-ff", "--no-edit", "-m", title, lt, timeout=600)
         if rc != 0:
-            files = _git(tree, "diff", "--name-only", "--diff-filter=U").split() or files
-            what = "merging {} into {} conflicts in {}".format(low, up, named(files) or "its files")
+            clash = _git(tree, "diff", "--name-only", "--diff-filter=U").split()
+            what = "merging {} into {} conflicts in {}".format(low, up, named(clash or files) or "its files")
             if _git_run(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] != 0:
                 return "{}: git merge failed: {}".format(what, hub_base.firstline(err or out))
+            left = merge_submodules(repo, tree, low, lt, ut)
+            if clash and not left:  # only submodules both had moved, and they merged: no fixer
+                rc, out, err = _git_run(tree, "commit", "--no-edit")
+                if rc != 0:
+                    return "{}: git commit failed: {}".format(what, hub_base.firstline(err or out))
+            files = left or files
+        if rc != 0:
+            what = "merging {} into {} conflicts in {}".format(low, up, named(files) or "its files")
             ended = fixer(tree, files)
             told = "; the merge fixer's report: {}".format(report) if Path(report).is_file() else \
                 "; the merge fixer wrote no report (looked for {})".format(report)
@@ -1535,6 +1607,9 @@ def merge_fixed(repo: str | Path, low: str, up: str, lt: str, ut: str, files: li
         else:
             told = ""
         new = _git(tree, "rev-parse", "HEAD")
+        short = submodules_short(repo, lt, ut, new, tree)
+        if short:
+            return "{}; the merge's {}/ lacks commits of {} or {}{}".format(what, "/, ".join(short), low, up, told)
         if msg:
             rc, new, err = _git_run(repo, "commit-tree", new + "^{tree}", "-p", lt, "-p", ut, "-m", msg(files))
             if rc != 0 or not new:
@@ -1543,13 +1618,21 @@ def merge_fixed(repo: str | Path, low: str, up: str, lt: str, ut: str, files: li
         failed = sbqueue._run_checks(checks, tree, run, changed)
         if failed:
             return "{}, but its checks do not pass on {}: {}{}".format(what, up, "\n".join(failed.splitlines()[:6]), told)
+        why = submodules_home(repo, tree, new)  # a merge made in a submodule goes with this worktree otherwise
+        if why:
+            return "{}; {}".format(what, why)
         why = move_layer(repo, up, ut, new)
         if why == MOVED:
             return "{}; {} gained commits while it was merged".format(what, up)
         if isinstance(why, list):
             return "{}; the worktree {} of {} has unsaved changes to {}".format(what, checked_out(repo, up), up,
                                                                                 named(why))
-        return "{}; {}".format(what, why) if why else None
+        if why:
+            return "{}; {}".format(what, why)
+        where = checked_out(repo, up)
+        if where:
+            follow_submodules(repo, where, ut, new)
+        return None
     finally:
         _git_run(repo, "worktree", "remove", "--force", tree)
         shutil.rmtree(tree, ignore_errors=True)

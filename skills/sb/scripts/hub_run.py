@@ -1515,6 +1515,7 @@ class TicketRun:
             low=low, up=up, repo_name=Path(t["repo"]).name, tree=tree, repo=t["repo"], title=t["title"],
             sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3=nnn, layer=sbqueue.layer_of(t),
             files=", ".join("`{}`".format(f) for f in files) or "(git named none)", low_sha=lt, up_sha=ut,
+            submodules=hub_git.submodule_brief(t["repo"], files, lt, ut),
             base_sha=base, checks="\n".join("   - `{}`".format(c) for c in lines) or
             "   - (none: the ticket names no checks; it must still build)", minutes=hub_git.MERGE_FIX_MINUTES, out=report)
         env = {"SB_HUB_AGENT": sbqueue.key(t), "SB_HUB_PARENT": "queue", "SB_HUB_PORT": str(self.port),
@@ -1722,7 +1723,6 @@ class TicketRun:
                                                      report if "files" in state else earlier.get("report"))
                 why = hub_git.merge_fixed(repo, main, branch, head, tip, [], where, [], fixer, report, msg=msg)
                 if not why:
-                    hub_git.follow_submodules(repo, tree, tip, hub_git._git(tree, "rev-parse", "HEAD"))
                     patch = None  # kept beside the worktree, as after a rebase
                     return None
                 if state.get("next"):
@@ -1802,6 +1802,7 @@ class TicketRun:
             low=main, up=branch, repo_name=Path(t["repo"]).name, tree=tree, repo=t["repo"], title=t["title"],
             sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3="{:03d}".format(int(t["num"])),
             files=", ".join("`{}`".format(f) for f in files) or "(git named none)", low_sha=head, up_sha=tip,
+            submodules=hub_git.submodule_brief(t["repo"], files, head, tip),
             base_sha=hub_git._git(t["repo"], "merge-base", head, tip) or tip,
             worker_report=report.with_name("{}.md".format(int(t["num"]))),
             checks="\n".join("   - `{}`".format(c) for c in lines) or
