@@ -614,8 +614,34 @@ class ContractFixturesTest(unittest.TestCase):
         routed = self.record("queue-route", "/api/queue/route", {"key": "repo/two#7"})
         self.assertEqual(routed["goal"], "repo/two#7")
         self.record("queue-route-refused", "/api/queue/route", {"key": ""}, 400)
+        self.record_route()
 
         self.settle_fixtures()
+
+    def record_route(self):
+        """Ticket 261: a goal with blockers in two maps, one queued and one at work. Its own maps, made after every
+        other recording so that none of them moves."""
+        def new(m, title):
+            self.sb("new", m, "--title", title, "--why", "Because.", "--done-when", "1. Command: the test works.",
+                    "--paths", title.lower() + "/", "--no-sync")
+            rows = json.loads(self.sb("tickets", "--json", "--map", m))["tickets"]
+            return "{:03d}".format(next(t["num"] for t in rows if t["title"] == title))
+        for m in ("repo/three", "repo/four"):
+            self.sb("init", m, "--title", m[5:].title(), "--why", "Why.", "--destination", "There.", "--repo", str(self.repo))
+        goal, queued, running = new("repo/four", "Goal"), new("repo/three", "Queued"), new("repo/four", "Running")
+        self.sb("block", "repo/four", goal, "{},{}".format(int(queued), int(running)), "--no-sync")
+        keys = ["repo/three#{}".format(int(queued)), "repo/four#{}".format(int(running))]
+        self.hub.tickets(fresh=True)
+        self.hub.queue_add(keys)
+        self.sb("claim", "repo/four", running, "--by", "a-worker", "--no-sync")
+        with self.hub._lock:  # running by hand: no worker
+            next(i for i in self.hub._data["queue"]["items"] if i["key"] == keys[1])["state"] = "running"
+        row = next(t for t in self.hub.tickets(fresh=True) if t["title"] == "Running")
+        self.subs[row["claimed_by"]] = "a-worker, 2026-11-13 01:00"  # sbmap stamps the claim with the real clock
+        got = self.record("route", "/api/route?key=" + quote("repo/four#{}".format(int(goal))))
+        nodes = {n["key"]: (n["state"], n["item"]) for w in got["waves"] for n in w}
+        self.assertEqual((nodes[keys[0]], nodes[keys[1]], got["would_add"]),
+                         (("ready", "queued"), ("claimed", "running"), 1))
 
     def test_tickets_the_queue_cannot_take_come_as_the_page_reads_them(self):
         """contract/fixtures/unready/: a map with no checks on any layer (ticket, map, repo .sb/checks), one ticket with

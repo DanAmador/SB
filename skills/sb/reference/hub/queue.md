@@ -143,6 +143,9 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   the ticket and every open ticket it still needs, in any map. Queue this map (`POST /api/queue/map`) pulls in
   other maps' blockers the same way. A ticket that cannot run is left out with why, as is every ticket behind it,
   naming that one; the rest is queued. A map pulled in goes before the map that waits on it.
+  `GET /api/route?key=<map>#<NNN>` reads the same route without queueing (`GoalRoute` in the contract): each ticket
+  with its `state`, `reason` and `queued` as `/api/tickets` gives them, the state of its queue item (`item`), and
+  `would_add`, how many tickets queueing it would add now.
 - **Verdict**, in code: a commit with the `Ticket:` trailer and every check green. The ticket's paths
   are where the worker starts, not a fence: a change may edit other files it needs, and the verdict
   names them in the ticket's answer (tests beside owned files are not named). A research ticket that
