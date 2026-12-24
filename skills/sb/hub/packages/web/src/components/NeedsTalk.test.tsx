@@ -20,6 +20,9 @@ const state = (): unknown => addLinks("GET /api/state", real("state.json").body,
 const tickets = (keep: readonly TicketRow[]): unknown => addLinks("GET /api/tickets", keep, ctx);
 const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 
+/** The whole board draws here, which a busy machine stretches past the 1 s and 5 s defaults. */
+const WAIT = { timeout: 20_000 };
+
 const notReady = rows.filter((t) => (t.not_ready ?? []).length > 0);
 const ready = rows.find((t) => t.title === "B" && (t.not_ready ?? []).length === 0);
 
@@ -37,16 +40,16 @@ async function homePage(keep: readonly TicketRow[]): Promise<void> {
   vi.stubGlobal("fetch", vi.fn((input: string) =>
     Promise.resolve(input.startsWith("/api/state") ? json(state()) : input.startsWith("/api/tickets") ? json(tickets(keep)) : new Response("{}", { status: 404 }))));
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
-  await screen.findByTestId("home", undefined, { timeout: 4000 });
+  await screen.findByTestId("home", undefined, WAIT);
 }
 
 /** The section starts shut, as Home's other quiet lists do: its title opens it. */
 async function openList(): Promise<HTMLElement> {
-  fireEvent.click(await screen.findByRole("heading", { name: "Needs a talk" }, { timeout: 4000 }));
+  fireEvent.click(await screen.findByRole("heading", { name: "Needs a talk" }, WAIT));
   return screen.getByRole("list", { name: "Tickets that need a talk" });
 }
 
-describe("Needs a talk", () => {
+describe("Needs a talk", { timeout: 60_000 }, () => {
   it("the recorded rows hold two not-ready tickets and a ready one", () => {
     expect(notReady.map((t) => t.title).sort()).toEqual(["G", "H"]);
     expect(ready).toBeDefined();
@@ -78,7 +81,7 @@ describe("Needs a talk", () => {
   it("shows nothing at all when every ticket is ready", async () => {
     const fine = rows.map((t) => ({ ...t, not_ready: [] })); // the same rows, each reason settled
     await homePage(fine);
-    await waitFor(() => { expect(screen.getByRole("heading", { name: "Tickets that need a decision" })).toBeInTheDocument(); }, { timeout: 4000 }); // the rows have arrived
+    await waitFor(() => { expect(screen.getByRole("heading", { name: "Tickets that need a decision" })).toBeInTheDocument(); }, WAIT); // the rows have arrived
     expect(screen.queryByText("Needs a talk")).toBeNull();
     expect(screen.queryByRole("list", { name: "Tickets that need a talk" })).toBeNull();
   });
