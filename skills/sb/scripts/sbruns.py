@@ -2,7 +2,9 @@
 (wayfinder/<project>/runs/<folder>/<NNN>.md, <NNN>.log, <NNN>-media/). sbhub.py serves the answers at api/runs and
 api/run; this file only reads, it writes nothing."""
 import json
+import os
 import re
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -323,6 +325,84 @@ def feed_events(text):
         elif isinstance(d.get("error"), str):
             out.append({"k": "line", "text": _first("error: " + d["error"], FEED_TEXT)})
     return out
+
+
+REPLIES_KEPT = 20  # a session's last replies, kept for its thread
+REPLIES_FIRST = 1 << 20  # the end of a transcript read first; four times more while it holds too few replies
+REPLIES_MOST = 64 << 20
+
+
+class Replies:
+    """The last REPLIES_KEPT replies of one session, read from its Claude Code transcript (a .jsonl that only grows).
+    The first read takes the file's end, each later one only what was added. A file that is gone leaves what was kept;
+    another file (the same agent in a new session) adds to it."""
+
+    def __init__(self):
+        self.path, self.offset, self.kept = None, 0, {}  # kept: message id -> {"id", "at", "parts": {line uuid: text}}
+
+    def read(self, path):
+        """Take in what `path` holds now; the replies, oldest first: [{id, at, text}]."""
+        try:
+            with open(path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                if path != self.path or size < self.offset:
+                    self.path, self.offset = path, self._tail(f, size, path)
+                elif size > self.offset:
+                    f.seek(self.offset)
+                    self.offset += self._take(f.read(size - self.offset), path)
+        except OSError:
+            pass
+        return self.replies()
+
+    def replies(self):
+        rows = sorted(self.kept.values(), key=lambda r: r["at"])[-REPLIES_KEPT:]
+        return [{"id": r["id"], "at": r["at"], "text": "\n\n".join(r["parts"].values())} for r in rows]
+
+    def _tail(self, f, size, path):
+        """Read the file's end, more of it until it holds enough replies; the offset of its last whole line's end."""
+        span = REPLIES_FIRST
+        while True:
+            start = max(0, size - span)
+            f.seek(start)
+            data = f.read(size - start)
+            skip = data.find(b"\n") + 1 if start else 0  # the read began inside a line
+            before, self.kept = self.kept, {}
+            used = self._take(data[skip:], path)
+            enough = len(self.kept) >= REPLIES_KEPT or not start or span >= REPLIES_MOST
+            self.kept = {**before, **self.kept} if enough else before
+            if enough:
+                self._trim()
+                return start + skip + used
+            span *= 4
+
+    def _take(self, data, path):
+        """Keep the replies in `data`; how many of its bytes are whole lines (one still being written waits)."""
+        end = data.rfind(b"\n") + 1
+        helper = os.path.basename(path).startswith("agent-")  # a subagent's own file: all of it is a side chain
+        for line in data[:end].splitlines():
+            if b'"assistant"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+                if d["type"] != "assistant" or d.get("isSidechain") and not helper:
+                    continue
+                m = d["message"]
+                if m.get("model") == "<synthetic>" and not d.get("isApiErrorMessage"):
+                    continue  # a filler line Claude Code writes itself; an API error it writes is worth reading
+                said = "\n\n".join(b["text"].strip() for b in m["content"] if b.get("type") == "text" and b["text"].strip())
+                at = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+                rid = str(m.get("id") or d["uuid"])
+                line_id = str(d.get("uuid") or at)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if said:  # one reply's blocks are lines of their own, sharing the message's id
+                self.kept.setdefault(rid, {"id": rid, "at": at, "parts": {}})["parts"][line_id] = said
+        self._trim()
+        return end
+
+    def _trim(self):
+        for r in sorted(self.kept.values(), key=lambda r: r["at"])[:-REPLIES_KEPT]:
+            del self.kept[r["id"]]
 
 
 def find(vault, items, key):

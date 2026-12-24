@@ -141,6 +141,12 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     self.send(200, hub.trail((parse_qs(urlsplit(self.path).query).get("agent") or [""])[0]))
                 except KeyError:
                     self.send(404, {"ok": False, "error": "no trail for that agent"})
+            elif path == "/api/thread":
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    self.send(200, hub.thread((parse_qs(urlsplit(self.path).query).get("agent") or [""])[0]))
+                except KeyError:
+                    self.send(404, {"ok": False, "error": "no such session"})
             elif path == "/api/tickets":
                 self.send(200, hub.tickets())
             elif path == "/api/map":

@@ -796,6 +796,30 @@ export const Trail = z.strictObject({
 });
 export type Trail = z.infer<typeof Trail>;
 
+/** One line of a session's thread: something it said (Markdown), or a message the owner sent it from the hub. */
+export const ThreadEntry = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("reply"), id: z.string(), at: Seconds, text: z.string() }),
+  z.strictObject({
+    kind: z.literal("message"),
+    id: z.string(),
+    at: Seconds,
+    text: z.string(),
+    /** When a hook handed it to the session; null while it waits. */
+    delivered: Seconds.nullable(),
+    /** When its session ended before that, else null. */
+    lost: Seconds.nullable(),
+  }),
+]);
+export type ThreadEntry = z.infer<typeof ThreadEntry>;
+/** GET /api/thread: a session's last 20 replies and the owner's messages to it, oldest first. */
+export const Thread = z.strictObject({
+  agent: z.string(),
+  /** Whether a hook ever named the session's transcript: false means its replies cannot be read. */
+  known: z.boolean(),
+  entries: z.array(ThreadEntry),
+});
+export type Thread = z.infer<typeof Thread>;
+
 /** How a run ended; unknown for a run in the vault the queue never judged. */
 export const RunOutcome = z.enum(["done", "failed", "skipped", "unknown"]);
 export type RunOutcome = z.infer<typeof RunOutcome>;
@@ -1127,6 +1151,8 @@ export const ReportBody = z.strictObject({
     .optional(),
   /** Context used, in percent. */
   ctx: z.number().optional(),
+  /** The session's transcript file, as its hook names it: GET /api/thread reads its replies there. */
+  transcript: z.string().optional(),
 });
 export const LockBody = z.strictObject({ key: z.string(), by: z.string() });
 export const AskBody = z.strictObject({

@@ -107,6 +107,15 @@ export const useTrail = (agent: string, enabled = true) =>
     retry: false,
   });
 
+/** What a session said and what you sent it, every 2 s; null when the hub does not know the session. */
+export const useThread = (agent: string) =>
+  useQuery({
+    queryKey: ["thread", agent],
+    queryFn: () => get("GET /api/thread", { agent }).catch((e: unknown) => (e instanceof HubError && e.status === 404 ? null : Promise.reject(e as Error))),
+    refetchInterval: TRAIL_MS,
+    retry: false,
+  });
+
 /** History's runs from `since` on, newest first, the newest `limit` of them. */
 export const useRuns = (since: number, limit: number) =>
   useQuery({
@@ -349,6 +358,7 @@ export function useWrites(): Writes {
     async send(to, text) {
       const out = await post("POST /api/send", { to, text });
       refresh(false);
+      void qc.invalidateQueries({ queryKey: ["thread"] });
       return out.ok ? { ok: true, words: "Queued for delivery." } : { ok: false, words: out.error };
     },
     async unsend(id) {

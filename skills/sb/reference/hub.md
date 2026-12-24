@@ -721,6 +721,21 @@ unlocked.
   alone and never ask the owner to clear it sooner. Tickets are never locked here: `sbmap claim` holds its own lock and exits 3 when it
   cannot get it in 5 s.
 
+## A session's thread
+
+The panel a session opens on the board starts with its thread: what it said, what you sent it, the
+questions it waits on, and a box to answer.
+
+- **`GET /api/thread?agent=`** answers `{agent, known, entries}`, oldest first: `reply` entries
+  `{id, at, text}` (the last 20, as markdown) and `message` entries `{id, at, text, delivered, lost}`
+  (both null while it waits). 404 when the board does not know the session.
+- The replies come from the transcript file each Claude hook event names (`transcript` on
+  `POST /api/report`); the hub reads what was added to it, never the whole file again. Text between tool
+  calls counts, so a running worker can be followed. `known` is false when no transcript was named:
+  Codex and Antigravity sessions show none.
+- The box sends with `POST /api/send`, so a message is delivered as any other: at the session's next
+  step or turn.
+
 ## Quick questions
 
 The page's box asks the hub a short question and gets a few lines back, outside the queue (ticket
