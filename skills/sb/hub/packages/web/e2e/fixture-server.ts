@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { AnswerBody, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueFinishBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { AnswerBody, DeviceAddBody, DeviceHomeBody, DeviceNameBody, DevicesAnswer, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueFinishBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -399,6 +399,12 @@ const TRAILS: Record<string, Record<string, unknown>[]> = {
 
 const DEFAULT_PHONE = { url: "http://192.0.2.42:8766/v/test-token-0123456789abcdef012345/", up: true };
 let phoneInfo = { ...DEFAULT_PHONE };
+// the Devices popup (devices.spec): a device the page adds is looked at for one read, then asks for its sign-in; a check makes it ready
+const freshDevices = (): DevicesAnswer => ({ devices: [], here: "MacBook", key: "ssh-ed25519 AAAAfixture", projects: [
+  { path: "/code/camino", name: "camino", device: null, why_not: null },
+  { path: "/code/game", name: "game", device: null, why_not: "it has submodules, which are not sent to another computer yet" },
+] });
+let devices = freshDevices();
 
 createServer((req, res) => {
   void (async () => {
@@ -417,6 +423,37 @@ createServer((req, res) => {
     }
     if (req.method === "GET" && path === "/api/state") { send(res, 200, state()); return; }
     if (req.method === "GET" && path === "/api/phone") { send(res, 200, PhoneAnswer.parse(phoneInfo)); return; }
+    if (path !== undefined && /^\/api\/devices(\/|$)/.test(path)) {
+      const what = path.slice("/api/devices/".length);
+      if (req.method === "POST") {
+        const b = await body(req);
+        if (what === "add") {
+          const { host } = DeviceAddBody.parse(b);
+          if (!host.includes("@")) { send(res, 400, { ok: false, error: "write it as user@name.local: the user is the one you sign in to that device with" }); return; }
+          devices.devices.push({ name: host.split("@")[1]?.split(".")[0] ?? host, host, accounts: [], state: "new", words: "Not looked at yet.", fix: null, where: null, looking: true, at: null, running: 0, claude: null });
+        } else if (what === "home") {
+          const { repo, name } = DeviceHomeBody.parse(b);
+          for (const p of devices.projects) if (p.path === repo) p.device = name;
+        } else {
+          const { name } = DeviceNameBody.parse(b);
+          if (what === "remove") {
+            devices.devices = devices.devices.filter((d) => d.name !== name);
+            for (const p of devices.projects) if (p.device === name) p.device = null;
+          } else {
+            for (const d of devices.devices) if (d.name === name) Object.assign(d, { looking: true, state: "ready" });
+          }
+        }
+      }
+      send(res, 200, DevicesAnswer.parse(devices));
+      if (req.method === "GET") {
+        for (const d of devices.devices.filter((x) => x.looking)) {
+          Object.assign(d, { looking: false, at: now(), claude: "2.1.354" }, d.state === "ready"
+            ? { words: "Ready.", fix: null, where: null, accounts: ["main"] }
+            : { state: "setup", words: "Claude is signed out there. The desktop app's sign-in is a separate one.", fix: "claude update; claude auth login", where: "there" });
+        }
+      }
+      return;
+    }
     if (req.method === "POST" && path === "/api/__phone") {
       const b = PhoneAnswer.parse(await body(req));
       phoneInfo = { ...b };
@@ -752,7 +789,7 @@ createServer((req, res) => {
       return;
     }
     if (req.method === "POST" && path === "/api/__bare") { bareListed = true; send(res, 200, { ok: true }); return; }
-    if (req.method === "POST" && path === "/api/__restore") { bareListed = false; idle = false; answered = null; ruled.clear(); phoneInfo = { ...DEFAULT_PHONE }; stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__restore") { bareListed = false; idle = false; answered = null; ruled.clear(); phoneInfo = { ...DEFAULT_PHONE }; devices = freshDevices(); stops.length = 0; stopCalls.length = 0; liveId = "n-live"; queue.night = "n-live"; nights = freshNights(); oldRun = oldItems(); queue.items = JSON.parse(first) as Raw<QueueItem>[]; syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "GET" && path === "/api/__actions") { send(res, 200, actions); return; }
     if (req.method === "POST" && path?.startsWith("/api/ticket/") === true) {
       const b = TicketActionBody.parse(await body(req));

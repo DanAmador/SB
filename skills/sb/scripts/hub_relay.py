@@ -143,6 +143,14 @@ def hold(name: str, why: str) -> int:
     return n
 
 
+def seen(name: str, host: str, up: bool, ready: bool) -> None:
+    """The owner had a look at a computer (hub_devices): the queue goes by that, and one that is ready rests no longer."""
+    with _LOCK:
+        _ANSWERS[host] = (time.monotonic(), up)
+        if ready:
+            _HELD.pop(name, None)
+
+
 def held(name: str) -> str | None:
     """Why nothing starts on that computer now, or None."""
     with _LOCK:

@@ -228,6 +228,21 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual(got[staged["key"]]["integrate"]["sha"], head)
         self.assertTrue(got[passed["key"]]["integrate_only"])
 
+    def record_devices(self):
+        """The Devices popup's reads and changes; no look leaves this computer, and its name and key are stand-ins."""
+        import hub_devices
+        with mock.patch.object(hub_devices, "look_soon"), mock.patch.object(hub_devices, "key", return_value="ssh-ed25519 AAAA"), \
+                mock.patch.object(hub_devices.socket, "gethostname", return_value="fixture-mac.local"):
+            self.record("devices-none", "/api/devices")
+            self.record("devices-add-refused", "/api/devices/add", {}, 400)
+            [d] = self.record("devices-add", "/api/devices/add", {"host": "me@laptop.local"})["devices"]
+            self.assertEqual((d["name"], d["state"]), ("laptop", "new"))
+            moved = self.record("devices-home", "/api/devices/home", {"repo": str(self.repo), "name": "laptop"})
+            self.assertEqual([p["device"] for p in moved["projects"] if p["path"] == str(self.repo)], ["laptop"])
+            self.record("devices-check", "/api/devices/check", {"name": "laptop"})
+            self.record("devices", "/api/devices")
+            self.record("devices-remove", "/api/devices/remove", {"name": "laptop"})
+
     def record_kept_folders(self):
         """The state answer while a resolved ticket's work folder cannot be removed (ticket 282): a folder the hub's
         make_tree made, with an uncommitted file, swept by the hub with that ticket read as resolved."""
@@ -586,6 +601,7 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("history-page", "/api/history?limit=1&offset=1&since={}".format(int(START)))
         self.record("history-refused", "/api/history?limit=many", status=400)
         self.record("phone", "/api/phone")
+        self.record_devices()
         # ticket 345: a ticket with two finished branches, and one that is resolved; last, so its item is in no other
         self.sb("new", "repo/one", "--title", "H", "--why", "Because.", "--done-when", "1. Command: the test works.",
                 "--paths", "six/", "--no-sync")

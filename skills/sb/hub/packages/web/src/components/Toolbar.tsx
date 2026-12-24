@@ -13,6 +13,7 @@ import { say } from "@/lib/notice.ts";
 import { setTheme, useTheme } from "@/lib/theme.ts";
 import { cn } from "@/lib/utils";
 import { RunIcon } from "./bits.tsx";
+import { Devices } from "./Devices.tsx";
 import { KeptFolders } from "./KeptFolders.tsx";
 import { PhoneLink } from "./PhoneLink.tsx";
 import { Status } from "./Status.tsx";
@@ -38,6 +39,7 @@ export function Toolbar({ onCommand }: { onCommand: () => void }): React.JSX.Ele
       </Button>
       <WindowFigure />
       <Status />
+      {!IN_WIDGET && <Devices />}
       {!IN_WIDGET && <RestartHub />}
       <Button variant="outline" size="sm" onClick={onCommand} aria-label="Commands" aria-keyshortcuts="Meta+K" className="hidden gap-1 text-muted-foreground sm:inline-flex">
         <IconSearch aria-hidden />

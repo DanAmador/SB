@@ -968,32 +968,17 @@ def cmd_machines(a: argparse.Namespace) -> int:
     """`machines`: each computer, whether it answers, its accounts and projects. `machines set NAME --host H --accounts
     A,B`; `machines home REPO NAME` (NAME `here`: the hub's own). Writes machines.json; the hub needs no restart."""
     home = _hub_home()
-    all_ = {n: dict(e) for n, e in hub_relay.machines(home).items()}
-    if a.action == "set":
-        if not a.name or not (a.host or a.name in all_):
-            print("sbhub: machines set NAME --host USER@HOST --accounts NAME[,NAME]", file=sys.stderr)
-            return 2
-        e = all_.setdefault(a.name, {"repos": []})
-        e.update({k: v for k, v in (("host", a.host), ("python", a.python)) if v})
-        if a.accounts:
-            e["accounts"] = [n for n in a.accounts.split(",") if n]
-    elif a.action == "home":
-        repo = os.path.realpath(os.path.expanduser(a.name or ""))
-        if not a.name or a.to not in {*all_, "here"} or not (Path(repo) / ".git").exists():
-            print("sbhub: machines home REPO NAME, NAME one of: {}".format(", ".join([*sorted(all_), "here"])), file=sys.stderr)
-            return 2
-        why = None if a.to == "here" else hub_relay.why_not(repo)
-        if why:
-            print("sbhub: {} stays here: {}".format(Path(repo).name, why), file=sys.stderr)
-            return 2
-        for n, e in all_.items():
-            e["repos"] = [r for r in e.get("repos") or [] if os.path.realpath(r) != repo] + ([repo] if n == a.to else [])
-    if a.action != "list":
-        f = hub_relay.config(home)
-        f.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps(all_, indent=1) + "\n", encoding="utf-8")
-        os.replace(tmp, f)
+    try:
+        if a.action == "set":
+            hub_devices.set_device(home, a.name or "", a.host, None if a.accounts is None else a.accounts.split(","), a.python)
+        elif a.action == "home":
+            hub_devices.give(home, a.name or "", None if a.to == "here" else a.to or "")
+        elif a.action == "remove":
+            hub_devices.remove(home, a.name or "")
+    except ValueError as e:
+        print("sbhub: {}".format(e), file=sys.stderr)
+        return 2
+    all_ = hub_relay.machines(home)
     for n, e in sorted(all_.items()):
         hub_relay._try(e["host"])
         print("{}  {}  {}  accounts: {}  projects: {}".format(
@@ -1284,7 +1269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("--mode", {"default": "after"}), ("--drain", {"action": "store_true"}), ("--agent", {}),
         ("--role", {"default": "integrator", "choices": hub_state.JOIN_ROLES}))
     add("agents", ("--scan", {"action": "store_true"}), ("--model", {"metavar": "NAME:TIER=MODEL"}))
-    add("machines", ("action", {"nargs": "?", "default": "list", "choices": ("list", "set", "home")}), ("name", {"nargs": "?"}),
+    add("machines", ("action", {"nargs": "?", "default": "list", "choices": ("list", "set", "home", "remove")}), ("name", {"nargs": "?"}),
         ("to", {"nargs": "?"}), ("--host", {}), ("--accounts", {}), ("--python", {}))
     add("watch", ("--chat", {}), ("--every", {"type": float, "default": 5.0}), ("--timeout", {"type": float}))
     add("integrate", ("key", {}), ("action", {"choices": ("land", "back")}), ("--agent", {}), ("--note", {}))
@@ -1357,6 +1342,7 @@ import hub_agents  # noqa: E402
 import hub_git  # noqa: E402
 import hub_http  # noqa: E402
 import hub_providers  # noqa: E402
+import hub_devices  # noqa: E402
 import hub_relay  # noqa: E402
 import hub_run  # noqa: E402
 import hub_state  # noqa: E402

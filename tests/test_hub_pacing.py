@@ -284,7 +284,8 @@ class StopUnits:
         run = self.log(ev(1, status="rejected") + '{"type":"result","is_error":true,"result":"limit"}\n')
         self.assertEqual(hub_run.stop_of(run, START), {"kind": "limit", "agent": "main", "until": R})
         self.assertIsNone(hub_run.stop_of(self.log(ev(0.3)), START))
-        self.assertEqual(hub_run.STOP_WHY, {"auth": "when its login expired", "limit": "at its usage limit"})
+        self.assertEqual(hub_run.STOP_WHY, {"auth": "when its login expired", "limit": "at its usage limit",
+                                             "machine": "when its computer failed it"})
 
     def test_a_probe_that_shows_a_logout_marks_the_agent_and_asks_the_owner_once_and_a_probe_clears_it(self):
         self.hub.queue_agents(["main"], None)

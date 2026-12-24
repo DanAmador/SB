@@ -226,6 +226,8 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     self.send(404, {"ok": False, "error": "no such night"})
             elif path == "/api/phone":
                 self.send(200, sbhub_lan.phone_info(), headers=[("Cache-Control", "no-store")])
+            elif path == "/api/devices":
+                self.send(200, hub.devices(), headers=[("Cache-Control", "no-store")])
             elif path == "/api/event":
                 from urllib.parse import parse_qs, urlsplit
                 try:
@@ -426,6 +428,8 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     out = hub.agents_clear_quiet()
                     hub.event("board clear", outcome="done",
                               reason="by hand from the page: {} quiet sessions".format(out["cleared"]))
+                elif path.startswith("/api/devices/"):
+                    out = hub.devices(path[len("/api/devices/"):], d)
                 elif path == "/api/review/now":
                     out = hub.review_now(d.get("map"))
                 elif path == "/api/agents/scan":

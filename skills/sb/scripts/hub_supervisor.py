@@ -3367,7 +3367,8 @@ class Supervisor:
                 return None, None, "waits: {} failed its last run and is tried again within 10 minutes: {}".format(there["name"], why)
             its = [n for n in there.get("accounts") or () if n in self.hub._data["installed"]]
             if not its:
-                return None, None, "waits: machines.json names no account of the hub's for {}".format(there["name"])
+                return None, None, "waits: Claude on {} is not signed in to an account of the hub's; the page's Devices says " \
+                    "what to do".format(there["name"])
             pin, names = pin if pin in its else None, [n for n in names if n in its]
             if not names and not pin:
                 return None, None, "waits: the queue's accounts leave out {}, which {} is signed in to".format(

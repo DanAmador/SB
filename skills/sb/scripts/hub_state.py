@@ -4157,6 +4157,17 @@ class Hub:
         out = self._queue_write(None, change)
         return {**out, "key": made[0]}
 
+    def devices(self, change: str | None = None, body: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """The other computers projects run on, after the page's `change` to them (hub_devices)."""
+        with self._lock:
+            installed = {n: dict(e) for n, e in self._data["installed"].items()}
+        if change:
+            hub_devices.change(self.home, change, body or {}, installed)
+        with self._lock:
+            items = [{k: i.get(k) for k in ("state", "log", "repo")} for i in self._data["queue"]["items"]]
+        repos = {str(r) for r in [*(t.get("repo") for t in self.tickets()), *(i["repo"] for i in items)] if r}
+        return hub_devices.listing(self.home, installed, items, repos)
+
     def agents_scan(self, home: str | Path | None = None,
                     which: Callable[[str], str | None] = shutil.which) -> dict[str, dict[str, Any]]:  # ScannedAgent + models
         """Find the installed agents and merge them into `installed`; hand-edited entries are kept.
@@ -4259,6 +4270,7 @@ class Hub:
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
 import hub_agents  # noqa: E402
 import hub_base  # noqa: E402
+import hub_devices  # noqa: E402
 import hub_git  # noqa: E402
 import hub_kinds  # noqa: E402
 import hub_providers  # noqa: E402

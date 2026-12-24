@@ -1,0 +1,10 @@
+{
+  "body": {
+    "error": "missing field host",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "request": {},
+  "route": "POST /api/devices/add",
+  "status": 400
+}

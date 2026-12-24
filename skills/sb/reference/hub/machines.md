@@ -3,10 +3,18 @@
 One hub, one queue, one vault. A project can have its tickets built on another computer on the network; the hub starts
 the worker there over SSH and brings its work back. The checks, the landing and the review stay on the hub's computer.
 
+**On the page**: Devices, beside the run's status. It connects a computer by its address (`you@laptop.local`), looks at it
+over SSH (`hub_devices.py`: does it answer, does it take this computer's key, are Python, git and Claude there, which
+account is Claude signed in to), shows the one command that is missing, and picks which computer each project runs on.
+The account is found by itself. A look is made while the popup is open, at most every 5 minutes, or by its check button.
+The phone page shows the same and changes nothing. `GET /api/devices`; `POST /api/devices/add {host}`, `remove {name}`,
+`check {name}`, `home {repo, name|null}`, each answering the whole list. The same from a terminal:
+
 ```
 sbhub.py machines                                             each computer, whether it answers, its projects
 sbhub.py machines set sovereign --host me@sovereign.local --accounts personal
 sbhub.py machines home ~/Code/camino sovereign                its tickets run there from now on (`here`: back)
+sbhub.py machines remove sovereign                            off the list; its projects run here again
 ```
 
 It writes `$SB_HUB_HOME/machines.json`; the hub reads a change by itself.

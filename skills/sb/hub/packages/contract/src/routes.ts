@@ -18,6 +18,7 @@ const post = <B extends z.ZodType, A extends Answers>(body: B, answers: A) => ({
 const OTHER_ROUTES = {
   "GET /api/state": json({ 200: s.State }),
   "GET /api/phone": json({ 200: s.PhoneAnswer }),
+  "GET /api/devices": json({ 200: s.DevicesAnswer }),
   "GET /api/trail": json({ 200: s.Trail, 404: s.ApiError }),
   "GET /api/nights": json({ 200: s.NightsAnswer }),
   "GET /api/night": json({ 200: s.NightDetail, 404: s.ApiError }),
@@ -62,6 +63,10 @@ const OTHER_ROUTES = {
   "POST /api/agents/clear-quiet": post(s.EmptyBody, { 200: s.ClearQuietAnswer }),
   "POST /api/agents/scan": post(s.EmptyBody, { 200: s.ScanAnswer }),
   "POST /api/agents/model": post(s.AgentsModelBody, { 200: s.ScanAnswer }),
+  "POST /api/devices/add": post(s.DeviceAddBody, { 200: s.DevicesAnswer }),
+  "POST /api/devices/remove": post(s.DeviceNameBody, { 200: s.DevicesAnswer }),
+  "POST /api/devices/check": post(s.DeviceNameBody, { 200: s.DevicesAnswer }),
+  "POST /api/devices/home": post(s.DeviceHomeBody, { 200: s.DevicesAnswer }),
   "POST /api/review/now": post(s.ReviewNowBody, { 200: s.ReviewNowAnswer }),
   "POST /api/restart": post(s.RestartBody, { 200: s.RestartAnswer, 409: s.RestartLanding }),
   "POST /api/ticket/:action": post(s.TicketActionBody, { 200: s.TicketActionOut }),

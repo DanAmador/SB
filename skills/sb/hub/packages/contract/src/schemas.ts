@@ -1534,3 +1534,38 @@ export const PhoneAnswer = z.strictObject({
   up: z.boolean(),
 });
 export type PhoneAnswer = z.infer<typeof PhoneAnswer>;
+
+/**
+ * One other computer the hub can run tickets on. state: ready; setup (it needs `fix`); off (it does not answer);
+ * resting (its last run failed there); new (not looked at yet). where: the device `fix` is run on (there, here), or
+ * `key` when it needs this computer's SSH key.
+ */
+export const Device = z.strictObject({
+  name: z.string(),
+  host: z.string(),
+  accounts: z.array(z.string()),
+  state: z.enum(["ready", "setup", "off", "resting", "new"]),
+  words: z.string(),
+  fix: z.string().nullable(),
+  where: z.enum(["there", "here", "key"]).nullable(),
+  /** A look at it is under way: the answer after it says more. */
+  looking: z.boolean(),
+  at: Seconds.nullable(),
+  running: z.number().int(),
+  claude: z.string().nullable(),
+});
+export type Device = z.infer<typeof Device>;
+/** A project, the device its tickets run on (null: this computer), and why it cannot leave this one. */
+export const DeviceProject = z.strictObject({ path: z.string(), name: z.string(), device: z.string().nullable(), why_not: z.string().nullable() });
+export type DeviceProject = z.infer<typeof DeviceProject>;
+/** GET /api/devices, and every POST under it. here: this computer's name; key: its public SSH key. */
+export const DevicesAnswer = z.strictObject({
+  devices: z.array(Device),
+  projects: z.array(DeviceProject),
+  here: z.string(),
+  key: z.string().nullable(),
+});
+export type DevicesAnswer = z.infer<typeof DevicesAnswer>;
+export const DeviceAddBody = z.strictObject({ host: z.string() });
+export const DeviceNameBody = z.strictObject({ name: z.string() });
+export const DeviceHomeBody = z.strictObject({ repo: z.string(), name: z.string().nullable() });

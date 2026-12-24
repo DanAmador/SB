@@ -1,0 +1,21 @@
+{
+  "body": {
+    "devices": [],
+    "here": "fixture-mac",
+    "key": "ssh-ed25519 AAAA",
+    "projects": [
+      {
+        "device": null,
+        "name": "repo",
+        "path": "/fixture/repo",
+        "why_not": null
+      }
+    ]
+  },
+  "contentType": "application/json",
+  "request": {
+    "name": "laptop"
+  },
+  "route": "POST /api/devices/remove",
+  "status": 200
+}
