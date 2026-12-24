@@ -135,23 +135,6 @@ class TrailView(TypedDict):
     actions: list[dict[str, object]]  # copies of TrailAction: dict() types a copy as a plain dict
 
 
-class ThreadEntry(TypedDict):
-    """One line of a session's thread (Hub.thread): its reply, or the owner's message to it."""
-    kind: str  # "reply" or "message"
-    id: str
-    at: float
-    text: str
-    delivered: NotRequired[float | None]  # a message's: when its hook handed it over, None while it waits
-    lost: NotRequired[float | None]  # a message's: when its session ended before that
-
-
-class ThreadView(TypedDict):
-    """One session's thread as Hub.thread answers it."""
-    agent: str
-    known: bool  # whether a hook ever named its transcript
-    entries: list[ThreadEntry]  # oldest first
-
-
 class Joined(TypedDict):
     """An agent row's `joined`: the run a chat joined and as what (Hub.join)."""
     night: str
@@ -677,9 +660,6 @@ class Hub:
         # "start": its first event, "edit": its last Edit or Write or None, "ctx_over": since when ctx > STUCK_CTX}.
         # Held in memory only, and kept out of api/state (only the `stuck` it reads goes there)
         self._trails: dict[str, Trail] = {}
-        # agent -> its last replies (sbruns.Replies), read from the transcript `transcripts` in state.json names for it
-        self._replies: dict[str, sbruns.Replies] = {}
-        self._replies_lock = threading.Lock()  # reading a file never holds up the hub's own lock
         self.queue_kick = threading.Event()  # set by every queue write: the supervisor ticks at once
         # the event inbox (ticket 136): every write the page, the CLI or a chat asks of the queue, the night or a
         # ticket is a row in events.db first, applied one at a time by one loop (inbox_loop); `_ev.id` is the row
@@ -700,8 +680,6 @@ class Hub:
                                 # the queued maps in run order: a repo finishes its first one before the next
                                 "maps": []},
                       "installed": {},
-                      # agent -> the transcript its session's hook named; kept out of api/state
-                      "transcripts": {},
                       # map ("<project>/<map>") -> the live session that queued it: who is in charge of it
                       "charge": {},
                       # runs the owner has opened ("<key>@<ended>"), oldest first; Waits for you leaves them out
@@ -998,10 +976,8 @@ class Hub:
         agents, aliases = self._data["agents"], self._data["aliases"]
         agents.pop(agent, None)
         self._trail_ended(agent)
-        self._forget_thread(agent)
         for k in [k for k, v in agents.items() if v.get("parent") == agent]:
             self._trail_ended(k)
-            self._forget_thread(k)
             del agents[k]
         charge = self._data.setdefault("charge", {})
         for m in [m for m, who in charge.items() if who not in agents]:
@@ -1014,7 +990,6 @@ class Hub:
         agents = self._data["agents"]
         self._data["aliases"][sid] = target
         mine = agents.pop(sid, None) or {}
-        self._forget_thread(sid)  # the event that names the alias names the transcript too, under `target`
         row = agents.setdefault(target, {})
         for f in ("project", "at"):
             if f in mine and f not in row:
@@ -1193,36 +1168,6 @@ class Hub:
             return {"agent": self._resolve(agent), "ctx": t["ctx"], "ended": t["ended"],
                     "actions": [dict(a) for a in t["ring"]]}
 
-    def _forget_thread(self, agent: str) -> None:
-        self._data["transcripts"].pop(agent, None)
-        self._replies.pop(agent, None)
-
-    def _read_replies(self, agent: str) -> list[dict[str, Any]]:
-        """The agent's last replies, its transcript read up to now. Call without the hub's lock."""
-        with self._lock:
-            path = self._data["transcripts"].get(agent)
-            kept = self._replies.setdefault(agent, sbruns.Replies()) if path else None
-        if path is None or kept is None:
-            return []
-        with self._replies_lock:
-            return kept.read(path)
-
-    def thread(self, agent: str) -> ThreadView:
-        """A session's last replies and the owner's messages to it, oldest first; KeyError for one the hub does not
-        know."""
-        with self._lock:
-            self._settle()
-            me = self._resolve(agent)
-            if me not in self._data["agents"]:
-                raise KeyError(agent)
-            sent: list[ThreadEntry] = [{"kind": "message", "id": k, "at": m["at"], "text": m["text"],
-                                        "delivered": m["delivered"], "lost": m.get("lost")}
-                                       for k, m in self._data["messages"].items() if m["to"] == me]
-            known = me in self._data["transcripts"]
-        said: list[ThreadEntry] = [{"kind": "reply", "id": r["id"], "at": r["at"], "text": r["text"]}
-                                   for r in self._read_replies(me)]
-        return {"agent": me, "known": known, "entries": sorted(said + sent, key=lambda e: e["at"])}
-
     def report(self, d: Mapping[str, Any]) -> ReportReply:  # d: hub_cli's HookReport, or the page's JSON
         if isinstance(d.get("project"), str) and d["project"]:  # outside the lock: it may ask git once
             where = d["project"]
@@ -1273,13 +1218,7 @@ class Hub:
             session = d.get("session")
             if isinstance(session, str) and session:
                 if a.setdefault("session", session) != session:
-                    # a helper's session (loop checker) inherited our name; the next try's own session is the item's
-                    if session != next((i.get("session") for i in self._data["queue"]["items"] if i["key"] == agent), None):
-                        d = {**d, "transcript": None}
-                    d = {**d, "asked": None, "note": None}
-            told = d.get("transcript")
-            if isinstance(told, str) and os.path.isabs(told) and told.endswith(".jsonl"):
-                self._data["transcripts"][agent] = told
+                    d = {**d, "asked": None, "note": None}  # a helper's session (loop checker) inherited our name
             for f in AGENT_FIELDS:
                 if d.get(f) in (None, ""):
                     continue
@@ -1310,9 +1249,7 @@ class Hub:
             out: ReportReply = {"ok": True, "needs_you": after in ALERT_STATES and after != before, "agent": agent}
             if d.get("ticket") not in (None, "") and rows is not None:
                 out["ref"] = a.get("ref")  # null: the ticket named no open ticket the hub knows
-        if d.get("state") in TURN_ENDED and d.get("transcript"):
-            self._read_replies(agent)  # its turn ended: keep what it said, whatever becomes of the file
-        return out
+            return out
 
     def _listens(self, agent: str, d: Mapping[str, Any]) -> bool:
         """(the lock is held) Whether the hub keeps a hook event (ticket 170): a queue worker's, a chat's that joined
@@ -1831,7 +1768,7 @@ class Hub:
                 t = time.monotonic()
                 # finished history is not live work: nights and cleared items have routes of their own (ticket 243)
                 out = json.loads(json.dumps({k: v if k != "queue" else {f: x for f, x in v.items() if f != "cleared"}
-                                             for k, v in self._data.items() if k not in ("nights", "inbox_applied", "transcripts")}))
+                                             for k, v in self._data.items() if k not in ("nights", "inbox_applied")}))
                 out["installed"] = hub_usage.shown_installed(out.get("installed") or {})  # Codex: the models it runs
                 charge = out.setdefault("charge", {})
                 for k, v in out["agents"].items():

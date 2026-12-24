@@ -46,7 +46,6 @@ class HookReport(TypedDict, total=False):
     ticket: str
     spawn: str
     title: str
-    transcript: str
     via: str
 
 
@@ -232,13 +231,6 @@ def session_title(transcript: str | os.PathLike[str] | None) -> str | None:
             if isinstance(title, str) and title.strip():
                 return title.strip()[:80]
     return None
-
-
-def transcript_of(e: Mapping[str, Any]) -> str | None:
-    """The transcript a Claude Code hook event names for the agent it is about. A subagent's events name its parent's
-    file, and its own only when it stops (`agent_transcript_path`)."""
-    path = e.get("agent_transcript_path") if e.get("agent_id") else e.get("transcript_path")
-    return path if isinstance(path, str) and path else None
 
 
 def claimed_ticket(command: object, vault: str | os.PathLike[str] | None = None) -> str | None:
@@ -434,9 +426,6 @@ def cmd_hook(port: int, event: str | None = None) -> int:
             title = session_title(e.get("transcript_path") or e.get("transcriptPath"))
             if title:
                 r["title"] = title
-        transcript = transcript_of(e) if r and not is_agy else None  # Antigravity's file has another shape
-        if r and transcript:
-            r["transcript"] = transcript  # where the hub reads the session's replies for its thread
         if r:
             call(port, "/api/report", {**r, "via": "hook"}, timeout=1)  # the hub keeps it only from a worker or a joined chat; 1 s keeps the whole hook inside its limit
         if isinstance(e, dict):

@@ -265,9 +265,6 @@ class ContractFixturesTest(unittest.TestCase):
             self.record("report-trail-%d" % n, "/api/report", sbhub.event_report({**sess, **ev}))
         self.record("trail", "/api/trail?agent=sess-1")
         self.record("trail-unknown", "/api/trail?agent=nope", status=404)
-        said = self.root / "transcript.jsonl"
-        said.write_bytes((FIXTURES / "transcript.jsonl").read_bytes())
-        self.record("report-transcript", "/api/report", {"agent": "sess-1", "transcript": str(said)})
         self.clock.t = t0
 
         # a lock, and the answer to someone else's try
@@ -286,10 +283,6 @@ class ContractFixturesTest(unittest.TestCase):
         r("send", {"to": "sess-1", "text": "Use port 5174."})["id"]
         r("take", {"agent": "sess-1", "how": "UserPromptSubmit"})
         pending = self.record("send-pending", "/api/send", {"to": "w-1", "text": "Stop after the tests."})["id"]
-
-        # a session's thread: what it said, read from the transcript its hook named, and the message sent to it
-        self.record("thread", "/api/thread?agent=sess-1")
-        self.record("thread-unknown", "/api/thread?agent=nope", status=404)
 
         # the installed agents and the pool
         r("agents_scan", {})

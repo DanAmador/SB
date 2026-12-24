@@ -19,7 +19,6 @@ const OTHER_ROUTES = {
   "GET /api/state": json({ 200: s.State }),
   "GET /api/phone": json({ 200: s.PhoneAnswer }),
   "GET /api/trail": json({ 200: s.Trail, 404: s.ApiError }),
-  "GET /api/thread": json({ 200: s.Thread, 404: s.ApiError }),
   "GET /api/nights": json({ 200: s.NightsAnswer }),
   "GET /api/night": json({ 200: s.NightDetail, 404: s.ApiError }),
   "GET /api/runs": json({ 200: s.RunsPage }),
