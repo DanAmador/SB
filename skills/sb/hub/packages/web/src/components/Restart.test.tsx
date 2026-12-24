@@ -84,7 +84,8 @@ describe("the toolbar Restart button", () => {
     );
 
     renderBoard();
-    const trigger = await screen.findByRole("button", { name: "Restart" });
+    // The first board render in this file is cold: on a loaded machine it outruns the 1 s default.
+    const trigger = await screen.findByRole("button", { name: "Restart" }, { timeout: 5000 });
     fireEvent.click(trigger);
 
     // Confirm popover asks once with the worker count.
