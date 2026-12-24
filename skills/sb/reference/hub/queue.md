@@ -137,8 +137,12 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `-luna` for Haiku, skipping hidden and retiring ones, so a new model is used with no code change. A pin set with
   `agents --model` holds while the list offers it, and gives way to the pick once it does not. A failed ticket's
   third try and later run on its agent's Opus-tier model, whatever the agent.
-- **Order**, fixed: after its blockers; then priority S→F; then the ticket that unblocks the most
-  queued or available tickets; then map order.
+- **Order**, fixed: map by map in the maps' order; inside a map after its blockers, then the ticket that frees
+  the most queued tickets (directly or through others), then priority S→F, then map order and number.
+- **Queue a goal**: `queue add <map> +<NNN>` (`POST /api/queue/route {key}`, MCP `sb_queue(route=key)`) queues
+  the ticket and every open ticket it still needs, in any map. Queue this map (`POST /api/queue/map`) pulls in
+  other maps' blockers the same way. A ticket that cannot run is left out with why, as is every ticket behind it,
+  naming that one; the rest is queued. A map pulled in goes before the map that waits on it.
 - **Verdict**, in code: a commit with the `Ticket:` trailer and every check green. The ticket's paths
   are where the worker starts, not a fence: a change may edit other files it needs, and the verdict
   names them in the ticket's answer (tests beside owned files are not named). A research ticket that
@@ -398,6 +402,7 @@ Commands (`scripts/sbhub.py`):
 | command | does |
 |---|---|
 | `queue` | the queue in run order, each item with its state |
+| `queue add <map> +<NNN> [--by <agent id>]` | queue a goal with every ticket it still needs: prints the waves, `queued N` and each `left out` line; exits 1 when none of them is queued |
 | `queue add\|rm <map> <NNN>... [--by <agent id>]` | tick or untick tickets (running and finished items stay); `add --by` puts that session in charge of the map unless another live session is; `add` finds a ticket written since the hub's last read of the list |
 | `queue land [<map> <NNN>... \| <map#N>...]` | land finished work still on its branch, with no worker: these tickets', or every open ticket's that waits; prints the order and what it left out with why |
 | `queue pause\|resume` | hold or release the queue |

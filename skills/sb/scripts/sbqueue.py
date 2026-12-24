@@ -398,29 +398,89 @@ def lower_layer_first(t, items, by, repo_of=None):
     return None
 
 
-def map_queueable(tickets, name, live):
-    """(keys, left_out) for queueing every open ticket of map `name`: what waits on an earlier ticket of the map
-    comes too and starts when that one lands. Left out, each as (key, reason): claimed tickets, ones that need the
-    owner or have no done-when or checks, ones not ready (not_ready: their own reasons or a not-ready ticket in
-    front), and ones waiting on what is neither resolved nor queued (another map that is not queued, or a ticket
-    left out)."""
-    rows = [t for t in tickets if t["map"] == name and key(t) not in live]
-    take = {key(t): t for t in rows}
+def before(tickets, goals):
+    """`goals` and every open ticket before one of them (blocked_by_open, across maps), in the rows' order."""
+    by = {key(t): t for t in tickets}
+    found, todo = set(), list(goals)
+    while todo:
+        k = todo.pop()
+        if k in found or k not in by:
+            continue
+        found.add(k)
+        todo += [_blocker_key(by[k], b, tickets) for b in by[k]["blocked_by_open"]]
+    return [k for k in by if k in found]
+
+
+# how a ticket behind a root that cannot be queued words what the root is
+BEHIND = {"claimed": "is claimed", "waits for you": "waits for you", "not ready": "is not ready",
+          "blocked": "is blocked"}
+
+
+def queueable(tickets, keys, live):
+    """(keys, left_out) for queueing `keys`, a route's or a map's tickets with everything before them: each that can
+    run, in the order given, and each that cannot as (key, reason). A ticket cannot when it is claimed, needs the
+    owner, is not ready (own_reasons) or waits on something neither in `keys` nor live; every ticket behind it is left
+    out too, naming that root. A ticket already live is in neither list: it stays where it is."""
+    by = {key(t): t for t in tickets}
+    want = [k for k in dict.fromkeys(keys) if k not in live]
+    inside = set(want) | set(live)
+    left, root = {}, {}  # key -> reason; key -> the (root, state, reason) it is left out for
+    for k in want:
+        t = by.get(k)
+        if t is None:
+            state, reason = "", "not in the open ticket list"
+        else:
+            state, reason = classify(t, inside, tickets)
+            if state == "ready" and own_reasons(t):
+                state, reason = "not ready", not_ready_words(own_reasons(t))
+        if state != "ready":
+            root[k] = (k, state, reason)
+            left[k] = "{}: {}".format(state, reason) if state else reason
     changed = True
     while changed:
         changed = False
-        for k, t in list(take.items()):
-            if classify(t, set(live) | set(take), tickets)[0] != "ready" \
-                    or not_ready(t, tickets, set(live) | set(take)):  # only a ready ticket is queued (ticket 246)
-                del take[k]
-                changed = True
+        for k in want:
+            if k in left:
+                continue
+            for b in by[k]["blocked_by_open"]:
+                bk = _blocker_key(by[k], b, tickets)
+                if bk in root:
+                    r, state, reason = root[k] = root[bk]
+                    title = (by.get(r) or {}).get("title")
+                    left[k] = "behind {}{}, which {}: {}".format(
+                        r, " ({})".format(title) if title else "", BEHIND.get(state, "cannot be queued"), reason)
+                    changed = True
+                    break
+    return [k for k in want if k not in left], [(k, left[k]) for k in want if k in left]
 
-    def why(t):
-        state, reason = classify(t, set(live) | set(take), tickets)
-        reasons = not_ready(t, tickets, set(live) | set(take)) if state in ("ready", "blocked") else []
-        return "not ready: " + not_ready_words(reasons) if reasons else "{}: {}".format(state, reason)
-    left = [(key(t), why(t)) for t in rows if key(t) not in take]
-    return [key(t) for t in rows if key(t) in take], left
+
+def map_queueable(tickets, name, live):
+    """queueable for every open ticket of map `name` and every open ticket before one, in any map."""
+    return queueable(tickets, before(tickets, [key(t) for t in tickets if t["map"] == name]), live)
+
+
+def place_maps(tickets, maps, keys):
+    """`maps` with each map of `keys` it lacks put before the first map that waits on it, else last; maps already
+    there keep their order."""
+    by = {key(t): t for t in tickets}
+    need = {}  # map -> the other maps its tickets among `keys` wait on, as an ordered set
+    for k in keys:
+        for b in (by.get(k) or {}).get("blocked_by_open") or ():
+            bk = _blocker_key(by[k], b, tickets)
+            if bk in keys and map_of(bk) != map_of(k):
+                need.setdefault(map_of(k), {})[map_of(bk)] = None
+    out, seen = list(maps), set()
+
+    def add(m):
+        if m in out or m in seen:
+            return
+        seen.add(m)
+        for n in need.get(m, ()):
+            add(n)
+        out.insert(next((i for i, x in enumerate(out) if m in need.get(x, ())), len(out)), m)
+    for k in keys:
+        add(map_of(k))
+    return out
 
 
 def stuck_on(k, by, live, items=None):

@@ -10,3 +10,5 @@ The sb hub is a local web page and API for sb sessions, and it runs tonight's qu
 | [board.md](hub/board.md) | the board, the phone page and note, restarting the hub, quick questions |
 | [unattended.md](hub/unattended.md) | nights, background services, a worker's question |
 | [providers.md](hub/providers.md) | what the hub is, and a project's dashboard providers |
+
+Queue order: map by map; inside a map after its blockers, then the ticket that frees the most, then priority, then map order.

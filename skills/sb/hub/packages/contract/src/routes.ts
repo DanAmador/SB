@@ -88,6 +88,7 @@ const QUEUE_JOB_ROUTES = {
   "POST /api/queue/remove_job": post(s.QueueRemoveJobBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/stop": post(s.QueueStopBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/add": post(s.QueueAddBody, { 200: s.QueueAddAnswer }),
+  "POST /api/queue/route": post(s.QueueRouteBody, { 200: s.QueueRouteAnswer }),
   "POST /api/queue/remove": post(s.QueueRemoveBody, { 200: s.QueueRemoveAnswer }),
   "POST /api/queue/item_agent": post(s.QueueItemAgentBody, { 200: s.QueueAnswer }),
 } as const satisfies Record<string, RouteSpec>;

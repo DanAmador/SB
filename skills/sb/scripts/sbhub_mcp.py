@@ -313,13 +313,30 @@ def build_server():
 
     @mcp.tool(description="Tonight's ticket queue on the hub: add or remove tickets by key '<map>#<num>' "
                           "(for example 'wayfinder/foo#3'), then it lists the queue. Pass your own agent id as `agent` when adding, so the hub knows you are in charge of those maps. With no arguments it only "
-                          "lists. A new queue starts paused: nothing runs until the owner resumes it on the hub "
+                          "lists. `route` = one goal ticket key queues it with every open ticket it still needs, in "
+                          "any map, and names what it left out. A new queue starts paused: nothing runs until the owner resumes it on the hub "
                           "page. Tell the owner the count and the end time it returns.")
-    def sb_queue(add: list[str] = [], remove: list[str] = [], agent: str = "") -> CallToolResult:  # noqa: B006 (never mutated)
+    def sb_queue(add: list[str] = [], remove: list[str] = [], agent: str = "",  # noqa: B006 (never mutated)
+                 route: str = "") -> CallToolResult:
         code, s = hub("/api/state")
         if code != 200:
             return result(HUB_DOWN, error=True)
         q = s["queue"]
+        if route:
+            if add or remove:
+                return result("Give `route` alone, without add or remove.", error=True)
+            code, out = hub("/api/queue/route", {"key": route, **({"agent": agent} if agent else {})}, timeout=150)
+            if code == 0:
+                return result("The sb hub stopped answering; list the queue to see what it took.", error=True)
+            if not out.get("ok"):
+                return result(out.get("error") or "the hub refused it", error=True)
+            lines = [queue_text(out["queue"], s)]
+            lines += ["wave {}: {}".format(n, ", ".join(w)) for n, w in enumerate(out["waves"], 1)]
+            had = len(out["queued"]) - len(out["added"])
+            lines.append("queued {}{}".format(len(out["added"]),
+                                              " ({} already in the queue)".format(had) if had else ""))
+            lines += ["left out: {} ({})".format(x["key"], x["reason"]) for x in out["left_out"]]
+            return result("\n".join(lines), {"ok": True})
         if add or remove:
             for attempt in (0, 1):
                 have = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]

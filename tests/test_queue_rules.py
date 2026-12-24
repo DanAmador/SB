@@ -85,7 +85,7 @@ class MapsTest(unittest.TestCase):
         keys, left = map_queueable(ts, "r/a", set())
         self.assertEqual(keys, ["r/a#1", "r/a#2", "r/a#3"])
         self.assertEqual(dict(left), {"r/a#4": "waits for you: a grilling ticket needs you",
-                                      "r/a#5": "blocked: after T4", "r/a#6": "blocked: after map r/z"})
+                                      "r/a#5": "behind r/a#4 (T4), which waits for you: a grilling ticket needs you", "r/a#6": "blocked: after map r/z"})
         self.assertEqual(map_queueable(ts, "r/a", {"r/a#1"})[0], ["r/a#2", "r/a#3"])
 
 

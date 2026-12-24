@@ -159,7 +159,7 @@ class HubQueueTest(unittest.TestCase):
         self.assertEqual(self.queued(), [MAP + "#1", MAP + "#3"])
         left = {x["key"]: x["reason"] for x in out["left_out"]}
         self.assertEqual(set(left), {MAP + "#2", MAP + "#4", MAP + "#5"})
-        self.assertTrue(left[MAP + "#5"].startswith("not ready: behind {}#2".format(MAP)), left)
+        self.assertTrue(left[MAP + "#5"].startswith("behind {}#2 (Undecided), which is not ready: ".format(MAP)), left)
 
     def test_several_reasons_read_first_reason_and_how_many_more(self):
         self.assertEqual(sbqueue.not_ready_words(["a", "b", "c"]), "a; 2 more")

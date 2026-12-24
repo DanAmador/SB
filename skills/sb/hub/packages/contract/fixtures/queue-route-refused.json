@@ -1,0 +1,12 @@
+{
+  "body": {
+    "error": "name the goal as <map>#<NNN>",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "request": {
+    "key": ""
+  },
+  "route": "POST /api/queue/route",
+  "status": 400
+}

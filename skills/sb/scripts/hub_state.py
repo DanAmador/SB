@@ -254,6 +254,13 @@ class QueueAddReply(QueueMapReply):
     added: list[str]  # the keys `queue add` queued that were not queued before
 
 
+class QueueRouteReply(QueueMapReply):
+    goal: str
+    waves: list[list[str]]  # every open ticket the goal needs and the goal, in wave order
+    queued: list[str]  # those the queue now holds
+    added: list[str]  # those of `queued` this queued
+
+
 class QueueRemoveReply(QueueReply):
     removed: list[str]  # every ticket key taken out (a bundle's members with it)
     was: dict[str, str]  # each removed key -> the state its item was in
@@ -2663,29 +2670,84 @@ class Hub:
             q["items"] = others + [by[k] for k in moved]
         return self._queue_write(version, change, needs_tickets=True)
 
+    def _queue_closure(self, q: Queue, rows: Sequence[TicketRow], keys: list[str], left_out: list[dict[str, str]],
+                       agent: str | None) -> None:
+        """Queue `keys`, goals with everything before them, beside what is queued (the lock is held): what cannot be
+        queued is named in `left_out` (sbqueue.queueable), a map pulled in goes before the map that waits on it, and
+        session `agent` is in charge of each map that got a ticket. queue_map and queue_route both queue through it."""
+        queued = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]
+        take, out = sbqueue.queueable(rows, keys, self._live_keys())
+        del left_out[:]  # a stale write runs the change again
+        left_out.extend({"key": k, "reason": r} for k, r in out)
+        q["maps"] = sbqueue.place_maps(rows, sbqueue.map_list(q.get("maps"), queued), queued + take)  # pyright: ignore[reportGeneralTypeIssues]  # untyped sbqueue
+        later: list[dict[str, str]] = []  # a bundle mate it pulled in that is not ready
+        self._apply_selection(q, queued + take, rows, later)
+        left_out.extend({"key": x["key"], "reason": "not ready: " + x["reason"]} for x in later)
+        q["seeded"] = True
+        self._take_charge(agent, {sbqueue.map_of(k) for k in take})
+
     def queue_map(self, name: str, version: int | None, agent: str | None = None) -> QueueMapReply | QueueReply:
-        """Queue every open ticket of map `name` that can run, in order, at the map's place (last when it is new):
-        what waits on an earlier ticket of the map comes too and starts when that one lands. The answer's
-        `left_out` names each ticket left out with why (it needs the owner, has no done-when or checks, is claimed,
-        or waits on a map that is not queued)."""
-        left = []
+        """Queue every open ticket of map `name` that can run, and every open ticket before one in any map
+        (_queue_closure), at the map's place (last when it is new): what waits on an earlier ticket comes too and
+        starts when that one lands. The answer's `left_out` names each ticket left out with why (it needs the owner,
+        has no done-when, is claimed, or waits behind such a ticket)."""
+        left: list[dict[str, str]] = []
 
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
-            if not any(t["map"] == name for t in rows):
+            mine = [sbqueue.key(t) for t in rows if t["map"] == name]
+            if not mine:
                 raise ValueError("no open ticket in map {}".format(name))
-            queued = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]
-            keys, out = sbqueue.map_queueable(rows, name, self._live_keys())
-            del left[:]  # a stale write runs `change` again
-            left.extend({"key": k, "reason": r} for k, r in out)
-            q["maps"] = sbqueue.map_list(q.get("maps"), queued + keys)  # pyright: ignore[reportGeneralTypeIssues]  # untyped sbqueue: pyright reads its list as list[Never]
-            later: list[dict[str, str]] = []  # a bundle mate it pulled in that is not ready
-            self._apply_selection(q, queued + keys, rows, later)
-            left.extend({"key": x["key"], "reason": "not ready: " + x["reason"]} for x in later)
-            q["seeded"] = True
-            if keys:
-                self._take_charge(agent, {name})
+            self._queue_closure(q, rows, sbqueue.before(rows, mine), left, agent)
         out = self._queue_write(version, change, needs_tickets=True, by=agent)
-        return {**out, "left_out": left} if out["ok"] else out
+        return cast(QueueMapReply, {**out, "left_out": left}) if out["ok"] else out
+
+    def queue_route(self, key: str, agent: str | None = None, account: str | None = None) -> QueueRouteReply:
+        """Queue goal ticket `key` (`<map>#<num>`) and every open ticket it still needs, across maps (`sbmap route`),
+        in wave order. It takes no version, as queue_add. A ticket that cannot be queued is in `left_out` with why,
+        and so is every ticket behind it, naming that root; the rest of the route is queued. An installed `account`
+        pins the tickets this adds. ValueError when the goal is no open ticket."""
+        name, _, num = str(key).rpartition("#")
+        if not num.isdigit() or ".." in name or not self.MAP_NAME.fullmatch(name):
+            raise ValueError("name the goal as <map>#<NNN>")
+        rc, out, err = hub_base.sbmap_call("route", name, num, "--json", home=self.home)
+        try:
+            route = json.loads(out) if rc == 0 else None
+        except ValueError:
+            route = None
+        if not isinstance(route, dict):
+            raise ValueError((err.splitlines() or ["sbmap did not answer with a route"])[-1][:200])
+        goal = str(route["goal"])
+        rows = self._fresh_tickets()  # a ticket written a moment ago is in the route: it must be in the list too
+        if rows is None:
+            raise ValueError("tickets unavailable")
+        if goal not in {sbqueue.key(t) for t in rows}:
+            raise ValueError("{} is not an open ticket".format(goal))
+        waves = [[sbqueue.key(n) for n in w if n["num"] is not None] for w in route["waves"]]
+        waves = [w for w in waves if w]
+        keys = [k for w in waves for k in w]
+        left: list[dict[str, str]] = []
+        had: set[str] = set()
+
+        def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            if account and account not in self._data["installed"]:
+                raise ValueError("unknown agent: {}".format(account))
+            had.clear()
+            had.update(self._live_keys())
+            self._queue_closure(q, rows, keys, left, agent)
+            live = self._live_keys()
+            for i in q["items"]:
+                if account and i["kind"] == "ticket" and i["state"] == "queued" \
+                        and not had.intersection(sbqueue.item_keys(i)):
+                    i["agent"] = account
+            named = {x["key"] for x in left}
+            for k in keys:  # an item that ended and is still in the line is not queued twice: say so
+                if k not in live and k not in named:
+                    left.append({"key": k, "reason": "not queued: the queue still holds its last run"})
+        done = self._queue_write(None, change, needs_tickets=True, by=agent)
+        live = sbqueue.live_keys(done["queue"]["items"])
+        queued = [k for k in keys if k in live]
+        return cast(QueueRouteReply, {**done, "goal": goal, "waves": waves, "queued": queued,
+                                      "added": [k for k in queued if k not in had], "left_out": left})
 
     def queue_move_map(self, name: str, to_index: int | str, version: int | None) -> QueueReply:
         """Move a queued map to place `to_index` among the queued maps; its tickets keep their order."""
@@ -4185,6 +4247,7 @@ EVENT_KINDS: dict[str, Callable[[Hub, dict[str, Any]], Mapping[str, Any]]] = {
     "timer/fire": lambda h, d: h.fire_timer(d["kind"], d["target"], d["due"]),
     "queue/set": lambda h, d: h.queue_set(d["keys"], d["version"], d.get("agent"), d.get("account")),
     "queue/add": lambda h, d: h.queue_add(d["keys"], d.get("agent"), d.get("account")),
+    "queue/route": lambda h, d: h.queue_route(d["key"], d.get("agent"), d.get("account")),
     "queue/remove": lambda h, d: h.queue_remove(d["keys"]),
     "queue/move": lambda h, d: h.queue_move(d["key"], d["to"], d["version"]),
     "queue/map": lambda h, d: h.queue_map(d["map"], d["version"], d.get("agent")),

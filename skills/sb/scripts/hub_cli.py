@@ -525,6 +525,28 @@ def _read_back(port: int, code: int, out: Mapping[str, Any], done: Callable[[Map
     return 1
 
 
+def _queue_route(port: int, key: str, a: argparse.Namespace) -> int:
+    """`queue add <map> +<NNN>`: queue the goal and every ticket it still needs; 1 when none of them is queued."""
+    code, out = cli_event(port, "queue/route", {"key": key, **({"agent": a.by} if a.by else {}),
+                                                **({"account": a.agent} if a.agent else {})})
+    late = _read_back(port, code, out, lambda q: key in sbqueue.live_keys(q["items"]), "queued {}".format(key))
+    if late is not None:
+        return late
+    if code == 0:
+        print("sbhub: not running", file=sys.stderr)
+        return 2
+    if not out.get("ok"):
+        print(out.get("error") or "not done (hub answered {})".format(code), file=sys.stderr)
+        return 1
+    for n, wave in enumerate(out["waves"], 1):
+        print("wave {}: {}".format(n, ", ".join(wave)))
+    had = len(out["queued"]) - len(out["added"])
+    print("queued {}{}".format(len(out["added"]), " ({} already in the queue)".format(had) if had else ""))
+    for x in out["left_out"]:
+        print("left out: {} ({})".format(x["key"], x["reason"]))
+    return 0 if out["queued"] else 1
+
+
 def cmd_queue(a: argparse.Namespace) -> int:
     port, act, rest = a.port, a.action, a.rest
     if act == "event" and len(rest) == 1 and rest[0].isdigit():  # one inbox row: what was asked and what came of it
@@ -639,9 +661,12 @@ def cmd_queue(a: argparse.Namespace) -> int:
                 print("    {}  {}: {}  {}".format(k, t["state"], t["reason"], t["title"]))
         return 0
     if act == "add":
-        if len(rest) < 2:
-            print("usage: queue add <map> <NNN>...", file=sys.stderr)
+        if len(rest) < 2 or any(n.startswith("+") for n in rest[1:]) and not (
+                len(rest) == 2 and rest[1][1:].isdigit()):
+            print("usage: queue add <map> <NNN>... | queue add <map> +<NNN>", file=sys.stderr)
             return 1
+        if rest[1].startswith("+"):
+            return _queue_route(port, "{}#{}".format(rest[0], int(rest[1][1:])), a)
         keys = {"{}#{}".format(rest[0], int(n)) for n in rest[1:]}
         # one inbox row, applied on the queue as it is when its turn comes: no version, never stale (ticket 136)
         code, out = cli_event(port, "queue/add", {"keys": sorted(keys), **({"agent": a.by} if a.by else {}),

@@ -610,6 +610,10 @@ class ContractFixturesTest(unittest.TestCase):
         sent = self.record("queue-finish", "/api/queue/finish", {"key": kept["key"]})
         self.assertEqual((sent["on"], sent["commits"]), ("work", [git(folder + "-2", "rev-parse", "HEAD")]))
         self.record("queue-finish-refused", "/api/queue/finish", {}, 400)
+        # ticket 260: a goal queued with everything it still needs; last, so no other recording reads the queue it left
+        routed = self.record("queue-route", "/api/queue/route", {"key": "repo/two#7"})
+        self.assertEqual(routed["goal"], "repo/two#7")
+        self.record("queue-route-refused", "/api/queue/route", {"key": ""}, 400)
 
         self.settle_fixtures()
 

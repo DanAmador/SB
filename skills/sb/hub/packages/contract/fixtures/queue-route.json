@@ -1,0 +1,107 @@
+{
+  "body": {
+    "added": [],
+    "goal": "repo/two#7",
+    "left_out": [
+      {
+        "key": "repo/two#7",
+        "reason": "waits for you: a grilling ticket needs you"
+      }
+    ],
+    "ok": true,
+    "queue": {
+      "agent": "main",
+      "agents": [
+        "main",
+        "spare"
+      ],
+      "bases": {},
+      "final_review": true,
+      "items": [
+        {
+          "after": [],
+          "agent": null,
+          "base_sha": "29bcff914f5018bfbabf0733ef6d12a82f7b7335",
+          "branch": "sb/repo-one-008-2",
+          "commit": "4e2c48a456182ace15e6fa9c5a5c383e7b220fc1",
+          "ended": null,
+          "fails": [
+            {
+              "commit": "4e2c48a456182ace15e6fa9c5a5c383e7b220fc1",
+              "model": "sonnet",
+              "why": "check failed: pnpm test"
+            }
+          ],
+          "finish": true,
+          "first_base": "29bcff914f5018bfbabf0733ef6d12a82f7b7335",
+          "key": "repo/one#8",
+          "kind": "ticket",
+          "layer": null,
+          "map": "repo/one",
+          "map_title": "One",
+          "model": "opus",
+          "night": "night-fixture-3",
+          "note": "sent on with Finish it: one try from its kept work: check failed: pnpm test",
+          "paths": [
+            "six/"
+          ],
+          "rechecks": null,
+          "repo": "/fixture/repo",
+          "retry": "check failed: pnpm test",
+          "review": null,
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "queued to land from its branch sb/repo-one-008-2; no worker runs",
+              "state": "recheck",
+              "try": 1
+            },
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": "opus",
+              "note": "sent on with Finish it: one try from its kept work: check failed: pnpm test",
+              "state": "queued",
+              "try": 2
+            }
+          ],
+          "started": null,
+          "state": "queued",
+          "title": "H",
+          "tree": "/fixture/hub/worktrees/repo-fixture/repo-one-008-2",
+          "tries": 1,
+          "verdict": null
+        }
+      ],
+      "maps": [
+        "repo/one"
+      ],
+      "night": "night-fixture-3",
+      "paused": false,
+      "repos": {
+        "/fixture/repo": {
+          "at_once": 2,
+          "running": 0,
+          "side_by_side": 3
+        }
+      },
+      "runs": {},
+      "seeded": true,
+      "version": 58
+    },
+    "queued": [],
+    "waves": [
+      [
+        "repo/two#7"
+      ]
+    ]
+  },
+  "contentType": "application/json",
+  "request": {
+    "key": "repo/two#7"
+  },
+  "route": "POST /api/queue/route",
+  "status": 200
+}

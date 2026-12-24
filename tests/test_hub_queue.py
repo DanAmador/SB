@@ -1538,7 +1538,7 @@ class WholeMapsTest(unittest.TestCase):
         self.assertEqual([i["key"] for i in out["queue"]["items"]], ["r/d#1", "r/d#3"])
         self.assertEqual({x["key"]: x["reason"] for x in out["left_out"]},
                          {"r/d#2": "waits for you: a grilling ticket needs you", "r/d#4": "blocked: after map r/z",
-                          "r/d#5": "not ready: no done-when", "r/d#6": "blocked: after T2"})
+                          "r/d#5": "not ready: no done-when", "r/d#6": "behind r/d#2 (T2), which waits for you: a grilling ticket needs you"})
         self.sup._start()
         self.sup._start()
         self.assertEqual(self.started, ["r/d#1"])  # the third waits for the first to land

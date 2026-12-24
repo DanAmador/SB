@@ -1415,6 +1415,19 @@ export const QueueAddBody = z.strictObject({
 });
 /** `added`: the keys this queued that were not queued before; `left_out` as for queue/set. */
 export const QueueAddAnswer = QueueSetAnswer.extend({ added: z.array(z.string()) });
+/** `sbhub queue add <map> +<NNN>`: a goal ticket queued with every open ticket it still needs; no version. */
+export const QueueRouteBody = z.strictObject({
+  key: z.string().min(1),
+  agent: z.string().nullable().optional(),
+  account: z.string().nullable().optional(),
+});
+/** `waves`: the route's open tickets, blockers first; `queued`: those the queue holds; `added`: those this queued. */
+export const QueueRouteAnswer = QueueMapAnswer.extend({
+  goal: z.string(),
+  waves: z.array(z.array(z.string())),
+  queued: z.array(z.string()),
+  added: z.array(z.string()),
+});
 /** `sbhub queue rm` (ticket 136): take out items in any state but running, checking or landing (queued, asks,
  * recheck, failed, landed, review, unclean, handed, skipped); a busy one refuses the whole ask with a 400. A key in a
  * bundle takes the whole bundle out. A done item is kept, a key not queued is absent. */
@@ -1449,7 +1462,7 @@ export const EventRow = z.strictObject({
 });
 export type EventRow = z.infer<typeof EventRow>;
 const EVENT_KINDS: readonly string[] = [
-  "timer/fire", "queue/set", "queue/add", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
+  "timer/fire", "queue/set", "queue/add", "queue/route", "queue/remove", "queue/move", "queue/map", "queue/move_map", "queue/pause", "queue/parallel",
   "queue/agent", "queue/agents", "queue/agent_max", "queue/agent_hide", "queue/options", "queue/job", "queue/integrate", "queue/land", "queue/finish", "queue/remove_job", "queue/stop",
   "queue/item_agent", "night/start", "night/stop", "night/rename", "night/fresh", "run/integrate", "run/take", "run/done",
   ...TicketAction.options.map((a) => `ticket/${a}`),
