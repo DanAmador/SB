@@ -45,6 +45,10 @@ and never fail a session when it is down.
                                       this chat joins the live run: the board shows it, the hub keeps its hooks
   sbhub.py night leave --agent X      it leaves; what was handed to it goes to another integrator or the hub
                                       (also for a chat that never joined or whose session ended)
+  sbhub.py machines                   the other computers that run tickets, and which projects each runs
+  sbhub.py machines set NAME --host USER@HOST --accounts A[,B] [--python P]
+                                      add or change one: what ssh takes, and the Claude accounts signed in on it
+  sbhub.py machines home REPO NAME    run REPO's tickets on NAME from now on (`here`: on the hub's own computer)
   sbhub.py watch --chat X [--timeout S]
                                       wait (in the background) for a finished ticket handed to chat X; exits 0
                                       with how to land it, 3 when X has joined no live run
@@ -135,6 +139,7 @@ import hub_state
 import hub_base
 import hub_usage
 import hub_bwrap
+import hub_relay
 import hub_agents
 import hub_git
 import hub_kinds
@@ -152,7 +157,7 @@ import hub_cli
 # reads X from the module that owns it, and setting `sbhub.X` (a test that swaps a function or a limit) sets it in
 # every module that holds that name, so the code that runs sees the swap. Deleting it (what mock.patch does when
 # it ends) puts back the value it had before the last swap, so swaps of one name nest.
-MODULES = (hub_state, hub_base, hub_usage, hub_bwrap, hub_agents, hub_git, hub_kinds, hub_unity, hub_run, hub_undo, hub_rebuild, hub_supervisor, hub_providers, hub_http, hub_cli)
+MODULES = (hub_state, hub_base, hub_usage, hub_bwrap, hub_relay, hub_agents, hub_git, hub_kinds, hub_unity, hub_run, hub_undo, hub_rebuild, hub_supervisor, hub_providers, hub_http, hub_cli)
 _SWAPPED = {}  # (module name, attribute) -> the values it had before each swap, oldest first
 
 

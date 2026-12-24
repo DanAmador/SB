@@ -190,7 +190,7 @@ def _strip(toks):
     shell keywords (if, then, do, {, !), assignments and wrappers (env, sudo -u me, timeout 9, xargs -I {}, ...)."""
     assigns, chdir = {}, None
     while toks:
-        t, name = toks[0], toks[0].rsplit("/", 1)[-1]
+        t, name = toks[0], _program(toks[0])
         if t in KEYWORDS:
             toks = toks[1:]
         elif re.fullmatch(r"[A-Za-z_]\w*=.*", t, re.S):
@@ -225,11 +225,32 @@ def _bare(toks):
     return _strip(toks)[0]
 
 
+def _native(path):
+    """Git Bash's spelling of a Windows path as Windows knows it (`/c/x` is `c:/x`, `/tmp` the temp folder); any other
+    path, and every path elsewhere, as it is."""
+    if os.name != "nt":
+        return path
+    m = re.match(r"/([A-Za-z])(/|$)", path)
+    if m:
+        return m.group(1) + ":/" + path[3:]
+    return tempfile.gettempdir() + path[4:] if re.match(r"/tmp(/|$)", path) else path
+
+
+def _within(path, root):
+    """Whether the real path `path` is below the folder `root` (Windows: whatever the case and the slashes)."""
+    return os.path.normcase(path).startswith(os.path.normcase(root).rstrip(os.sep) + os.sep)
+
+
 def _at(cwd, path):
     """`path` seen from `cwd`; None when either is unknown (a `$variable`, `cd -`)."""
     if cwd is None or path is None or "$" in path or path == "-":
         return None
-    return os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    return os.path.normpath(os.path.join(cwd, os.path.expanduser(_native(path))))
+
+
+def _program(word):
+    """A command word's program: `git` for `/usr/bin/git`, and for `C:/Program Files/Git/cmd/git.exe`."""
+    return re.sub(r"\.exe$", "", re.split(r"[/\\]", word)[-1], flags=re.I)
 
 
 class Cmd:
@@ -238,7 +259,7 @@ class Cmd:
 
     def __init__(self, words, cwd, env, writes):
         self.words, self.cwd, self.env, self.writes = words, cwd, env, writes
-        self.name = words[0].rsplit("/", 1)[-1] if words else ""
+        self.name = _program(words[0]) if words else ""
 
 
 def commands(command, cwd=".", env=None, depth=0):
@@ -307,7 +328,7 @@ def git_calls(command, cwd=".", env=None):
 
 def _git_of(toks):
     """(directory option or None, subcommand, its arguments) when the bare tokens are a `git` call, else None."""
-    if not toks or toks[0].rsplit("/", 1)[-1] != "git":
+    if not toks or _program(toks[0]) != "git":
         return None
     i, where = 1, None
     while i < len(toks) and toks[i].startswith("-"):
@@ -331,7 +352,7 @@ def in_main_checkout(cwd):
 
 
 def _inside_dot_git(path):
-    return bool(re.search(r"(^|/)\.git(/|$)", path))
+    return bool(re.search(r"(^|/)\.git(/|$)", path.replace(os.sep, "/")))
 
 
 def _long(arg, full, least):
@@ -367,7 +388,7 @@ def _sbmap_write(words):
     """The sbmap write these words run, or None. sbmap is looked for at any place in the words, so interpreter flags
     do not hide it (`python3 -u -X utf8 .../sbmap.py`, `uv run sbmap.py`, `python3 -m sbmap`)."""
     for i, t in enumerate(words):
-        if t.rsplit("/", 1)[-1] in ("sbmap", "sbmap.py"):
+        if _program(t) in ("sbmap", "sbmap.py"):
             rest = words[i + 1:]
             sub = next((x for x in rest if not x.startswith("-")), None)
             if sub in SBMAP_WRITE_FLAG and "--write" in rest:
@@ -555,8 +576,9 @@ def danger_refusal(command, cwd, env=os.environ):
                 if re.search(r"[$`*?\[{]|^~", t) or (c.cwd is None and not os.path.isabs(t)):
                     path = None  # a variable, glob, home shortcut or unknown folder: where it points is not known
                 else:
+                    t = _native(t)
                     path = os.path.realpath(t if os.path.isabs(t) else os.path.join(c.cwd, t))
-                if path is None or not any(path.startswith(r.rstrip("/") + "/") for r in roots):
+                if path is None or not any(_within(path, r) for r in roots):
                     return "`rm -r {}` is refused: it is outside your worktree, the run folder and temp. {}".format(t, RM_WAY_OUT)
         elif name == "gh":
             words = [t for t in rest if not t.startswith("-")]
@@ -640,7 +662,7 @@ def write_refusal(tool_input, cwd, env=os.environ):
         return "Writing {} is refused: it is inside a .git folder. {}".format(path, DOT_GIT_WAY_OUT)
     roots = [_toplevel(cwd), os.path.realpath(tempfile.gettempdir()), os.path.realpath("/tmp")]
     roots += [os.path.realpath(env[k]) for k in ("SB_HUB_RUN", "SB_HUB_RESEARCH") if env.get(k)]
-    if any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots):
+    if any(path == r or _within(path, r) for r in roots):
         return None
     if env.get("SB_HUB_DIGEST") and path == os.path.realpath(env["SB_HUB_DIGEST"]):
         return None

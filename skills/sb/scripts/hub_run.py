@@ -58,10 +58,14 @@ class Landing(TypedDict):
 
 
 class StopRecord(TypedDict):
-    """A try cut off by a logout (`auth`) or a usage limit (`limit`), as stop_of reads it from the try's output."""
+    """A try cut off by a logout (`auth`), a usage limit (`limit`) or the other computer it ran on (`machine`), as stop_of
+    reads it from the try's output."""
     kind: str
     agent: str
-    until: float | None  # the limit's reset; None for a logout
+    until: float | None  # the limit's reset; None for a logout or a computer
+    machine: NotRequired[str]  # `machine`: its name, what went wrong, and whether the worker had started
+    why: NotRequired[str]
+    ran: NotRequired[bool]
 
 
 class FailRecord(TypedDict):
@@ -752,7 +756,7 @@ def media_in(run_folder: str | Path | None, num: int | str) -> list[str]:
 # RunTicketResult): what happened, and what the queue does next (retry on another model, or wait for a limit) ----
 
 RESULT_STATES = ("done", "failed", "skipped", "retry", "stopped", "recheck", "redo", "handed", "chat")
-STOP_WHY = {"auth": "when its login expired", "limit": "at its usage limit"}
+STOP_WHY = {"auth": "when its login expired", "limit": "at its usage limit", "machine": "when its computer failed it"}
 
 
 def stop_of(run: Mapping[str, Any], now: float) -> StopRecord | None:
@@ -760,6 +764,14 @@ def stop_of(run: Mapping[str, Any], now: float) -> StopRecord | None:
     (kind `limit`: a rejected window's exact reset, else the reset its message names); None otherwise."""
     text = _tail(run["log"], run.get("start", 0))
     said = hub_usage._said(text)
+    there = hub_relay.carried(run["log"])
+    if there:  # its connection, or its own sign-in: neither the ticket's fault nor this computer's account's
+        gone = hub_relay.lost(text)
+        if not gone and (run.get("auth") or hub_usage.logged_out(said)):
+            gone = "Claude there is signed out of {}: run `claude auth login` on it".format(run["agent"]), False
+        if gone:
+            return {"kind": "machine", "agent": run["agent"], "until": None, "machine": there["name"], "why": gone[0],
+                    "ran": gone[1]}
     if run.get("auth") or hub_usage.logged_out(said):
         return {"kind": "auth", "agent": run["agent"], "until": None}
     rejected = next((r for u, r in reversed(hub_usage.readings(text)) if r and r > now), None)
@@ -965,7 +977,10 @@ class TicketRun:
             except (OSError, ValueError, subprocess.SubprocessError):
                 rows = []
             redo = {**redo, "around": sbqueue.around(t, rows, _plain_words(t))}
-        if asked and asked.get("session"):  # the session that asked (ticket 134), in the worktree it asked in
+        machine = hub_relay.machine_for(self.hub.home, t["repo"]) if tree else None  # another computer runs it
+        if machine:
+            sid = None  # its sessions stay there, and one from here does not exist there
+        elif asked and asked.get("session"):  # the session that asked (ticket 134), in the worktree it asked in
             sid = hub_agents.resumable({**item, "session": asked["session"], "session_dir": asked.get("session_dir")}, inst, where)
         else:
             sid = hub_agents.resumable(item, inst, where) if going_on else None
@@ -1024,7 +1039,13 @@ class TicketRun:
             if self.stopping():
                 raise OSError("the hub is stopping")
             # the resume goes only to a resumed launch: a test's launcher may take the six plain arguments
-            run["p"] = self.hub.launcher(inst, brief, where, item["model"], env, log, **({"resume": sid} if sid else {}))
+            there = {"machine": machine, "nums": [int(m["num"]) for m in members or [t]],
+                     "tickets": [sbqueue.key(m) for m in members or [t]], "base": run["first_base"]} if machine else None
+            if not machine:
+                hub_relay.here(log)
+            run["p"] = self.hub.launcher(inst, brief, where, item["model"], env, log, **({"resume": sid} if sid else {}),
+                                         **({"relay": there} if there else {}))
+            run["machine"] = machine["name"] if machine else None
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             for k in [sbqueue.key(m) for m in members] if members else [key]:
                 self.release(k)
@@ -1083,6 +1104,12 @@ class TicketRun:
         if not over and not recheck and tree and Path(tree).is_dir() and hub_agents.driver_for(inst).hub_commits(inst) \
                 and not self.no_commit_meant(t, run):
             saved = hub_commit(tree, [t], run.get("folder"))[1]
+        if not over and not recheck and tree and run.get("log") and hub_relay.carried(run["log"]) and hub_relay.lost(
+                _tail(run["log"], run.get("start", 0))):
+            # cut off by its computer: judged now, an earlier try's commit in the tree could land as this one's work
+            stopped = self.stopped(item, run, checks)
+            if stopped:
+                return stopped
         unsaved = [] if over or recheck else self.unsaved(t, run)
         landed_with: dict = {}  # the earlier tickets of its wave that one landing carries
         if over:
@@ -1293,16 +1320,17 @@ class TicketRun:
         if stop is None:
             return None
         run["stopped"] = True
-        stops = (item.get("stops") or 0) + 1
-        auth, until = stop["kind"] == "auth", stop["until"]
-        why = STOP_WHY[stop["kind"]]
+        # a run its computer never started cost nothing: the computer rests (hub_relay.hold), and no stop is counted
+        stops = (item.get("stops") or 0) + (0 if stop["kind"] == "machine" and not stop.get("ran") else 1)
+        until = stop["until"]
+        why = STOP_WHY[stop["kind"]] + (" ({}: {})".format(stop.get("machine"), stop.get("why")) if stop["kind"] == "machine" else "")
         if stops >= hub_usage.STOPS_MAX:  # something keeps cutting it off: the owner looks rather than the queue looping
-            out = self.fail(item, run, "stopped {} times at a usage limit or a logout (the last on {}, {}); not tried "
+            out = self.fail(item, run, "stopped {} times by a usage limit, a logout or its computer (the last on {}, {}); not tried "
                             "again".format(stops, run["agent"], why), None, checks)
             return {**out, "stop": stop, "stops": stops}
         self.release(item["key"])
         note = "{} stopped {}{}; queued again at the front".format(
-            run["agent"], why, "" if auth else " (until {})".format(hub_usage._hm(until)))
+            run["agent"], why, "" if until is None else " (until {})".format(hub_usage._hm(until)))
         return {**self.result(item, "stopped", note, run, checks=checks, stop=stop), "stops": stops}
 
     def hand(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> Landed:
@@ -2540,6 +2568,7 @@ class TicketRun:
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
 import hub_agents  # noqa: E402
+import hub_relay  # noqa: E402
 import hub_outcomes  # noqa: E402
 import hub_git  # noqa: E402
 import hub_providers  # noqa: E402

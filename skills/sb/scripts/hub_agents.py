@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, NotRequired, Sequence, TypedDict
 
 import hub_bwrap
+import hub_relay
 import hub_usage
 
 
@@ -636,9 +637,12 @@ AGY_ARGV_MAX = 100000  # an agy brief longer than this (bytes) is handed over as
 
 def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str | None,
            env: Mapping[str, str], log: str | os.PathLike[str],
-           resume: str | None = None) -> subprocess.Popen[Any]:
+           resume: str | None = None, relay: Mapping[str, Any] | None = None) -> subprocess.Popen[Any]:
     """Start one headless worker and return its Popen through its AgentDriver.
-    Own process group, cwd the ticket's repo, stdout and stderr to `log`; `env` adds the hub's ids."""
+    Own process group, cwd the ticket's repo, stdout and stderr to `log`; `env` adds the hub's ids.
+    `relay` ({machine, nums, tickets}): the worker runs on that computer, and the process here carries it (hub_relay)."""
+    if relay:
+        return _launch_there(agent, brief, repo, model, env, log, relay)
     drv = driver_for(agent)
     full = worker_env(repo, env)
     model = hub_usage.model_for(agent, model)  # the tier the hub picked, in this agent's own model
@@ -656,6 +660,30 @@ def launch(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], m
         p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL if drv.kind == "agy" else stdin,
                              stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     p.session = session  # pyright: ignore[reportAttributeAccessIssue]  # attach driver session id on Popen for callers
+    return p
+
+
+def _launch_there(agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str | None,
+                  env: Mapping[str, str], log: str | os.PathLike[str], relay: Mapping[str, Any]) -> subprocess.Popen[Any]:
+    """Start hub_relay.py's run of one Claude worker on another computer: the same flags and guard as here, without the
+    hub's plugin and the repo's MCP servers, which live on this one. It keeps no session here, so none is resumed."""
+    drv = driver_for(agent)
+    if drv.kind != "claude":
+        raise ValueError("only Claude runs on another computer, not {}".format(drv.kind))
+    claude = ["-p", "--permission-mode", "auto", "--model", hub_usage.model_for(agent, model), "--output-format",
+              "stream-json", "--verbose", "--setting-sources", "project,local", "--strict-mcp-config",
+              "--disallowedTools", *WORKER_TOOLS_OFF, "PowerShell"]  # the guard reads Bash lines only
+    Path(log).parent.mkdir(parents=True, exist_ok=True)
+    cmd = hub_relay.job_command(
+        relay["machine"], brief + drv.git_rule + NARRATE, repo, claude, GUARD_SETTINGS["hooks"]["PreToolUse"][0]["matcher"],
+        {**env, "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": WORKER_COMPACT_WINDOW},
+        log, relay["nums"], relay["tickets"], ["python3", str(hub_base.SBMAP)], hub_run._vault(), relay.get("base"))
+    # ssh finds its keys through HOME and, for a key with a passphrase, SSH_AUTH_SOCK
+    full = {**worker_env(repo, env), **{k: v for k, v in os.environ.items() if k in ("SSH_AUTH_SOCK", "SB_VAULT")}}
+    with open(log, "ab") as out:
+        p = subprocess.Popen(cmd, cwd=repo, env=full, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+    p.session = None  # pyright: ignore[reportAttributeAccessIssue]  # callers read the driver's session id from the Popen
     return p
 
 
@@ -853,5 +881,6 @@ def log_spend(path: str | os.PathLike[str] | None, start: int = 0) -> LogSpend |
 
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
+import hub_base  # noqa: E402
 import hub_providers  # noqa: E402
 import hub_run  # noqa: E402

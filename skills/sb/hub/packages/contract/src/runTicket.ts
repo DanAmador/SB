@@ -20,10 +20,14 @@ export const RunTicketState = z.enum(["done", "landed", "failed", "skipped", "re
 export type RunTicketState = z.infer<typeof RunTicketState>;
 
 export const RunTicketStop = z.strictObject({
-  kind: z.enum(["limit", "auth"]),
+  kind: z.enum(["limit", "auth", "machine"]),
   agent: z.string(),
   /** When the agent may run again; null after a logout (it waits for the owner to sign in). */
   until: Seconds.nullable(),
+  /** machine: the other computer the run was on, what went wrong there, and whether its worker had started. */
+  machine: z.string().optional(),
+  why: z.string().optional(),
+  ran: z.boolean().optional(),
 });
 export type RunTicketStop = z.infer<typeof RunTicketStop>;
 

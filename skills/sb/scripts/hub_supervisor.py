@@ -20,6 +20,7 @@ from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NotRe
 import sbhub_snapshot
 import sbqueue
 import hub_base
+import hub_relay
 
 CLEAR_QUIET_EVERY = 10 * 60  # s between the supervisor's own clears of the board's quiet rows (ticket 252)
 
@@ -1717,6 +1718,9 @@ class Supervisor:
                 self.hub._save()
         if stop["kind"] == "auth":
             self._signed_out(stop["agent"])
+        if stop["kind"] == "machine" and hub_relay.hold(stop["machine"], stop["why"]) == 2:  # once: the first may be a blip
+            threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: {}".format(
+                stop["machine"], stop["why"]))).start()
 
     def _apply(self, item: Item, res: Result, judged: bool = True) -> None:
         """Put a TicketRun result (or a job's stop) on the queue: the item ends, or goes back to the front of the
@@ -3353,6 +3357,21 @@ class Supervisor:
                 name = self.kinds.of(item.get("repo") or (t or {}).get("repo")).name
                 return None, None, "not played in {} ({}): it waits for an integrator, and no agent here can run " \
                     "one".format(name, item.get("unplayed") or "a {} pass".format(name))
+        there = None if item["kind"] == "job" or item.get("integrate_only") else hub_relay.machine_for(
+            self.hub.home, item.get("repo") or (t or {}).get("repo"))
+        if there:  # its project runs on another computer: only the accounts signed in on it, and only while it answers
+            if not hub_relay.answers(there):
+                return None, None, "waits: {} does not answer (is it on, awake and on this network?)".format(there["name"])
+            why = hub_relay.held(there["name"])
+            if why:
+                return None, None, "waits: {} failed its last run and is tried again within 10 minutes: {}".format(there["name"], why)
+            its = [n for n in there.get("accounts") or () if n in self.hub._data["installed"]]
+            if not its:
+                return None, None, "waits: machines.json names no account of the hub's for {}".format(there["name"])
+            pin, names = pin if pin in its else None, [n for n in names if n in its]
+            if not names and not pin:
+                return None, None, "waits: the queue's accounts leave out {}, which {} is signed in to".format(
+                    ", ".join(its), there["name"])
         off = set(item.get("not_on") or ())  # accounts that left its work unsaved: never given it again (ticket 270)
         left_on = pin if pin in off else None
         if off:
@@ -3676,11 +3695,12 @@ class Supervisor:
                     elif layer or item.get("wave") or parallel(t["repo"]) > 1 or self.kinds.of(t["repo"]).stage(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                             item.get("finish") and item.get("branch") and Path(str(item.get("tree") or "/dev/null")).is_dir()) or (
                             item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
-                            hub_agents.driver_for(inst).needs_worktree(inst or {})):  # its own worktree; a later
+                            hub_agents.driver_for(inst).needs_worktree(inst or {})) or hub_relay.machine_for(
+                            self.hub.home, (t or {}).get("repo")):  # its own worktree; a later
                         # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
                         # ticket that failed, which goes on from its commit, and one the owner sent on
                         # with Finish it from its kept worktree; a sandboxed agy worker's checkout .git is
-                        # read-only, so its ticket always gets one
+                        # read-only, so its ticket always gets one, and so does one another computer runs (hub_relay)
                         tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
                                         else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                         paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
@@ -3935,7 +3955,9 @@ class Supervisor:
         self._update(key, drop=gone + (() if sess else ("session", "session_dir")), base_sha=base,
                      tree=run.get("tree"), branch=run.get("branch"),  # place_tree may have chosen another folder
                      first_base=run.get("first_base") or base, log=run["log"], log_start=run["start"], run=run["folder"],
-                     pid=p.pid, pid_start=hub_agents._proc_start(p.pid), note=_ran_on(name, hub_usage.model_for(inst, item["model"]), item),
+                     pid=p.pid, pid_start=hub_agents._proc_start(p.pid), note=_ran_on(
+                         "{} at {}".format(name, run["machine"]) if run.get("machine") else name,
+                         hub_usage.model_for(inst, item["model"]), item),
                      **({"done_when_lock": run["done_when_lock"]} if run.get("done_when_lock") else {}), **sess)
 
     def _launch_job(self, item: Item, name: str, inst: dict[str, Any]) -> None:

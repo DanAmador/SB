@@ -52,7 +52,7 @@ ALWAYS = "agents_page typed"  # the layout page's section names, and the types a
 # a script, or a folder of prompts: the tests/test_<name>.py files its behaviour shows in. Keep each to a minute or two
 # (python3 tests/run_parallel.py --times t.tsv <files>); a script left out runs the whole suite.
 REACHES = {
-    "skills/sb/scripts/hub_agents.py": "hub_drivers harness_cost start_crash",
+    "skills/sb/scripts/hub_agents.py": "hub_drivers harness_cost start_crash hub_relay",
     "skills/sb/scripts/hub_base.py": "contract_keys hub_log hub_pacing ticket_list_cache",
     "skills/sb/scripts/hub_bwrap.py": "hub_bwrap",
     "skills/sb/scripts/hub_cli.py": "hub_cli run_ticket hub_land_all",
@@ -64,6 +64,9 @@ REACHES = {
     "skills/sb/scripts/hub_http.py": "hub safe_restart hub_try_feed hub_stops ticket_list_cache",
     "skills/sb/scripts/hub_kinds.py": "hub_kinds",
     "skills/sb/scripts/hub_providers.py": "hub_providers",
+    "skills/sb/scripts/hub_relay.py": "hub_relay",
+    "skills/sb/scripts/relay_worker.py": "hub_relay",
+    "skills/sb/scripts/relay_vault.py": "hub_relay",
     "skills/sb/scripts/hub_quick.py": "hub_quick",
     "skills/sb/scripts/hub_rebuild.py": "hub_rebuild safe_restart hub_stops",
     "skills/sb/scripts/hub_run.py": "check_setup_wrong check_dirties_tracked sbmap_show_last hub_lock unlanded review_labels",
@@ -82,7 +85,7 @@ REACHES = {
     "skills/sb/scripts/sbqueue.py": "queue_rules queue_ready queue_facts ready reviews check_setup_wrong repo_checks",
     "skills/sb/scripts/sbruns.py": "hub_runs hub_feed",
     "skills/sb/scripts/wiki_bridge.py": "wiki_bridge wiki_tickets",
-    "skills/sb/hooks/guard_git.py": "guard_git chat_guard hub_guard",
+    "skills/sb/hooks/guard_git.py": "guard_git chat_guard hub_guard hub_relay",
     "skills/sb/hooks/install_chat_guard.py": "chat_guard",
     "skills/sb/templates": "queue_rules reviews search_rule start_crash bundles",
 }
