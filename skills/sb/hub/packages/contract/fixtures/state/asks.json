@@ -1,6 +1,16 @@
 {
  "agents": {},
  "aliases": {},
+ "branches": {
+  "repo/one#1": {
+   "main": true,
+   "name": "main"
+  },
+  "repo/one#2": {
+   "main": true,
+   "name": "main"
+  }
+ },
  "charge": {},
  "installed": {
   "main": {

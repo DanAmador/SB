@@ -1,6 +1,12 @@
 {
  "agents": {},
  "aliases": {},
+ "branches": {
+  "repo/one#1": {
+   "main": false,
+   "name": "sb/repo-one-001-bundle"
+  }
+ },
  "charge": {},
  "installed": {
   "main": {

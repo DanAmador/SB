@@ -488,6 +488,17 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual(next(i for i in said["queue"]["items"] if i["key"] == taken["key"])["done_ask"]["by"], "sess-1")
         self.record("run-done-refused", "/api/run/done", {"agent": "sess-1"}, 400)
         self.record("run-take-refused", "/api/run/take", {"agent": "sess-1"}, 400)
+        # a branch per agent (ticket 217): the chat in the main folder, the ticket it builds in a worktree
+        tree = self.root / "branch-tree"
+        git(self.repo, "worktree", "add", "-q", "-b", "sb/one-3", str(tree))
+        self.hub.join("sess-1", "integrator", str(self.repo))
+        with self.hub._lock:
+            taken["tree"] = str(tree)
+        said = self.record("state-branches", "/api/state")
+        self.assertEqual(said["branches"], {"sess-1": {"name": "main", "main": True},
+                                            taken["key"]: {"name": "sb/one-3", "main": False}})
+        git(self.repo, "worktree", "remove", "--force", str(tree))
+        git(self.repo, "branch", "-q", "-D", "sb/one-3")
         with self.hub._lock:
             self.hub._data["queue"]["items"] = [i for i in self.hub._data["queue"]["items"] if i["key"] != taken["key"]]
         with self.hub._lock:

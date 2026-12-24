@@ -22,7 +22,8 @@ export type AgentState = z.infer<typeof AgentState>;
 
 /** A chat joins the live run (ticket 170) as one of these. */
 export const JoinRole = z.enum(["integrator", "implementer"]);
-export const Joined = z.strictObject({ night: z.string(), role: JoinRole, at: Seconds });
+/** `cwd`: the folder the chat said it works in when it joined (ticket 217); its branch is read from there. */
+export const Joined = z.strictObject({ night: z.string(), role: JoinRole, at: Seconds, cwd: z.string().optional() });
 
 export const AgentRow = z.strictObject({
   agent: z.string(),
@@ -834,7 +835,7 @@ export const NightFreshBody = z.strictObject({ name: z.string().nullable().optio
 export const NightFreshAnswer = z.strictObject({ ok: z.literal(true), night: Night, ended: Night, carried: z.number().int() });
 
 /** A chat joins the live run (ticket 170): only joined chats show on the board, and the hub keeps only their hooks. */
-export const RunJoinBody = z.strictObject({ agent: z.string(), role: JoinRole });
+export const RunJoinBody = z.strictObject({ agent: z.string(), role: JoinRole, cwd: z.string().optional() });
 export const RunJoinAnswer = z.strictObject({ ok: z.literal(true), agent: z.string(), joined: Joined });
 export const RunLeaveBody = z.strictObject({ agent: z.string() });
 export const RunIntegrateBody = z.strictObject({ agent: z.string(), key: z.string(), action: z.enum(["land", "back"]), note: z.string().optional() });
@@ -964,7 +965,15 @@ export const TimerRow = z.strictObject({
 });
 export type TimerRow = z.infer<typeof TimerRow>;
 
+/** Where an agent's work goes (ticket 217): its folder's HEAD, a branch or "detached at <commit>" (a review's
+ * worktree). `main`: that folder is the repo's main folder, not a worktree of its own. */
+export const Branch = z.strictObject({ name: z.string(), main: z.boolean() });
+export type Branch = z.infer<typeof Branch>;
+
 export const State = z.strictObject({
+  /** A queue item's key or a joined chat's id -> the branch its agent works in; only live ones, and none for a folder
+   * that is gone. */
+  branches: z.record(z.string(), Branch).optional(),
   /** The timers waiting, soonest first: the Run tab lists what is due next. */
   timers: z.array(TimerRow).optional(),
   agents: z.record(z.string(), AgentRow),

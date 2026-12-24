@@ -724,7 +724,7 @@ def cmd_night(a: argparse.Namespace) -> int:
         if not agent:
             print("sbhub: say which chat with --agent", file=sys.stderr)
             return 1
-        body = {"agent": agent, "role": a.role} if a.action == "join" else {"agent": agent}
+        body = {"agent": agent, "role": a.role, "cwd": os.getcwd()} if a.action == "join" else {"agent": agent}
         code, out = call(a.port, "/api/run/" + a.action, body)
         if code == 0:
             print("sbhub: not running", file=sys.stderr)

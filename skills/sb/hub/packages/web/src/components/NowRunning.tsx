@@ -17,7 +17,7 @@ import { actionWords, helperCards, sessionCards } from "@/lib/sessions.ts";
 import { BADGE_TONE, HEALTH_TONE, HEALTH_WORDS, itemStatus, pulses, type StatusTone } from "@/lib/status.ts";
 import { cn } from "@/lib/utils";
 import { who } from "@/lib/who.ts";
-import { WhoLabels } from "./bits.tsx";
+import { BranchTag, WhoLabels } from "./bits.tsx";
 import { RowTitle } from "./BundleTitle.tsx";
 import { useBoard } from "./context.tsx";
 import { HelperList, SessionButton } from "./RunView.tsx";
@@ -93,6 +93,7 @@ function TicketLine(props: {
         <RowTitle item={props.item} title={props.title} className="line-clamp-2 flex-1" />
         {props.action}
       </span>
+      <BranchTag branch={state.branches?.[props.item.key]} />
       {props.children}
     </li>
   );
@@ -213,6 +214,7 @@ export function JoinedChats(): React.JSX.Element | null {
 }
 
 function ChatList({ list }: { list: Pairing["chats"] }): React.JSX.Element {
+  const { state } = useBoard();
   return (
     <ul className="flex flex-col gap-1.5">
       {list.map(({ chat, helpers }) => (
@@ -221,6 +223,7 @@ function ChatList({ list }: { list: Pairing["chats"] }): React.JSX.Element {
             <span className="max-w-full truncate font-medium">{chat.title}</span>
             <span className="max-w-full truncate text-xs text-muted-foreground">{`${chat.agent.joined?.role ?? "chat"} · ${chat.project !== "" ? `${chat.project} · ` : ""}${chat.agent.state ?? "working"}${chat.silent ? ` · silent ${dur(chat.quiet)}` : ""}`}</span>
           </SessionButton>
+          <BranchTag branch={state.branches?.[chat.id]} />
           {helpers.length > 0 && (
             <details className="mt-0.5">
               <summary className="cursor-pointer text-xs text-muted-foreground">{`Helpers (${String(helpers.length)})`}</summary>

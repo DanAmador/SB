@@ -16,10 +16,11 @@ import {
   IconX,
   IconZzz,
   type Icon,
+  IconGitBranch,
 } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import type * as React from "react";
-import type { CheckRun, Links, QueueItem } from "@sb-hub/contract";
+import type { Branch, CheckRun, Links, QueueItem } from "@sb-hub/contract";
 import { Badge } from "@/components/ui/badge";
 import { mediaUrl } from "@/lib/api.ts";
 import { plural, projOf } from "@/lib/board.ts";
@@ -311,6 +312,19 @@ export function WhoLabels({ who }: { who: Who }): React.JSX.Element {
 }
 
 /** The worker's report and log, which open in Obsidian: a link is there only when the note is. */
+/** The branch an agent works in (ticket 217); the repo's main folder says so by name. Nothing when the hub knows none. */
+export function BranchTag({ branch, className }: { branch: Branch | undefined; className?: string }): React.JSX.Element | null {
+  if (branch === undefined) return null;
+  const words = branch.main ? `main folder · ${branch.name}` : branch.name;
+  return (
+    <span data-testid="branch" title={words} className={cn("flex max-w-full min-w-0 items-center gap-1 text-xs text-muted-foreground", className)}>
+      <IconGitBranch className="size-3.5 shrink-0" aria-hidden />
+      <span className="sr-only">Branch: </span>
+      <span className="truncate">{words}</span>
+    </span>
+  );
+}
+
 export function FileLinks({ item }: { item: QueueItem }): React.JSX.Element | null {
   const found: [string, string | null][] = [["Report", item.links.report], ["Review", item.links.review ?? null], ["Log", item.links.log]];
   const shown = found.filter((x): x is [string, string] => x[1] !== null);

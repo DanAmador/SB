@@ -15,7 +15,7 @@ import { helperCards, sessionCards, type SessionCard } from "@/lib/sessions.ts";
 import { RUN_TABS, setLink, useLink } from "@/lib/link.ts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { Empty, FileLinks, Fold, SectionTitle, ToneIcon } from "./bits.tsx";
+import { BranchTag, Empty, FileLinks, Fold, SectionTitle, ToneIcon } from "./bits.tsx";
 import { endedIcon, NextStep } from "./EndedRuns.tsx";
 import { RowTitle } from "./BundleTitle.tsx";
 import { bundleOf } from "@/lib/bundle.ts";
@@ -361,6 +361,7 @@ function Block({ b, queued, pair }: { b: NightBlock; queued: readonly string[]; 
             )}
           </p>
         )}
+        {!isJobs && pair?.charge && <BranchTag branch={state.branches?.[pair.charge.id]} className="basis-full pl-6" />}
       </header>
       {open && (
         <>
@@ -394,6 +395,7 @@ function Row({ r, worker }: { r: NightRow; worker: SessionCard | undefined }): R
       <ToneIcon icon={Ic} tone={tone} label={over ? HEALTH_WORDS.finished : (own?.words ?? MARK_WORDS[r.mark])} spin={r.mark === "running" && !over} />
       <div className={cn("min-w-0 flex-1", bundleOf(i) === null ? "basis-48" : "basis-[calc(100%-4rem)] sm:basis-64")}>
         <RowTitle item={i} title={title} className="line-clamp-2" />
+        <BranchTag branch={state.branches?.[i.key]} />
         {(r.mark === "short" || r.mark === "landed" || r.mark === "stopped" || r.mark === "recheck" || r.mark === "unclean") && <p data-testid="row-reason" className={cn("line-clamp-2 text-xs break-words", (own === null ? r.mark === "short" : own.tone === "bad") ? "text-destructive" : "text-warn")}>{plainReason(i)}</p>}
         {r.mark === "next" && <WaitReason item={i} />}
         {holdWords(i) !== null && <p className="truncate text-xs text-muted-foreground">{`Review waits: ${holdWords(i) ?? ""}`}</p>}

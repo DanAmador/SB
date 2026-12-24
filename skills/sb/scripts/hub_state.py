@@ -142,6 +142,7 @@ class Joined(TypedDict):
     night: str
     role: str  # one of JOIN_ROLES
     at: float
+    cwd: NotRequired[str]  # the folder the chat said it works in
 
 
 class Question(TypedDict):
@@ -444,6 +445,8 @@ class ActionReply(TypedDict):
 CHAT_WORKING = ("working", "waiting", "needs you", "blocked")
 # what a chat joins the live run as (ticket 170): an integrator reviews and lands, an implementer builds tickets
 JOIN_ROLES = ("integrator", "implementer")
+# the item states an agent works on, or its work waits on a branch: api/state says which branch (ticket 217)
+BRANCH_STATES = frozenset(("running", "asks", "checking", "landing", "landed", "review", "recheck", "unclean", "handed"))
 # the `runner` of a queue item a joined chat took to build itself (ticket 173): no worker runs it
 CHAT_RUNNER = "chat"
 CHAT_IDLE = 1800
@@ -1280,7 +1283,7 @@ class Hub:
         boss = self._resolve(d["parent"]) if d.get("parent") else (agents.get(agent) or {}).get("parent")
         return bool(boss) and kept(boss)
 
-    def join(self, agent: str | None, role: str) -> JoinReply:
+    def join(self, agent: str | None, role: str, cwd: str | None = None) -> JoinReply:
         """A chat joins the live run as an integrator or an implementer: from now on the board shows it and the hub
         keeps its hook events. Any number may join, in either role; joining again changes the role."""
         if role not in JOIN_ROLES:
@@ -1297,7 +1300,7 @@ class Hub:
             a = self._data["agents"].setdefault(agent, {})
             a.setdefault("at", now)
             a.setdefault("state", "working")
-            a["joined"] = {"night": night["id"], "role": role, "at": now}
+            a["joined"] = {"night": night["id"], "role": role, "at": now, **({"cwd": cwd} if cwd else {})}
             self._save()
             return {"ok": True, "agent": agent, "joined": cast(Joined, dict(a["joined"]))}  # cast: a copy of the Joined just written
 
@@ -1853,12 +1856,43 @@ class Hub:
         t = time.monotonic()
         out["unlanded"] = hub_git.unlanded_rows(self._unlanded_scan(items, hub_base.STATE_BUDGET - (t - t0)), items)
         parts["the unlanded scan"] = time.monotonic() - t
+        t = time.monotonic()
+        branches = self._branches(items, out.get("agents") or {})
+        if branches:
+            out["branches"] = branches
+        parts["the branches"] = time.monotonic() - t
         took = time.monotonic() - t0
         if took > hub_base.STATE_SLOW:
             slow = max(parts, key=lambda k: parts[k])
             print("sb hub: api/state took {:.2f} s, {:.2f} s of it in {}".format(took, parts[slow], slow),
                   file=sys.stderr, flush=True)
         return out
+
+    def _branches(self, items: Sequence[Mapping[str, Any]],
+                  agents: Mapping[str, Any]) -> dict[str, hub_git.Head]:
+        """api/state's `branches` (ticket 217): item key or joined chat's id -> the branch of the folder its agent works
+        in (hub_git.head_of: files only, no git). A running review works in its own worktree, or the main folder when it
+        plays; a Unity integrator in the main folder; every other worker in its ticket's worktree, or the main folder
+        when its repo makes none. A worktree that is gone gives no entry: it is not called the main folder."""
+        sup = self.supervisor
+        reviews = {k: rv.get("tree") or rv.get("repo")
+                   for rv in list((getattr(sup, "reviews", None) or {}).values()) for k in rv.get("keys") or ()}
+        folders: dict[str, Any] = {}
+        for i in items:
+            if i.get("state") not in BRANCH_STATES:
+                continue
+            key = i["key"]
+            if i["state"] == "review" and key in reviews:
+                folders[key] = reviews[key]
+            elif i["state"] == "running" and i.get("integrate"):
+                folders[key] = i["integrate"].get("repo")
+            else:
+                folders[key] = i.get("tree") or i.get("repo")
+        for name, a in agents.items():
+            if (a.get("joined") or {}).get("cwd"):
+                folders[name] = a["joined"]["cwd"]
+        heads = {k: hub_git.head_of(f) for k, f in folders.items() if f}
+        return {k: h for k, h in heads.items() if h is not None}
 
     def _unlanded_scan(self, items: Sequence[Mapping[str, Any]],
                        budget: float | None = None) -> list[hub_git.UnlandedBranch]:

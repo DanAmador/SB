@@ -367,9 +367,10 @@ def build_server():
 
     @mcp.tool(description="Join the live run as 'integrator' (reviews and lands finished tickets) or 'implementer' "
                           "(builds tickets itself). Only joined chats show on the board; the hub drops hook events "
-                          "from chats that never joined. Any number of chats may join; joining again changes the role.")
-    def sb_join(agent: str, role: str = "integrator") -> str:
-        code, out = hub("/api/run/join", {"agent": agent, "role": role})
+                          "from chats that never joined. Any number of chats may join; joining again changes the role. "
+                          "cwd: the folder you work in, when you work in a worktree: the board shows its branch.")
+    def sb_join(agent: str, role: str = "integrator", cwd: str = "") -> str:
+        code, out = hub("/api/run/join", {"agent": agent, "role": role, "cwd": cwd or os.getcwd()})
         if code == 0:
             return HUB_DOWN
         if code != 200:

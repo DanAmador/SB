@@ -1,0 +1,341 @@
+{
+  "body": {
+    "agents": {
+      "repo/one#1": {
+        "agent": "repo/one#1",
+        "at": 1794528000.0,
+        "in_charge": "sess-1",
+        "map": "repo/one",
+        "parent": "queue",
+        "ref": "repo/one#1",
+        "role": "worker",
+        "since": 1794528000.0,
+        "state": "done",
+        "stuck": null,
+        "ticket": "A"
+      },
+      "repo/one#2": {
+        "agent": "repo/one#2",
+        "at": 1794528060.0,
+        "in_charge": "sess-1",
+        "map": "repo/one",
+        "parent": "queue",
+        "ref": "repo/one#2",
+        "role": "worker",
+        "since": 1794528060.0,
+        "state": "done",
+        "stuck": null,
+        "ticket": "B"
+      },
+      "sess-1": {
+        "agent": "sess-1",
+        "asked": "chart it",
+        "at": 1794528006.0,
+        "done": 1,
+        "joined": {
+          "at": 1794528060.0,
+          "cwd": "/fixture/repo",
+          "night": "night-fixture-2",
+          "role": "integrator"
+        },
+        "map": "fixture/map",
+        "name": "repo sess-1",
+        "note": "Grep: claim",
+        "project": "/fixture/repo",
+        "role": "orchestrator",
+        "since": 1794528000.0,
+        "spawns": [],
+        "state": "working",
+        "title": "Charting the hub",
+        "total": 3
+      },
+      "sess-3": {
+        "agent": "sess-3",
+        "at": 1794528000.0,
+        "name": "other",
+        "note": "which port?",
+        "since": 1794528000.0,
+        "state": "needs you"
+      },
+      "w-1": {
+        "agent": "w-1",
+        "at": 1794528005.0,
+        "name": "scout",
+        "note": "started",
+        "parent": "sess-1",
+        "project": "/fixture/repo",
+        "role": "worker",
+        "since": 1794528000.0,
+        "state": "working",
+        "ticket": "Read the routes"
+      }
+    },
+    "aliases": {
+      "sess-2": "sess-1"
+    },
+    "branches": {
+      "repo/one#3": {
+        "main": false,
+        "name": "sb/one-3"
+      },
+      "sess-1": {
+        "main": true,
+        "name": "main"
+      }
+    },
+    "charge": {
+      "repo/one": "sess-1"
+    },
+    "installed": {
+      "agy": {
+        "dir": null,
+        "kind": "agy",
+        "limited_until": null,
+        "model": null,
+        "models": {
+          "haiku": "gemini-4-hydrogen-medium",
+          "opus": "claude-opus-5-5-high",
+          "sonnet": "gemini-4-neon-medium"
+        },
+        "no_sandbox": null,
+        "sandbox_tried": 1794528000.0
+      },
+      "codex": {
+        "dir": "/fixture/home/.codex",
+        "kind": "codex",
+        "limited_until": null,
+        "model": null,
+        "models": {
+          "haiku": "gpt-6-luna",
+          "opus": "gpt-6.3-astra",
+          "sonnet": "gpt-6.2-sol"
+        },
+        "no_sandbox": null,
+        "probed": 1794528000.0,
+        "sandbox_tried": 1794528000.0
+      },
+      "main": {
+        "dir": "/fixture/.claude-main",
+        "kind": "claude",
+        "limited_until": null,
+        "model": null,
+        "probed": 1794528000.0
+      },
+      "spare": {
+        "dir": "/fixture/.claude-spare",
+        "kind": "claude",
+        "limited_until": null,
+        "model": null,
+        "probed": 1794528000.0
+      }
+    },
+    "locks": {
+      "port:5173": {
+        "at": 1794528000.0,
+        "by": "sess-1"
+      }
+    },
+    "messages": {
+      "00000003": {
+        "at": 1794528000.0,
+        "delivered": 1794528000.0,
+        "how": "UserPromptSubmit",
+        "text": "Use port 5174.",
+        "to": "sess-1"
+      },
+      "00000004": {
+        "at": 1794528000.0,
+        "delivered": null,
+        "how": null,
+        "text": "Stop after the tests.",
+        "to": "w-1"
+      },
+      "00000007": {
+        "at": 1794528060.0,
+        "delivered": null,
+        "how": null,
+        "text": "The owner pressed Stop: commit what you have and write your report. You have 60 seconds.",
+        "to": "repo/one#2"
+      }
+    },
+    "now": 1794528060.0,
+    "providers": {
+      "/fixture/repo": [
+        {
+          "icon": "git",
+          "title": "Repo and maps",
+          "widgets": [
+            {
+              "kind": "status",
+              "label": "Branch",
+              "level": "ok",
+              "value": "main"
+            },
+            {
+              "kind": "status",
+              "label": "Uncommitted files",
+              "level": "ok",
+              "value": "0"
+            },
+            {
+              "kind": "status",
+              "label": "Last commit",
+              "level": "ok",
+              "value": "init (1 minute ago)"
+            },
+            {
+              "kind": "log",
+              "label": "Maps in the vault",
+              "lines": [
+                "repo/one                         open       4 on frontier \u00b7 4 open",
+                "                                 One",
+                "repo/two                         open       3 on frontier \u00b7 3 open",
+                "                                 Two"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "questions": {
+      "00000001": {
+        "agent": "sess-3",
+        "answer": null,
+        "asked": 1794528000.0,
+        "by": null,
+        "deadline": 1794531600.0,
+        "default": "5173",
+        "options": [
+          "5173",
+          "5174"
+        ],
+        "q": "Which port?"
+      },
+      "00000002": {
+        "agent": "sess-1",
+        "answer": "yes",
+        "answered": 1794528000.0,
+        "asked": 1794528000.0,
+        "by": "you",
+        "deadline": 1794528600.0,
+        "default": "no",
+        "options": [
+          "yes",
+          "no"
+        ],
+        "q": "Ship it?"
+      }
+    },
+    "queue": {
+      "agent": "main",
+      "agents": [
+        "main",
+        "spare"
+      ],
+      "bases": {},
+      "final_review": true,
+      "items": [
+        {
+          "agent": null,
+          "by": "sess-1",
+          "commit": null,
+          "ended": null,
+          "handed": {
+            "at": 1794528060.0,
+            "to": "sess-1"
+          },
+          "integrate_ask": {
+            "action": "back",
+            "at": 1794528060.0,
+            "by": "sess-1",
+            "note": "name it better"
+          },
+          "key": "repo/one#2",
+          "kind": "ticket",
+          "night": "night-fixture-2",
+          "note": "sess-1 asked to send it back: name it better",
+          "stages": [
+            {
+              "agent": null,
+              "at": 1794528060.0,
+              "model": null,
+              "note": "sess-1 asked to send it back: name it better",
+              "state": "handed",
+              "try": 1
+            }
+          ],
+          "started": null,
+          "state": "handed",
+          "tries": 0
+        },
+        {
+          "agent": "sess-1",
+          "agent_was": null,
+          "commit": null,
+          "done_ask": {
+            "at": 1794528060.0,
+            "by": "sess-1",
+            "note": "built it"
+          },
+          "ended": null,
+          "key": "repo/one#3",
+          "kind": "ticket",
+          "night": "night-fixture-2",
+          "note": "sess-1 says it is built: its checks run",
+          "runner": "chat",
+          "stages": [
+            {
+              "agent": "chat",
+              "at": 1794528060.0,
+              "model": null,
+              "note": "sess-1 says it is built: its checks run",
+              "state": "running",
+              "try": 1
+            }
+          ],
+          "started": 1794528060.0,
+          "state": "running",
+          "tree": "/fixture/branch-tree",
+          "tries": 0
+        }
+      ],
+      "maps": [
+        "repo/one"
+      ],
+      "night": "night-fixture-2",
+      "paused": false,
+      "repos": {
+        "/fixture/repo": {
+          "at_once": 2,
+          "running": 0,
+          "side_by_side": 3
+        }
+      },
+      "runs": {},
+      "seeded": true,
+      "stop_at": 1794549600.0,
+      "version": 46
+    },
+    "seen": [],
+    "tickets_read": {
+      "at": 1794528060.0,
+      "failing_since": null,
+      "why": null
+    },
+    "timers": [
+      {
+        "due": 1794549600.0,
+        "gen": 0,
+        "id": 1,
+        "kind": "stop",
+        "repeat": null,
+        "status": "pending",
+        "target": "queue"
+      }
+    ],
+    "unlanded": []
+  },
+  "contentType": "application/json",
+  "route": "GET /api/state",
+  "status": 200
+}

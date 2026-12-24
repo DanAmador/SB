@@ -37,6 +37,14 @@ describe("fixtures written by the hub", () => {
     expect(fixtures.length).toBeGreaterThan(40);
   });
 
+  it("the state carries a branch per agent", () => {
+    const fx = fixtures.find(([name]) => name === "state-branches.json")?.[1];
+    const { branches, agents } = State.parse(addLinks("GET /api/state", fx?.body, bare()));
+    expect(branches?.["sess-1"]).toEqual({ name: "main", main: true });
+    expect(branches?.["repo/one#3"]).toEqual({ name: "sb/one-3", main: false });
+    expect(agents["sess-1"]?.joined?.cwd).toBeDefined();
+  });
+
   it.each(fixtures)("%s parses with its route's schema", (_, fx) => {
     const route = routeFor(fx);
     if (route === undefined) {

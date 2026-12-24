@@ -409,7 +409,7 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                 elif path == "/api/take":
                     out = hub.take(d["agent"], d.get("how"))
                 elif path == "/api/run/join":
-                    out = hub.join(d["agent"], d["role"])
+                    out = hub.join(d["agent"], d["role"], d.get("cwd"))
                 elif path == "/api/run/leave":
                     out = hub.leave(d["agent"])
                 elif path == "/api/run/seen":

@@ -920,6 +920,12 @@ UNLANDED_REASONS = {"failed": "failed", "queued": "waiting", "ready": "waiting",
                     "stopped": "stopped", "running": "running", "done": "done, but not on the session branch"}
 
 
+class Head(TypedDict):
+    """One entry of api/state's `branches` (head_of)."""
+    name: str
+    main: bool
+
+
 class UnlandedBranch(TypedDict):
     """One hub branch or worktree whose commits are not on the session branch, as unlanded_scan reads it from git."""
     repo: str
@@ -1152,6 +1158,27 @@ def checked_out(repo: str | Path, branch: str) -> str | None:
         elif line == "branch refs/heads/" + branch:
             return path
     return None
+
+
+def head_of(folder: str | Path) -> Head | None:
+    """Where `folder`'s HEAD is, read from git's own files with no git command (api/state may run none, ticket 241):
+    `name`: its branch, or "detached at <commit>" (a review's worktree); `main`: the repo's main folder, not a linked
+    worktree of it. None when `folder` is in no checkout or its HEAD cannot be read."""
+    try:
+        at = Path(folder).resolve()
+        dot = next((p / ".git" for p in (at, *at.parents) if (p / ".git").exists()), None)
+        if dot is None or not at.is_dir():
+            return None
+        if dot.is_file():  # a linked worktree or a submodule: "gitdir: <folder>"
+            dot = dot.parent / dot.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip()
+        head = (dot / "HEAD").read_text(encoding="utf-8").strip()
+        main = not (dot / "commondir").is_file()  # only a linked worktree's git folder has one
+    except (OSError, UnicodeDecodeError, IndexError):
+        return None
+    if head.startswith("ref: refs/heads/"):
+        name = head[len("ref: refs/heads/"):]
+        return None if name == ".invalid" else {"name": name, "main": main}  # reftable keeps no branch in HEAD
+    return {"name": "detached at " + head[:9], "main": main} if re.fullmatch(r"[0-9a-f]{40,64}", head) else None
 
 
 class layer_lock:
