@@ -570,6 +570,15 @@ class DirtyMainFolderTest(RunnerCase):
         self.assertEqual(item["state"], "recheck", item.get("note"))
         self.assertIn("could not land yet: the main folder has unsaved changes to one/done.txt", item["note"])
 
+    def test_a_file_still_unsaved_after_the_last_recheck_ends_as_a_broken_checkout(self):
+        self.refused()
+        for n in range(1, sbhub.RECHECKS_MAX + 1):
+            self.tick_later(sbhub.RECHECK_EVERY + 1)
+            self.until(lambda: self.items()["repo/one#1"].get("rechecks") == n)
+        item = self.items()["repo/one#1"]
+        self.assertEqual((item["state"], item["outcome"]), ("failed", "broken_checkout"), item["note"])
+        self.assertIn("it waits for you", item["note"])
+
     def test_once_the_file_is_cleared_its_recheck_lands_it_rebased_onto_the_moved_branch(self):
         item = self.refused()
         (self.repo / "one" / "done.txt").unlink()  # cleared, and a landing came meanwhile
@@ -1474,6 +1483,7 @@ class TicketLoopTest(RunnerCase):
         item = self.items()["repo/one#1"]
         self.assertEqual((item["state"], item["rechecks"], self.hub.inbox.timer_due("recheck", "repo/one#1")), ("failed", sbhub.RECHECKS_MAX, None))
         self.assertIn("press Recheck", item["note"])
+        self.assertEqual(item["outcome"], "no_check")
         self.assertEqual(self.open_tickets()[1]["status"], "open")  # let go: it waits for the owner
         self.assertEqual(self.calls(), 1 + sbhub.RECHECKS_MAX)
         self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#2"]])  # one review judged the landed one

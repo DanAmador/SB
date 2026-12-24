@@ -20,10 +20,14 @@ EARLIER = "an earlier try's commit carries the trailer"  # in verdict's reason w
 
 # the hub's own words for a landing that could not be made or was taken back: never read further than the first line
 BROKEN = re.compile(r"could not land|could not make (its|the) [^:]*worktree|could NOT be backed out|backed out|"
-                    r"its commits conflict with|waits for the merge fixer|the build is broken|does not compile")
+                    r"its commits conflict with|waits for the merge fixer|the build is broken|does not compile|"
+                    r"the stack stopped")
+# the work passed and only closing its ticket failed: someone closes it by hand, and nothing runs again
+UNCLOSED = re.compile(r"^(checks passed|the report is written), but sbmap resolve failed")
 NO_CHECK = re.compile(r"rechecked \d+ times|the hub could not check it|check could not run|review could not")
 INTERRUPTED = re.compile(r"stopped \d+ times at a usage limit|the hub stopped|the hub restarted|ended after a hub restart|"
-                         r"could not start the worker|sbmap run failed|the worker was hung|wrote nothing for \d+ minutes")
+                         r"could not start the worker|sbmap run failed|the worker was hung|wrote nothing for \d+ minutes|"
+                         r"the worker exited \d+|the hub hit an error")
 
 
 def finished_outcome(item: Mapping[str, Any]) -> str | None:
@@ -51,12 +55,18 @@ def finished_outcome(item: Mapping[str, Any]) -> str | None:
 def why(note: str) -> str:
     """What a try's note says went wrong, as an outcome."""
     first = note.split("\n", 1)[0]
-    if first.startswith(NEEDS_YOU):
+    if first.startswith(NEEDS_YOU) or UNCLOSED.match(first):
         return "needs_you"
-    if NO_CHECK.search(first):
-        return "no_check"
+    # a research ticket has no commit to land, so its review's verdict is in the note alone
+    if first.startswith("judged partly "):
+        return "partly"
+    if first.startswith("judged not met "):
+        return "not_met"
+    # before NO_CHECK: a landing still refused after its last recheck says both, and it waits for the owner
     if BROKEN.search(first):
         return "broken_checkout"
+    if NO_CHECK.search(first):
+        return "no_check"
     if first.startswith("no commit"):
         return "no_commit"
     if first.startswith("ran past "):

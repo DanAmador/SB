@@ -800,7 +800,8 @@ const REASON_MAX = 200;
 export function plainReason(i: Pick<QueueItem, "note" | "state"> & Partial<Pick<QueueItem, "landed_at" | "verdict">>): string {
   const first = firstLine(i.note);
   if (first.startsWith("UNREVIEWED:")) return "its work landed but its review could not start; Recheck runs it again";
-  if (landedShort(i)) {
+  // landed and failed is not always the review's doing: a ticket that would not close, or a review that never ran
+  if (landedShort(i) && (i.verdict === "partly" || i.verdict === "not met" || first.startsWith("judged "))) {
     const unmet = /^judged [^:]+: (.+)$/.exec(first)?.[1];
     const text = `its work landed; the review found it ${i.verdict === "not met" ? "not done" : "partly done"}${unmet ? `: ${unmet}` : ""}`;
     return text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 1).trimEnd()}…` : text;

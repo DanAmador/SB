@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Outcome, State, addLinks, type QueueItem } from "@sb-hub/contract";
 import { describe, expect, it } from "vitest";
-import { ticketIndex, waitsFor } from "./board.ts";
+import { plainReason, ticketIndex, waitsFor } from "./board.ts";
 import { byOutcome, homeOf } from "./home.ts";
 import { OUTCOMES, canQueueAgain, itemStatus } from "./status.ts";
 
@@ -78,5 +78,12 @@ describe("each outcome", () => {
     expect(byOutcome(h.fellShort).map((g) => g.title)).toEqual(["Needs you", "Partly met", "Not met", "Failed", "Failed, no commit", "Failed, out of time"]);
     expect(h.notLanded.map((r) => r.run?.item.outcome)).toEqual(["broken_checkout"]);
     expect(h.look).toBe(0);
+  });
+
+  it("keeps a check that could not run waiting once the hub has given up rechecking it", () => {
+    const gaveUp = { ...by("no_check"), note: "review could not run: no review file; rechecked 6 times, it waits for you: press Recheck to try again" };
+    const state: State = { ...base, seen: [], questions: {}, queue: { ...base.queue, items: [gaveUp], cleared: [] } };
+    expect(waitsFor(state, [], ticketIndex([], state), new Set()).failed.map((i) => i.outcome)).toEqual(["no_check"]);
+    expect(plainReason({ ...gaveUp, landed_at: 5 })).toMatch(/^review could not run/);
   });
 });

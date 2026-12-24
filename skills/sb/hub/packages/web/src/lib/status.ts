@@ -80,8 +80,10 @@ export const OUTCOMES: Readonly<Record<Outcome, { readonly words: string; readon
   not_run: { words: "not run", tone: "muted", waits: false, again: true },
 };
 
-/** A run whose outcome says it asks nothing of the owner; one without an outcome waits as it did before. */
-export const quietRun = (i: { readonly outcome?: Outcome | undefined }): boolean => i.outcome !== undefined && !OUTCOMES[i.outcome].waits;
+/** A run whose outcome says it asks nothing of the owner; one without an outcome waits as it did before. A check that
+ * could not run waits too once the hub has used its last recheck: its note then says so. */
+export const quietRun = (i: { readonly outcome?: Outcome | undefined; readonly note?: string | undefined }): boolean =>
+  i.outcome !== undefined && !OUTCOMES[i.outcome].waits && !(i.outcome === "no_check" && i.note?.includes("it waits for you"));
 
 /** The item state an outcome reads as, for a run that carries no state (History's runs). */
 export const stateOf = (o: Outcome): "done" | "failed" | "skipped" => (o === "done" || o === "unproven" || o === "already_done" ? "done" : o === "not_run" ? "skipped" : "failed");
