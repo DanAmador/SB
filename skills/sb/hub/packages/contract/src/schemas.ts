@@ -469,8 +469,8 @@ export const TicketItem = z.strictObject({
   wave: z.array(z.string()).optional(),
   /** Its checks passed in a wave and it waits, not landed, for the wave's last ticket. */
   wave_held: z.boolean().optional(),
-  /** Its own review found its work clean, so the ticket after it in the wave may start. */
-  wave_clean: z.boolean().optional(),
+  /** Its own review found its work clean, so the ticket after it in the wave may start; null until that review. */
+  wave_clean: z.boolean().nullable().optional(),
   /** The review's look lines for it, kept until the wave lands and it resolves. */
   wave_look: z.record(z.string(), z.unknown()).nullable().optional(),
   /** The worktree of the wave's ticket before it, which its own worktree is cut from. */
