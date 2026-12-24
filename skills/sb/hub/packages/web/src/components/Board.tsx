@@ -6,7 +6,7 @@ import type { RouteBody, State } from "@sb-hub/contract";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { sidebarTree } from "@/lib/sidebar.ts";
-import { itemInScope, itemProject, plural, projOf, queueView, scopeWaits, splitAgents, ticketIndex, waitsFor, withBlockers, withCleared } from "@/lib/board.ts";
+import { itemInScope, itemProject, plural, projOf, queueView, scopeWaits, splitAgents, ticketIndex, tkey, waitsFor, withBlockers, withCleared } from "@/lib/board.ts";
 import { liveItems } from "@/lib/night.ts";
 import { resetAt } from "@/lib/pace.ts";
 import { READONLY } from "@/lib/api.ts";
@@ -95,7 +95,7 @@ function Loaded({ state, tickets, unread, down, why, lastOk }: { state: State; t
   const waits = scopeWaits(allWaits, scope, state);
   const alerts = waits.count;
   // the projects with something waiting, counted before the page is narrowed, for Home's project chips
-  const waitProjects = tally([...allWaits.failed, ...allWaits.done].map((i) => itemProject(i, ix.byKey.get(i.key))).concat(allWaits.tickets.map((t) => projOf(t.map))));
+  const waitProjects = tally([...allWaits.failed, ...allWaits.done].map((i) => itemProject(i, ix.byKey.get(i.key))).concat([...new Map([...allWaits.tickets, ...allWaits.talk].map((t) => [tkey(t), t])).values()].map((t) => projOf(t.map))));
   const counts: Readonly<Record<View, number>> = {
     home: alerts,
     run: liveItems(state.queue, state).filter((i) => i.state === "running" && itemInScope(scope, i)).length,

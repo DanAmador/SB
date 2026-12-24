@@ -399,6 +399,16 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("run-vault", "/api/run?key=" + quote("repo/one#7"))
         self.record("run-unknown", "/api/run?key=nope", status=404)
         self.record("media-vault", "/api/media?key={}&name=two.png".format(quote("repo/one#7")))
+        # a second ticket that is not ready (its Done when is prose, not a numbered list), so the page's "Needs a talk"
+        # list has two rows, each with its own reason. sbmap files no such ticket now: an older or hand-edited note has it
+        self.sb("new", "repo/one", "--title", "H", "--why", "Because.", "--paths", "eight/", "--no-sync", "--done-when",
+                "1. Command: the test works.")
+        note = next((self.vault / "wayfinder" / "repo" / "one" / "issues").glob("* H.md"))
+        text = note.read_text(encoding="utf-8")
+        prose = "The queue page lists every ticket that waits for a talk, with each of its reasons on a line."
+        note.write_text(text.replace("1. Command: the test works.", prose), encoding="utf-8")
+        self.assertIn(prose, note.read_text(encoding="utf-8"))
+        self.hub._fresh_tickets()
         self.record("tickets", "/api/tickets")
         mp = self.record("map", "/api/map?map=repo/one")
         self.assertIn("done", {t["state"] for t in mp["tickets"]})
