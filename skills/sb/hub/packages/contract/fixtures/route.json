@@ -1,0 +1,65 @@
+{
+  "body": {
+    "cleared": 0,
+    "edges": [
+      {
+        "from": "repo/three#10",
+        "to": "repo/four#9"
+      },
+      {
+        "from": "repo/four#11",
+        "to": "repo/four#9"
+      }
+    ],
+    "goal": "repo/four#9",
+    "waves": [
+      [
+        {
+          "blocked_by": [],
+          "item": "queued",
+          "key": "repo/three#10",
+          "map": "repo/three",
+          "num": 10,
+          "queued": true,
+          "reason": "ready",
+          "state": "ready",
+          "status": "open",
+          "title": "Queued"
+        },
+        {
+          "blocked_by": [],
+          "item": "running",
+          "key": "repo/four#11",
+          "map": "repo/four",
+          "num": 11,
+          "queued": true,
+          "reason": "claimed by a-worker, 2026-11-13 01:00",
+          "state": "claimed",
+          "status": "claimed",
+          "title": "Running"
+        }
+      ],
+      [
+        {
+          "blocked_by": [
+            "repo/three#10",
+            "repo/four#11"
+          ],
+          "item": null,
+          "key": "repo/four#9",
+          "map": "repo/four",
+          "num": 9,
+          "queued": false,
+          "reason": "ready",
+          "state": "ready",
+          "status": "open",
+          "title": "Goal"
+        }
+      ]
+    ],
+    "would_add": 1
+  },
+  "contentType": "application/json",
+  "route": "GET /api/route",
+  "status": 200
+}
