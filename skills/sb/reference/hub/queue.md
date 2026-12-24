@@ -416,3 +416,8 @@ review, landing and closed per try; a change of what a queued ticket waits on; a
 nothing running and no reason; hub start and stop with who asked; Unity down, up and dialog seen; lock waits; and what
 you did by hand. `sbhub.py events [--ticket K] [--since T] [--json]` prints it, also with the hub down. Nothing in the
 hub reads it to decide anything.
+
+**Window use** (ticket 205): every 10 minutes a `usage` line per account says the share of its 5-hour window used, the
+window's end and how many tickets were queued or running. `scripts/hub_window.py` works the board's top-line figure out
+of those and the session lines: hours with a session over hours with work queued, for the current window and the last 14
+of each account; the chart behind it also shows the share of the limit used. A figure for the page only.

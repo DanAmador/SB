@@ -654,6 +654,7 @@ class Hub:
         self.lock_waited: dict[str, float] = {}
         self.event_reported: set[tuple[Any, ...]] = set()  # sessions a line of the record already carries (hub_events)
         self.event_costs: dict[str, float] = {}  # ticket -> what it has cost, for its `closed` event (hub_events)
+        self.windows: dict[str, Any] | None = None  # how much of each 5-hour window was used (hub_window), for the page
         self._scan_lock = threading.Condition()  # guards the _scan fields; never held while git runs
         # (when, the signature it was read for, unlanded_scan's rows)
         self._scan: tuple[float, tuple[Any, ...] | None, list[hub_git.UnlandedBranch] | None] = (0.0, None, None)
@@ -1829,7 +1830,7 @@ class Hub:
                 t = time.monotonic()
                 # finished history is not live work: nights and cleared items have routes of their own (ticket 243)
                 out = json.loads(json.dumps({k: v if k != "queue" else {f: x for f, x in v.items() if f != "cleared"}
-                                             for k, v in self._data.items() if k not in ("nights", "inbox_applied")}))
+                                             for k, v in self._data.items() if k not in ("nights", "inbox_applied", "usage_sampled")}))
                 out["installed"] = hub_usage.shown_installed(out.get("installed") or {})  # Codex: the models it runs
                 charge = out.setdefault("charge", {})
                 for k, v in out["agents"].items():
@@ -1848,6 +1849,8 @@ class Hub:
                 out["tickets_read"] = self._tickets_read()
                 if self.queue_lock is not None:
                     out["queue_lock"] = dict(self.queue_lock)
+                if self.windows:
+                    out["windows"] = self.windows
                 self._last_state = out
                 parts["copy"] = time.monotonic() - t
             finally:

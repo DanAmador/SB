@@ -8,7 +8,9 @@ worker ended, integrator ended, fixer ended, check, check run, review, landing, 
 seen; lock wait begun, lock wait ended; and the hand actions (queue add, queue rm, ..., board clear).
 
 The line that ends a session (worker ended, integrator ended, fixer ended, review) carries what that one session used:
-"cost_usd", "tokens_in", "tokens_out", "cache_read", "cache_write", "model". Each session is on one line, so the
+"cost_usd", "tokens_in", "tokens_out", "cache_read", "cache_write", "model", and whose and when it was: "account",
+"began", "ended" (epoch seconds). A "usage" line (every 10 minutes, per account with a running 5-hour window) has
+"account", "share" (of the window used), "window_end" and "queued" (tickets then open). Each session is on one line, so the
 file's cost_usd add up to what the sessions cost; "closed" carries the ticket's "total_usd". A "check run" line is one
 check command: its "reason" the command, "exit" (absent: it timed out), "secs" and "tail"."""
 from __future__ import annotations
@@ -38,6 +40,7 @@ def path(home: str | os.PathLike[str]) -> Path:
 def append(home: str | os.PathLike[str], step: str, *, key: str | None = None, try_: int | None = None,
            outcome: str | None = None, reason: str | None = None, total: float | None = None,
            use: Mapping[str, Any] | None = None, check: Mapping[str, Any] | None = None,
+           usage: Mapping[str, Any] | None = None,
            clock: Callable[[], float] = time.time) -> bool:
     """The one writer. Under an exclusive lock on the file, so two processes (or threads) never interleave half
     lines; the time is taken inside the lock, so times never go back down the file. `clock` is the hub's. Never raises: the hub goes on when its record cannot be written."""
@@ -50,6 +53,9 @@ def append(home: str | os.PathLike[str], step: str, *, key: str | None = None, t
             row = {"time": at.isoformat(timespec="milliseconds"), "ticket": key, "try": try_, "step": step,
                    "outcome": outcome, "reason": reason, "total_usd": total}
             row.update({k: (use or {}).get(k) for k in USE})
+            if use:
+                row.update(account=use.get("account"), began=use.get("at"), ended=use.get("ended"))
+            row.update(usage or {})
             if check:
                 row.update(exit=check.get("code"), secs=check.get("secs"), tail=check.get("tail"))
             data = (json.dumps({k: v for k, v in row.items() if v is not None and v != ""},
@@ -159,6 +165,8 @@ def words(e: Mapping[str, Any]) -> str:
     parts = [str(e.get("time") or "?"), str(e.get("step") or "?")]
     if e.get("ticket"):
         parts.insert(1, str(e["ticket"]) + (" try {}".format(e["try"]) if e.get("try") is not None else ""))
+    if e.get("step") == "usage":
+        parts.append("{} {:.0%} of the window, {} queued".format(e.get("account"), e.get("share", 0), e.get("queued", 0)))
     if e.get("outcome"):
         parts.append(str(e["outcome"]))
     if e.get("cost_usd") is not None:

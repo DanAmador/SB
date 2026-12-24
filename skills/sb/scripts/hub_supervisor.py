@@ -196,6 +196,7 @@ class Supervisor:
         # u0/u1 (its first and newest usage reading), alone (no other worker on its agent overlapped it), braked}
         self.procs: dict[str, Run] = {}
         self.judging = set()  # item keys the tick lands or hands now, inline (a hub restart waits for them, ticket 135)
+        self.windows_at: float | None = None  # when the window figures were last worked out (_sample_usage)
         self.reviews: dict[str, Review] = {}  # map -> its second pass's {p, agent, inst, log, start, files, keys, limit, at}, while it runs
         self.counter_waits: dict[str, float] = {}  # map -> since when its review waits for another program's room (ticket 290)
         self.review_lock = threading.Lock()  # the tick's reviews and POST /api/review/now never start one map twice
@@ -442,6 +443,7 @@ class Supervisor:
             # settle failed: a stopping night's queued items would start, the one thing the settle is there to stop
             if step(self._settle_night, False):
                 step(self._start)
+        step(self._sample_usage)
         step(self._set_waits)
         step(self._stall)
         # the night ends only after the board and the digest have read its items. Skipped the ending settle when the
@@ -838,6 +840,9 @@ class Supervisor:
             if inst is None:
                 return
             u, rejected = got[-1]
+            old = inst.get("usage")
+            if old and not hub_usage._same_window(old, u) and old.get("at", 0) > self.hub._data.get("usage_sampled", 0):
+                self._sample_line(name, old)  # a window's last reading goes on record before the next one replaces it
             inst["usage"] = {**u, "at": now}
             if rejected and rejected > now:
                 inst["limited_until"] = rejected
@@ -848,6 +853,36 @@ class Supervisor:
             if wait and hub_usage._same_window(wait["u0"], u):
                 self._add_cost(inst, wait["tier"], u["five_hour"] - wait["u0"]["five_hour"])
             self.hub._save()
+
+    def _sample_line(self, name: str, u: Mapping[str, Any]) -> None:
+        """One `usage` line of the hub's record, when the reading names its window (under the hub's lock)."""
+        if u.get("five_hour_resets") and u.get("five_hour") is not None:
+            queued = sum(i["state"] not in hub_window.NOT_QUEUED for i in self.hub._data["queue"]["items"])
+            self.hub.event("usage", usage={"account": name, "share": u["five_hour"],
+                                           "window_end": u["five_hour_resets"], "queued": queued})
+
+    def _sample_usage(self) -> None:
+        """Every USAGE_SAMPLE, each account's usage goes on the record while its window runs, and once after it ended
+        (ticket 205). `usage_sampled` is kept in the state, so a restarted hub keeps the pace. The page's figures are
+        worked out from the record after that; nothing is decided by them."""
+        now = self.hub.now()
+        with self.hub._lock:
+            last = self.hub._data.get("usage_sampled") or 0
+            if now - last >= hub_usage.USAGE_SAMPLE:
+                for name, inst in self.hub._data["installed"].items():
+                    u = inst.get("usage")
+                    if u and (u.get("five_hour_resets") or 0) > last:
+                        self._sample_line(name, u)
+                self.hub._data["usage_sampled"] = now
+                self.hub._save()
+            elif self.windows_at is not None and now - self.windows_at < hub_usage.USAGE_SAMPLE:
+                return
+        self.windows_at = now
+        live = [(str(r.get("agent")), float(r.get("at") or now)) for r in list(self.reviews.values())]
+        with self.hub._lock:
+            live += [(str(r.get("agent")), float(i.get("started") or now)) for i in self.hub._data["queue"]["items"]
+                     if (r := self.procs.get(i["key"]))]
+        self.hub.windows = hub_window.figures(hub_events.read(self.hub.home, since=now - hub_window.LOOK_BACK), live, now)
 
     @staticmethod
     def _add_cost(inst: dict[str, Any], tier: str, cost: float) -> None:
@@ -3941,6 +3976,7 @@ class Supervisor:
 # The modules below are used only once the hub runs, never while this file loads, and some of them use this one in
 # turn. Loading them here, after everything above is defined, lets any hub module be imported first.
 import hub_agents  # noqa: E402
+import hub_events  # noqa: E402
 import hub_git  # noqa: E402
 import hub_http  # noqa: E402
 import hub_kinds  # noqa: E402
@@ -3950,3 +3986,4 @@ import hub_run  # noqa: E402
 import hub_state  # noqa: E402
 import hub_undo  # noqa: E402
 import hub_usage  # noqa: E402
+import hub_window  # noqa: E402

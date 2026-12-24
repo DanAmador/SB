@@ -970,6 +970,20 @@ export type TimerRow = z.infer<typeof TimerRow>;
 export const Branch = z.strictObject({ name: z.string(), main: z.boolean() });
 export type Branch = z.infer<typeof Branch>;
 
+/** One account's 5-hour window (ticket 205, hub_window.py): `used` is the highest share of the limit sampled in it,
+ * `busy_h` the hours a session of the account ran, `queued_h` the hours work was queued or running. */
+export const UsageWindow = z.strictObject({ end: Seconds, used: z.number(), busy_h: z.number(), queued_h: z.number(), current: z.boolean() });
+export type UsageWindow = z.infer<typeof UsageWindow>;
+/** The current window and the last 14 of each account; `share` is busy over queued hours across all of them, null
+ * when nothing was queued. */
+export const WindowUse = z.strictObject({
+  share: z.number().nullable(),
+  busy_h: z.number(),
+  queued_h: z.number(),
+  accounts: z.array(z.strictObject({ name: z.string(), windows: z.array(UsageWindow) })),
+});
+export type WindowUse = z.infer<typeof WindowUse>;
+
 export const State = z.strictObject({
   /** A queue item's key or a joined chat's id -> the branch its agent works in; only live ones, and none for a folder
    * that is gone. */
@@ -1008,6 +1022,10 @@ export const State = z.strictObject({
     .optional(),
   /** Who holds ~/.sb-hub/queue.lock: `mine` is false on a hub that serves read-only beside another that runs the queue. */
   queue_lock: z.strictObject({ mine: z.boolean(), holder: z.string() }).optional(),
+  /** How much of each 5-hour window was used; absent until a usage sample is on the hub's record. */
+  windows: WindowUse.optional(),
+  /** When the hub last put its usage samples on the record: in state.json only, not in the answer. */
+  usage_sampled: Seconds.optional(),
   /** The open tickets' last good read (`at`; null: none since the hub started) and, while reads fail, since when and why the newest did. */
   tickets_read: z.strictObject({ at: Seconds.nullable(), failing_since: Seconds.nullable(), why: z.string().nullable() }).optional(),
 });

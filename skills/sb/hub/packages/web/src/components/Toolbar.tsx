@@ -16,6 +16,7 @@ import { RunIcon } from "./bits.tsx";
 import { PhoneLink } from "./PhoneLink.tsx";
 import { Status } from "./Status.tsx";
 import { useBoard } from "./context.tsx";
+import { WindowFigure } from "./WindowFigure.tsx";
 
 export function Toolbar({ onCommand }: { onCommand: () => void }): React.JSX.Element {
   const { state, queueWrite, down, busy } = useBoard();
@@ -34,6 +35,7 @@ export function Toolbar({ onCommand }: { onCommand: () => void }): React.JSX.Ele
         <RunIcon paused={q.paused} />
         {q.paused ? "Resume" : "Pause"}
       </Button>
+      <WindowFigure />
       <Status />
       {!IN_WIDGET && <RestartHub />}
       <Button variant="outline" size="sm" onClick={onCommand} aria-label="Commands" aria-keyshortcuts="Meta+K" className="hidden gap-1 text-muted-foreground sm:inline-flex">

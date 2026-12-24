@@ -85,6 +85,7 @@ def ran_past(limit: float) -> str:
 # ---- pacing: each Claude account's usage, read from its workers' stream-json and a one-line probe ----
 
 USAGE_STALE = 600  # a reading older than this is refreshed by a probe; at most one probe per agent this often
+USAGE_SAMPLE = 600  # how often each account's usage goes on the hub's record (hub_window)
 IDLE_USAGE = 1800  # with nothing to start, each pool account is probed this often, so the board shows its use
 GATE_5H = 0.90  # nothing starts that would take an account's 5-hour window past this
 GATE_7D = 0.97  # nothing starts on an account whose week is used past this...
