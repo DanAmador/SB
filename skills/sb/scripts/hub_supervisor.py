@@ -422,6 +422,7 @@ class Supervisor:
             step(self._held_builds)
             step(self._kinds_watch)
             step(self._undo_watch)
+            step(self._wave_release)
             step(self._rechecks)
             step(self.hub.orphans, name="orphans")  # a hand-off whose chat is gone goes on before anything waits on it
             step(self._handoffs)
@@ -1680,6 +1681,14 @@ class Supervisor:
                          pid_start=None, rechecks=None, recheck_at=None, note=res["note"],
                          **({"look": res["look"]} if res.get("look") else {}))
             return
+        if state == "landed" and res.get("wave_held"):  # passed its checks, landed nothing: its own review, then the rest of its wave
+            more = {"wave_clean": True, "verdict": "finished", "review": res.get("review"),
+                    "wave_look": res.get("wave_look")} if res.get("wave_clean") else {
+                "wave_clean": None, "verdict": None, "review": None}
+            self._update(key, state="landed", wave_held=True, ended=None, landed_at=self.hub.now(), commit=res["commit"],
+                         checked=res["checked"], pid=None, pid_start=None, rechecks=None, recheck_at=None, note=res["note"],
+                         **more)
+            return
         if state == "landed":  # the checks passed and the work landed: its map's second pass judges it (_reviews)
             # its compile and its play, each kept only when this landing had one: an earlier landing's never lingers
             got = cast("Mapping[str, Any]", res)  # cast: two optional keys read by name
@@ -1688,6 +1697,8 @@ class Supervisor:
                          state="landed", ended=None, landed_at=self.hub.now(), commit=res["commit"], **kept,
                          checked=res["checked"], pid=None,
                          pid_start=None, rechecks=None, recheck_at=None, verdict=None, review=None, note=res["note"])
+            if res.get("wave_landed"):  # its wave's earlier tickets landed with it, in one landing: they end now, in order
+                self._wave_resolve(key, cast("Mapping[str, str]", res["wave_landed"]))
             return
         if state == "recheck" and hub_git.HELD in (res.get("note") or ""):  # not its try: it waits for a green build
             self._update(key, state="recheck", ended=None, commit=res["commit"], pid=None, pid_start=None, started=None,
@@ -1723,7 +1734,8 @@ class Supervisor:
             # `Needs: unity-pass`: only live evidence from the repo's tool was missing, so _launch runs its kind's
             # pass on main (start_pass), never a worker who would code it again blind
             on_main = {"integrate_only": True} if (res["redo"] or {}).get("unity_pass") and repo and self.kinds.of(repo).stage(repo) else {}
-            self._update(key, front=not last, drop=("resume", "retry"), state="queued", tries=len(fails), fails=fails,
+            self._update(key, front=not last, drop=("resume", "retry", "wave_held", "wave_clean", "wave_after"),
+                         state="queued", tries=len(fails), fails=fails,
                          redo=res["redo"], commit=res["commit"], verdict=res["verdict"], review=res["review"],
                          first_base=None, checked=None, rechecks=None, recheck_at=None, pid=None, pid_start=None,
                          started=None, ended=None, note=res["note"], **on_main, **({"model": "opus"} if last else {}))
@@ -1756,6 +1768,51 @@ class Supervisor:
             self.streak = (None, 0)
         elif state == "failed" and judged:
             self._count_failure(res["note"])
+
+    def _wave_release(self) -> None:
+        """A held wave member (ticket 275) with no ticket left behind it (each was removed from the queue, or resolved
+        or dropped) lands now, with those held before it: its checks run again and it lands as a wave's last ticket
+        does. One behind it that failed or was skipped and is still open keeps the wave waiting for the owner."""
+        with self.hub._lock:
+            items = {i["key"]: dict(i) for i in self.hub._data["queue"]["items"] if i["kind"] == "ticket"}
+        for key, item in items.items():
+            wave = item.get("wave") or []
+            if not (item["state"] == "landed" and item.get("wave_held") and item.get("wave_clean") and key in wave):
+                continue
+            for k in wave[wave.index(key) + 1:]:
+                if k in items:
+                    found, row = self._row(k)
+                    if items[k]["state"] in sbqueue.LIVE or not found or row is not None:
+                        break
+            else:
+                self._update(key, drop=("wave_held", "wave_clean", "wave_look"), state="recheck", checked=None,
+                             verdict=None, review=None, recheck_at=self.hub.now(),
+                             note="nothing is left behind it in its wave: it lands now")
+
+    def _wave_resolve(self, last: str, landed: Mapping[str, str]) -> None:
+        """The wave landed in one landing (ticket 275): each earlier ticket, in wave order, passed its checks and its own
+        review before, so each is resolved now with its commit as it stands on the checkout, and its worktree goes."""
+        for key, sha in landed.items():
+            with self.hub._lock:
+                item = next((dict(i) for i in self.hub._data["queue"]["items"] if i["key"] == key), None)
+            if item is None or item["state"] != "landed":
+                continue
+            found, row = self._row(key)
+            if not found:
+                continue
+            if row is None:
+                self._end(key, "skipped", note="no longer open: it was resolved or dropped while its wave waited")
+                continue
+            run = self._review_run(item, row)
+            res = self.runner.resolve(item, run, sha or None, "its checks passed and its wave landed with {} in one "
+                                      "landing".format(last), item.get("checks") or [], review=item.get("review"),
+                                      look=(item.get("wave_look") or {}).get("look"), look_lines=(item.get("wave_look") or {}).get("lines"))
+            self._apply(item, res)
+            if res["state"] == "done":
+                if item.get("tree"):
+                    hub_git.drop_tree(row["repo"], item["tree"], item.get("branch") or "")
+                if sha:
+                    self.runner.rebuild_after(row["repo"], item.get("base_sha"), sha)
 
     def _count_failure(self, reason: str) -> None:
         cls = hub_run._fail_class(reason)
@@ -2753,7 +2810,7 @@ class Supervisor:
             installed = dict(self.hub._data["installed"])
             locks = dict(self.hub._data["locks"])
         for (pid, started), items in runs.items():
-            m = sbqueue.map_of(items[0]["key"])
+            m = items[0]["key"] if items[0].get("wave_held") else sbqueue.map_of(items[0]["key"])
             if m in self.reviews or not started or hub_agents._proc_start(pid) != started:
                 continue  # never adopt a pid ps cannot tie to the review: it may be another process by now
             r = items[0]["review_run"]
@@ -2787,7 +2844,11 @@ class Supervisor:
                 if i["kind"] != "ticket":
                     continue
                 m, st = sbqueue.map_of(i["key"]), i["state"]
-                if st in ("landed", "review") and i["key"] not in covered and not i.get("done_when_changed"):
+                if st in ("landed", "review") and i.get("wave_held"):
+                    # a wave member has its own review, started when its own work is done, not the map's (ticket 275)
+                    if i["key"] not in covered and not i.get("wave_clean") and not i.get("done_when_changed"):
+                        groups[i["key"]] = [dict(i)]
+                elif st in ("landed", "review") and i["key"] not in covered and not i.get("done_when_changed"):
                     groups.setdefault(m, []).append(dict(i))
                     if st == "landed":
                         landed.setdefault(m, []).append(i["key"])
@@ -3264,6 +3325,31 @@ class Supervisor:
                 out.setdefault((by.get(i["key"]) or {}).get("repo") or i.get("repo"), i["key"])  # pyright: ignore[reportArgumentType]  # pyright infers the `{}` fallback from setdefault; both are plain lookups
         return out
 
+    @staticmethod
+    def _wave_before(item: Item) -> str | None:
+        """The key of the ticket before `item` in its wave, or None for the first."""
+        wave = item.get("wave") or []
+        return wave[wave.index(item["key"]) - 1] if item["key"] in wave and wave.index(item["key"]) > 0 else None
+
+    def _wave_pass(self, items: list[Item], by: Mapping[str, Row], rows: Sequence[Row]) -> None:
+        """Name each wave (ticket 275) among the queued tickets not started yet: the tickets of one map linked by
+        blocked-by into one chain get `wave`, their keys in order, and land together. A ticket with no link to another
+        queued one gets nothing and runs as it always did; so does a bundle, a stack layer, a Unity ticket, a research
+        ticket, a retry or a chat's, which have landings of their own. Called with the hub's lock held."""
+        fresh = {i["key"] for i in items if i["kind"] == "ticket" and i["state"] == "queued" and not i.get("wave")
+                 and not any(i.get(f) for f in ("bundle", "tree", "from_chat", "from_bundle", "integrate_only", "redo",
+                                                "resume", "retry", "tries"))}
+        queued = {i["key"] for i in items if i["kind"] == "ticket" and i["state"] == "queued"}
+
+        def ok(t: Row) -> bool:
+            return (not sbqueue.layer_of(t) and not t.get("bundle") and t.get("type") not in sbqueue.WAVE_NOT + sbqueue.JUDGED_FIRST
+                    and not self.kinds.of(t.get("repo")).stage(t.get("repo")) and sbqueue.key(t) in by)
+        for chain in sbqueue.waves(list(rows), fresh & set(by), ok):
+            if all(k in queued for k in chain):
+                for i in items:
+                    if i["key"] in chain:
+                        i["wave"] = list(chain)
+
     def _start(self) -> None:
         """Start what can start now. One item whose planning or launch raises is caught there and the others, in every
         repo, go on in the same pass; each such error counts against its repo once the hub's lock is free
@@ -3345,6 +3431,7 @@ class Supervisor:
                 return
             live = self.hub._live_keys()
             self.hub._sync_maps(q)
+            self._wave_pass(q["items"], mine, rows)
             # no map waits for another (ticket 209): the list is in map order, so of two tickets that could start the
             # earlier map's goes first. A map with no work and nothing to start is stuck, and what is left of it is
             # skipped naming the ticket it is stuck on. A map whose landing could not be backed out waits whole and
@@ -3372,7 +3459,8 @@ class Supervisor:
                 self.hub._sync_maps(q)
             running = [i for i in q["items"] if i["state"] == "running"]
             # not judged yet: no longer holds anything, but a research or gate ticket holds until judged
-            landed = {i["key"] for i in q["items"] if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))}
+            landed = {i["key"] for i in q["items"] if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))
+                      and not sbqueue.wave_waits(i)}  # a wave member waits for its own review first (ticket 275)
             load, par = self._load(running), {}
             busy = {}  # repo -> the paths of each worktree ticket running in it; None for one in the checkout itself
             aside = {}  # repo -> those a merge fixer has now: their files stay taken, their place is free (ticket 344)
@@ -3478,7 +3566,7 @@ class Supervisor:
                     if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
                         tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
                         paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
-                    elif layer or parallel(t["repo"]) > 1 or self.kinds.of(t["repo"]).stage(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                    elif layer or item.get("wave") or parallel(t["repo"]) > 1 or self.kinds.of(t["repo"]).stage(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                             item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
                             hub_agents.driver_for(inst).needs_worktree(inst or {})):  # its own worktree; a later
                         # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
@@ -3487,6 +3575,10 @@ class Supervisor:
                         tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
                                         else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                         paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
+                        prior = next((i for i in q["items"] if i["key"] == self._wave_before(item) and i["state"] == "landed"
+                                      and i.get("wave_held") and i.get("tree")), None) if item.get("wave") else None
+                        if prior:  # a wave member's first try starts from the tip of the ticket before it
+                            item["wave_after"] = prior["tree"]
                     else:
                         tree, branch, paths = None, None, None
                     item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
@@ -3578,7 +3670,8 @@ class Supervisor:
             items = q["items"]
             running = [i for i in items if i["state"] == "running"]
             held = [i for i in items if i["state"] in hub_base.BUSY]  # a repo is held while its tickets are checked or land too
-            landed = {i["key"] for i in items if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))}
+            landed = {i["key"] for i in items if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))
+                      and not sbqueue.wave_waits(i)}
             load, par, repos = self._load(running), {}, {}
 
             def at_once(repo: str | None) -> int:

@@ -241,6 +241,89 @@ def frees_on_landing(t):
     return t is None or t.get("type") not in JUDGED_FIRST
 
 
+# ---- waves (ticket 275): the queued tickets of one map linked by blocked-by into one chain land together. Each is
+# built on the work of the one before and checked alone, but none lands until the chain's last has passed its checks;
+# each has its own review, started when its own work is done. A member that passed its checks and waits for the rest
+# is `wave_held` (state landed, nothing on the checkout); its review clean makes it `wave_clean`, and only then does
+# the ticket behind it start.
+# a review's own line for a Contract the work changed; the same words in a Done-when item's line change nothing
+CHANGED = re.compile(r"^\s*-\s*\**Contract\b.*changed during implementation", re.I)
+WAVE_NOT = ("research",)  # a ticket that makes no commit of its own to land
+
+
+def wave_waits(item):
+    """True for a wave member held for its review: what is behind it in the chain waits for it."""
+    return bool(item.get("wave_held")) and not item.get("wave_clean")
+
+
+def waves(rows, keys, ok=lambda t: True):
+    """[[key, ...], ...]: the chains of two or more among `keys` (queue keys of open ticket `rows`), each in order, first
+    blocker first. A chain is the tickets of one map linked by blocked-by, one blocker and one dependent each, no
+    branch, no loop; `ok(row)` false for any member leaves its whole group as single tickets (a bundle, a stack
+    layer, a Unity ticket and a research ticket never wave). A ticket with no link to another is a wave of one: not
+    listed."""
+    by = {key(t): t for t in rows if key(t) in keys}
+    after, before = {}, {}  # key -> the one key it waits on / the keys waiting on it, inside `keys`
+    for k, t in by.items():
+        for b in t["blocked_by_open"]:
+            bk = _blocker_key(t, b, rows)
+            if bk in by and by[bk]["map"] == t["map"]:
+                after.setdefault(k, []).append(bk)
+                before.setdefault(bk, []).append(k)
+    linked = set(after) | set(before)
+    out, seen = [], set()
+    for k in by:
+        if k in seen or k not in linked or after.get(k):
+            continue  # a chain is walked from its first ticket
+        chain, here = [k], k
+        while len(before.get(here, [])) == 1 and len(after.get(before[here][0], [])) == 1:
+            here = before[here][0]
+            chain.append(here)
+        seen.update(chain)
+        whole = chain[:]  # everything linked to it: a branch or a join anywhere makes the group no chain
+        stack, group = [k], {k}
+        while stack:
+            for n in after.get(stack[-1], []) + before.get(stack.pop(), []):
+                if n not in group:
+                    group.add(n)
+                    stack.append(n)
+        seen.update(group)
+        if len(whole) == len(group) and len(whole) > 1 and all(ok(by[x]) for x in whole):
+            out.append(whole)
+    return out
+
+
+def contract_of(file):
+    """The text of the `## Contract` section of ticket file `file` ("" when it has none or cannot be read)."""
+    try:
+        text = Path(str(file)).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+    m = re.search(r"^## Contract[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1).strip() if m else ""
+
+
+CONTRACT_BRIEF = ("\nIf your Done when needs a name, shape or file that differs from a Contract above, build what the Done "
+                  "when needs: the review names that as changed during implementation, and it is not a failure. Then write "
+                  "the new shape in plain words as a comment on that Contract's ticket (the one in its heading above): "
+                  "`sbmap comment <its map> <its number> --text \"Contract changed during implementation by <your ticket>: "
+                  "<the new names, shapes, files>\"`.")
+CONTRACT_REVIEW = ("\n\n### Contracts this ticket builds on\n\n{contracts}\n\nJudge this ticket's Done when as it stands. When "
+                   "the work differs from a Contract above, that is not a finding by itself: write one line `- Contract: "
+                   "changed during implementation: <what differs>` (it counts neither for nor against the ticket), and say "
+                   "whether the worker wrote the new shape as a comment on the Contract's ticket.")
+
+
+def ticket_commit(repo, span, t, run=subprocess.run):
+    """The newest commit in git range `span` of `repo` whose trailer names ticket row `t` (as verdict reads it), else None."""
+    wanted = re.compile(rf"Ticket: {re.escape(t['map'].split('/')[0])}/[^/\s]+/0*{int(t['num'])}")
+    r = run(["git", "-C", str(repo), "log", span, "--format=%H%x00%B%x01"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    entries = [e.strip("\n").split("\x00", 1) for e in r.stdout.split("\x01") if e.strip()]
+    return next((s.strip() for s, body in entries if any(wanted.fullmatch(l.strip()) for l in body.splitlines())), None)
+
+
 def live_keys(items):
     """The ticket keys the queue counts as live: queued, asking, at work or not judged yet (a recheck too, so a
     ticket after one waits for it); a bundle item's members each count (ticket 117)."""
@@ -526,7 +609,8 @@ def _ticket_values(t, run_folder, repo=None, deadline=0.0):
         "question": t["question"], "out": t["out"] or "anything outside the ticket", "paths": ", ".join(t["paths"]),
         "done_when": t["done_when"], "checks": checks_brief(t["checks"]),
         "run_folder": str(run_folder),
-        "contracts": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("contracts") or []),
+        "contracts": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("contracts") or [])
+        + (CONTRACT_BRIEF if t.get("contracts") else ""),
         "after": "\n".join(f"\n### {c['title']}\n{c['text']}" for c in t.get("after") or [] if c.get("text")),
         "digest": ("\n" + t["digest"]) if t.get("digest") else "",
         "play": "\n".join([PLAY_BRIEF] + ["- " + p for p in play_lines(t["done_when"])])
@@ -844,7 +928,7 @@ def _diff_cmd(repo, shas, by_hand=()):
 
 
 def review_section(ticket_text, repo, shas, diff, report_path, report_text, review_file, redo=None, second=None,
-                   diff_max=DIFF_MAX, play=(), media=None, by_hand=()):
+                   diff_max=DIFF_MAX, play=(), media=None, by_hand=(), contracts=None):
     """One ticket's part of the second pass's prompt (templates/review-ticket.md): the ticket as `sbmap show` prints
     it, the diff of its commits `shas` (oldest first; cut at `diff_max`, the review reads the rest itself), the
     worker's report and the file its review goes in. `redo`: the item's review-driven try (its first try's commit,
@@ -874,7 +958,9 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
     else:
         commit_line = "The worker made no commit: its report says no change was needed, or it was research."
     values = {
-        "ticket": ticket_text.strip() or "(sbmap could not show the ticket)", "repo": str(repo),
+        "ticket": (ticket_text.strip() or "(sbmap could not show the ticket)") + (CONTRACT_REVIEW.format(
+            contracts="\n\n".join("#### {}\n{}".format(c["title"], c["text"]) for c in contracts)) if contracts else ""),
+        "repo": str(repo),
         "second_try": (f"This is the ticket's third and last try. Two earlier reviews judged the tries before it "
                        f"short, the last one {(redo or {}).get('verdict')} ({(redo or {}).get('review') or 'not kept'}), and this try "
                        f"was told the tickets around its own: judge every try's commits together, as one piece of "
@@ -1078,8 +1164,10 @@ def judge_findings(findings, done_when=None):
     code file is `not shown` (an older review wrote `not met. Capture only.`). Each line is matched with its Done-when
     item when the review wrote one line per item, else read from its own head."""
     items = done_items(done_when)
+    changed = [l for l in findings if CHANGED.search(l)]  # named, never a finding by itself (ticket 275)
+    findings = [l for l in findings if l not in changed]  # not an item's line: it must not shift the pairing
     paired = items if len(items) == len(findings) else [None] * len(findings)
-    out = {"look": [], "not_met": [], "owner": [], "not_shown": [], "not_played": []}
+    out = {"look": [], "not_met": [], "owner": [], "not_shown": [], "not_played": [], "changed": changed}
     for line, item in zip(findings, paired):
         head, status, rest = finding_parts(line)
         kinds = {item_kind(item), item_kind(head)} if item else {item_kind(head)}

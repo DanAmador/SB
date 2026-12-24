@@ -805,6 +805,8 @@ class TicketRun:
         commit, the worktree, the claim or the launch failed. `item["model"]` is the model it runs on."""
         key, nnn = item["key"], "{:03d}".format(int(t["num"]))
         hub_base._STOP_ASKED.discard(key)
+        if item.get("wave"):  # a wave member builds on the Contracts of the ones before it, resolved or not (ticket 275)
+            t = {**t, "contracts": self.wave_contracts(item, t)}
         layer = sbqueue.layer_of(t)
         tree, branch = item.get("tree"), item.get("branch")
         if layer and not tree:  # a layer ticket always gets its own worktree (`run-ticket` too)
@@ -819,10 +821,15 @@ class TicketRun:
         reuse = bool(tree) and bool(item.get("resume") or item.get("tries") or item.get("from_chat") or asked) and \
             Path(tree).is_dir()
         where = tree if tree else t["repo"]
+        after = item.get("wave_after")  # a wave member's first try starts from the tip of the one before it
+        wave_base = hub_git._git(after, "rev-parse", "HEAD") if after and Path(after).is_dir() else None
+        if after and not wave_base and not reuse:
+            return None, self.result(item, "failed", "could not start: the work of the ticket before it in its wave is "
+                                     "gone ({})".format(after), bare)
         # a try after one cut off by a limit or a logout keeps its base: the verdict sees all of the ticket's commits;
         # a layer ticket's first try starts from its layer's tip, never the checkout's
         base = (item.get("resume") or asked) and item.get("base_sha") or (
-            hub_git._git(tree, "rev-parse", "HEAD") if reuse else hub_git.layer_tip(t["repo"], layer) if layer else  # pyright: ignore[reportArgumentType]  # reuse is True only when tree is set
+            hub_git._git(tree, "rev-parse", "HEAD") if reuse else wave_base if wave_base else hub_git.layer_tip(t["repo"], layer) if layer else  # pyright: ignore[reportArgumentType]  # reuse is True only when tree is set
             hub_git._git(t["repo"], "rev-parse", "HEAD"))
         if board is None or not base:
             return None, self.result(item, "failed", "could not start: " + (
@@ -985,6 +992,7 @@ class TicketRun:
                 and not self.no_commit_meant(t, run):
             saved = hub_commit(tree, [t], run.get("folder"))[1]
         unsaved = [] if over or recheck else self.unsaved(t, run)
+        landed_with: dict = {}  # the earlier tickets of its wave that one landing carries
         if over:
             passed, reason, sha = False, run.get("over_why") or hub_usage.ran_past(self.limit), None
         elif unsaved:  # finished work left unsaved is not a worker that did nothing (ticket 270)
@@ -998,6 +1006,12 @@ class TicketRun:
                                                     first_base=run.get("first_base"),
                                                     unity=lambda line, cwd, r: self.line(line, cwd, r))
             self.report_checks(t, run, passed, reason, sha, checks)
+        elif self.wave_held(item):  # an earlier ticket of its wave: its checks pass here, and nothing lands until the last's do
+            passed, reason, sha, checks = self.hold(t, run, tree)
+            self.report_checks(t, run, passed, reason, sha, checks)
+            if passed:
+                wait = "its checks passed; it waits, held in its wave, for its own review and the rest of the wave"
+                return {**self.result(item, "landed", wait, run, sha, checks), "checked": reason, "wave_held": True}
         elif to:
             passed, reason, sha, checks = self.hand(t, run, tree)
             self.report_checks(t, run, passed, reason, sha, checks)
@@ -1005,8 +1019,10 @@ class TicketRun:
                 return {**self.result(item, "handed", "checks passed; waits for {} to review and land it".format(to),
                                       run, sha, checks), "checked": reason, "to": to}
         else:
-            passed, reason, sha, checks = self.land(t, run, tree)
+            earlier = self.wave_earlier(item)  # the held tickets before it: its branch carries their commits, one landing
+            passed, reason, sha, checks = self.land(self.wave_checks(t, earlier), run, tree)
             self.report_checks(t, run, passed, reason, sha, checks)
+            landed_with = self.wave_commits(t, earlier, run, sha) if passed and earlier else {}
             if run.get("integrate"):  # landed in the checkout, the repo's lock held: the Supervisor starts its stage
                 return {**self.result(item, "integrate", self.stage_starts(t), run, sha, checks),
                         "integrate": run["integrate"], "t": t}
@@ -1021,7 +1037,11 @@ class TicketRun:
             reason += "\nIts work stays on branch {} in {}.".format(branch, tree)
         if passed:  # a worker that did the work lands, whatever it printed afterwards; its map's second pass judges it
             wait = "landed, not judged yet: the Opus review judges it with its map's next batch"
-            return {**self.result(item, "landed", wait, run, sha, checks), "checked": reason}
+            if landed_with:
+                wait = "landed with {} before it in its wave, in one landing; the Opus review judges it with its map's next batch".format(
+                    ", ".join(sorted(landed_with)))
+            return {**self.result(item, "landed", wait, run, sha, checks), "checked": reason,
+                    **({"wave_landed": landed_with} if landed_with else {})}
         # a failed run whose own output (not an earlier try's) names a usage limit or a logout is tried again
         if not over and not recheck:
             stopped = self.stopped(item, run, checks)
@@ -1033,6 +1053,75 @@ class TicketRun:
                 return {**self.result(item, "stopped", note, run, sha, checks), "stops": int(item.get("stops") or 0),
                         "fresh": True}
         return self.again(item, run, reason, sha, checks)
+
+    # ---- waves (ticket 275) ----
+
+    def _wave_items(self, item: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """The queue's items of the other tickets of `item`'s wave, in wave order (copies)."""
+        keys = [k for k in item.get("wave") or [] if k != item["key"]]
+        with self.hub._lock:
+            by = {i["key"]: dict(i) for i in self.hub._data["queue"]["items"] if i["kind"] == "ticket"}
+        return [by[k] for k in keys if k in by]
+
+    def wave_held(self, item: Mapping[str, Any]) -> bool:
+        """True for a wave member that is not the last one standing: a ticket after it is still queued or at work, so
+        it waits for them instead of landing. With none left (they were dropped) it lands, with those before it."""
+        wave = item.get("wave") or []
+        if not wave or item["key"] not in wave:
+            return False
+        later = set(wave[wave.index(item["key"]) + 1:])
+        return any(i["key"] in later and i["state"] in sbqueue.LIVE for i in self._wave_items(item))
+
+    def wave_earlier(self, item: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """The tickets of `item`'s wave before it that passed their checks and their review and wait to land with it."""
+        wave = item.get("wave") or []
+        before = set(wave[:wave.index(item["key"])]) if item["key"] in wave else set()
+        return [i for i in self._wave_items(item) if i["key"] in before and i["state"] == "landed"
+                and i.get("wave_held") and i.get("wave_clean")]
+
+    def wave_checks(self, t: Mapping[str, Any], earlier: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
+        """`t` with the after-landing checks of the held tickets before it added: they run once, after the one landing."""
+        if not earlier:
+            return t
+        cmds = list(t["checks"])
+        for i in earlier:
+            found, row = self.row(i["key"])
+            cmds += [c for c in sbqueue.after_landing((row or {}).get("checks") or []) if c not in cmds]
+        return {**t, "checks": cmds}
+
+    def wave_commits(self, t: Mapping[str, Any], earlier: Sequence[Mapping[str, Any]], run: Mapping[str, Any],
+                     sha: str | None) -> dict[str, str]:
+        """{key: commit} of each held ticket's commit as it now stands on the checkout, after the wave's one landing
+        (its commits were rebased, so their ids are new): found by the ticket trailer between the old head and `sha`."""
+        base = run.get("landed_on")
+        out: dict[str, str] = {}
+        for i in earlier:
+            row = {"map": i.get("map") or sbqueue.map_of(i["key"]), "num": int(i["key"].rsplit("#", 1)[1])}
+            got = sbqueue.ticket_commit(t["repo"], "{}..{}".format(base, sha), row) if base and sha else None
+            if got:  # one whose commit this landing did not carry stays held, never reported landed
+                out[i["key"]] = got
+        return out
+
+    def hold(self, t: Mapping[str, Any], run: Mapping[str, Any], tree: str) -> Landed:
+        """(passed, reason, sha, checks) of a wave member that waits for the rest: its own checks run in its own worktree
+        on the work as built; no rebase, nothing lands, and the ticket behind it is cut from this very commit."""
+        report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
+        checks: list[CheckRecord] = []
+        passed, reason, sha = sbqueue.verdict({**t, "checks": sbqueue.before_landing(t["checks"])}, tree, run["base"],
+                                              run=hub_base._recording(checks), report=report, first_base=run.get("first_base"))
+        return passed, reason, sha, checks
+
+    def wave_contracts(self, item: Mapping[str, Any], t: Mapping[str, Any]) -> list[dict[str, str]]:
+        """`t`'s Contracts, and those the tickets before it in its wave wrote that are not resolved yet (sbmap hands a
+        ticket only a resolved blocker's): what the ticket builds on, and what its review reads."""
+        got = [dict(c) for c in t.get("contracts") or []]
+        wave = item.get("wave") or []
+        for k in wave[:wave.index(item["key"])] if item["key"] in wave else []:
+            found, row = self.row(k)
+            text = sbqueue.contract_of((row or {}).get("file"))
+            if row and text and not any(c["text"].strip() == text for c in got):
+                got.append({"title": "{} ({})".format(row["title"], k), "text": text})
+        return got
 
     def no_commit_meant(self, t: Mapping[str, Any], run: Mapping[str, Any]) -> bool:
         """Whether this try ends with no commit by design: a research ticket, or a report that says no change was
@@ -2101,7 +2190,8 @@ class TicketRun:
             sections.append(sbqueue.review_section(
                 shown if rc == 0 else "", t["repo"], shas, diff, report, report_text, review, redo=redo or None,
                 second=sha, diff_max=cap, play=sbqueue.play_lines(t.get("done_when")),
-                media=folder / "{}-media".format(int(t["num"])), by_hand=by_hand))
+                media=folder / "{}-media".format(int(t["num"])), by_hand=by_hand,
+                contracts=self.wave_contracts(item, t) if item.get("wave") else t.get("contracts")))
             layer = sbqueue.layer_of(t) or item.get("layer")
             if layer:  # the main folder is on another branch: its files are not this ticket's
                 sections[-1] += LAYER_REVIEW.format(layer=layer, repo=t["repo"], sha=sha[:12] if sha else "its commit")
@@ -2133,7 +2223,9 @@ class TicketRun:
         # project (the Editor has that folder open) needs the main folder
         tree = None
         if not (play and play.get("held")):
-            tree, why = hub_git.review_tree(self.hub.home, t0["repo"], "{}-{}".format(item0["key"], int(self.hub.now())))
+            # a wave member's work is on its own branch, not the checkout's: its review reads the tree as it stands there
+            at = (entries[0][2],) if item0.get("wave_held") else ()
+            tree, why = hub_git.review_tree(self.hub.home, t0["repo"], "{}-{}".format(item0["key"], int(self.hub.now())), *at)
             if why:
                 raise OSError("could not make the review's worktree: " + hub_base.firstline(why))
         try:
@@ -2171,7 +2263,17 @@ class TicketRun:
                     "checked": checked}
         findings = sbqueue.review_findings(text)
         judged = sbqueue.judge_findings(findings, t.get("done_when"))
-        look, not_met = judged["look"], judged["not_met"]
+        look, not_met, changed = judged["look"], judged["not_met"], judged["changed"]
+        if item.get("wave_held") and not not_met and (verdict == "finished" or changed or look or findings):
+            # the work works and is clean: the chain goes on, whatever the plan did meanwhile; nothing lands yet, the
+            # ticket waits for the last of its wave and is resolved with it (ticket 275)
+            note = "the Opus review found it works{}; it waits, held in its wave, for the rest of it to land".format(
+                ", and names a Contract it changed during implementation" if changed else "")
+            return {**self.result(item, "landed", note, run, sha, checks, verdict="finished", review=path),
+                    "checked": checked, "wave_held": True, "wave_clean": True,
+                    "wave_look": {"look": look, "lines": sbqueue.look_lines(t, judged)} if look else None}
+        if changed and not not_met and not look and verdict != "finished":
+            verdict = "finished"  # a Contract changed during implementation is no finding by itself
         if look and not not_met:
             # what is left only the owner can see (a line no one played, a picture not shown, an Owner item): it lands
             # for the owner's one sitting, no redo

@@ -36,5 +36,6 @@ export default defineConfig(({ command }) => ({
   // one chunk: the in-chat widget inlines the build into a single html file
   build: { chunkSizeWarningLimit: 800, rolldownOptions: { output: { codeSplitting: false } } },
   server: { proxy: { "/api": { target: hub, changeOrigin: true } } },
-  test: { environment: "jsdom", setupFiles: ["./src/test-setup.ts"], include: ["src/**/*.test.{ts,tsx}"] },
+  // 30 s, not 5: check.py runs these beside a dozen Python test workers, and a file's first render can pass 5 s there
+  test: { environment: "jsdom", setupFiles: ["./src/test-setup.ts"], include: ["src/**/*.test.{ts,tsx}"], testTimeout: 30_000 },
 }));

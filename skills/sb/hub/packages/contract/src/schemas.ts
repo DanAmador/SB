@@ -418,6 +418,16 @@ export const TicketItem = z.strictObject({
    * folder): the landing's commits, the lock, the integrator's pid, log and report folder. Its fields are the
    * hub's own bookkeeping and may grow, so they are not listed. */
   integrate: z.record(z.string(), z.unknown()).optional(),
+  /** The keys of its wave (ticket 275), in order: the queued tickets of one map linked by blocked-by land together. */
+  wave: z.array(z.string()).optional(),
+  /** Its checks passed in a wave and it waits, not landed, for the wave's last ticket. */
+  wave_held: z.boolean().optional(),
+  /** Its own review found its work clean, so the ticket after it in the wave may start. */
+  wave_clean: z.boolean().optional(),
+  /** The review's look lines for it, kept until the wave lands and it resolves. */
+  wave_look: z.record(z.string(), z.unknown()).nullable().optional(),
+  /** The worktree of the wave's ticket before it, which its own worktree is cut from. */
+  wave_after: z.string().optional(),
   /** Queued for a Unity pass: its work is already in the main folder, so no worker runs; the integrator plays it. */
   integrate_only: z.boolean().optional(),
   /** Queued only to land its finished branch (ticket 345): no worker runs for it, and one repo's land one after the

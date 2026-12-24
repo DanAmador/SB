@@ -2194,7 +2194,8 @@ class Hub:
         kept = Hub._kept_by_stop(item)
         for f in ("retry", "digested", "runner", "pid", "pid_start", "result", "base_sha", "first_base", "resume", "stops",
                   "log_start", "fell", "checked", "verdict", "review", "redo", "stop_asked", "fails", "look", "unreviewed",
-                  "done_when_lock", "done_when_changed", "review_hold", "land_n"):
+                  "done_when_lock", "done_when_changed", "review_hold", "land_n",
+                  "wave_held", "wave_clean", "wave_look", "wave_after"):  # `wave` stays: it is built on the one before again
             item.pop(f, None)
         item.update(state="queued", note="", ended=None, tries=0, started=None, commit=None, **kept)
         return item
@@ -3393,7 +3394,8 @@ class Hub:
     # what a try, a night or a chat left on an item that says nothing about its landing: gone once it is queued to land
     LAND_DROPS = ("retry", "digested", "pid", "pid_start", "result", "resume", "stop_asked", "unreviewed", "look",
                   "done_when_changed", "review_hold", "integrate", "integrate_only", "integrate_ask", "done_ask", "unplayed",
-                  "unclosed", "bundle", "handed", "held", "waits", "check", "asks", "by")
+                  "unclosed", "bundle", "handed", "held", "waits", "check", "asks", "by",
+                  "wave", "wave_held", "wave_clean", "wave_look", "wave_after")  # you land it: it waits for no wave
 
     def queue_land(self, keys: Iterable[str] | None = None) -> LandReply:
         """Land finished work that is still on its hub branch (ticket 345): the named tickets', or with none named

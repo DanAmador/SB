@@ -497,6 +497,11 @@ class Dummy:
 
 # A value for each optional item key no recorded answer carries, shaped as the hub writes it (the comment names where).
 SAMPLES = {
+    "wave": ["repo/one#1", "repo/one#2"],  # hub_supervisor: the queued tickets of one chain, landing together (ticket 275)
+    "wave_held": True,  # hub_run: its checks passed, it waits for the wave's last ticket
+    "wave_clean": True,  # hub_supervisor: its own review found its work clean
+    "wave_look": {"look": "- It works.: look", "lines": ["- It works.: look"]},  # hub_supervisor: kept for its resolve
+    "wave_after": "/tmp/hub/worktrees/repo-one-001",  # hub_supervisor: the worktree of the ticket before it
     "recheck_due": True,  # hub_state fire_timer: its recheck timer fired
     "review_due": True,  # hub_state fire_timer: its review timer fired
     "fails": [{"model": "sonnet", "why": "check failed: pnpm test", "commit": None}],  # hub_run again()

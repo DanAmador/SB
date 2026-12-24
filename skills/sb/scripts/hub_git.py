@@ -286,16 +286,17 @@ def tree_of(home: str | Path, repo: str | Path, map_name: str, num: int | str) -
     return str(Path(home) / "worktrees" / "{}-{}".format(Path(repo).name, tag) / name), "sb/" + name
 
 
-def review_tree(home: str | Path, repo: str | Path, tag: str) -> tuple[str | None, str | None]:
+def review_tree(home: str | Path, repo: str | Path, tag: str, rev: str | None = None) -> tuple[str | None, str | None]:
     """A throwaway detached worktree of `repo`'s newest commit for a review to run in (ticket 98): a reviewer that
-    runs tests or tools there never touches the main checkout. (folder, None), or (None, why not)."""
+    runs tests or tools there never touches the main checkout. `rev`: the commit to open it at, default the newest (a
+    wave member's work is on its own branch, ticket 275). (folder, None), or (None, why not)."""
     folder = str(Path(home) / "review-trees" / "{}-{}".format(Path(repo).name, re.sub(r"[^A-Za-z0-9._-]+", "-", tag)))
     if Path(folder).exists():
         _git_run(repo, "worktree", "remove", "--force", folder)
         shutil.rmtree(folder, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
     Path(folder).parent.mkdir(parents=True, exist_ok=True)
-    rc, out, err = _git_run(repo, *NO_SUBMODULE_FETCH, "worktree", "add", "--quiet", "--detach", folder, "HEAD")
+    rc, out, err = _git_run(repo, *NO_SUBMODULE_FETCH, "worktree", "add", "--quiet", "--detach", folder, rev or "HEAD")
     if rc != 0:
         return None, err or out or "git worktree add failed"
     init_submodules(repo, folder)  # a review reads the submodule's code too

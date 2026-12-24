@@ -272,6 +272,10 @@ class BlameTest(RunnerCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(lambda: (self.repo / ".git" / "index.lock").unlink(missing_ok=True))
         self.lock = "unity:" + self.repo.name
+        # these tests are about one landing after another; a chain would land as one wave (ticket 275)
+        waves = mock.patch.object(sbqueue, "waves", lambda *a, **k: [])
+        waves.start()
+        self.addCleanup(waves.stop)
 
     def reverts(self):
         return git(self.repo, "log", "--format=%H", "--grep=Undoes-landing:", "HEAD").split()
