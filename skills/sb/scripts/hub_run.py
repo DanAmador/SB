@@ -1797,8 +1797,10 @@ class TicketRun:
                 return None
             other = self.stage_of(got.get("held_by"))
             if other:
+                self.hub.lock_given_up(by, "a stage holds it")
                 return kind.stage_wait(other)  # it may hold it long: no wait
             if time.time() >= end or self.stopping():
+                self.hub.lock_given_up(by, "gave up waiting")
                 return "{} is held by {}".format(key, got.get("held_by"))
             time.sleep(hub_git.LAND_LOCK_POLL)
 

@@ -17,6 +17,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, TypedDict, cast
+import hub_events
 
 import sbinbox
 import sbqueue
@@ -1157,6 +1158,14 @@ def cmd_state(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_events(a: argparse.Namespace) -> int:
+    """The hub's record (hub_events), read from the file itself: it answers with the hub down."""
+    since = a.since.timestamp() if a.since else None
+    for e in hub_events.read(_hub_home(), a.ticket, since):
+        print(json.dumps(e, ensure_ascii=False) if a.json else hub_events.words(e))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -1188,6 +1197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("--wait", {"type": float, "default": 600}))
     add("state")
     add("status")
+    add("events", ("--ticket", {}), ("--since", {"type": datetime.fromisoformat}), ("--json", {"action": "store_true"}))
     add("send", ("--to", {"required": True}), ("text", {}))
     add("queue", ("action", {"nargs": "?", "default": "show"}), ("rest", {"nargs": "*"}),
         ("--project", {}), ("--agent", {}), ("--model", {}), ("--name", {}), ("--prompt", {}),
@@ -1210,6 +1220,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.cmd == "status":
         return cmd_status(a)
+    if a.cmd == "events":
+        return cmd_events(a)
     if a.cmd == "serve":
         return hub_http.serve(a.port)
     if a.cmd == "close-off-check":

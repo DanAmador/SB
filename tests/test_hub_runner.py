@@ -3679,9 +3679,10 @@ class HubDownTest(unittest.TestCase):
 
     def start_once(self):
         """One start by the service, its output appended to the log as the LaunchAgent's StandardErrorPath does."""
-        with open(self.home / "com.sb.hub.log", "a") as log:
-            r = subprocess.run(["bash", str(SERVICE), "run", shutil.which("node"), str(self.server)], stdout=log,
-                               stderr=subprocess.STDOUT, env=self.env, timeout=60)
+        r = subprocess.run(["bash", str(SERVICE), "run", shutil.which("node"), str(self.server)],  # a pipe: read to
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env, timeout=60)  # the stamper's end
+        with open(self.home / "com.sb.hub.log", "ab") as log:
+            log.write(r.stdout)
         self.assertNotEqual(r.returncode, 0)
 
     def lan_state(self):
@@ -3715,7 +3716,9 @@ class HubDownTest(unittest.TestCase):
         for _ in range(3):
             self.start_once()
         log = (self.home / "com.sb.hub.log").read_text()
-        down = [l for l in log.splitlines() if l.startswith("sb hub: hub down: ")]
+        for line in log.splitlines():
+            self.assertRegex(line, r"^\d\d:\d\d:\d\d ")  # node's own crash lines too (ticket 203)
+        down = [l[9:] for l in log.splitlines() if l[9:].startswith("sb hub: hub down: ")]
         self.assertEqual(len(down), 1, log)
         self.assertIn("the server stopped 2 times", down[0])
         self.assertIn("Cannot find package 'sb-hub-missing-package'", down[0])

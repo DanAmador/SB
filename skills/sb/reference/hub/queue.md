@@ -400,3 +400,10 @@ Commands (`scripts/sbhub.py`):
 
 In chat: `sb_queue(add=["<map>#<num>"], remove=[…])` returns the queue as a few lines;
 `sb_board`'s text carries `queue: N queued, M running, ends about HH:MM`.
+
+**The record** (ticket 203): every step and every wait is one timed JSON line in `$SB_HUB_HOME/events.jsonl`, written
+by one locked writer (`scripts/hub_events.py`) and never deleted or rewritten: queued, started, worker ended, check,
+review, landing and closed per try; a change of what a queued ticket waits on; an `error` when one is queued with
+nothing running and no reason; hub start and stop with who asked; Unity down, up and dialog seen; lock waits; and what
+you did by hand. `sbhub.py events [--ticket K] [--since T] [--json]` prints it, also with the hub down. Nothing in the
+hub reads it to decide anything.

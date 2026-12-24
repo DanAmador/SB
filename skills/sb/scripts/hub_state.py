@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast, overload
 
+import hub_events
 import hub_history
 import sbinbox
 import sbqueue
@@ -647,6 +648,7 @@ class Hub:
         self.lock_refused: dict[str, tuple[str, str, float]] = {}
         # holder -> seconds its refused tries add up to: what a review waited for the Editor (Supervisor._review_over)
         self.lock_waited: dict[str, float] = {}
+        self.event_costs: dict[str, float] = {}  # ticket -> what it has cost, for its `closed` event (hub_events)
         self._scan_lock = threading.Condition()  # guards the _scan fields; never held while git runs
         # (when, the signature it was read for, unlanded_scan's rows)
         self._scan: tuple[float, tuple[Any, ...] | None, list[hub_git.UnlandedBranch] | None] = (0.0, None, None)
@@ -773,7 +775,9 @@ class Hub:
         q = self._data.get("queue") or {}
         for item in (q.get("items") or []) + (q.get("cleared") or []) + [
                 i for n in self._data.get("nights") or [] for i in n.get("items") or []]:
+            was = (item.get("stages") or [None])[-1]
             note_stage(item, now)
+            hub_events.moved(self.home, item, was, self.event_costs, self.now)
         if self.sole_writer:
             self._to_history()
         eid = getattr(self._ev, "id", None)
@@ -1573,25 +1577,41 @@ class Hub:
             return item["title"]
         return next((t.get("title") for t in self._tcache[1] or [] if sbqueue.key(t) == key), None)
 
+    def event(self, step: str, **fields: Any) -> None:
+        """One line of the hub's record (hub_events), at the hub's time."""
+        hub_events.append(self.home, step, clock=self.now, **fields)
+
+    def lock_given_up(self, by: str, why: str) -> None:
+        """A holder stops waiting for a lock it was refused."""
+        with self._lock:
+            last = self.lock_refused.pop(by, None)
+        if last:
+            self.event("lock wait ended", key=by, outcome="skipped", reason="{}: {}".format(last[0], why))
+
     def lock(self, key: str, by: str, landing: Mapping[str, Any] | None = None) -> LockReply:  # landing: hub_git's
         """`landing`: the hub's own landing that takes it (see TicketRun._land), kept with the lock so a restarted hub
         can undo a landing it left half done."""
         with self._lock:
             held = self._data["locks"].get(key)
             last = self.lock_refused.get(by)
-            if last and last[0] == key and self.now() - last[2] <= LOCK_TRY_GAP:  # it kept trying since
+            waiting = bool(last and last[0] == key and self.now() - last[2] <= LOCK_TRY_GAP)  # it kept trying since
+            if last and waiting:
                 self.lock_waited[by] = self.lock_waited.get(by, 0.0) + max(0.0, self.now() - last[2])
             if held and held["by"] != by:
                 self.lock_refused[by] = (key, held["by"], self.now())
+                if not waiting:
+                    self.event("lock wait begun", key=by, reason="{} held by {}".format(key, held["by"]))
                 return {"ok": False, "held_by": held["by"]}
             self.lock_refused.pop(by, None)
+            if waiting:
+                self.event("lock wait ended", key=by, outcome="done", reason=key)
             self._data["locks"][key] = {"by": by, "at": self.now(), **({"landing": landing} if landing else {})}
             self._save()
             return {"ok": True}
 
     def unlock(self, key: str, by: str) -> Ok:
+        self.lock_given_up(by, "it let go without taking it")
         with self._lock:
-            self.lock_refused.pop(by, None)
             held = self._data["locks"].get(key)
             if held and held["by"] == by:
                 del self._data["locks"][key]
@@ -2818,6 +2838,7 @@ class Hub:
         if fn is None:
             return 400, {"ok": False, "error": "unknown event kind: {}".format(row["kind"])}
         self._ev.id = row["id"]
+        code, out = 500, {}
         try:
             try:
                 out = dict(fn(self, row["payload"]))
@@ -2832,9 +2853,26 @@ class Hub:
                         self._save()  # the row's id is on record even when its change wrote nothing (a vault write)
             return code, out
         except Exception as e:
-            return 500, {"ok": False, "error": "{}: {}".format(type(e).__name__, e)}
+            code, out = 500, {"ok": False, "error": "{}: {}".format(type(e).__name__, e)}
+            return code, out
         finally:
             self._ev.id = None
+            self._hand_event(row, code, out)
+
+    def _hand_event(self, row: sbinbox.Event, code: int, out: Mapping[str, Any]) -> None:
+        """What a person did to the queue or the run, through the page or the CLI, as lines of the record."""
+        source, kind, d = row.get("source"), str(row.get("kind")), row.get("payload") or {}
+        if source not in ("page", "cli") or not kind.startswith(("queue/", "night/")):
+            return
+        step = "queue rm" if kind == "queue/remove" else kind.replace("/", " ").replace("_", " ")
+        keys = d.get("keys") if isinstance(d.get("keys"), list) else [d.get("key")]
+        more = ["{}={}".format(k, str(v)[:120]) for k, v in sorted(d.items())  # a job's whole prompt stays out
+                if k not in ("key", "keys", "version") and v is not None]
+        if code != 200:
+            more.append("refused: {}".format(out.get("error") or out.get("stale") or code))
+        for key in keys or [None]:
+            self.event(step, key=str(key) if key else None, outcome="done" if code == 200 else "failed",
+                       reason=", ".join(["by hand from the {}".format(source)] + more))
 
     def queue_stop(self, key: str, reason: str | None, version: int | None) -> QueueReply:
         """The owner's Stop: a running item, or one waiting to recheck (2026-12-07: a ticket whose Play froze Unity

@@ -1481,7 +1481,10 @@ class UnityKind(hub_kinds.PlainKind):
                     del q["unity_down"]
             q["version"] += 1
             sup.hub._save()
+        if not why and not first:
+            sup.hub.event("unity up", reason="{}: the Editor answers again".format(Path(repo).name))
         if why and first:  # one message per stretch of silence, not one per ticket
+            sup.hub.event("unity down", reason="{}: {}".format(Path(repo).name, why[:300]))
             print("sb hub: {}'s Unity does not answer: {}".format(Path(repo).name, why), file=sys.stderr, flush=True)
             threading.Thread(target=hub_http.notify, daemon=True, args=("sb hub: needs you", "{}: Unity is not answering ({}). "
                              "Nothing lands there until it does; the hub carries on by itself once it answers.".format(
@@ -1495,6 +1498,7 @@ class UnityKind(hub_kinds.PlainKind):
             q = sup.hub._data["queue"]
             downs = q.get("unity_down") or {}
             if str(repo) in downs:
+                sup.hub.event("unity up", reason="{}: the watchdog restarted the Editor".format(Path(repo).name))
                 del downs[str(repo)]
                 if not downs:
                     del q["unity_down"]
@@ -1573,6 +1577,7 @@ class UnityKind(hub_kinds.PlainKind):
             text = dialog_text(titles)
             if row is not None and row.get("note") == text:
                 return
+        sup.hub.event("dialog seen", reason="{}: {}".format(Path(repo).name, text))
         sup.hub.report({"agent": agent, "name": "Unity dialog in " + Path(repo).name, "role": "orchestrator",
                          "state": "needs you", "note": text})
         if row is None:

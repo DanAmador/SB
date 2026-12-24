@@ -177,11 +177,18 @@ fi
 
 listener() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
 
+note_stop() { # why: one `hub stop` line in the hub's record, before a kill the hub cannot write itself
+  "$PY" "$SCRIPTS/hub_events.py" stop "$HUB_HOME" "$1, asked by $(ps -o comm= -p "$PPID" 2>/dev/null || echo unknown)" || true
+}
+
 start() { # label, port
   if loaded "$1"; then
     # The hub ends its workers on SIGTERM; SIGKILL its own process first so they live on.
     local pid; pid="$(listener "$2")"
-    [ -n "$pid" ] && kill -9 "$pid"
+    if [ -n "$pid" ]; then
+      [ "$2" = "$HUB_PORT" ] && note_stop "sbhub_service.sh install over a running service"
+      kill -9 "$pid"
+    fi
     [ "$OS" = Linux ] || launchctl bootout "$DOMAIN/$1" 2>/dev/null || true
     sleep 1
   fi
@@ -202,6 +209,7 @@ free_port() { # port, --take-over flag
     exit 1
   fi
   echo "taking over port $1 from pid $pid (its workers keep running)"
+  [ "$1" = "$HUB_PORT" ] && note_stop "sbhub_service.sh install --take-over"
   kill -9 "$pid"
   sleep 1
 }
@@ -261,7 +269,9 @@ case "${1:-}" in
     for pair in com.sb.hub-lan:$LAN_PORT com.sb.hub:$HUB_PORT; do
       l=${pair%%:*} port=${pair##*:}
       if loaded $l; then
-        pid="$(listener $port)"; [ -n "$pid" ] && kill "$pid" && sleep 2
+        pid="$(listener $port)"
+        [ -n "$pid" ] && [ "$port" = "$HUB_PORT" ] && note_stop "sbhub_service.sh uninstall"
+        [ -n "$pid" ] && kill "$pid" && sleep 2
         if [ "$OS" = Linux ]; then
           systemctl --user stop "$l.service" 2>/dev/null || true
         else
@@ -286,6 +296,7 @@ case "${1:-}" in
     # The service's start (ticket 287): the hub's package links checked and repaired, a restart loop named in the
     # log and on the phone page ("hub down"), then the server in this process's place.
     shift
+    exec > >("$PY" "$SCRIPTS/hub_git.py" stamp) 2>&1  # every line of the log starts with its time (ticket 203)
     "$PY" "$SCRIPTS/hub_git.py" prestart "${SB_HUB_CHECKOUT:-$REPO}" || true  # SB_HUB_CHECKOUT: tests only
     exec "$@"
     ;;
@@ -293,6 +304,7 @@ case "${1:-}" in
     loaded com.sb.hub || { echo "sbhub_service: com.sb.hub is not installed; run install"; exit 1; }
     "$PY" "$SCRIPTS/hub_git.py" repair-links "$REPO" || true  # a service installed before ticket 287 has no run step
     pid="$(listener $HUB_PORT)"
+    [ -n "$pid" ] && note_stop "sbhub_service.sh restart"
     [ -n "$pid" ] && kill -9 "$pid"  # SIGKILL: the hub cannot end its workers; they live on and are adopted
     for _ in $(seq 1 30); do
       sleep 1

@@ -8,9 +8,11 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -317,6 +319,8 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     out = hub.agents_dismiss(d["agent"])
                 elif path == "/api/agents/clear-quiet":
                     out = hub.agents_clear_quiet()
+                    hub.event("board clear", outcome="done",
+                              reason="by hand from the page: {} quiet sessions".format(out["cleared"]))
                 elif path == "/api/review/now":
                     out = hub.review_now(d.get("map"))
                 elif path == "/api/agents/scan":
@@ -408,8 +412,27 @@ def hub_port_file(home: str | os.PathLike[str]) -> Path:
     return Path(home) / "hub.port"
 
 
+def start_reason(home: Path) -> str:
+    """Who or what asked for this start, and how the hub before it stopped when that was just now."""
+    asked = os.environ.pop("SB_HUB_ASKED", None)  # not passed on to the workers this hub starts
+    if not asked:
+        try:
+            r = subprocess.run(["ps", "-o", "command=", "-p", str(os.getppid())], capture_output=True, text=True,
+                               timeout=10)
+            parent = " ".join(r.stdout.split())[:160]
+        except (OSError, subprocess.SubprocessError):
+            parent = ""
+        asked = "started by " + (parent or "pid {}".format(os.getppid()))
+    stops = hub_rebuild.read_stops(home)
+    if stops and time.time() - stops[-1]["time"] < 600:
+        asked += "; after: {}".format(stops[-1].get("reason"))
+    return asked
+
+
 def serve(port: int) -> int:
     hub_base.stamp_stderr()  # every line of the hub's log starts with its time (ticket 224)
+    if stat.S_ISREG(os.fstat(1).st_mode) and not isinstance(sys.stdout, hub_base.StampedLog):
+        sys.stdout = hub_base.StampedLog(sys.stdout)  # type: ignore[assignment]  # serve.log; a pipe's reader matches the bare line
     home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
     other = hub_rebuild.pin_redirect(hub_git._git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel"), home)
     if other:  # a failed switch put the hub back on the previous build (ticket 135): run that one
@@ -427,6 +450,7 @@ def serve(port: int) -> int:
         return 1
     hub = hub_state.Hub(home)
     queue_lock: QueueLock = {"mine": True, "holder": "pid {}".format(os.getpid())}
+    hub.event("hub start", reason=start_reason(home))
     hub.queue_lock = queue_lock  # pyright: ignore[reportAttributeAccessIssue]  # Hub.queue_lock is None in untyped hub_state
     hub.sole_writer = True  # this hub holds the queue lock: no other copy writes state.json
     hub.save_async = True  # state.json is written on a thread of its own, never under the lock api/state needs

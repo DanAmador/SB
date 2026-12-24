@@ -89,7 +89,8 @@ def start_hub():
             # the system python, not uv's throwaway env: the hub outlives this server
             subprocess.Popen([shutil.which("python3") or sys.executable,
                               str(HERE / "sbhub.py"), "serve", "--port", str(PORT)],
-                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                             env={**os.environ, "SB_HUB_ASKED": "a session's sb MCP server, which found no hub"})
     except OSError:
         return False
     for _ in range(40):

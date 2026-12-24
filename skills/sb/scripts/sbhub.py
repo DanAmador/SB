@@ -74,6 +74,7 @@ and never fail a session when it is down.
                                       RunTicketResult); exit 0 when done. --item carries an earlier try's queue
                                       fields (tries, stops, retry, resume, base_sha, tree, branch, redo)
   sbhub.py run-ticket <map>#<num> ... --detach   start it in the background: prints its pid and files
+  sbhub.py events [--ticket K] [--since T] [--json]  the record of every step and wait (events.jsonl)
   sbhub.py run-ticket --status <pid>  a detached run: running, its worker, and its result once it ended
   sbhub.py hook                       read one Claude Code hook event on stdin and report it;
                                       always exits 0 (the hub-report mod runs this)

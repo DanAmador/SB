@@ -16,6 +16,7 @@ import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict, cast
+import hub_events
 
 
 # ---- a landed change to the hub's own code: the page is rebuilt (not in git) and the hub restarts itself ----
@@ -689,6 +690,7 @@ def stops_path(home: str | os.PathLike[str] | None = None) -> Path:
 
 def record_stop(reason: str, home: str | os.PathLike[str] | None = None) -> None:
     """The core is about to end on purpose: one line {time, reason, pid}. Never raises (it runs while ending)."""
+    hub_events.append(stops_path(home).parent, "hub stop", reason=reason)
     try:
         with open(stops_path(home), "a", encoding="utf-8") as f:
             f.write(json.dumps({"time": time.time(), "reason": reason, "pid": os.getpid()}) + "\n")

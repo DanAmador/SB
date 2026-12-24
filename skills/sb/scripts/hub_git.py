@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1449,7 +1450,8 @@ DOWN_FILE = "hub-down.json"
 STARTS_FILE = "hub-starts.json"
 START_MARK = "sb hub: starting the server"
 LOOP_STARTS, LOOP_S = 3, 120  # this many starts within LOOP_S seconds: the server is in a restart loop
-ERROR_LINE = re.compile(r"^[ \t]*[A-Za-z_.]*(?:Error|Exception)\b[^:\n]*:[^\n]*", re.M)
+STAMPED = re.compile(r"\d\d:\d\d:\d\d ")  # a log line that starts with its time (hub_base.StampedLog)
+ERROR_LINE = re.compile(r"^(?:\d\d:\d\d:\d\d )?([ \t]*[A-Za-z_.]*(?:Error|Exception)\b[^:\n]*:[^\n]*)", re.M)
 
 
 def hub_home(home: str | Path | None = None) -> Path:
@@ -1537,7 +1539,7 @@ def last_error(log: str | Path) -> str | None:
     except OSError:
         return None
     text = text.rsplit(START_MARK, 1)[-1]
-    found = [m.group(0).strip() for m in ERROR_LINE.finditer(text)]
+    found = [m.group(1).strip() for m in ERROR_LINE.finditer(text)]
     return found[-1][:400] if found else None
 
 
@@ -1586,8 +1588,30 @@ def prestart(root: str | Path, home: str | Path | None = None, out: TextIO | Non
     return why
 
 
+def stamp_stream(lines: Iterable[bytes], out: TextIO) -> None:
+    """Every line of `lines` written to `out` with its time before it (ticket 203); one that has its time goes as it
+    is. A write that fails is dropped: the server's pipe must never break."""
+    log = hub_base.StampedLog(out)
+    for raw in lines:
+        line = raw.decode("utf-8", "replace")
+        if not line.endswith("\n"):
+            line += "\n"
+        try:
+            to = out if STAMPED.match(line) else log
+            to.write(line)
+            to.flush()
+        except (OSError, ValueError):
+            pass
+
+
 def _main(argv: Sequence[str]) -> int:
-    """`hub_git.py prestart <checkout>` (the service's start) and `hub_git.py repair-links <checkout>` (restart's)."""
+    """`hub_git.py stamp` and `prestart <checkout>` (the service's start) and `hub_git.py repair-links <checkout>` (restart's)."""
+    if list(argv) == ["stamp"]:  # `run` sends the service's whole output through this
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # it ends when the server's side of the pipe closes
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        stamp_stream(iter(sys.stdin.buffer.readline, b""), sys.stdout)
+        return 0
+    hub_base.stamp_stderr()
     if len(argv) == 2 and argv[0] == "prestart":
         prestart(argv[1])
         return 0  # the server starts either way: a running hub is better than a guess about why it might not

@@ -165,6 +165,11 @@ def stage_still_runs(item: Mapping[str, Any]) -> bool:
     return bool(item.get("pid") and item.get("pid_start") and hub_agents._proc_start(item["pid"]) == item["pid_start"])
 
 
+def _reason(waits: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
+    """What a queued item waits on, for the record: a usage share creeping up is the same reason."""
+    return None if not waits else (waits.get("kind"), waits.get("with"), re.sub(r"\d+%", "%", str(waits.get("text"))))
+
+
 class Supervisor:
     """Runs tonight's queue, one pass per `tick()` (every TICK_EVERY s from `serve`; tests call it).
 
@@ -228,6 +233,7 @@ class Supervisor:
         self.tidy_on, self.tidy_async, self.tidy_at, self.tidying = False, False, 0.0, False
         # the board's quiet rows leave on their own every CLEAR_QUIET_EVERY (ticket 252), counted from the hub's start
         self.quiet_at = float(hub.now())
+        self.idle_unsaid: dict[str, int] = {}  # _set_waits: queued, nothing running, no reason -> calls in a row
         self._hub_fields()
 
     def _hub_fields(self) -> None:
@@ -3682,6 +3688,7 @@ class Supervisor:
                         hub_git.parallel_of(repo) if repo and hub_providers.usable_project(repo) else 1)
                 return par[repo]
             queued_paths = {}
+            idle: dict[str, int] = {}  # queued with nothing running and no reason, and in how many calls in a row
             changed = False
             keys = {x["key"] for x in items}
 
@@ -3746,7 +3753,16 @@ class Supervisor:
                         w = ("account", None, why[len("waits: "):] if why.startswith("waits: ") else
                              "no account has room right now")
                 new: Waits | None = {"kind": w[0], "with": w[1], "text": w[2]} if w else None
-                if i.get("waits") != new:
+                old = i.get("waits")
+                if _reason(old) != _reason(new):  # the record says each change of what it waits on (ticket 203)
+                    self.hub.event("waiting", key=i["key"], try_=(i.get("tries") or 0) + 1,
+                                   reason="{}: {}".format(new["kind"], new["text"]) if new else "nothing any more")
+                if new is None and not held and not self.stopped:  # seen twice in a row: the start pass had its turn
+                    idle[i["key"]] = self.idle_unsaid.get(i["key"], 0) + 1
+                    if idle[i["key"]] == 2:
+                        self.hub.event("error", key=i["key"], try_=(i.get("tries") or 0) + 1,
+                                       reason="queued, nothing is running and nothing says why it does not start")
+                if old != new:
                     if new:
                         i["waits"] = new
                     else:
@@ -3765,6 +3781,7 @@ class Supervisor:
                 if repo in autos:  # the page's time left and lanes go by at_once: the ceiling would promise too much
                     fits = hub_git.side_by_side([list(r.get("paths") or []) for r in here] + queued_paths.get(repo, []))
                     out[repo].update(auto=True, at_once=max(1, len(here), min(fits, at_once(repo))))
+            self.idle_unsaid = idle
             if q.get("repos") != out:
                 q["repos"], changed = out, True
             if changed:
