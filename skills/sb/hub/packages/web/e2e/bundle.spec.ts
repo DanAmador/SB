@@ -15,8 +15,7 @@ test.afterEach(async ({ request }) => {
 });
 
 test("a running bundle is one row; opened, it lists each ticket with its state", async ({ page }) => {
-  await page.goto("/next/?view=run");
-  const now = page.getByTestId("now-panel");
+  await page.goto("/next/?rt=running");
   const running = page.getByTestId("run-running");
   const row = running.getByTestId("bundle");
   await expect(row).toHaveCount(1);
@@ -33,20 +32,22 @@ test("a running bundle is one row; opened, it lists each ticket with its state",
   // none of the bundle's other tickets is a row of its own
   await expect(running.locator("ul[aria-label='Running now'] > li[data-key^='demo/batch']")).toHaveCount(1);
 
-  const queued = now.getByRole("region", { name: "Queued" });
-  const pair = queued.getByTestId("bundle");
-  await expect(pair.locator("summary")).toHaveText("batch pair · 2 tickets");
-  await pair.locator("summary").click();
-  await expect(pair.getByTestId("bundle-ticket")).toHaveText([/Batch D\s*waiting/, /Batch E\s*waiting/]);
+  // a ticket's title opens its sheet, as any ticket's does
   if (SHOTS) {
     mkdirSync(SHOTS, { recursive: true });
     await row.scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(SHOTS, "bundle-row-390.png") });
   }
-
-  // a ticket's title opens its sheet, as any ticket's does
   await lines.nth(1).getByRole("button", { name: "Show details" }).click();
   await expect(page).toHaveURL(/t=demo%2Fbatch%232/);
+
+  // the queued one, on the Queue tab
+  await page.goto("/next/?rt=queue");
+  const queued = page.getByTestId("queue-line");
+  const pair = queued.getByTestId("bundle");
+  await expect(pair.locator("summary")).toHaveText("batch pair · 2 tickets");
+  await pair.locator("summary").click();
+  await expect(pair.getByTestId("bundle-ticket")).toHaveText([/Batch D\s*waiting/, /Batch E\s*waiting/]);
 
   // the Run view's Maps tab draws the same one row
   await page.goto("/next/?rt=maps");

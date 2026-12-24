@@ -120,7 +120,7 @@ export function nightBlocks(state: State, ix: TicketIndex, scope: Scope = EVERYT
       counts,
       status: tallyStatus(items),
       line: statusLine(tallyStatus(items)),
-      open: counts.running + counts.checking + counts.landed + counts.short + counts.recheck > 0,
+      open: counts.running + counts.short + counts.recheck > 0,
       at: queuedMaps.indexOf(map),
     };
   });

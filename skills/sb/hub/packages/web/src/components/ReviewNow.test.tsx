@@ -33,35 +33,43 @@ const app = (landed: number, posts: string[] = [], rt: "maps" | "flow" = "maps")
     }
     return Promise.resolve(input.startsWith("/api/state") ? json(stateWith(landed)) : json({ ok: false }, 404));
   }));
-  // the button sits above Run's tabs, so every tab shows it
+  // the button drops down from Run's tabs, so every tab has it
   setLink({ view: "run", rt });
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
+};
+/** Opens the list the button is in. */
+const openReview = async (n: number): Promise<void> => {
+  fireEvent.click(await screen.findByRole("button", { name: `${String(n)} to review` }));
 };
 
 describe("the Review finished now button", () => {
   it("counts the finished, unreviewed tickets and says they are reviewed at their map's end", async () => {
     app(2);
+    await openReview(2);
     const b = await screen.findByRole("button", { name: "Review 2 finished now" });
     expect((b as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText("A map's finished tickets are reviewed when its run ends, or sooner: at 4 tickets, or after an hour.")).not.toBeNull();
   });
 
-  it("shows the count large at the top of Run, on the Flow tab too", async () => {
+  it("shows the count large, on the Flow tab too", async () => {
     app(2, [], "flow");
+    await openReview(2);
     await screen.findByRole("button", { name: "Review 2 finished now" });
     expect(screen.getByTestId("review-waiting").textContent).toBe("2");
     expect(screen.getByText("finished tickets wait for their review")).not.toBeNull();
   });
 
-  it("is off when nothing waits", async () => {
+  it("is not there when nothing waits", async () => {
     app(0);
-    const b = await screen.findByRole("button", { name: "Review finished now" });
-    expect((b as HTMLButtonElement).disabled).toBe(true);
+    await screen.findByTestId("run-head");
+    expect(screen.queryByRole("button", { name: /to review$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Review .*finished now$/ })).toBeNull();
   });
 
   it("posts to /api/review/now and shows the maps it started", async () => {
     const posts: string[] = [];
     app(2, posts);
+    await openReview(2);
     fireEvent.click(await screen.findByRole("button", { name: "Review 2 finished now" }));
     await screen.findByText("Review started on repo/one, repo/two.");
     expect(posts).toEqual(["/api/review/now"]);

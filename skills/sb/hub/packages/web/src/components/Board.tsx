@@ -170,7 +170,7 @@ function Loaded({ state, tickets, unread, down, why, lastOk }: { state: State; t
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
         ev.preventDefault();
         setDialog((d) => (d.kind === "command" ? { kind: "none" } : { kind: "command" }));
-      } else if (typing || ev.metaKey || ev.ctrlKey || ev.altKey || document.querySelector("[role=dialog], [data-row-menu]")) {
+      } else if (typing || ev.metaKey || ev.ctrlKey || ev.altKey || document.querySelector("[role=dialog]:not([data-docked]), [data-row-menu]")) {
         return;
       } else if (ev.key === "/") {
         // the search sits in Run's Queue tab: with none on the page, open that tab first
@@ -256,7 +256,7 @@ function Loaded({ state, tickets, unread, down, why, lastOk }: { state: State; t
           <Breadcrumb scope={scope} items={state.queue.items} />
           {down && <Offline lastOk={lastOk} why={why} />}
           {/* Home says how the run goes in its own first line: the phone's Now panel there would push what needs you off the first screen */}
-          {/* Run has it under its graph: what needs you and what runs come first there */}
+          {/* Run has the queue and what runs in tabs of its own */}
           {link.view === "history" && <NowPanel at="top" />}
           {state.queue_lock?.mine === false && (
             <div role="alert" className="flex items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
@@ -275,7 +275,7 @@ function Loaded({ state, tickets, unread, down, why, lastOk }: { state: State; t
             <HistoryView />
           </TabsContent>
         </main>
-        <NowPanel at="side" />
+        {link.view !== "run" && <NowPanel at="side" />}
         </div>
       </Tabs>
       <SidebarSheet tree={tree} scope={scope} open={menu} onOpenChange={setMenu} />

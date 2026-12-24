@@ -15,6 +15,7 @@ import type { QueueItem, TicketRow } from "@sb-hub/contract";
 import { addable, agentOf, ago, dur, firstLine, folder, itemProject, itemTitle, liveOf, mapTitle, openState, plainReason, projOf, type RowState, type TicketIndex } from "@/lib/board.ts";
 import { BADGE_TONE, canQueueAgain, hasLanded, itemStatus, type StatusTone } from "@/lib/status.ts";
 import { useTicketDetail } from "@/lib/hub.ts";
+import { useDocked } from "@/lib/dock.ts";
 import { setLink, useLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
 import { usedWords } from "@/lib/tries.ts";
@@ -67,7 +68,9 @@ export function sheetBadge(t: TicketRow | null, i: QueueItem | null, ix: TicketI
 
 export function DetailSheet(): React.JSX.Element {
   const { t } = useLink();
-  const open = t !== "";
+  // on Run's Flow tab the ticket opens beside the graph instead (FlowDesk)
+  const docked = useDocked();
+  const open = t !== "" && !docked;
   return (
     <Sheet
       open={open}
@@ -105,7 +108,7 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
 const obsidian = (u: string | undefined): string | null => (u?.startsWith("obsidian://") === true ? u : null);
 
 /** The panel is a digest: title, state, why in one line, checks and pictures, and the actions. Everything longer opens in Obsidian. */
-function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
+export function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element {
   const { state, ix, qv } = useBoard();
   const detail = useTicketDetail(itemKey);
   const t = ix.byKey.get(itemKey) ?? null;

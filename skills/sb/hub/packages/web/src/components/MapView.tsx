@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { useGraphLayout } from "@/lib/layout.ts";
 import { useBoard } from "./context.tsx";
 import { clearSelection, selected, tick, useSelection } from "@/lib/select.ts";
+import { Follow, pickedClass } from "./graphPick.tsx";
 import { MapHead } from "./MapHead.tsx";
 import { holdWords } from "@/lib/nightGraph.ts";
 import { TicketTable } from "./TicketTable.tsx";
@@ -168,6 +169,8 @@ export interface Data extends Record<string, unknown> {
   bands?: Band[] | undefined;
   /** The down graph: the card that shows while the pointer rests on the box. */
   tip?: Tip | null | undefined;
+  /** The run's graph by steps: the ticket's map, when it ran and who built it, between its title and its state. */
+  about?: React.ReactNode;
 }
 
 /** The bottom line of a run graph box while its ticket is worked on; nothing for the others. */
@@ -222,7 +225,6 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
         className={cn(
           "relative flex size-full flex-col justify-between rounded-lg border-2 px-2.5 py-1.5 text-left text-xs shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none",
           t === null ? "border-dashed border-border bg-background text-muted-foreground" : TONE[n.state],
-          n.state === "running" && "motion-safe:animate-pulse",
           ticked && "ring-4 ring-foreground/40",
           dim && "opacity-25",
           data.flash === true && "motion-safe:animate-[flash_1.2s_ease-out_1]",
@@ -236,9 +238,10 @@ export function Box({ data }: NodeProps<Node<Data>>): React.JSX.Element {
               {/* the live line takes the title's second line, unless the box is tall enough for both */}
               <span className={cn("leading-snug font-medium", live && n.h < NODE_H + 16 ? "line-clamp-1" : "line-clamp-2")}>{n.title}</span>
             </span>
-            <span className="flex w-full flex-col gap-1">
-              <span className="flex items-center gap-1 text-[10px] leading-none">
-                {t !== null && <StateGlyph s={n.state} />}
+            <span className={cn("flex w-full flex-col", data.about === undefined ? "gap-1" : "gap-0.5")}>
+              {data.about}
+              <span className="flex items-center gap-1 text-[10px] leading-3">
+                {t !== null && <span className={cn("inline-flex shrink-0", n.state === "running" && "motion-safe:animate-pulse")}><StateGlyph s={n.state} /></span>}
                 <span className={cn("truncate", n.state === "running" && "font-semibold")}>{data.foot ?? footOf(n, mins)}</span>
                 <Place n={n} />
               </span>
@@ -369,7 +372,10 @@ function Switch({ table }: { table: boolean }): React.JSX.Element {
   );
 }
 
-export function MapView({ map }: { map: string }): React.JSX.Element {
+/** `lit`: one agent's tickets, every other box steps back (Run's list of agents picks it). */
+export function MapView(props: { map: string; lit?: ReadonlySet<string> | null }): React.JSX.Element {
+  const { map } = props;
+  const lit = props.lit ?? null;
   const wheel = useWheelZoom();
   const q = useMapRoute(map);
   const link = useLink();
@@ -421,7 +427,7 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
   // `measured` keeps what React Flow knows of a box across a redraw: without it every redraw drops that until the box is
   // measured again, and meanwhile a box drag counts every box as covered and ticks them all
   const nodes: Node<Data>[] = layout.nodes.map((n) => ({
-    id: n.id, type: "box", position: { x: n.x, y: n.y }, width: n.w, height: n.h, measured: { width: n.w, height: n.h }, data: { n, map, ...footWith(n), mins: minsOf(n), dim: dimmed(n, pick), ticked: keys.has(keyOf(map, n.ticket ?? { num: -1 })) }, selected: n.ticket !== null && keys.has(keyOf(map, n.ticket)), draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
+    id: n.id, type: "box", position: { x: n.x, y: n.y }, width: n.w, height: n.h, measured: { width: n.w, height: n.h }, data: { n, map, ...footWith(n), mins: minsOf(n), dim: dimmed(n, pick) || (lit !== null && !lit.has(keyOf(map, n.ticket ?? { num: -1 }))), ticked: keys.has(keyOf(map, n.ticket ?? { num: -1 })) }, className: pickedClass(n.ticket !== null && link.t === keyOf(map, n.ticket)), selected: n.ticket !== null && keys.has(keyOf(map, n.ticket)), draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
   }));
   // an arrow into or out of a running box takes the accent, so the eye follows what the run feeds
   const edges: Edge[] = layout.edges.map((e) => {
@@ -484,6 +490,7 @@ export function MapView({ map }: { map: string }): React.JSX.Element {
             <Background gap={24} />
             <Controls showInteractive={false} />
             <ShowRunning ids={[...running]} />
+            <Follow id={link.t.startsWith(`${map}#`) ? link.t.slice(map.length + 1) : ""} />
           </ReactFlow>
           {menu !== null && !menu.id.startsWith("x:") && (
             <div role="menu" aria-label="Tick along the arrows" style={{ left: menu.x, top: menu.y }} className="absolute z-10 flex w-72 flex-col rounded-lg border bg-popover p-1 text-xs text-popover-foreground shadow-md">

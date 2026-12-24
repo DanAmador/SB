@@ -54,12 +54,15 @@ async function between(page: Page): Promise<void> {
 
 test("with no run live, the Now panel still shows the queued job and today's runs, and folds away", async ({ page }) => {
   await between(page);
-  await page.goto("/next/?view=run");
+  await page.goto("/next/?rt=running");
   await expect(page.getByTestId("run-head")).toContainText("No run is live");
   // the waiting close-off is nearly always there: the run head does not name it
   await expect(page.getByTestId("outside-run")).toHaveCount(0);
   const panel = page.getByRole("complementary", { name: "Now and next" });
   await expect(page.getByTestId("run-running")).toContainText("No worker is running.");
+  // Run has its own tabs for what the panel lists: the panel is Home's
+  await expect(panel).toHaveCount(0);
+  await page.goto("/next/");
   const queued = panel.getByRole("region", { name: "Queued" });
   // the close-off is one quiet line under the queue, not an item in it
   await expect(queued.getByRole("listitem")).toHaveCount(1);
@@ -87,15 +90,13 @@ test("with no run live, the Now panel still shows the queued job and today's run
   await expect(panel.getByRole("region", { name: "Queued" })).toContainText("Morning note at");
 });
 
-test("on a phone the Now panel is a fold under what runs", async ({ page }) => {
+test("on a phone the Now panel is a fold on History", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await between(page);
-  await page.goto("/next/?view=run");
+  await page.goto("/next/?view=history");
   await expect(page.getByRole("complementary", { name: "Now and next" })).toHaveCount(0);
   const fold = page.getByTestId("now-panel");
   await expect(fold.locator(":scope > summary")).toContainText("Now1 queued");
-  const [run, now] = await Promise.all([page.getByTestId("run-running").boundingBox(), fold.boundingBox()]);
-  expect(run && now && run.y < now.y).toBe(true);
   await expect(fold.getByRole("region", { name: "Queued" })).toContainText("Morning note at");
   await fold.locator(":scope > summary").click();
   await expect(fold.getByRole("region", { name: "Queued" })).toBeHidden();
@@ -125,11 +126,13 @@ for (const width of [1440, 375]) {
   test(`each running row and row in checks says model, program, state and time, at ${String(width)} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: width < 500 ? 800 : 900 });
     await running(page);
-    await page.goto("/next/?view=run");
+    await page.goto("/next/?rt=running");
     const list = page.getByRole("list", { name: "Running now" });
-    await expect(list.locator(":scope > li")).toHaveCount(5);
+    const checks = page.getByTestId("run-checks").getByRole("list");
+    await expect(list.locator(":scope > li")).toHaveCount(3);
+    await expect(checks.locator(":scope > li")).toHaveCount(2);
     const reads = async (key: string, model: string, program: string, state: string, time: RegExp, doing: string | RegExp): Promise<void> => {
-      const row = list.locator(`:scope > li[data-key='${key}']`);
+      const row = list.or(checks).locator(`:scope > li[data-key='${key}']`);
       await expect(row.getByTestId("who-model")).toHaveText(model);
       await expect(row.getByTestId("who-program")).toHaveText(program);
       await expect(row.getByTestId("row-state")).toHaveText(state);
@@ -212,7 +215,7 @@ test.describe("a queued row's Run next and Remove", () => {
   });
 
   const rowsOf = async (page: Page): Promise<Locator> => {
-    await page.goto("/next/?view=run");
+    await page.goto("/next/?rt=queue");
     const list = page.getByRole("region", { name: "Queued" }).getByRole("list").first();
     await expect(list.locator(":scope > li")).toHaveCount(5);
     await expect(list).toContainText("Lay the base");
@@ -295,7 +298,7 @@ test.describe("a queued row's Run next and Remove", () => {
     execFileSync("git", ["init", "-q", join(home, "Vault")]); // a job runs in a checkout
     await send("/api/queue/job", { project: join(home, "Vault"), prompt: "Tidy the shed", name: "tidy" });
     const job = (await queueOf()).items.find((i) => i.kind === "job")?.key ?? "";
-    await page.goto("/next/?view=run");
+    await page.goto("/next/?rt=queue");
     const list = page.getByRole("region", { name: "Queued" }).getByRole("list").first();
     const row = list.locator(`:scope > li[data-key='${job}']`);
     await row.hover();

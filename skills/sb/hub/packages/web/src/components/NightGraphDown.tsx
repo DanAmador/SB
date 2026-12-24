@@ -1,22 +1,25 @@
 /**
- * The run's graph, what Everything (or a project) shows where a map's own graph would: a timeline, a column per
- * project and a row per step, oldest at the top; the now line; the rows still to come drawn dashed; one Done box.
- * With the Horizontal graph layout setting it runs across instead: a band per project, oldest at the left.
+ * The run's graph, what Everything (or a project) shows where a map's own graph would: a frame per project and in it a
+ * row per step, each ticket below what it waits for, its times on its box (lib/nightGraphLayers.ts). With the Vertical
+ * setting it is a timeline instead: oldest at the top, the now line, the rows still to come dashed, one Done box.
  * Map chips above it show or hide each map. Below 768 px it is a list grouped by map. It reads the queue the page
  * already polls, so a box changes in place when its ticket does.
  */
-import { IconArrowUpRight, IconChevronDown, IconChevronRight, IconFlag, IconFocus2, IconStack2, IconTopologyStar3 } from "@tabler/icons-react";
-import { Background, Controls, Handle, MarkerType, MiniMap, Panel, Position, ReactFlow, useReactFlow, type Edge, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { IconArrowUpRight, IconChevronDown, IconChevronRight, IconFilter, IconFlag, IconFocus2, IconFocusCentered, IconLoader2, IconRobot, IconStack2, IconTopologyStar3 } from "@tabler/icons-react";
+import { Background, BaseEdge, Controls, Handle, MarkerType, MiniMap, Panel, Position, ReactFlow, useReactFlow, useStore, type Edge, type EdgeProps, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type * as React from "react";
-import type { MapTicket, Night, QueueItem } from "@sb-hub/contract";
+import type { MapTicket } from "@sb-hub/contract";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { agentLabel, workerOf } from "@/lib/crew.ts";
 import { useMapRoutes } from "@/lib/hub.ts";
-import { setLink } from "@/lib/link.ts";
+import { setLink, useLink } from "@/lib/link.ts";
 import { liveItems } from "@/lib/night.ts";
 import { NODE_H, NODE_W, type MapNode } from "@/lib/map.ts";
 import { atOnceOf, CLOCK_W, DONE_ID, focusOf, frozenInfo, HEAD, infoOf, nightGraph, spanOf, stageTip, type NightBox, type NightDone, type NightFold, type NightFoldable, type NightFrame, type NightMemo } from "@/lib/nightGraph.ts";
-import * as A from "@/lib/nightGraphAcross.ts";
+import { roundedPath, chainOf, type Link, type Point } from "@/lib/layers.ts";
+import { LAYER_H, layerGraph, STEP_W, type LayerBox, type LayerEdge, type LayerStep } from "@/lib/nightGraphLayers.ts";
 import { useGraphLayout } from "@/lib/layout.ts";
 import { useWheelZoom } from "@/lib/wheel.ts";
 import { cn } from "@/lib/utils";
@@ -25,10 +28,11 @@ import { ProjectChips, ScrollRow, tally } from "./bits.tsx";
 import { Box, StateGlyph, TONE, useWide, type Data } from "./MapView.tsx";
 import { useNow } from "./QuestionCard.tsx";
 import { useBoard } from "./context.tsx";
-import { MapReviews } from "./RunControls.tsx";
+import { Follow, pickedClass } from "./graphPick.tsx";
+import type { NightGraphProps } from "./NightGraph.tsx";
 
 /** The queue item as the map graph's node: the same box, drawn by the same code. */
-function nodeOf(b: NightBox | A.NightBox, w: number, h: number): MapNode {
+function nodeOf(b: NightBox, w: number, h: number): MapNode {
   const item = b.item;
   const num = Number(/#(\d+)$/.exec(b.id)?.[1] ?? 0);
   const ticket: MapTicket = {
@@ -41,13 +45,11 @@ function nodeOf(b: NightBox | A.NightBox, w: number, h: number): MapNode {
 interface TextData extends Record<string, unknown> {
   text: string;
   now?: boolean;
-  /** Horizontal layout: the time sits in the strip along the top, centred on its line. */
-  across?: boolean;
 }
-/** A row's clock time, at its left (or, horizontal, a step's time along the top). */
+/** A row's clock time, at its left. */
 function Clock({ data }: NodeProps<Node<TextData>>): React.JSX.Element {
   return (
-    <div className={cn("flex size-full items-center text-xs whitespace-nowrap tabular-nums", data.across === true && "justify-center", data.now === true ? "font-semibold text-brand" : "text-muted-foreground")}>{data.text}</div>
+    <div className={cn("flex size-full items-center text-xs whitespace-nowrap tabular-nums", data.now === true ? "font-semibold text-brand" : "text-muted-foreground")}>{data.text}</div>
   );
 }
 interface FrameData extends Record<string, unknown> {
@@ -78,23 +80,22 @@ function Head({ data }: NodeProps<Node<FrameData>>): React.JSX.Element {
     </div>
   );
 }
-/** The now line, across every column (or, horizontal, down through every band). */
-function Now({ data }: NodeProps<Node<{ across?: boolean }>>): React.JSX.Element {
+/** The now line, across every column. */
+function Now(): React.JSX.Element {
   return (
     <div className="relative size-full" aria-hidden>
-      <div className={data.across === true ? "absolute inset-y-0 left-1/2 border-l-2 border-brand" : "absolute inset-x-0 top-1/2 border-t-2 border-brand"} />
+      <div className="absolute inset-x-0 top-1/2 border-t-2 border-brand" />
     </div>
   );
 }
 interface DoneData extends Record<string, unknown> {
   d: NightDone;
-  across?: boolean;
 }
 /** Where every project's last ticket points: finished out of the night's total. */
 function Done({ data }: NodeProps<Node<DoneData>>): React.JSX.Element {
   return (
     <>
-      <Handle type="target" position={data.across === true ? Position.Left : Position.Top} isConnectable={false} className="!pointer-events-none !opacity-0" />
+      <Handle type="target" position={Position.Top} isConnectable={false} className="!pointer-events-none !opacity-0" />
       <div data-testid="night-done" className="flex size-full flex-col justify-center gap-0.5 rounded-lg border-2 border-foreground bg-card px-3 text-sm">
         <span className="flex items-center gap-1.5 font-semibold">
           <IconFlag className="size-4" aria-hidden />
@@ -139,12 +140,97 @@ function Fold({ data }: NodeProps<Node<FoldData>>): React.JSX.Element {
     </>
   );
 }
-const nodeTypes = { box: Box, clock: Clock, head: Head, now: Now, done: Done, fold: Fold };
+interface RunData extends Data {
+  /** The agent of its newest try, and the model it ran. */
+  worker?: { readonly name: string; readonly model: string | null } | null;
+}
+/** One step's row behind its boxes: its number, when it ran and how much of it is done, at the frame's left. */
+function Step({ data }: NodeProps<Node<{ s: LayerStep }>>): React.JSX.Element {
+  const { s } = data;
+  return (
+    <div data-testid="night-step" className="flex size-full flex-col justify-center gap-0.5 rounded-lg bg-foreground/5 px-4 text-xs text-muted-foreground tabular-nums">
+      <span className="text-sm font-semibold text-foreground">{s.name}</span>
+      {s.times.map((t) => <span key={t} className="whitespace-nowrap">{t}</span>)}
+      <span className="whitespace-nowrap">{`${String(s.done)} of ${String(s.total)} done`}</span>
+    </div>
+  );
+}
+/** An arrow on the way the layout found for it: down, sideways between two rows, down again. */
+function Way({ id, data, style, markerEnd }: EdgeProps<Edge<{ points: Point[] }>>): React.JSX.Element {
+  return <BaseEdge id={id} path={roundedPath(data?.points ?? [])} {...(style && { style })} {...(markerEnd !== undefined && { markerEnd })} />;
+}
+/** A box's own lines in the steps: its map, then its times and its agent (a running one's live line names it). */
+function About({ b, worker }: { b: LayerBox; worker: RunData["worker"] }): React.JSX.Element {
+  return (
+    <>
+      {b.mapTitle !== "" && (
+        <span className="flex items-center gap-1 text-[10px] leading-3 opacity-80">
+          <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: b.hue }} aria-hidden />
+          <span className="truncate">{b.mapTitle}</span>
+        </span>
+      )}
+      <span className="flex items-center gap-1 text-[10px] leading-3 tabular-nums">
+        {b.time !== "" && <span data-testid="box-time" className="shrink-0 font-medium">{b.time}</span>}
+        {worker != null && b.item.state !== "running" && <span data-testid="box-agent" className="truncate opacity-80">{[agentLabel(worker.name), worker.model].filter(Boolean).join(" · ")}</span>}
+      </span>
+    </>
+  );
+}
+/** The box every graph draws, with the agent that works (or worked) on it on its top edge. */
+function RunBox(p: NodeProps<Node<RunData>>): React.JSX.Element {
+  const w = p.data.worker ?? null;
+  return (
+    <>
+      <Box {...p} />
+      {w !== null && p.data.about === undefined && (
+        <span data-testid="box-agent" className={cn("pointer-events-none absolute -top-2.5 right-2 inline-flex h-5 max-w-[80%] items-center gap-1 rounded-full border bg-card px-1.5 text-[11px] leading-none text-foreground", p.data.dim === true && "opacity-25")}>
+          <IconRobot className="size-3 shrink-0" aria-hidden />
+          <span className="truncate">{[agentLabel(w.name), w.model].filter(Boolean).join(" · ")}</span>
+        </span>
+      )}
+    </>
+  );
+}
+const nodeTypes = { box: RunBox, clock: Clock, head: Head, now: Now, done: Done, fold: Fold, step: Step };
+const edgeTypes = { way: Way };
+/** Where a step's box takes and gives its arrows, said outright: they draw at once, before any box is measured. */
+const HANDLES = [
+  { type: "target" as const, position: Position.Top, x: NODE_W / 2, y: 0, width: 1, height: 1 },
+  { type: "source" as const, position: Position.Bottom, x: NODE_W / 2, y: LAYER_H, width: 1, height: 1 },
+];
+/** A row's name at the graph's left edge, in the gap above the row, once its own label has scrolled out on that side. */
+function StepNames({ steps }: { steps: readonly LayerStep[] }): React.JSX.Element {
+  const [x, y, zoom] = useStore((s) => s.transform);
+  const height = useStore((s) => s.height);
+  const left = -x / zoom;
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-0 z-4 overflow-hidden">
+      {steps.filter((s) => s.x + STEP_W / 2 < left && s.x + s.w > left && s.y * zoom + y > 0 && s.y * zoom + y < height).map((s) => (
+        <span key={s.id} data-testid="step-name" className="absolute left-1 rounded bg-foreground px-1.5 text-[11px] leading-4 whitespace-nowrap text-background tabular-nums" style={{ top: s.y * zoom + y - 18 }}>
+          <span className="font-semibold">{s.name}</span>
+          {s.times.length > 0 && ` · ${s.times.join(" ")}`}
+        </span>
+      ))}
+    </div>
+  );
+}
+/** Centres again as each map's links come in, which moves boxes to their steps; not once the owner has moved the view. */
+function Recentre({ read, moved, centre }: { /** How many maps have been read. */ read: number; moved: React.RefObject<boolean>; centre: (rf: ReactFlowInstance) => void }): null {
+  const rf = useReactFlow();
+  const last = useRef(centre);
+  useEffect(() => { last.current = centre; }, [centre]);
+  useEffect(() => {
+    // after the graph has taken the new boxes
+    const t = setTimeout(() => { if (!moved.current) last.current(rf); }, 50);
+    return () => { clearTimeout(t); };
+  }, [read, moved, rf]);
+  return null;
+}
 
 /** One switch per map with two or more queued tickets: folded into one box, or shown one by one. */
 function FoldChips({ maps, toggle }: { maps: readonly NightFoldable[]; toggle: (map: string) => void }): React.JSX.Element {
   return (
-    <ScrollRow label="Queued" className="text-xs">
+    <ScrollRow label="Queued" className="flex-wrap text-xs">
       <span className="px-1 font-semibold text-muted-foreground">Queued</span>
       {maps.map((m) => (
         <button
@@ -172,7 +258,7 @@ function Chips({ frames, hide, fit }: { frames: readonly NightFrame[]; hide: (ma
   const order = [...new Set(frames.map(projectOf))];
   const sorted = order.flatMap((p) => frames.filter((f) => projectOf(f) === p));
   return (
-    <ScrollRow label="Maps" className="text-xs">
+    <ScrollRow label="Maps" className={cn("text-xs", fit !== undefined && "flex-wrap")}>
       {sorted.map((f, n) => (
         <span key={f.id} className="inline-flex shrink-0 items-center gap-1.5">
           {projectOf(f) !== "" && (n === 0 || projectOf(sorted[n - 1] ?? f) !== projectOf(f)) && (
@@ -235,6 +321,68 @@ function FlowChips({ frames, hide, boxes }: { frames: readonly NightFrame[]; hid
   return <Chips frames={frames} hide={hide} fit={fit} />;
 }
 
+/** The narrowest zoom a box still reads at: the graph opens no smaller. */
+const READ_ZOOM = 0.75;
+
+/** The graph's own size on the page. */
+interface Room {
+  w: number;
+  h: number;
+}
+/**
+ * Brings what runs now into view, big enough to read: every running box when they fit, else the project with the most,
+ * else its first. Of two projects with as many, the one whose tickets have arrows. Counted from the boxes themselves: the graph may still hold the places of the build before.
+ */
+function showRunning(rf: Pick<ReactFlowInstance, "setCenter">, running: readonly NightBox[], linked: ReadonlySet<string>, room: Room, duration = 0): void {
+  const by = new Map<string, NightBox[]>();
+  for (const b of running) by.set(b.project, [...(by.get(b.project) ?? []), b]);
+  const joined = (bs: readonly NightBox[]): number => bs.filter((b) => linked.has(b.id)).length;
+  const most = [...by.values()].reduce((a, b) => (b.length > a.length || (b.length === a.length && joined(b) > joined(a)) ? b : a), []);
+  const around = (bs: readonly NightBox[]) => {
+    const [x, y] = [Math.min(...bs.map((b) => b.x)), Math.min(...bs.map((b) => b.y))];
+    const [w, h] = [Math.max(...bs.map((b) => b.x + NODE_W)) - x, Math.max(...bs.map((b) => b.y + b.h)) - y];
+    return { x: x + w / 2, y: y + h / 2, zoom: room.w > 0 && room.h > 0 ? Math.min(1, (0.8 * room.w) / w, (0.8 * room.h) / h) : 0.85 };
+  };
+  const views = [running, most, most.slice(0, 1)].map(around);
+  const v = views.find((o) => o.zoom >= READ_ZOOM) ?? views[2];
+  if (v !== undefined) void rf.setCenter(v.x, v.y, { zoom: Math.max(READ_ZOOM, v.zoom), duration });
+}
+
+/** The graph's own bar: what runs now, and which maps show. */
+function GraphBar({ unread, running, linked, room, frames, hide, boxes, chips, folds }: { /** Maps whose links are still on their way. */ unread: number; running: readonly NightBox[]; linked: ReadonlySet<string>; room: () => Room; frames: readonly NightFrame[]; hide: (map: string) => void; boxes: readonly NightBox[]; chips: React.JSX.Element; folds: React.JSX.Element | null }): React.JSX.Element {
+  const rf = useReactFlow();
+  const off = frames.filter((f) => f.hidden).length;
+  const pill = "inline-flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-xs shadow-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
+  return (
+    <Panel position="top-left" className="!m-3 flex items-center gap-2">
+      {running.length > 0 && (
+        <button type="button" className={pill} onClick={() => { showRunning(rf, running, linked, room(), 300); }}>
+          <IconFocusCentered className="size-3.5" aria-hidden />
+          Show running
+        </button>
+      )}
+      <Popover>
+        <PopoverTrigger className={pill}>
+          <IconFilter className="size-3.5" aria-hidden />
+          Choose maps
+          {off > 0 && <span className="text-warn">{`${String(off)} hidden`}</span>}
+        </PopoverTrigger>
+        <PopoverContent align="start" aria-label="Choose maps" className="flex max-h-[60dvh] w-[min(44rem,calc(100vw-2rem))] flex-col gap-3 overflow-y-auto">
+          {chips}
+          <FlowChips frames={frames} hide={hide} boxes={boxes} />
+          {folds}
+        </PopoverContent>
+      </Popover>
+      {unread > 0 && (
+        <span role="status" className="inline-flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-xs text-muted-foreground shadow-sm">
+          <IconLoader2 className="size-3.5 motion-safe:animate-spin" aria-hidden />
+          {`Reading the links of ${String(unread)} ${unread === 1 ? "map" : "maps"}`}
+        </span>
+      )}
+    </Panel>
+  );
+}
+
 function List({ frames }: { frames: readonly NightFrame[] }): React.JSX.Element {
   return (
     <div data-testid="night-list" className="flex flex-col gap-4">
@@ -281,16 +429,16 @@ function List({ frames }: { frames: readonly NightFrame[] }): React.JSX.Element 
 const ARROW = { type: MarkerType.ArrowClosed, width: 16, height: 16 } as const;
 /** The room a project's frame leaves around its boxes. */
 const FRAME_PAD = 12;
-/** Horizontal: a clock label's width, centred on its time. */
-const TICK_W = 88;
 
 /**
  * The live run's graph, or the graph of the run it is given (History's). An ended run is `frozen`: it draws from what
  * it kept (its maps' order, its repos' limits, its end time and each ticket's arrows), never from today's queue.
  * Either narrows to the sidebar's pick.
  */
-export function NightGraphDown({ items: given, title, frozen }: { items?: readonly QueueItem[]; title?: string; frozen?: Pick<Night, "maps" | "repos" | "ended"> }): React.JSX.Element | null {
+export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: NightGraphProps): React.JSX.Element | null {
+  const lit = rest.lit ?? null;
   const wheel = useWheelZoom();
+  const picked = useLink().t;
   const { state, tickets, scope, ix } = useBoard();
   const wide = useWide();
   const live = liveItems(state.queue, state);
@@ -301,7 +449,13 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
   const needRoutes = frozen === undefined || items.some((i) => i.kind === "ticket" && i.after === undefined);
   const routes = useMapRoutes(needRoutes ? maps : []);
   const data = routes.map((r) => r.data);
-  const info = useMemo(() => (frozen === undefined ? infoOf(data, tickets ?? []) : frozenInfo(items, infoOf(data, tickets ?? []))), [frozen, items, data, tickets]);
+  const read = routes.filter((r) => !r.isPending).length;
+  const moved = useRef(false);
+  // a live ticket whose map is not read yet tells the links it kept when it started, as every ticket of an ended run does
+  const info = useMemo(() => {
+    const known = new Set(data.flatMap((m) => (m === undefined ? [] : [m.map])));
+    return frozenInfo(frozen === undefined ? items.filter((i) => i.kind === "ticket" && !known.has(i.key.replace(/#\d+$/, ""))) : items, infoOf(data, tickets ?? []));
+  }, [frozen, items, data, tickets]);
   const repos = frozen === undefined ? state.queue.repos : frozen.repos;
   const atOnce = useMemo(() => atOnceOf(repos), [repos]);
   // the clock of the steps to come moves once a minute; an ended run's stands at its end
@@ -326,15 +480,16 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
     });
   };
   // the columns (bands) keep their order and size, so an update moves nothing that stays
-  const across = useGraphLayout() === "horizontal";
-  const [memo] = useState(() => new Map<"v" | "h", NightMemo | A.NightMemo>());
-  const g = useMemo(() => {
+  const steps = useGraphLayout() !== "timeline";
+  const [memo] = useState(() => new Map<boolean, NightMemo>());
+  const drawn = useMemo(() => {
     const input = { items, maps: order ?? [], info, scope, hidden, atOnce, now: minute };
-    return across ? { across: true as const, ...A.nightGraph({ ...input, prev: memo.get("h") }) } : { across: false as const, ...nightGraph({ ...input, fold: true, open, prev: memo.get("v") }) };
-  }, [across, items, order, info, scope, hidden, open, atOnce, minute, memo]);
+    return steps ? { steps: true as const, g: layerGraph({ ...input, prev: memo.get(true) }) } : { steps: false as const, g: nightGraph({ ...input, fold: true, open, prev: memo.get(false) }) };
+  }, [steps, items, order, info, scope, hidden, open, atOnce, minute, memo]);
+  const g = drawn.g;
   useEffect(() => {
-    memo.set(g.across ? "h" : "v", g.memo);
-  }, [g, memo]);
+    memo.set(steps, g.memo);
+  }, [steps, g, memo]);
   // a box flashes when its state changes after the graph has shown
   const [settled, setSettled] = useState(false);
   useEffect(() => {
@@ -348,86 +503,118 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
     for (const b of g.boxes) last.set(b.id, b.item.state);
   }, [g, last]);
 
+  // the arrows of the ticket pointed at, else of the open one: the whole chain before it and after it
+  const [over, setOver] = useState("");
+  const chain = useMemo(() => {
+    if (!drawn.steps) return null;
+    const id = drawn.g.boxes.some((b) => b.id === over) ? over : picked;
+    const links = drawn.g.edges.map((e): Link => [e.from, e.to]);
+    return links.some((l) => l.includes(id)) ? chainOf(links, id) : null;
+  }, [drawn, over, picked]);
+
   // every project of the run, whatever the page is narrowed to, so another one is a click away
   const projects = tally(items.map((i) => itemProject(i, ix.byKey.get(i.key))));
-  const chips = <ProjectChips counts={projects} label="Projects in the run" />;
-  if (g.frames.length === 0) return scope.project !== "" && projects.length > 0 ? chips : null;
+  // a wide screen's sidebar is always open and picks the project: the chips are for a screen without it
+  const chips = <div className="contents lg:hidden"><ProjectChips counts={projects} label="Projects in the run" /></div>;
+  if (g.frames.length === 0) return scope.project !== "" && projects.length > 0 ? <div className="flex flex-col gap-3">{chips}{empty}</div> : (empty ?? null);
   const fixed = { draggable: false, connectable: false, selectable: false, focusable: false } as const;
-  const boxNode = (b: NightBox | A.NightBox, w: number, h: number): Node<Data> => ({
-    id: b.id, type: "box", position: { x: b.x, y: b.y }, width: w, height: h, draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" },
-    data: { n: nodeOf(b, w, h), map: b.map, ...(b.place === null && { foot: b.foot }), key: b.id, report: b.report, flash: changed.has(b.id), hue: b.hue, dashed: b.phase === "next", ...("bands" in b && { bands: b.bands }), tip: stageTip(b.item, minute), ...(frozen === undefined && { item: b.item }) },
+  const boxNode = (b: NightBox, w: number, h: number): Node<RunData> => ({
+    id: b.id, type: "box", position: { x: b.x, y: b.y }, width: w, height: h, draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" }, className: pickedClass(picked === b.id),
+    data: { dim: lit !== null && !lit.has(b.id), worker: workerOf(b.item, minute), n: nodeOf(b, w, h), map: b.map, ...(b.place === null && { foot: b.foot }), key: b.id, report: b.report, flash: changed.has(b.id), hue: b.hue, dashed: b.phase === "next", bands: b.bands, tip: stageTip(b.item, minute), ...(frozen === undefined && { item: b.item }) },
   });
-  const doneNode = (d: NightDone): Node => ({ id: DONE_ID, type: "done", position: { x: d.x, y: d.y }, width: NODE_W, height: NODE_H, data: { d, across: g.across }, ...fixed });
-  const nodes: Node[] = g.across ? [
-    ...g.bands.map((c): Node => {
-      const its = g.boxes.filter((b) => b.project === c.project);
-      return {
-        id: `head:${c.project}`, type: "head", position: { x: A.LEFT - FRAME_PAD, y: c.y }, width: g.right - A.LEFT + 2 * FRAME_PAD, height: c.h,
-        data: { text: c.project, ids: its.map((b) => b.id) }, zIndex: -1, style: { pointerEvents: "none" }, ...fixed,
-      };
-    }),
-    ...g.ticks.map((r): Node => ({ id: `clock:${String(r.tick)}`, type: "clock", position: { x: r.x - TICK_W / 2, y: 0 }, width: TICK_W, height: A.CLOCK_H - 8, data: { text: r.clock, now: r.phase === "now", across: true }, ...fixed })),
-    ...(g.nowX !== null ? [{ id: "now", type: "now", position: { x: g.nowX - 6, y: A.CLOCK_H - 8 }, width: 12, height: g.bottom - A.CLOCK_H + 8, data: { across: true }, zIndex: -1, ...fixed } satisfies Node] : []),
-    ...g.boxes.map((b) => boxNode(b, b.w, NODE_H)),
-    ...(g.done !== null ? [doneNode(g.done)] : []),
+  const doneNode = (d: NightDone): Node => ({ id: DONE_ID, type: "done", position: { x: d.x, y: d.y }, width: NODE_W, height: NODE_H, data: { d }, ...fixed });
+  const headNode = (project: string, ids: string[], x: number, width: number, height: number): Node => ({
+    id: `head:${project}`, type: "head", position: { x, y: 0 }, width, height, data: { text: project, ids }, zIndex: -1, style: { pointerEvents: "none" }, ...fixed,
+  });
+  const stepBox = (b: LayerBox): Node<RunData> => {
+    const n = boxNode(b, NODE_W, LAYER_H);
+    return { ...n, handles: HANDLES, data: { ...n.data, about: <About b={b} worker={n.data.worker} /> } };
+  };
+  const nodes: Node[] = drawn.steps ? [
+    ...drawn.g.columns.map((c): Node => headNode(c.project, c.ids, c.x, c.w, c.h)),
+    ...drawn.g.steps.map((s): Node => ({ id: `step:${s.id}`, type: "step", position: { x: s.x, y: s.y }, width: s.w, height: s.h, data: { s }, zIndex: -1, style: { pointerEvents: "none" }, ...fixed })),
+    ...drawn.g.boxes.map(stepBox),
   ] : [
-    ...g.columns.map((c): Node => {
-      const its = g.boxes.filter((b) => b.project === c.project);
-      const folds = g.folds.filter((f) => f.project === c.project);
+    ...drawn.g.columns.map((c): Node => {
+      const its = drawn.g.boxes.filter((b) => b.project === c.project);
+      const folds = drawn.g.folds.filter((f) => f.project === c.project);
       const bottom = Math.max(HEAD, ...its.map((b) => b.y + b.h), ...folds.map((f) => f.y + NODE_H)) + FRAME_PAD;
       return {
         id: `head:${c.project}`, type: "head", position: { x: c.x - FRAME_PAD, y: 0 }, width: c.w + 2 * FRAME_PAD, height: bottom,
         data: { text: c.project, ids: [...its.map((b) => b.id), ...folds.map((f) => f.id)] }, zIndex: -1, style: { pointerEvents: "none" }, ...fixed,
       };
     }),
-    ...g.rows.map((r): Node => ({ id: `clock:${String(r.row)}`, type: "clock", position: { x: 0, y: r.y }, width: CLOCK_W - 12, height: NODE_H, data: { text: r.clock, now: r.phase === "now" }, ...fixed })),
-    ...(g.nowY !== null ? [{ id: "now", type: "now", position: { x: 0, y: g.nowY - 6 }, width: Math.max(CLOCK_W + NODE_W, spanOf(g)), height: 12, data: {}, zIndex: -1, ...fixed } satisfies Node] : []),
-    ...g.boxes.map((b) => boxNode(b, NODE_W, b.h)),
-    ...g.folds.map((f): Node<FoldData> => ({ id: f.id, type: "fold", position: { x: f.x, y: f.y }, width: NODE_W, height: NODE_H, draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" }, data: { f, open: toggle, hue: f.hue } })),
-    ...(g.done !== null ? [doneNode(g.done)] : []),
+    ...drawn.g.rows.map((r): Node => ({ id: `clock:${String(r.row)}`, type: "clock", position: { x: 0, y: r.y }, width: CLOCK_W - 12, height: NODE_H, data: { text: r.clock, now: r.phase === "now" }, ...fixed })),
+    ...(drawn.g.nowY !== null ? [{ id: "now", type: "now", position: { x: 0, y: drawn.g.nowY - 6 }, width: Math.max(CLOCK_W + NODE_W, spanOf(drawn.g)), height: 12, data: {}, zIndex: -1, ...fixed } satisfies Node] : []),
+    ...drawn.g.boxes.map((b) => boxNode(b, NODE_W, b.h)),
+    ...drawn.g.folds.map((f): Node<FoldData> => ({ id: f.id, type: "fold", position: { x: f.x, y: f.y }, width: NODE_W, height: NODE_H, draggable: false, connectable: false, focusable: false, style: { pointerEvents: "all" }, data: { f, open: toggle, hue: f.hue } })),
+    ...(drawn.g.done !== null ? [doneNode(drawn.g.done)] : []),
   ];
-  const edges: Edge[] = g.edges.map((e) => ({
+  // what still holds a ticket back stands out from what is done; the pointed-at ticket's own chain from both
+  const stepEdge = (e: LayerEdge): Edge => {
+    const mine = chain !== null && chain.has(e.from) && chain.has(e.to);
+    const away = chain !== null ? !mine : lit !== null && !(lit.has(e.from) && lit.has(e.to));
+    const stroke = mine ? "var(--brand)" : e.holds ? "var(--foreground)" : "var(--muted-foreground)";
+    return {
+      id: e.id, source: e.from, target: e.to, focusable: false, markerEnd: { ...ARROW, color: stroke }, zIndex: mine ? 1 : 0,
+      ...(mine && { className: "in-chain" }),
+      ...(e.points === null ? { type: "smoothstep" } : { type: "way", data: { points: e.points } }),
+      style: { stroke, strokeWidth: mine ? 2.5 : 1.5, opacity: away ? 0.15 : mine || e.holds ? 1 : 0.6, ...(e.across && { strokeDasharray: "5 4" }) },
+    };
+  };
+  const edges: Edge[] = drawn.steps ? drawn.g.edges.map(stepEdge) : drawn.g.edges.map((e) => ({
     id: e.id, source: e.from, target: e.to, focusable: false, markerEnd: ARROW,
     style: e.to === DONE_ID
       ? { stroke: "var(--border)", strokeWidth: 1.5 }
-      : { stroke: "var(--muted-foreground)", strokeWidth: 1.5, ...(e.across ? { strokeDasharray: "5 4" } : {}) },
+      : { stroke: "var(--muted-foreground)", strokeWidth: 1.5, ...(e.across ? { strokeDasharray: "5 4" } : {}), ...(lit !== null && !(lit.has(e.from) && lit.has(e.to)) ? { opacity: 0.2 } : {}) },
   }));
-  // opens on the now line: vertical, zoomed so every column fits across the page (never larger than life, never
-  // unreadable); horizontal, beside what runs now, the timeline scrolling sideways
+  const running: readonly NightBox[] = g.boxes.filter((b) => b.item.state === "running");
+  const linked = new Set(g.edges.flatMap((e) => [e.from, e.to]));
+  const room = (): Room => ({ w: frame.current?.clientWidth ?? 0, h: frame.current?.clientHeight ?? 0 });
+  // opens on what runs now, at a size that reads; with nothing running, on the now line, every column across the page
+  // where that still reads. A past run opens whole columns wide
   const centre = (rf: ReactFlowInstance): void => {
-    if (g.across) {
-      const now = A.focusOf(g);
-      if (now === null) void rf.fitView();
-      else void rf.setCenter(now.x, now.y, { zoom: 0.85 });
+    if (frozen === undefined && running.length > 0) {
+      showRunning(rf, running, linked, room());
       return;
     }
-    const at = focusOf(g);
+    if (drawn.steps) {
+      // nothing runs: what starts next; an ended run whole
+      const next = drawn.g.boxes.filter((b) => b.place === 1);
+      if (frozen === undefined && next.length > 0) showRunning(rf, next, linked, room());
+      else void rf.fitView({ padding: 0.05 });
+      return;
+    }
+    const at = focusOf(drawn.g);
     if (at === null) {
       void rf.fitView();
       return;
     }
-    const span = spanOf(g);
-    const room = frame.current?.clientWidth ?? 0;
-    const zoom = room > 0 && span > 0 ? Math.min(1, Math.max(0.35, (room - 32) / span)) : 0.85;
+    const span = spanOf(drawn.g);
+    const zoom = room().w > 0 && span > 0 ? Math.min(1, Math.max(frozen === undefined ? 0.6 : 0.35, (room().w - 32) / span)) : 0.85;
     void rf.setCenter(span > 0 ? span / 2 : at.x, at.y, { zoom });
   };
   return (
     <section aria-label="The run" className="flex flex-col gap-2">
-      <h2 className="flex items-center gap-2 text-sm font-semibold">
+      <h2 className={frozen === undefined ? "sr-only" : "flex items-center gap-2 text-sm font-semibold"}>
         <IconTopologyStar3 className="size-4 text-muted-foreground" aria-hidden />
         {title ?? "The run"}
-        <span className="text-xs font-normal text-muted-foreground" data-testid="run-counts">{g.line}</span>
+        {/* the live run's counts are in its head, above; a past run has no head here */}
+        {frozen !== undefined && <span className="text-xs font-normal text-muted-foreground" data-testid="run-counts">{g.line}</span>}
       </h2>
-      {frozen === undefined && <MapReviews frames={g.frames} />}
       {wide ? (
-        <div ref={frame} data-testid="night-graph" className="flex h-[calc(100dvh-17rem)] min-h-96 w-full flex-col overflow-hidden rounded-lg border bg-card">
+        <div ref={frame} data-testid="night-graph" className={cn("flex min-h-96 w-full flex-col overflow-hidden rounded-xl border bg-card", frozen === undefined ? "h-[calc(100dvh-16.5rem)]" : "h-[calc(100dvh-17rem)]")}>
           <div className="min-h-0 flex-1">
           <ReactFlow
             {...wheel}
-            key={across ? "horizontal" : "vertical"}
+            key={steps ? "steps" : "timeline"}
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            onMoveStart={(ev) => { if (ev !== null) moved.current = true; }}
+            onNodeMouseEnter={(_, n) => { setOver(n.id); }}
+            onNodeMouseLeave={() => { setOver(""); }}
             onInit={centre}
             minZoom={0.1}
             maxZoom={1.5}
@@ -439,17 +626,21 @@ export function NightGraphDown({ items: given, title, frozen }: { items?: readon
             colorMode={document.documentElement.classList.contains("dark") ? "dark" : "light"}
           >
             <Background gap={24} />
-            <Panel position="top-left" className="!m-2 flex max-w-[calc(100%-1rem)] flex-col gap-1.5 rounded-lg border bg-card/90 p-1.5 shadow-sm backdrop-blur">
-              {chips}
-              <FlowChips frames={g.frames} hide={hide} boxes={g.boxes} />
-              {!g.across && g.foldable.length > 0 && <FoldChips maps={g.foldable} toggle={toggle} />}
-            </Panel>
+            <GraphBar
+              unread={drawn.steps ? routes.length - read : 0} linked={linked}
+              running={frozen === undefined ? running : []} room={room} frames={g.frames} hide={hide} boxes={g.boxes} chips={chips}
+              folds={!drawn.steps && drawn.g.foldable.length > 0 ? <FoldChips maps={drawn.g.foldable} toggle={toggle} /> : null}
+            />
+            {drawn.steps && <StepNames steps={drawn.g.steps} />}
+            {steps && <Recentre read={read} moved={moved} centre={centre} />}
+            <Follow id={picked} />
             <Controls showInteractive={false} />
             <MiniMap
               pannable
               zoomable
               ariaLabel="Overview of the run"
               className="!bg-card"
+              style={{ width: 150, height: 100 }}
               maskColor="color-mix(in oklab, var(--background) 70%, transparent)"
               nodeColor={(n) => (n.type === "box" || n.type === "fold" ? ((n.data as { hue?: string }).hue ?? "var(--muted-foreground)") : n.type === "head" ? "var(--muted)" : "transparent")}
               nodeStrokeWidth={0}

@@ -1,6 +1,6 @@
 /**
- * The Now panel, beside every view: what runs (each worker opens its session), what is queued and why it waits, the
- * joined chats (on Run those two sit in the page itself, ticket 158), and today as one day's clock with a block per run. It reads the whole queue, so a job or ticket outside the live run (a close-off job, anything queued
+ * The Now panel, beside Home and History: what runs (each worker opens its session), what is queued and why it waits, the
+ * joined chats, and today as one day's clock with a block per run. It reads the whole queue, so a job or ticket outside the live run (a close-off job, anything queued
  * while no run is live) shows too. Wide screens get a column on the right that folds to a strip; narrow ones a fold
  * above the view. The fold is remembered per browser.
  */
@@ -11,7 +11,7 @@ import type { Queue, QueueItem } from "@sb-hub/contract";
 import { Button } from "@/components/ui/button";
 import { dayStart, hm, itemTitle, mapTitle, openBlockers } from "@/lib/board.ts";
 import { useRuns } from "@/lib/hub.ts";
-import { setLink, useLink } from "@/lib/link.ts";
+import { setLink } from "@/lib/link.ts";
 import { say } from "@/lib/notice.ts";
 import { countWords, dayBlocks, keysOf, nowNext, queuedTickets, runNextWords, waitingOn } from "@/lib/now.ts";
 import { JoinedChats, RunningNow, runningOf } from "./NowRunning.tsx";
@@ -105,12 +105,10 @@ export function NowPanel({ at }: { at: "side" | "top" }): React.JSX.Element | nu
   );
 }
 
-function Body(): React.JSX.Element {
-  const { state, ix, tickets, scope, busy: writing, down, queueWrite } = useBoard();
-  // Run's own column shows what runs, and its More fold the chats: not twice
-  const onRun = useLink().view === "run";
+/** The queue in the order it starts: why each waits, Run next and Remove. In the Now panel, and on Run's Queue tab. */
+export function QueuedList(): React.JSX.Element {
+  const { state, ix, tickets, busy: writing, down, queueWrite } = useBoard();
   const n = nowNext(state.queue.items);
-  const busy = runningOf(state, ix, scope);
   const first = queuedTickets(state.queue.items)[0]?.key;
   const blockers = (k: string): string[] => openBlockers(k, ix.byKey);
   const titleOf = (i: QueueItem): string => itemTitle(i, ix.byKey.get(i.key));
@@ -179,53 +177,59 @@ function Body(): React.JSX.Element {
     void queueWrite("POST /api/queue/remove", { keys: [i.key] }, words, { action: { label: "Undo", run: () => void undo(i, before) } });
   };
   return (
-    <div className="flex flex-col gap-4">
-      {!onRun && (
-        <section aria-label="Running" className="flex flex-col gap-1">
-          <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Running (${String(busy.rows.length)})${busy.between.length > 0 ? ` · in checks (${String(busy.between.length)})` : ""}`}</h3>
-          <RunningNow />
-        </section>
-      )}
-      <section aria-label="Queued" className="flex flex-col gap-1">
-        <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Queued (${String(n.queued.length)})`}</h3>
-        {n.queued.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nothing is queued.</p>
-        ) : (
-          <ol className="flex flex-col gap-1.5">
-            {n.queued.map((i, at) => (
-              <li key={i.key} data-key={i.key} className="group/row flex items-start gap-2 text-sm">
-                <span className="w-5 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{at + 1}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-start gap-1">
-                    <RowTitle item={i} title={titleOf(i)} className="line-clamp-2 flex-1" />
-                  </span>
-                  <span className="block truncate text-xs text-muted-foreground" title={why(i)}>
-                    {`${i.kind === "job" ? "job · " : ""}${why(i)}`}
-                  </span>
+    <section aria-label="Queued" className="flex flex-col gap-1">
+      <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Queued (${String(n.queued.length)})`}</h3>
+      {n.queued.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Nothing is queued.</p>
+      ) : (
+        <ol className="flex flex-col gap-1.5">
+          {n.queued.map((i, at) => (
+            <li key={i.key} data-key={i.key} className="group/row flex items-start gap-2 text-sm">
+              <span className="w-5 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{at + 1}</span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-start gap-1">
+                  <RowTitle item={i} title={titleOf(i)} className="line-clamp-2 flex-1" />
                 </span>
-                {/* shown to a pointer on the row and to the keyboard inside it; a touch screen has neither, so always */}
-                <span className="flex shrink-0 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100">
-                  {i.kind === "ticket" && at > 0 && i.key !== first && (
-                    <Button variant="ghost" size="icon-sm" disabled={writing || down} aria-label={`Run next: ${titleOf(i)}`} title="Run next" onClick={() => { runNext(i); }}>
-                      <IconArrowBarToUp aria-hidden />
-                    </Button>
-                  )}
-                  <Button variant="ghost" size="icon-sm" disabled={writing || down} aria-label={`Remove from the queue: ${titleOf(i)}`} title="Remove from the queue" onClick={() => { remove(i); }}>
-                    <IconX aria-hidden />
+                <span className="block truncate text-xs text-muted-foreground" title={why(i)}>
+                  {`${i.kind === "job" ? "job · " : ""}${why(i)}`}
+                </span>
+              </span>
+              {/* shown to a pointer on the row and to the keyboard inside it; a touch screen has neither, so always */}
+              <span className="flex shrink-0 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100">
+                {i.kind === "ticket" && at > 0 && i.key !== first && (
+                  <Button variant="ghost" size="icon-sm" disabled={writing || down} aria-label={`Run next: ${titleOf(i)}`} title="Run next" onClick={() => { runNext(i); }}>
+                    <IconArrowBarToUp aria-hidden />
                   </Button>
-                </span>
-              </li>
-            ))}
-          </ol>
-        )}
-        {n.closeOff !== null && (
-          <p data-testid="close-off-next" className="text-xs text-muted-foreground">
-            {n.closeOff.not_before != null ? `Morning note at ${hm(n.closeOff.not_before)}` : "Morning note next"}
-          </p>
-        )}
+                )}
+                <Button variant="ghost" size="icon-sm" disabled={writing || down} aria-label={`Remove from the queue: ${titleOf(i)}`} title="Remove from the queue" onClick={() => { remove(i); }}>
+                  <IconX aria-hidden />
+                </Button>
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {n.closeOff !== null && (
+        <p data-testid="close-off-next" className="text-xs text-muted-foreground">
+          {n.closeOff.not_before != null ? `Morning note at ${hm(n.closeOff.not_before)}` : "Morning note next"}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function Body(): React.JSX.Element {
+  const { state, ix, scope } = useBoard();
+  const busy = runningOf(state, ix, scope);
+  return (
+    <div className="flex flex-col gap-4">
+      <section aria-label="Running" className="flex flex-col gap-1">
+        <h3 className="text-xs font-medium text-muted-foreground uppercase">{`Running (${String(busy.rows.length)})${busy.between.length > 0 ? ` · in checks (${String(busy.between.length)})` : ""}`}</h3>
+        <RunningNow />
       </section>
-      {!onRun && <JoinedChats />}
-      <Today running={[...n.running, ...n.checks]} titleOf={titleOf} />
+      <QueuedList />
+      <JoinedChats />
+      <Today running={[...nowNext(state.queue.items).running, ...nowNext(state.queue.items).checks]} titleOf={(i) => itemTitle(i, ix.byKey.get(i.key))} />
     </div>
   );
 }

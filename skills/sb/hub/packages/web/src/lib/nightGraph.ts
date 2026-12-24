@@ -80,6 +80,8 @@ const BAND_WORDS: Readonly<Record<QueueItem["state"], string>> = {
   failed: "Failed",
   skipped: "Stopped",
 };
+/** A box's border: its stages start inside it. */
+export const BAND_TOP = 2;
 /** The least height a band needs for its line of words; a thinner one is drawn true to its time, with no words. */
 export const BAND_H = 14;
 /** One stage of a box on the down graph: `y` from the top of the box's inside, `h` its height. */
@@ -439,7 +441,7 @@ const WAITING: readonly QueueItem["state"][] = ["landed", "review", "recheck", "
 export const timeless = (i: QueueItem): boolean => i.started == null && i.ended == null && i.landed_at == null && WAITING.includes(i.state);
 export const projectOf = (i: QueueItem): string => (i.kind === "job" ? folder(i.project) : projOf(itemMapKey(i)));
 /** The rows to come by the hub's rules: queued row (0 first) and lane in its column per queued key. */
-function queueRows(all: readonly QueueItem[], maps: readonly string[], after: (k: string) => string[], atOnce: ReadonlyMap<string, number> | undefined) {
+export function queueRows(all: readonly QueueItem[], maps: readonly string[], after: (k: string) => string[], atOnce: ReadonlyMap<string, number> | undefined) {
   const row = new Map<string, number>();
   const lane = new Map<string, number>();
   const used = new Map<string, number>();
@@ -573,7 +575,7 @@ export function liveLine(i: QueueItem, actions: readonly TrailAction[], now: num
 }
 
 /** What both layouts share: one item per key, the 'after' arrows among them, the cards and the chips, what is shown. */
-function cardsOf(input: Pick<NightInput, "items" | "maps" | "info" | "scope" | "hidden">) {
+export function cardsOf(input: Pick<NightInput, "items" | "maps" | "info" | "scope" | "hidden">) {
   const { info, scope, maps } = input;
   const hidden = input.hidden ?? new Set<string>();
   // one box per key; a key the queue holds twice shows its latest
@@ -624,9 +626,9 @@ function cardsOf(input: Pick<NightInput, "items" | "maps" | "info" | "scope" | "
   return { latest, all, after, scoped, mapOrder, cardOf, frames, shown };
 }
 
-const phaseOf = (i: QueueItem): Phase => (i.state === "running" ? "now" : i.state === "queued" ? "next" : "ran");
+export const phaseOf = (i: QueueItem): Phase => (i.state === "running" ? "now" : i.state === "queued" ? "next" : "ran");
 /** The night's usual run in seconds: the middle of the finished runs, else the rough 1.5 h the toolbar counts with. */
-const usualOf = (all: readonly QueueItem[]): number => {
+export const usualOf = (all: readonly QueueItem[]): number => {
   const runs = all.filter((i) => i.started != null && i.ended != null && i.state !== "skipped").map((i) => (i.ended ?? 0) - (i.started ?? 0)).sort((a, b) => a - b);
   return runs[Math.floor(runs.length / 2)] ?? ESTIMATE;
 };
@@ -769,8 +771,8 @@ export function nightGraph(input: NightInput): NightGraph {
   const boxes: NightBox[] = shown.filter((i) => !lead.has(i.key)).map((i) => {
     const { y, h } = where.get(i.key) ?? { y: HEAD, h: NODE_H };
     const l = laneOf.get(i.key) ?? 0;
-    // a queued or waiting box does not sit at its time: no bands. 2: the box's border
-    const bands = phaseOf(i) === "next" || timeless(i) ? null : stageBands(i, y + 2, h - 4, yAt, nowT);
+    // a queued or waiting box does not sit at its time: no bands
+    const bands = phaseOf(i) === "next" || timeless(i) ? null : stageBands(i, y + BAND_TOP, h - 2 * BAND_TOP, yAt, nowT);
     return { ...cardOf(i), phase: phaseOf(i), row: levels.indexOf(y), lane: l, x: xOf(i, l), y, h, ...(bands !== null && { bands }) };
   });
   const titleOf = (m: string): string => frames.find((f) => f.map === m)?.title ?? (m.split("/").pop() ?? m);

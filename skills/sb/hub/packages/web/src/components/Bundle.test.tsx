@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { addLinks } from "@sb-hub/contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bundleOf } from "@/lib/bundle.ts";
@@ -30,17 +30,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const app = (name: string): void => {
+const app = (name: string, rt: "running" | "queue"): void => {
   vi.stubGlobal("fetch", vi.fn((input: string) =>
     Promise.resolve(input.startsWith("/api/state") ? json(state(name)) : input.startsWith("/api/tickets") ? json(tickets()) : json({ ok: false }, 404))));
-  // the bundle shows in Run; a bare link opens Home (ticket 334)
-  setLink({ view: "run" });
+  // a running bundle shows on Run's Running tab, a queued one on its Queue tab
+  setLink({ view: "run", rt });
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
 };
 
-/** The bundle rows of Run's Running now, or of the Now panel's queue: [title, [ticket title, state][]] each. */
+/** The bundle rows of Run's Running tab, or of its queue: [title, [ticket title, state][]] each. */
 const rows = (section: "Running" | "Queued"): [string, [string, string][]][] => {
-  const box = section === "Running" ? screen.getByTestId("run-running") : within(screen.getByTestId("now-panel")).getByRole("region", { name: section });
+  act(() => { setLink({ rt: section === "Running" ? "running" : "queue" }); });
+  const box = screen.getByTestId(section === "Running" ? "run-running" : "queue-line");
   return within(box).queryAllByTestId("bundle").map((b) => [
     b.querySelector("summary")?.textContent ?? "",
     within(b).getAllByTestId("bundle-ticket").map((l): [string, string] => [within(l).getAllByRole("button")[0]?.textContent ?? "", l.dataset.state ?? ""]),
@@ -49,21 +50,21 @@ const rows = (section: "Running" | "Queued"): [string, [string, string][]][] => 
 
 describe("a bundle on the board (ticket 118)", () => {
   it("queued: one row named for the bundle, three ticket lines inside, each waiting", async () => {
-    app("bundle-queued.json");
+    app("bundle-queued.json", "queue");
     await screen.findAllByTestId("bundle");
     expect(screen.getByRole("region", { name: "Queued" }).querySelectorAll(":scope > ol > li").length).toBe(1);
     expect(rows("Queued")).toEqual([["trio · 3 tickets", [["A", "waiting"], ["B", "waiting"], ["C", "waiting"]]]]);
   });
 
   it("running: one row in Running, its tickets working", async () => {
-    app("bundle-running.json");
+    app("bundle-running.json", "running");
     await screen.findAllByTestId("bundle");
     expect(rows("Running")).toEqual([["trio · 3 tickets", [["A", "working"], ["B", "working"], ["C", "working"]]]]);
     expect(rows("Queued")).toEqual([]);
   });
 
   it("judged: the first landed, the two after it back in the queue, and a ticket's title opens its sheet", async () => {
-    app("bundle-judged.json");
+    app("bundle-judged.json", "running");
     const b = (await screen.findAllByTestId("bundle"))[0];
     if (b === undefined) throw new Error("no bundle row");
     expect(rows("Running")).toEqual([["trio · 3 tickets", [["A", "landed"], ["B", "back in queue"], ["C", "back in queue"]]]]);

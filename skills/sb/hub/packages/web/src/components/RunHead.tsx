@@ -104,10 +104,10 @@ function Live({ rec }: { rec: Night | null }): React.JSX.Element {
     await writes.night("POST /api/night/rename", { name }, "Renamed the run.");
   };
   return (
-    <section aria-label="The live run" data-testid="run-head" data-live="true" data-stopping={stopping ? "true" : "false"} className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3">
+    <section aria-label="The live run" data-testid="run-head" data-live="true" data-stopping={stopping ? "true" : "false"} className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {naming === null ? (
-          <h2 className="min-w-0 flex-[1_1_12rem] text-base font-semibold">
+          <h2 className="min-w-0 basis-full text-base font-semibold sm:flex-[1_1_12rem]">
             <button
               type="button"
               title="Rename the run"
@@ -150,13 +150,15 @@ function Live({ rec }: { rec: Night | null }): React.JSX.Element {
           )
         )}
       </div>
-      {rec !== null && (
-        <p className="text-xs text-muted-foreground" data-testid="run-started">
-          {`Started ${when(rec.started)}`}
-          {by !== null && ` by ${by}`}
-        </p>
-      )}
-      <p className="text-sm font-medium" data-testid="head-counts">{headLine(items)}</p>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+        <p className="text-sm" data-testid="head-counts">{headLine(items)}</p>
+        {rec !== null && (
+          <p className="text-xs text-muted-foreground" data-testid="run-started">
+            {`Started ${when(rec.started)}`}
+            {by !== null && ` by ${by}`}
+          </p>
+        )}
+      </div>
       {stopping && <p role="status" data-testid="stopping" className="text-sm text-warn">{stoppingWords(hubItems, titleOf)}</p>}
       {freshing && !stopping && (
         <div role="group" aria-label="Start a fresh run?" className="flex flex-col gap-2 rounded-lg border bg-muted px-3 py-2 text-sm">

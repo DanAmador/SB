@@ -36,13 +36,14 @@ export function runningOf(state: State, ix: TicketIndex, scope: Scope): { rows: 
   };
 }
 
-/** Every worker of the queue and every ticket in its checks, in the sidebar's pick (or the whole hub's, `all`). */
-export function RunningNow(props: { all?: boolean }): React.JSX.Element {
+/** Every worker of the queue and every ticket in its checks (`workers`: the workers alone), in the sidebar's pick (or the whole hub's, `all`). */
+export function RunningNow(props: { all?: boolean; workers?: boolean }): React.JSX.Element {
   const all = props.all === true;
   const board = useBoard();
   const { state, ix } = board;
   const scope = all ? EVERYTHING : board.scope;
-  const { rows, between } = runningOf(state, ix, scope);
+  const { rows, between: checks } = runningOf(state, ix, scope);
+  const between = props.workers === true ? [] : checks;
   if (rows.length === 0 && between.length === 0) {
     // the pick has none, but the hub does: say so, so "No worker" never reads as the whole hub idle
     const rest = runRows(state, ix).length;
@@ -99,7 +100,7 @@ function TicketLine(props: {
   );
 }
 
-function CheckLine({ item }: { item: QueueItem }): React.JSX.Element {
+export function CheckLine({ item }: { item: QueueItem }): React.JSX.Element {
   const { state, ix } = useBoard();
   const st = itemStatus(item);
   const why = firstLine(item.note);

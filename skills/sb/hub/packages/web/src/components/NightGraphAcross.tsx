@@ -9,9 +9,9 @@
 import { IconArrowUpRight, IconFlag, IconFocus2, IconNotebook, IconTopologyStar3 } from "@tabler/icons-react";
 import { useEffect, useMemo, useState } from "react";
 import type * as React from "react";
-import type { Night, QueueItem } from "@sb-hub/contract";
 import { useMapRoutes } from "@/lib/hub.ts";
-import { setLink } from "@/lib/link.ts";
+import { agentLabel, workerOf } from "@/lib/crew.ts";
+import { setLink, useLink } from "@/lib/link.ts";
 import { liveItems } from "@/lib/night.ts";
 import { NODE_H, NODE_W } from "@/lib/map.ts";
 import { atOnceOf, BAR_GAP, BAR_H, chunkGraph, CLOCK_H, DONE_ID, frozenInfo, infoOf, holdWords, LEFT, pathsOf, type ChunkBar, type ChunkGraph, type ChunkMemo, type NightFrame } from "@/lib/nightGraph.ts";
@@ -21,7 +21,7 @@ import { ProjectChips, ScrollRow, tally } from "./bits.tsx";
 import { LiveLine, StateGlyph, TONE, useWide } from "./MapView.tsx";
 import { useNow } from "./QuestionCard.tsx";
 import { useBoard } from "./context.tsx";
-import { MapReviews } from "./RunControls.tsx";
+import type { NightGraphProps } from "./NightGraph.tsx";
 
 /** One chip per map (spans, not list rows, so j and k skip them): pressed shows it, unpressed hides it with its arrows; the arrow opens the map's own graph. */
 function Chips({ frames, hide, fit }: { frames: readonly NightFrame[]; hide: (map: string) => void; fit?: (project: string) => void }): React.JSX.Element {
@@ -132,18 +132,20 @@ const MIN_RUNNING_W = 40;
 interface Drawn { x: number; w: number }
 const drawnOf = (b: ChunkBar, nowX: number | null): Drawn => ({ x: b.x, w: b.item.state === "running" && nowX !== null ? Math.max(MIN_RUNNING_W, nowX - b.x) : b.w });
 
-function Bar({ b, d, flash, live }: { b: ChunkBar; d: Drawn; flash: boolean; live: boolean }): React.JSX.Element {
+function Bar({ b, d, flash, live, dim }: { b: ChunkBar; d: Drawn; flash: boolean; live: boolean; dim: boolean }): React.JSX.Element {
   // a held bar (ticket 297) gives what holds it two lines: one cuts it off at this width
   const held = holdWords(b.item) !== null;
+  const picked = useLink().t === b.id;
+  const worker = workerOf(b.item, 0);
+  const by = worker === null ? "" : `\n${[agentLabel(worker.name), worker.model].filter(Boolean).join(" · ")}`;
   return (
-    <div data-testid="night-bar" data-key={b.id} title={held ? `${b.title} · ${b.foot}` : b.title} className="absolute" style={{ left: d.x, top: b.y, width: d.w, height: BAR_H }}>
+    <div data-testid="night-bar" data-key={b.id} title={`${held ? `${b.title} · ${b.foot}` : b.title}${by}`} className={cn("absolute", dim && "opacity-25", picked && "rounded-lg outline-3 outline-offset-2 outline-foreground")} style={{ left: d.x, top: b.y, width: d.w, height: BAR_H }}>
       <button
         type="button"
         onClick={() => { setLink({ t: b.id }); }}
         className={cn(
           "flex size-full flex-col justify-between overflow-hidden rounded-lg border-2 px-2 py-1 text-left text-xs shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
           TONE[b.state],
-          b.item.state === "running" && "motion-safe:animate-pulse",
           flash && "motion-safe:animate-[flash_1.2s_ease-out_1]",
           b.phase === "next" && "border-dashed",
         )}
@@ -151,7 +153,7 @@ function Bar({ b, d, flash, live }: { b: ChunkBar; d: Drawn; flash: boolean; liv
       >
         <span className="block w-full truncate leading-snug font-medium">{b.title}</span>
         <span className="flex w-full items-center gap-1 text-[10px] leading-none">
-          {!held && <StateGlyph s={b.state} />}
+          {!held && <span className={cn("inline-flex shrink-0", b.item.state === "running" && "motion-safe:animate-pulse")}><StateGlyph s={b.state} /></span>}
           <span className={cn(held ? "line-clamp-2 leading-[1.15]" : "truncate", b.item.state === "running" && "font-semibold")}>{b.foot}</span>
         </span>
         {live && <LiveLine item={b.item} />}
@@ -207,7 +209,7 @@ function Arrows({ g, drawn }: { g: ChunkGraph; drawn: ReadonlyMap<string, Drawn>
 }
 
 /** The graph itself: one scrolling frame, clocks sticky on top, project names sticky at the left. */
-function Chunks({ g, changed, live }: { g: ChunkGraph; changed: ReadonlySet<string>; live: boolean }): React.JSX.Element {
+function Chunks({ g, changed, live, lit }: { g: ChunkGraph; changed: ReadonlySet<string>; live: boolean; lit: ReadonlySet<string> | null }): React.JSX.Element {
   const drawn = new Map(g.bars.map((b) => [b.id, drawnOf(b, g.nowX)] as const));
   const [opened] = useState(() => new WeakSet<HTMLElement>());
   // opens with the now line a third from the left
@@ -217,7 +219,7 @@ function Chunks({ g, changed, live }: { g: ChunkGraph; changed: ReadonlySet<stri
     el.scrollLeft = g.nowX === null ? 0 : Math.max(0, g.nowX - el.clientWidth / 3);
   };
   return (
-    <div ref={open} data-testid="night-graph" className="h-[calc(100dvh-17rem)] min-h-96 w-full overflow-auto rounded-lg border bg-card">
+    <div ref={open} data-testid="night-graph" className="h-[calc(100dvh-17rem)] min-h-96 w-full overflow-auto rounded-xl border bg-card">
       <div className="relative" style={{ width: g.right + 16, height: g.bottom + 16 }}>
         <div className="sticky top-0 z-20 border-b bg-card" style={{ height: CLOCK_H, width: g.right + 16 }}>
           {g.columns.map((c) => (
@@ -244,7 +246,7 @@ function Chunks({ g, changed, live }: { g: ChunkGraph; changed: ReadonlySet<stri
           </div>
         ))}
         <Arrows g={g} drawn={drawn} />
-        {g.bars.map((b) => <Bar key={b.id} b={b} d={drawn.get(b.id) ?? { x: b.x, w: b.w }} flash={changed.has(b.id)} live={live} />)}
+        {g.bars.map((b) => <Bar key={b.id} b={b} d={drawn.get(b.id) ?? { x: b.x, w: b.w }} flash={changed.has(b.id)} live={live} dim={lit !== null && !lit.has(b.id)} />)}
         {g.notes.map((n) => (
           <span key={`${n.project}:${String(n.chunk)}`} data-testid="night-note" title={n.text} className="absolute truncate text-[10px] leading-3 text-warn" style={{ left: n.x + 4, top: n.y, width: 120 - BAR_GAP }}>
             {n.text}
@@ -270,7 +272,8 @@ function Chunks({ g, changed, live }: { g: ChunkGraph; changed: ReadonlySet<stri
  * it kept (its maps' order, its repos' limits, its end time and each ticket's arrows), never from today's queue.
  * Either narrows to the sidebar's pick.
  */
-export function NightGraphAcross({ items: given, title, frozen }: { items?: readonly QueueItem[]; title?: string; frozen?: Pick<Night, "maps" | "repos" | "ended"> }): React.JSX.Element | null {
+export function NightGraphAcross({ items: given, title, frozen, empty, ...rest }: NightGraphProps): React.JSX.Element | null {
+  const lit = rest.lit ?? null;
   const { state, tickets, scope, ix } = useBoard();
   const wide = useWide();
   const live = liveItems(state.queue, state);
@@ -317,8 +320,9 @@ export function NightGraphAcross({ items: given, title, frozen }: { items?: read
 
   // every project of the run, whatever the page is narrowed to, so another one is a click away
   const projects = tally(items.map((i) => itemProject(i, ix.byKey.get(i.key))));
-  const chips = <ProjectChips counts={projects} label="Projects in the run" />;
-  if (g.frames.length === 0) return scope.project !== "" && projects.length > 0 ? chips : null;
+  // a wide screen's sidebar is always open and picks the project: the chips are for a screen without it
+  const chips = <div className="contents lg:hidden"><ProjectChips counts={projects} label="Projects in the run" /></div>;
+  if (g.frames.length === 0) return scope.project !== "" && projects.length > 0 ? <div className="flex flex-col gap-3">{chips}{empty}</div> : (empty ?? null);
   // a project's name scrolls the graph to that project's band
   const fit = (project: string): void => {
     const band = g.bands.find((b) => b.project === project);
@@ -327,15 +331,15 @@ export function NightGraphAcross({ items: given, title, frozen }: { items?: read
   };
   return (
     <section aria-label="The run" className="flex flex-col gap-2">
-      <h2 className="flex items-center gap-2 text-sm font-semibold">
+      <h2 className={frozen === undefined ? "sr-only" : "flex items-center gap-2 text-sm font-semibold"}>
         <IconTopologyStar3 className="size-4 text-muted-foreground" aria-hidden />
         {title ?? "The run"}
-        <span className="text-xs font-normal text-muted-foreground" data-testid="run-counts">{g.line}</span>
+        {/* the live run's counts are in its head, above; a past run has no head here */}
+        {frozen !== undefined && <span className="text-xs font-normal text-muted-foreground" data-testid="run-counts">{g.line}</span>}
       </h2>
       {chips}
       <Chips frames={g.frames} hide={hide} {...(wide && { fit })} />
-      {frozen === undefined && <MapReviews frames={g.frames} />}
-      {wide ? <Chunks g={g} changed={changed} live={frozen === undefined} /> : <List frames={g.frames} />}
+      {wide ? <Chunks g={g} changed={changed} live={frozen === undefined} lit={lit} /> : <List frames={g.frames} />}
     </section>
   );
 }

@@ -15,14 +15,14 @@ export const DEFAULT_VIEW: View = "home";
 /** The link keys only the Run view reads: a link with one of them and no view opens Run, not Home. */
 const RUN_KEYS = ["rt", "sess", "project", "map", "mv", "ms", "ts", "tt", "tp", "sort", "page", "s"] as const;
 
-/** The Run view's own tabs: the graph, who runs now, the night map by map, and what can be queued. */
-export const RUN_TABS = ["flow", "maps", "queue"] as const;
+/** The Run view's own tabs: the graph (the main one), what runs now, the night map by map, and the queue. */
+export const RUN_TABS = ["flow", "running", "maps", "queue"] as const;
 export type RunTab = (typeof RUN_TABS)[number];
 export const DEFAULT_RUN_TAB: RunTab = "flow";
 
 export interface Link {
   readonly view: View;
-  /** The Run view's open tab. The old ?view=queue lands on Queue, ?view=sessions on Now. */
+  /** The Run view's open tab. The old ?view=queue lands on Queue, ?view=sessions on Running. */
   readonly rt: RunTab;
   /** The Queue's search words, and which open tickets. */
   readonly q: string;
@@ -66,7 +66,7 @@ export function readLink(search: string): Link {
   const rt = s.get("rt");
   return {
     view: v === "waits" ? "home" : v === "runs" || v === "queue" || v === "sessions" ? "run" : (VIEWS.find((x) => x === v) ?? (RUN_KEYS.some((k) => s.has(k)) ? "run" : DEFAULT_VIEW)),
-    rt: RUN_TABS.find((x) => x === rt) ?? (v === "queue" ? "queue" : DEFAULT_RUN_TAB),
+    rt: RUN_TABS.find((x) => x === rt) ?? (v === "queue" ? "queue" : v === "sessions" ? "running" : DEFAULT_RUN_TAB),
     q: s.get("q") ?? "",
     project: s.get("project") ?? "",
     map: s.get("map") ?? "",

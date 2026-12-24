@@ -2,7 +2,7 @@
  * Live: what a running worker is doing, read from its log as it writes it, and a box to steer it.
  * Its sentences read as text, each tool call is one line that opens on its result, a failure is red. A message goes
  * to the worker at its next step (the hub's hook hands it over); its line says when it was read. While it runs, its
- * session map sits under the Now line (ticket 199): open on a wide screen, folded on a phone.
+ * session map sits under the Now line (ticket 199): open on a wide screen, folded on a phone and beside the graph.
  */
 import { IconSend } from "@tabler/icons-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import { sessionOf } from "@/lib/board.ts";
 import { headlineOf, rowsOf, useFeed, type FeedRow } from "@/lib/feed.ts";
+import { useDocked } from "@/lib/dock.ts";
 import { useTrail } from "@/lib/hub.ts";
 import { say } from "@/lib/notice.ts";
 import { cn } from "@/lib/utils";
@@ -64,7 +65,7 @@ export function LiveFeed({ itemKey, paths, running }: { itemKey: string; paths: 
   const feed = useFeed(itemKey, true);
   const rows = rowsOf(feed.events);
   const headline = headlineOf(feed.events);
-  const box = useRef<HTMLOListElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -72,6 +73,7 @@ export function LiveFeed({ itemKey, paths, running }: { itemKey: string; paths: 
   const item = state.queue.items.find((i) => i.key === itemKey);
   const trail = useTrail(item === undefined ? itemKey : sessionOf(item), running).data;
   const wide = useWide();
+  const docked = useDocked(); // beside the graph there is less room: the log comes first
   const [mapOpen, setMapOpen] = useState<boolean | null>(null); // null: as the screen says, until you toggle it
   const mine = Object.entries(state.messages)
     .filter(([, m]) => m.to === itemKey)
@@ -109,7 +111,7 @@ export function LiveFeed({ itemKey, paths, running }: { itemKey: string; paths: 
       {running && trail != null && trail.actions.length > 0 && (
         <details
           data-testid="live-map"
-          open={mapOpen ?? wide}
+          open={mapOpen ?? (wide && !docked)}
           onToggle={(ev) => {
             setMapOpen(ev.currentTarget.open);
           }}
@@ -121,7 +123,8 @@ export function LiveFeed({ itemKey, paths, running }: { itemKey: string; paths: 
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{feed.failed ? "The hub did not answer for its log." : feed.log === null ? "No log yet: it is starting." : "Nothing yet."}</p>
       ) : (
-        <ol
+        // the log is the box, not the list: a list with another role leaves its rows without one
+        <div
           ref={box}
           role="log"
           aria-label="Live feed"
@@ -129,13 +132,15 @@ export function LiveFeed({ itemKey, paths, running }: { itemKey: string; paths: 
             const el = ev.currentTarget;
             pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
           }}
-          className="flex max-h-96 flex-col divide-y overflow-y-auto rounded-lg border text-sm"
+          className="max-h-96 overflow-y-auto rounded-lg border text-sm"
         >
-          {feed.cut && <li className="px-3 py-1 text-xs text-muted-foreground">Earlier lines are in the log.</li>}
-          {rows.map((r, n) => (
-            <StepRow key={n} r={r} />
-          ))}
-        </ol>
+          <ol className="flex flex-col divide-y">
+            {feed.cut && <li className="px-3 py-1 text-xs text-muted-foreground">Earlier lines are in the log.</li>}
+            {rows.map((r, n) => (
+              <StepRow key={n} r={r} />
+            ))}
+          </ol>
+        </div>
       )}
       {running && (
         <form

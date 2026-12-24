@@ -11,7 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { say } from "@/lib/notice.ts";
 import { itemTitle, mapTitle, plural } from "@/lib/board.ts";
 import { waitWords } from "@/lib/night.ts";
-import { holdWords, type NightFrame } from "@/lib/nightGraph.ts";
+import { holdWords } from "@/lib/nightGraph.ts";
 import { Store } from "@/lib/store.ts";
 import { cn } from "@/lib/utils";
 import { AccountList } from "./AccountPicker.tsx";
@@ -256,24 +256,6 @@ export function MapReview({ map }: { map: string }): React.JSX.Element | null {
         <IconChecklist aria-hidden />
         Review this map now
       </Button>
-    </div>
-  );
-}
-
-/** The graph's map frames that have finished tickets waiting: one framed row a map, in its colour. */
-export function MapReviews({ frames }: { frames: readonly NightFrame[] }): React.JSX.Element | null {
-  const { state } = useBoard();
-  const waits = new Set(state.queue.items.filter((i) => i.kind === "ticket" && i.state === "landed" && i.done_when_changed === undefined).map((i) => i.key.replace(/#\d+$/, "")));
-  const its = frames.filter((f) => f.map !== "" && !f.hidden && waits.has(f.map));
-  if (its.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-1.5">
-      {its.map((f) => (
-        <section key={f.id} aria-label={`${f.title} review`} data-testid="map-frame" className="flex flex-col gap-1 rounded-lg border bg-card px-3 py-2" style={{ borderLeftColor: f.hue, borderLeftWidth: 6 }}>
-          <h3 className="text-xs font-semibold">{f.title}</h3>
-          <MapReview map={f.map} />
-        </section>
-      ))}
     </div>
   );
 }
