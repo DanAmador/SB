@@ -89,7 +89,7 @@ function Try({ r, itemKey, paths, log, problems, open, onOpen }: TryProps): Reac
   const body = useId();
   const shown = open || r.running;
   const name = `Try ${String(r.n)}`;
-  const meta = [r.account, r.at === null ? null : when(r.at, state.now), r.secs === null ? null : took(r.secs)].filter((x) => x !== null).join(" · ");
+  const meta = [r.account, r.at === null ? null : when(r.at, state.now), r.secs === null ? null : took(r.secs), r.cost === undefined ? null : `$${r.cost.toFixed(2)}`].filter((x) => x !== null).join(" · ");
   const line = (
     <>
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1">

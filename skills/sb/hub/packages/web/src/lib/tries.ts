@@ -52,6 +52,8 @@ export interface TryRow {
   readonly failed: boolean;
   /** Its worker runs now. */
   readonly running: boolean;
+  /** What its sessions cost (worker, review, fixers); absent when none recorded a cost. */
+  readonly cost?: number;
 }
 export interface WaitRow {
   readonly k: "wait";
@@ -65,7 +67,7 @@ export interface WaitRow {
 }
 export type HappenedRow = TryRow | WaitRow;
 
-type Item = Pick<QueueItem, "state" | "kind" | "commit" | "note" | "tries" | "started" | "ended" | "agent"> & Partial<Pick<QueueItem, "runner" | "model" | "stages" | "fails" | "landed_at" | "verdict">>;
+type Item = Pick<QueueItem, "state" | "kind" | "commit" | "note" | "tries" | "started" | "ended" | "agent"> & Partial<Pick<QueueItem, "runner" | "model" | "stages" | "fails" | "landed_at" | "verdict" | "sessions">>;
 type RunOf = Pick<Run, "outcome" | "reason" | "account" | "model" | "started" | "ended" | "tries" | "landed_at">;
 interface End { readonly end: string; readonly tone: StatusTone; readonly failed: boolean }
 
@@ -212,10 +214,25 @@ function fromCount(i: Item | null, run: RunOf | null): HappenedRow[] {
   return rows;
 }
 
+/** Each session's cost on the try it ran in: the newest one begun before the session ended. A session ends after its
+ * try began and before the next one does; it starts a moment before the stage that says so is kept. */
+function addCosts(rows: readonly HappenedRow[], sessions: QueueItem["sessions"]): void {
+  const tries = rows.filter((r) => r.k === "try") as (TryRow & { cost?: number; stages?: readonly Stage[] })[];
+  for (const s of sessions ?? []) {
+    if (s.cost_usd === undefined) continue;
+    const of = tries.findLast((r) => {
+      const from = r.stages?.[0]?.at ?? r.at;
+      return from !== null && from <= s.ended;
+    });
+    if (of !== undefined) of.cost = (of.cost ?? 0) + s.cost_usd;
+  }
+}
+
 /** Every try and wait of a ticket's queue item (or of a run no item is left of), newest first. */
 export function happened(i: Item | null, run: RunOf | null, now: number): HappenedRow[] {
   const staged = i?.stages === undefined ? [] : fromStages(i, i.stages, now);
   const rows = staged.some((r) => r.k === "try") || i?.state === "queued" ? staged : [...staged, ...fromCount(i, run)];
+  addCosts(rows, i?.sessions);
   return rows.reverse();
 }
 
