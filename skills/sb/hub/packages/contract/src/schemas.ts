@@ -1070,6 +1070,8 @@ export const TicketRow = z.strictObject({
   has_done_when: z.boolean(),
   done_when: z.string(),
   question: z.string(),
+  /** Its `## Start here` lines, what its worker opens first (ticket 266); absent when it has none. */
+  start_here: z.string().optional(),
   /** A decision ticket's `## Options`, the ➡️ one recommended; optional while an older hub runs. */
   options: z.array(z.strictObject({ text: z.string(), recommended: z.boolean() })).optional(),
   /** The owner's answer to a decision ticket (sbmap rule); null until they answer. */

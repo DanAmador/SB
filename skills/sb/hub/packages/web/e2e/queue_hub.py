@@ -26,7 +26,7 @@ for name, (title, tickets) in MAPS.items():
     sbmap("mapset", name, "checks=true")
     for n, t in enumerate(tickets):
         sbmap("new", name, "--title", t, "--why", "Because.", "--done-when", "1. Command: the test passes.",
-              "--paths", "src/{}/".format(n), "--no-sync")
+              "--paths", "src/{}/".format(n), "--start", "src/{}: main".format(n), "--no-sync")
 sbmap("block", "queue/lab", "4", "2", "--no-sync")  # Hang the door waits on Build the wall
 
 sbhub.Supervisor.tick = lambda self: None

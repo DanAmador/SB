@@ -69,7 +69,8 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         Command:, In Play: or Owner:, no Command: item needing what the night
                                         lacks (a Windows or iOS build, a physical device, a phone), a number
                                         compared with main or another ticket naming the ticket that owns it,
-                                        every ## Not decided entry ruled. Reports only; `tickets --json`
+                                        every ## Not decided entry ruled, a task ticket filed after 2026-12-24
+                                        carrying a ## Start here. Reports only; `tickets --json`
                                         carries the same list as `not_ready`
   write
     sbmap.py init     <map> --title "<name>" --why "<plain words>" --destination "<goal>" [--done-when "..."]
@@ -86,6 +87,12 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         `sem find` in the map's repo, and one not found is warned about
                             [--said "<the owner's exact words, dated and quoted at the top>"]
                             [--not-a-duplicate] [--not-decided "<an open question>" ...]
+                            [--start "<file>: <symbol or line>" ... at most 3] [--example "<input -> expected>"]
+                                        where its worker starts: ## Start here, above Done when; a task ticket
+                                        filed without one is not ready
+                            [--found-in <NNN or map#NNN>]
+                                        the ticket being worked when this one was found: `discovered_from` and a
+                                        first comment; a note only, it blocks nothing
                                         full ticket creation with properties, wikilinks & auto-sync; with
                                         Semantra on PATH, refused while an open ticket of the repo reads the
                                         same (add to it with comment, or pass --not-a-duplicate); without
@@ -112,8 +119,8 @@ Bases see the whole route. It answers what an agent should never compute or type
     sbmap.py rule     <map> <NNN> --entry <N> --text "<the ruling>" [--replace]
                                         rules entry N of the ticket's ## Not decided: an R: line under it
                                         and an R: comment; the ticket stays open
-    sbmap.py set      <map> <NNN> key=value ... [--no-sync]   (question=, options=, done_when= and not_decided= write
-                                        those sections; options= one a line, the recommended one ➡️;
+    sbmap.py set      <map> <NNN> key=value ... [--no-sync]   (question=, options=, start_here=, done_when= and
+                                        not_decided= write those sections; options= one a line, the recommended one ➡️;
                                         not_decided= one entry a line, empty drops the section)
                                         ticket properties (status, type, claimed_by, ...)
     sbmap.py mapset   <map> key=value ...
@@ -226,7 +233,7 @@ SHAPES = {  # mermaid node shape per ticket type
 }
 TICKET_KEYS = ["wayfinder", "operonId", "number", "title", "why", "project", "aliases", "status", "type",
                "priority", "tier", "check", "ruling", "created", "filed_during", "completed", "review", "review_note",
-               "map", "blocked_by", "claimed_by", "bundle", "bundle_position",
+               "map", "blocked_by", "discovered_from", "claimed_by", "bundle", "bundle_position",
                "paths", "paths_from", "names", "layer", "repo", "commit", "ref", "pr", "github", "tags"]
 MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "github", "tags"]
 # Operon's priorities are letters, S highest, C its default; sbmap takes either the letter or a word
@@ -1273,6 +1280,10 @@ def cmd_show(args):
     if t.names:
         print(f"names: {', '.join(t.names)}")
     print(f"blocked by: {blockers}")
+    found = t.props.get("discovered_from")
+    if found:
+        x = m.resolve_ref(found)
+        print(f"found while doing: {x.title if isinstance(x, Ticket) else found}")
 
     sections = {}
     curr_sec, curr_lines = None, []
@@ -1290,7 +1301,7 @@ def cmd_show(args):
     if "--last" in args:
         failed = [e for e, words in comment_entries(sections.get("Comments", "")) if words.startswith(FAILURE_COMMENTS)]
         sections["Comments"] = failed[-1] if failed else ""
-    for sec in ["Not this ticket", "Question", "Contract", "Done when", "Answer", "Learned", "Comments"]:
+    for sec in ["Not this ticket", "Question", "Contract", "Start here", "Done when", "Answer", "Learned", "Comments"]:
         if sec in sections and sections[sec]:
             print(f"\n## {sec}\n{sections[sec]}")
     if "--wiki" in args:
@@ -1389,6 +1400,9 @@ def cmd_check(args):
                 problems.append(f"{t.id}: blocked by out-of-scope {bt.id}; drop the edge or rule {t.id} out too")
             elif t.has_fm and link_target(str(b)) is None:
                 problems.append(f"{t.id}: blocker '{b}' is not a wikilink; `sbmap block` writes them")
+        found = t.props.get("discovered_from")
+        if found and not isinstance(m.resolve_ref(found), Ticket):
+            problems.append(f"{t.id}: discovered_from '{found}' names no ticket")
         if t.status == "resolved" and not t.has_answer:
             problems.append(f"{t.id}: resolved with no '## Answer'")
         if t.status == "resolved" and t.path.stem not in decisions and md_target(t.path.stem) not in decisions:
@@ -1900,6 +1914,30 @@ def cmd_paths(args):
             print(f"{t.id}: paths not guessed: {why_none}")
 
 
+def found_ticket(m, ref):
+    """The ticket `--found-in` names: <NNN> of map `m` or of a sibling map of its repo, or <map>#<NNN>."""
+    name, _, num = ref.strip().rpartition("#")
+    if not name:
+        x = m.resolve_ref(num) if num.isdigit() else None
+    elif num.isdigit():
+        other = m.resolve_ref(name)
+        x = (other if isinstance(other, Map) else load(name)).tickets.get(int(num))
+    else:
+        x = None
+    if not isinstance(x, Ticket):
+        sys.exit(f"sbmap: --found-in '{ref}' names no ticket; give <NNN> or <map>#<NNN>")
+    return x
+
+
+def start_md(args):
+    """`--start` (at most 3) and `--example` as the lines of `## Start here`; '' when neither is given."""
+    starts = [" ".join(x.split()) for x in opt_all(args, "--start")]
+    if len(starts) > 3:
+        sys.exit("sbmap: at most 3 --start: the places to open first, not every file it may edit")
+    example = " ".join((opt(args, "--example") or "").split())
+    return "\n".join([f"- {x}" for x in starts if x] + ([f"- Example: {example}"] if example else []))
+
+
 def cmd_new(args):
     m = load(args[0])
     title = opt(args, "--title") or sys.exit("sbmap: --title is required")
@@ -1925,6 +1963,8 @@ def cmd_new(args):
         lines = "\n".join(f"  {rel(t.path)}  ({c:.2f})  {t.title}" for c, t in same[:5])
         sys.exit(f"sbmap: open tickets read like this one:\n{lines}\nThe same problem: add to that ticket with "
                  f"`sbmap comment` instead. A different one: run this again with --not-a-duplicate.")
+    start = start_md(args)
+    found = found_ticket(m, opt(args, "--found-in")) if "--found-in" in args else None
     n = next_number(m)
     path = m.folder / "issues" / f"{n:03d} {file_title(title)}.md"
     path.parent.mkdir(exist_ok=True)
@@ -1932,6 +1972,8 @@ def cmd_new(args):
              "check": one_of("check", opt(args, "--check", "tests"), CHECKERS), "filed_during": live_night()}
     props = ticket_props(m, n, status="open", type_=type_, priority=priority, blocked=blocked_links(m, refs),
                          extra=extra)
+    if found:
+        props["discovered_from"] = found.link()
     if opt(args, "--paths"):
         props["paths"] = split_list(opt(args, "--paths"))
     names = split_list(opt(args, "--names", "") or "")
@@ -1954,9 +1996,11 @@ def cmd_new(args):
     body += f"## Not decided\n\n{not_decided_md(chr(10).join(x for x in undecided if x))}\n\n" if any(undecided) else ""
     contract = (opt(args, "--contract") or "").replace("\\n", "\n").strip()
     body += f"## Contract\n\n{contract}\n\n" if contract else ""
+    body += f"## Start here\n\n{start}\n\n" if start else ""
     body += f"## Done when\n\n{dw_text}\n\n## Comments\n"
-    if comments:
-        c_text = comments.replace("\\n", "\n").strip()
+    entries = [f"Found while doing {found.link()}"] if found else []
+    entries += [comments.replace("\\n", "\n").strip()] if comments else []
+    for c_text in entries:
         body += f"\n- **{date.today().isoformat()}**: {c_text}\n"
 
     write_atomic(path, dump_fm(props, TICKET_KEYS) + body)
@@ -2104,7 +2148,7 @@ def cmd_set(args):
                 at = re.search(r"^## Done when", body, re.M).start()  # pyright: ignore[reportOptionalMemberAccess]
                 body = body[:at] + sec.group(0).rstrip() + "\n\n" + body[at:]  # pyright: ignore[reportOptionalMemberAccess]
             continue
-        if k in ("done_when", "question", "options"):
+        if k in ("done_when", "question", "options", "start_here"):
             text = v.replace("\\n", "\n").strip()
             if k == "done_when":
                 refuse_done_when(text, new=False)
@@ -2114,10 +2158,10 @@ def cmd_set(args):
                 if len(lines) < 2 or len(picks) != 1:
                     sys.exit("sbmap: options= takes two options or more, one a line, exactly one starting with ➡️")
                 text = options_md(lines, picks[0])
-            name = {"done_when": "Done when", "question": "Question", "options": "Options"}[k]
+            name = {"done_when": "Done when", "question": "Question", "options": "Options", "start_here": "Start here"}[k]
             body = replace_section(body if body is not None else t.body, name, text)
-            if k == "options" and "## Options" not in t.body and "## Done when" in body:  # keep Options above Done when
-                sec = re.search(r"^## Options[ \t]*\n.*?(?=^## |\Z)", body, re.M | re.S)
+            if k in ("options", "start_here") and f"## {name}" not in t.body and "## Done when" in body:  # keep it above
+                sec = re.search(rf"^## {name}[ \t]*\n.*?(?=^## |\Z)", body, re.M | re.S)
                 body = body[:sec.start()] + body[sec.end():]  # pyright: ignore[reportOptionalMemberAccess]
                 at = re.search(r"^## Done when", body, re.M).start()  # pyright: ignore[reportOptionalMemberAccess]
                 body = body[:at] + sec.group(0).rstrip() + "\n\n" + body[at:]  # pyright: ignore[reportOptionalMemberAccess]
@@ -3519,9 +3563,14 @@ def refuse_done_when(done, new=True):
                  "a Command: line names the test, file or command to run.")
 
 
-def not_ready(body):
+# a task ticket `created` after this day is held to naming where its worker starts (ticket 266); older ones are not
+START_HERE_SINCE = os.environ.get("SB_START_HERE_SINCE", "2026-12-24")  # the override is for the tests
+
+
+def not_ready(body, type_=None, created=None):
     """Why a ticket cannot run alone tonight, one plain sentence a reason; [] when it is ready. Reads only the body
-    it is given and keeps nothing, so a queue can call it on every pass (ticket 245; the queue uses it next)."""
+    it is given and keeps nothing, so a queue can call it on every pass (ticket 245; the queue uses it next).
+    `type_` and `created` are the ticket's: a new task ticket also needs a `## Start here` (ticket 266)."""
     sec = sections(body)
     reasons = []
     done = sec.get("Done when", "")
@@ -3547,6 +3596,9 @@ def not_ready(body):
     for i, e in enumerate(not_decided_entries(sec.get("Not decided", "")), 1):
         if not e["ruling"]:
             reasons.append(f"Not decided {i} has no ruling yet: \"{short(e['text'], 60)}\"")
+    if type_ == "task" and str(created or "")[:10] > START_HERE_SINCE and not any(
+            x.strip() and not re.match(r"\s*(?:[-*+]\s+)?Example:", x) for x in sec.get("Start here", "").splitlines()):
+        reasons.append("no Start here: name the file and symbol to open first")
     return reasons
 
 
@@ -3559,7 +3611,7 @@ def cmd_ready(args):
     rows = []
     for t in tickets:
         text = t.path.read_text(encoding="utf-8")  # the file as it is now, never a cached body
-        reasons = not_ready(text)
+        reasons = not_ready(text, t.type, t.props.get("created"))
         rows.append({"map": m.rel_name, "num": t.num, "title": t.title, "status": t.status, "ready": not reasons,
                      "not_ready": reasons, "advice": done_when_advice(text), "file": str(t.path)})
     if "--json" in args:
@@ -3855,7 +3907,9 @@ def queue_rows(m):
             "after": after_notes(m, t), "digest": digest_text(m), "digest_path": str(m.folder / "digest.md"),
             "repo": str(m.props.get("repo", "")), "file": str(t.path),
             "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
-            "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),
+            "bundle": t.bundle, "position": t.position,
+            **({"start_here": sec["Start here"]} if sec.get("Start here") else {}),
+            "not_ready": not_ready(t.body, t.type, t.props.get("created")),
             "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
     return rows
 
@@ -4083,7 +4137,12 @@ def review_ticket_body(layer, items):
             f"pass on `{layer}`; the hub lands it there and merges it up the stack.")
     out = ("Replies on GitHub, resolving threads and pushing: the owner does those once the fixes are in. "
            "Comments placed on another layer are that layer's ticket.")
-    return (f"## Not this ticket\n\n{out}\n\n## Question\n\n{question}\n\n## Done when\n\n{done}\n\n## Comments\n")
+    first = {}  # one place a file, the first three: the worker's Start here
+    for f in items:
+        first.setdefault(f["path"], f"- {f['path']}: line {f['line']}" if f["line"] else f"- {f['path']}")
+    start = "\n".join(list(first.values())[:3])
+    return (f"## Not this ticket\n\n{out}\n\n## Question\n\n{question}\n\n## Start here\n\n{start}\n\n"
+            f"## Done when\n\n{done}\n\n## Comments\n")
 
 
 def cmd_reviews(args):
