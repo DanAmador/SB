@@ -75,6 +75,7 @@ test("a signed-out account says since when and how to sign in, in place of its o
   await expect(row.getByTestId("bar-5 hours")).toHaveCount(0);
   if (process.env.SB_E2E_SHOTS) await page.screenshot({ path: `${process.env.SB_E2E_SHOTS}/models.png` });
   await page.setViewportSize({ width: 375, height: 800 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  // polled: the graph behind the dialog re-fits a moment after the resize
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   if (process.env.SB_E2E_SHOTS) await page.screenshot({ path: `${process.env.SB_E2E_SHOTS}/models-phone.png` });
 });
