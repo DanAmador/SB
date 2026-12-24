@@ -826,13 +826,31 @@ def _fill(template, values, form=None):
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+def made_by_hand(shown):
+    """True when `shown`, what `git show --format=fuller` printed of a ticket's landed commit, is a merge the hub did
+    not write (no `Conflict-of:` line, ticket 344): made on the ticket's branch, so main is its second parent, and the
+    ticket's own change is `git diff sha^2 sha`. Any other commit's is `git show --first-parent sha`."""
+    head = shown.split("\ndiff --", 1)[0]
+    return bool(re.search(r"^Merge: ", head, re.M)) and not re.search(r"^    Conflict-of: ", head, re.M)
+
+
+def _diff_cmd(repo, shas, by_hand=()):
+    """The command or commands, in backticks, that print the ticket's whole diff; '' with no commit. `by_hand`: those
+    of `shas` that are made_by_hand."""
+    plain = [c for c in shas if c not in by_hand]
+    cmds = (["show --first-parent " + " ".join(plain)] if plain else []) + [
+        f"diff {c}^2 {c}" for c in shas if c in by_hand]
+    return " and ".join(f"`git -C {repo} {c}`" for c in cmds)
+
+
 def review_section(ticket_text, repo, shas, diff, report_path, report_text, review_file, redo=None, second=None,
-                   diff_max=DIFF_MAX, play=(), media=None):
+                   diff_max=DIFF_MAX, play=(), media=None, by_hand=()):
     """One ticket's part of the second pass's prompt (templates/review-ticket.md): the ticket as `sbmap show` prints
     it, the diff of its commits `shas` (oldest first; cut at `diff_max`, the review reads the rest itself), the
     worker's report and the file its review goes in. `redo`: the item's review-driven try (its first try's commit,
     verdict and review), whose second try made `second` (None: no commit): both tries are judged together. `play`:
-    its Done when's In Play lines, which the review plays on main; `media`: the folder their screenshots go in."""
+    its Done when's In Play lines, which the review plays on main; `media`: the folder their screenshots go in;
+    `by_hand`: see _diff_cmd."""
     shas = [s for s in ([shas] if isinstance(shas, str) else shas or []) if s]
     if len(diff) > diff_max:
         diff = diff[:diff_max] + f"\n... cut at {diff_max} characters: read the rest with git show"
@@ -866,32 +884,13 @@ def review_section(ticket_text, repo, shas, diff, report_path, report_text, revi
                        f"earlier review ({redo.get('review') or 'not kept'}) and the second built on it: judge both "
                        f"tries' commits together, as one piece of work, against the Done when.") if redo else "",
         "commit_line": commit_line,
-        "diff_cmd": _diff_cmd(repo, shas),
+        "diff_cmd": _diff_cmd(repo, shas, by_hand),
         "diff": diff.strip() or "(no change)", "report_path": str(report_path),
         "report": report_text.strip() or "(the worker wrote no report)", "review_file": str(review_file),
         "play": "### Its In Play lines\n\n{}\n\nIts screenshots go in: {}\n".format(
             "\n".join("- " + p for p in play), media or "the ticket's media folder") if play else "",
     }
     return _fill(REVIEW_TICKET_TEMPLATE, values).rstrip("\n")
-
-
-def own_change(repo, sha, run=subprocess.run):
-    """The git arguments that show what the ticket's landed commit `sha` changed, never main's side (ticket 344). A
-    plain commit, and a merge the hub wrote (`Conflict-of:`, main its first parent), against the first parent. Any
-    other merge was made by hand on the ticket's branch, so main is its second parent."""
-    r = run(["git", "-C", str(repo), "log", "-1", "--format=%P%x1f%B", sha], capture_output=True, text=True)
-    parents, _, body = (r.stdout or "").partition("\x1f")
-    if r.returncode == 0 and len(parents.split()) > 1 and not re.search(r"^Conflict-of: ", body, re.M):
-        return ["diff", f"{sha}^2", sha]
-    return ["show", "--first-parent", sha]
-
-
-def _diff_cmd(repo, shas):
-    """The command or commands, in backticks, that print the ticket's whole diff; '' with no commit."""
-    ways = [own_change(repo, c) for c in shas]
-    shown = [w[-1] for w in ways if w[0] == "show"]
-    cmds = ([["show", "--first-parent", *shown]] if shown else []) + [w for w in ways if w[0] == "diff"]
-    return " and ".join("`git -C {} {}`".format(repo, " ".join(c)) for c in cmds)
 
 
 PLAY_HELD = """## The In Play lines: you play them on main

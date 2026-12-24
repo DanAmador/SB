@@ -550,10 +550,13 @@ class HandMergeTest(unittest.TestCase):
         hand = merge_by_hand(self.repo, "main", "a.txt", "main\nticket\n")
         git(self.repo, "checkout", "-q", "main")
         git(self.repo, "merge", "-q", "--ff-only", hand)
-        cmd = sbqueue._diff_cmd(self.repo, [self.own, hand])
-        self.assertEqual(cmd, "`git -C {0} show --first-parent {1}` and `git -C {0} diff {2}^2 {2}`".format(
-            self.repo, self.own, hand))
-        shown = git(self.repo, *sbqueue.own_change(self.repo, hand))
+        brief = self.review_brief([self.own, hand])
+        self.assertIn("`git -C {0} show --first-parent {1}` and `git -C {0} diff {2}^2 {2}`".format(
+            self.repo, self.own, hand), brief)
+        self.assertIn("+ticket", brief)
+        self.assertNotIn("b.txt", brief)  # main's side: neither in the diff it is given...
+        self.assertNotIn("+main", brief)
+        shown = git(self.repo, "diff", hand + "^2", hand)  # ...nor in what its command prints
         self.assertIn("+ticket", shown)
         self.assertNotIn("b.txt", shown)
         self.assertNotIn("+main", shown)
@@ -564,6 +567,21 @@ class HandMergeTest(unittest.TestCase):
         self.assertEqual((tree / "a.txt").read_text(), "main\nticket\n")
         self.assertEqual(git(tree, "diff", "--name-only", "HEAD^", "HEAD"), "a.txt")
         self.assertIn("Ticket: r/m/001", git(tree, "log", "-1", "--format=%B"))
+
+    def review_brief(self, shas):
+        """The brief the real review_start writes over real commits; only sbmap and the agent's launch are doubles."""
+        folder, briefs = self.repo.parent / "run", []
+        folder.mkdir()
+        hub = types.SimpleNamespace(home=self.repo.parent / "home", now=time.time,
+                                    launcher=lambda inst, brief, *a: briefs.append(brief))
+        on = types.SimpleNamespace(hub=hub, port=0, stopping=lambda: False, sbmap=lambda *a: (0, "# 001 T", ""),
+                                   review_file=lambda run, t: str(folder / "1-review.md"))
+        redo = {"commit": shas[0], "verdict": "partly", "findings": [], "review": None}
+        run = {"t": {"repo": str(self.repo), "map": "r/m", "num": 1}, "folder": str(folder)}
+        hub_run.TicketRun.review_start(on, [({"key": "r/m#1", "redo": redo}, run, shas[-1])],
+                                       agent={"name": "main", "inst": {}, "model": "opus"})
+        [brief] = briefs
+        return brief
 
     def test_work_on_top_of_one_lands_whole_as_one_merge_with_main_first(self):
         hand = merge_by_hand(self.repo, "main", "a.txt", "main\nticket\n")

@@ -2070,16 +2070,18 @@ class TicketRun:
             # a review-driven later try is judged with the earlier tries' commits: all, oldest first
             redo = item.get("redo") or {}
             shas = [c for c in dict.fromkeys((*hub_usage.redo_commits(redo), sha)) if c]
-            diff = ""
+            diff, by_hand = "", []
             for c in shas:
                 # a merge that settled a conflict shows the ticket's own change, not main's (ticket 344)
-                how, *of = sbqueue.own_change(t["repo"], c)
-                for args in ([[how, *of, "--stat", "--patch", "--format=fuller"]] if how == "show" else
-                             [["log", "-1", "--format=fuller", c], [how, "--stat", "--patch", *of]]):
-                    rc2, one, err2 = hub_git._git_run(t["repo"], *args)
-                    if rc2 != 0:
-                        raise ValueError("git {} {} failed: {}".format(args[0], c[:9], hub_base.firstline(err2)))
-                    diff += one + "\n"
+                rc2, one, err2 = hub_git._git_run(t["repo"], "show", "--first-parent", "--stat", "--patch",
+                                                  "--format=fuller", c)
+                if rc2 == 0 and sbqueue.made_by_hand(one):
+                    by_hand.append(c)
+                    rc2, one, err2 = hub_git._git_run(t["repo"], "diff", "--stat", "--patch", c + "^2", c)
+                    one = "commit {} (a merge made by hand, compared with main, its second parent)\n{}\n".format(c, one)
+                if rc2 != 0:
+                    raise ValueError("git show {} failed: {}".format(c[:9], hub_base.firstline(err2)))
+                diff += one
             folder = Path(run["folder"])
             report = folder / "{}.md".format(int(t["num"]))
             try:
@@ -2099,7 +2101,7 @@ class TicketRun:
             sections.append(sbqueue.review_section(
                 shown if rc == 0 else "", t["repo"], shas, diff, report, report_text, review, redo=redo or None,
                 second=sha, diff_max=cap, play=sbqueue.play_lines(t.get("done_when")),
-                media=folder / "{}-media".format(int(t["num"]))))
+                media=folder / "{}-media".format(int(t["num"])), by_hand=by_hand))
             layer = sbqueue.layer_of(t) or item.get("layer")
             if layer:  # the main folder is on another branch: its files are not this ticket's
                 sections[-1] += LAYER_REVIEW.format(layer=layer, repo=t["repo"], sha=sha[:12] if sha else "its commit")
