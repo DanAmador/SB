@@ -88,6 +88,7 @@
     "model": "opus",
     "night": "night-20261113-010000",
     "note": "check failed: test -e /tmp/sb/gate\n\nIts work stays on branch sb/repo-one-001 in /tmp/sb/hub/worktrees/repoA-000000/repo-one-001.\nIt waits for you after 3 tries, the most it gets. Every try:\ntry 1 (sonnet): check failed: test -e /tmp/sb/gate, commit 000000000\ntry 2 (sonnet): check failed: test -e /tmp/sb/gate, commit 000000000\ntry 3 (opus): check failed: test -e /tmp/sb/gate, commit 000000000",
+    "outcome": "failed",
     "paths": [
      "one/"
     ],

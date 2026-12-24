@@ -34,7 +34,8 @@ test("Not landed lists the failed and the waiting ticket with their reasons, com
   const rows = list.locator("li[data-key]");
   await expect(rows).toHaveCount(2);
   const failed = list.locator("li[data-key='repo/one#1']");
-  await expect(failed.getByTestId("not-landed-why")).toHaveText("failed");
+  // its status line says why, from the hub's outcome
+  await expect(failed.locator("[data-outcome='failed']")).toHaveText("failed");
   await expect(failed).toContainText("3 commits on sb/repo-one-001");
   const waiting = list.locator("li[data-key='repo/one#2']");
   await expect(waiting.getByTestId("not-landed-why")).toHaveText("waiting");
