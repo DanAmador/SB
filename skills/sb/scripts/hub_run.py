@@ -1003,7 +1003,7 @@ class TicketRun:
             self.report_checks(t, run, passed, reason, sha, checks)
         elif not tree:
             report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
-            passed, reason, sha = sbqueue.verdict(t, t["repo"], run["base"], run=hub_base._recording(checks), report=report,
+            passed, reason, sha = sbqueue.verdict(t, t["repo"], run["base"], run=self.recording(checks), report=report,
                                                     first_base=run.get("first_base"),
                                                     unity=lambda line, cwd, r: self.line(line, cwd, r))
             self.report_checks(t, run, passed, reason, sha, checks)
@@ -1109,7 +1109,7 @@ class TicketRun:
         report = Path(run["log"]).parent / "{}.md".format(int(t["num"])) if run.get("log") else None
         checks: list[CheckRecord] = []
         passed, reason, sha = sbqueue.verdict({**t, "checks": sbqueue.before_landing(t["checks"])}, tree, run["base"],
-                                              run=hub_base._recording(checks), report=report, first_base=run.get("first_base"))
+                                              run=self.recording(checks), report=report, first_base=run.get("first_base"))
         return passed, reason, sha, checks
 
     def wave_contracts(self, item: Mapping[str, Any], t: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -1229,7 +1229,7 @@ class TicketRun:
         if why:
             return False, "could not hand it over: " + why, hub_git.worktree_commit(tree, t["repo"], head) if head else None, checks
         passed, reason, sha = sbqueue.verdict({**t, "checks": sbqueue.before_landing(t["checks"])}, tree, head,
-                                              run=hub_base._recording(checks), report=report, first_base=run.get("first_base"))
+                                              run=self.recording(checks), report=report, first_base=run.get("first_base"))
         return self._as_merged(t, run, tree, passed, reason, sha) + (checks,)
 
     def landed_by(self, item: Mapping[str, Any], run: dict[str, Any], ask: Mapping[str, Any]) -> RunResult:
@@ -1347,7 +1347,7 @@ class TicketRun:
                 why = hub_git.rebase_tree(tree, tip, "its layer " + layer) if tip else "its layer branch {} is gone".format(layer)  # pyright: ignore[reportOperatorIssue]  # _land_layer is only called when layer is set
                 if why:
                     return False, "could not land: " + why, hub_git.worktree_commit(tree, repo, tip) if tip else None, checks
-                passed, reason, sha = sbqueue.verdict(first, tree, tip, run=hub_base._recording(checks), report=report,
+                passed, reason, sha = sbqueue.verdict(first, tree, tip, run=self.recording(checks), report=report,
                                                         first_base=run.get("first_base"))
                 if not passed:
                     return passed, reason, sha, checks
@@ -1399,7 +1399,7 @@ class TicketRun:
             def fixer(where: str | Path, clash: list[str]) -> str | None:
                 ran.append(True)
                 return self._run_merge_fixer(t, run, low, up, lt, ut, clash, where, report, lines)
-            why = hub_git.merge_fixed(repo, low, up, lt, ut, files, tree, lines, fixer, report, run=hub_base._recording(checks))
+            why = hub_git.merge_fixed(repo, low, up, lt, ut, files, tree, lines, fixer, report, run=self.recording(checks))
             if not why and ran:
                 fixed.append((up, report))
             return why
@@ -1431,6 +1431,7 @@ class TicketRun:
             start = os.path.getsize(log)
         except OSError:
             start = 0
+        began = self.hub.now()
         try:
             p = self.hub.launcher(inst, brief, tree, hub_git.MERGE_FIX_MODEL, env, log)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
@@ -1441,7 +1442,15 @@ class TicketRun:
         except subprocess.TimeoutExpired:
             hub_agents._kill_group(p)
             return "ran past {} minutes and was stopped".format(hub_git.MERGE_FIX_MINUTES)
+        finally:
+            self._fixer_used(sbqueue.key(t), log, start, began, run.get("agent"))
         return None
+
+    def _fixer_used(self, key: str, log: str, start: int, began: float, account: str | None) -> None:
+        """Keep what a merge fixer's session used on its ticket, and write its cost on the hub's record."""
+        self.hub.keep_session([key], hub_usage.session_record(
+            "fixer", {"log": log, "start": start}, began, self.hub.now(), account, hub_git.MERGE_FIX_MODEL))
+        self.hub.session_line("fixer ended", key, "fixer")
 
     def _land(self, t: Mapping[str, Any], run: dict[str, Any], tree: str) -> Landed:
         """(passed, reason, sha, checks) of a worktree ticket: its commits rebased onto the checkout's newest commit,
@@ -1501,7 +1510,7 @@ class TicketRun:
                     break
                 full += 1
                 checks = []
-                passed, reason, sha = sbqueue.verdict(first, tree, head, run=hub_base._recording(checks), report=report,
+                passed, reason, sha = sbqueue.verdict(first, tree, head, run=self.recording(checks), report=report,
                                                         first_base=run.get("first_base"))
                 checked = head
             passed, reason, sha = self._as_merged(t, run, tree, passed, reason, sha)
@@ -1702,11 +1711,19 @@ class TicketRun:
         log = report.with_suffix(".log")
         with self.aside(key, name):
             try:
+                start = os.path.getsize(log)
+            except OSError:
+                start = 0
+            began = self.hub.now()
+            try:
                 p = self.hub.launcher(inst, brief, str(tree), hub_git.MERGE_FIX_MODEL, env, str(log))
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
                 state["waits"] = "the merge fixer could not start on {}: {}".format(name, e)
                 return state["waits"]
-            ended = self._wait_fixer(p)
+            try:
+                ended = self._wait_fixer(p)
+            finally:
+                self._fixer_used(key, str(log), start, began, name)
         if ended == "the hub is stopping":
             return waits(ended)
         stop = stop_of({"log": str(log), "agent": name}, self.hub.now()) if not report.is_file() else None
@@ -1821,7 +1838,7 @@ class TicketRun:
         try:
             changed = "\n".join([hub_git._git(repo, "diff", "--name-only", landing["before"], landing["sha"])] + [
                 hub_git._git(repo, "show", "--name-only", "--format=", c) for c in landing.get("own") or ()]).strip()
-            failed = self.run_checks(cmds, repo, hub_base._recording(checks), changed, landing)
+            failed = self.run_checks(cmds, repo, self.recording(checks), changed, landing)
             if failed and not failed.startswith(sbqueue.NOT_RUN):
                 failed = self._blame_earlier(landing, failed, set(changed.split()), cmds, checks)
             if not failed:
@@ -1849,7 +1866,7 @@ class TicketRun:
                 why = ("{}\nIt landed on {} as {} and " + hub_git.UNDO_FAILED + ": {}\n" + hub_undo.UNDO_HELD).format(
                     failed, Path(repo).name, landing["sha"][:9], err, sbqueue.map_of(landing["key"]), lock)
             elif elsewhere:  # backed out, its work kept on its branch: is the main folder broken without it too?
-                alone = self.run_checks(cmds, repo, hub_base._recording(checks), "", landing)
+                alone = self.run_checks(cmds, repo, self.recording(checks), "", landing)
                 if alone is None:  # it builds without this landing: the clash is this ticket's to mend, its try
                     self.build_mark(repo, green=hub_git._git(repo, "rev-parse", "HEAD"))
                     return False, ("after landing, {}\nThe main folder builds without your work, so the clash is "
@@ -1877,6 +1894,13 @@ class TicketRun:
             else:
                 return
             self.hub._save()
+
+    def recording(self, checks: list[CheckRecord], key: str | None = None) -> hub_kinds.RunFn:
+        """hub_base._recording that also writes each check run as its own line of the hub's record, never replaced;
+        `key`: its ticket, else the one whose checks this thread runs."""
+        key = key or getattr(hub_base._CHECKING, "key", None)
+        return hub_base._recording(checks, lambda c: self.hub.event(
+            "check run", key=key, outcome="done" if c["code"] == 0 else "failed", reason=c["cmd"], check=c))
 
     def run_checks(self, cmds: Sequence[str], repo: str | Path, run: hub_kinds.RunFn, changed: str,
                    landing: Landing | None = None) -> str | None:
@@ -1931,7 +1955,7 @@ class TicketRun:
                                      "landed on top: {}".format(landing["key"], lines[0] if lines else hub_base.firstline(failed)))
         if err or not revert:
             return failed
-        again = self.run_checks(cmds, repo, hub_base._recording(checks),
+        again = self.run_checks(cmds, repo, self.recording(checks),
                                 hub_git._git(repo, "diff", "--name-only", landing["before"], landing["sha"]), landing)
         if again:  # backing it out did not mend the build: it was not that landing, so it goes back in
             hub_undo.revert_landing(repo, hub_git._git(repo, "rev-parse", revert + "^"), revert,

@@ -67,7 +67,7 @@ class RunTest(EventsCase):
             self.assertEqual((e["ticket"], e["try"]), (KEY, 1), e)
             self.assertIsNotNone(datetime.fromisoformat(e["time"]).tzinfo)
         self.assertEqual([e.get("outcome") for e in got], [None, None, "done", "done", "done", "done", "done"])
-        self.assertGreater(got[-1].get("cost_usd", 0), 0, got[-1])
+        self.assertGreater(got[-1].get("total_usd", 0), 0, got[-1])
         every = times(hub_events.read(self.hub.home))
         self.assertEqual(every, sorted(every))
 
@@ -79,6 +79,38 @@ class RunTest(EventsCase):
         out = subprocess.run([sys.executable, SCRIPT, "events", "--ticket", KEY, "--since", "2999-01-01"], env=env,
                              text=True, capture_output=True, check=True).stdout
         self.assertEqual(out, "")
+
+    def cost_log(self):
+        log = self.root / "session.jsonl"
+        log.write_text(json.dumps({"type": "result", "model_usage_since_last_result": {"claude-sonnet": {
+            "inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": 100, "cacheCreationInputTokens": 20,
+            "costUSD": 0.25}}}) + "\n", encoding="utf-8")
+        env = mock.patch.dict(os.environ, FAKE_LOG_FILE=str(log))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_the_worker_and_the_review_each_leave_their_cost_on_their_line(self):
+        self.cost_log()
+        self.run_one()
+        got = {e["step"]: e for e in hub_events.read(self.hub.home, KEY)}
+        for step in ("worker ended", "review"):
+            self.assertEqual((got[step]["cost_usd"], got[step]["tokens_in"], got[step]["cache_read"]),
+                             (0.25, 10, 100), got[step])
+        self.assertEqual(got["closed"]["total_usd"], 0.5)
+
+    def test_a_check_that_fails_then_passes_leaves_a_line_for_each_run(self):
+        mark = self.root / "ran-once"
+        script = self.root / "flaky.sh"
+        script.write_text("test -e {0} && exit 0\n: > {0}\necho boom\nexit 3\n".format(mark), encoding="utf-8")
+        cmd = "sh " + str(script)
+        self.sb("set", "repo/one", "001", "checks=" + cmd, "--no-sync")
+        git(self.repos["repo/one"], "config", "sb.parallel", "2")
+        self.only(1)
+        self.until(lambda: "closed" in self.steps())
+        runs = [e for e in hub_events.read(self.hub.home, KEY) if e["step"] == "check run" and e["reason"] == cmd]
+        self.assertEqual([(e["exit"], e["outcome"]) for e in runs][:2], [(3, "failed"), (0, "done")], runs)
+        self.assertEqual(runs[0]["tail"], "boom")
+        self.assertIn("secs", runs[1])
 
     def test_clearing_and_trimming_the_board_leave_the_file_byte_for_byte(self):
         self.run_one()

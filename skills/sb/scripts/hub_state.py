@@ -648,6 +648,7 @@ class Hub:
         self.lock_refused: dict[str, tuple[str, str, float]] = {}
         # holder -> seconds its refused tries add up to: what a review waited for the Editor (Supervisor._review_over)
         self.lock_waited: dict[str, float] = {}
+        self.event_reported: set[tuple[Any, ...]] = set()  # sessions a line of the record already carries (hub_events)
         self.event_costs: dict[str, float] = {}  # ticket -> what it has cost, for its `closed` event (hub_events)
         self._scan_lock = threading.Condition()  # guards the _scan fields; never held while git runs
         # (when, the signature it was read for, unlanded_scan's rows)
@@ -777,7 +778,7 @@ class Hub:
                 i for n in self._data.get("nights") or [] for i in n.get("items") or []]:
             was = (item.get("stages") or [None])[-1]
             note_stage(item, now)
-            hub_events.moved(self.home, item, was, self.event_costs, self.now)
+            hub_events.moved(self.home, item, was, self.event_costs, self.now, self.event_reported)
         if self.sole_writer:
             self._to_history()
         eid = getattr(self._ev, "id", None)
@@ -1580,6 +1581,32 @@ class Hub:
     def event(self, step: str, **fields: Any) -> None:
         """One line of the hub's record (hub_events), at the hub's time."""
         hub_events.append(self.home, step, clock=self.now, **fields)
+
+    def keep_session(self, keys: Sequence[str], rec: Mapping[str, Any]) -> None:
+        """Add one session's record (hub_usage.session_record) to each item of `keys`, its counts split equally when a
+        map's review judged several. No later try or requeue drops it; kept once however often it is asked."""
+        parts = hub_usage.split_session(rec, [1 / len(keys)] * len(keys)) if len(keys) > 1 else [dict(rec)]
+        with self._lock:
+            added = False
+            for key, part in zip(keys, parts):
+                item = next((i for i in self._data["queue"]["items"] if i["key"] == key), None)
+                if item is None or any((s["kind"], s["at"], s.get("log_from")) == (part["kind"], part["at"], part.get("log_from"))
+                                       for s in item.get("sessions") or []):
+                    continue
+                item["sessions"] = list(item.get("sessions") or []) + [part]
+                added = True
+            if added:
+                self._data["queue"]["version"] += 1
+                self._save()
+
+    def session_line(self, step: str, key: str, kind: str, outcome: str | None = None, reason: str | None = None) -> None:
+        """A line of the record for the newest `kind` session on `key` that no line carries yet: for a session whose
+        end changes no item's state (a fixer, a review that runs again)."""
+        with self._lock:
+            item = next((i for i in self._data["queue"]["items"] if i["key"] == key), None)
+            use = hub_events.unreported(item or {}, (kind,), 0, self.event_reported)
+        if use:
+            self.event(step, key=key, outcome=outcome, reason=reason, use=use)
 
     def lock_given_up(self, by: str, why: str) -> None:
         """A holder stops waiting for a lock it was refused."""

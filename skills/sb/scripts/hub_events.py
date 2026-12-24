@@ -3,9 +3,14 @@
 Nothing deletes it and nothing rewrites it: clearing the board and trimming state.json leave it alone. It is a
 record only: nothing in the hub reads it to decide anything (the events the hub reacts to are sbinbox's).
 
-A line: {"time", "step", and when known "ticket", "try", "outcome", "reason", "cost_usd"}. Steps: queued, started,
-worker ended, check, review, landing, closed; waiting, error; hub start, hub stop; unity down, unity up, dialog
-seen; lock wait begun, lock wait ended; and the hand actions (queue add, queue rm, ..., board clear)."""
+A line: {"time", "step", and when known "ticket", "try", "outcome", "reason"}. Steps: queued, started,
+worker ended, integrator ended, fixer ended, check, check run, review, landing, closed; waiting, error; hub start, hub stop; unity down, unity up, dialog
+seen; lock wait begun, lock wait ended; and the hand actions (queue add, queue rm, ..., board clear).
+
+The line that ends a session (worker ended, integrator ended, fixer ended, review) carries what that one session used:
+"cost_usd", "tokens_in", "tokens_out", "cache_read", "cache_write", "model". Each session is on one line, so the
+file's cost_usd add up to what the sessions cost; "closed" carries the ticket's "total_usd". A "check run" line is one
+check command: its "reason" the command, "exit" (absent: it timed out), "secs" and "tail"."""
 from __future__ import annotations
 
 import fcntl
@@ -20,6 +25,7 @@ from typing import Any
 
 NAME = "events.jsonl"
 ENDED = ("done", "failed", "skipped")
+USE = ("cost_usd", "tokens_in", "tokens_out", "cache_read", "cache_write", "model")
 OUTCOMES_AFTER = ("checking", "review", "landing", "landed", "done", "handed")  # a step that led here went well
 
 
@@ -28,7 +34,8 @@ def path(home: str | os.PathLike[str]) -> Path:
 
 
 def append(home: str | os.PathLike[str], step: str, *, key: str | None = None, try_: int | None = None,
-           outcome: str | None = None, reason: str | None = None, cost: float | None = None,
+           outcome: str | None = None, reason: str | None = None, total: float | None = None,
+           use: Mapping[str, Any] | None = None, check: Mapping[str, Any] | None = None,
            clock: Callable[[], float] = time.time) -> bool:
     """The one writer. Under an exclusive lock on the file, so two processes (or threads) never interleave half
     lines; the time is taken inside the lock, so times never go back down the file. `clock` is the hub's. Never raises: the hub goes on when its record cannot be written."""
@@ -39,7 +46,10 @@ def append(home: str | os.PathLike[str], step: str, *, key: str | None = None, t
             fcntl.flock(fd, fcntl.LOCK_EX)  # closing the file lets go
             at = datetime.fromtimestamp(clock()).astimezone()
             row = {"time": at.isoformat(timespec="milliseconds"), "ticket": key, "try": try_, "step": step,
-                   "outcome": outcome, "reason": reason, "cost_usd": cost}
+                   "outcome": outcome, "reason": reason, "total_usd": total}
+            row.update({k: (use or {}).get(k) for k in USE})
+            if check:
+                row.update(exit=check.get("code"), secs=check.get("secs"), tail=check.get("tail"))
             data = (json.dumps({k: v for k, v in row.items() if v is not None and v != ""},
                                ensure_ascii=False) + "\n").encode("utf-8", "replace")
             size = os.fstat(fd).st_size
@@ -55,6 +65,20 @@ def append(home: str | os.PathLike[str], step: str, *, key: str | None = None, t
         return False
 
 
+def unreported(item: Mapping[str, Any], kinds: tuple[str, ...], since: float,
+               reported: set[tuple[Any, ...]]) -> Mapping[str, Any] | None:
+    """The item's newest session of `kinds` when it ended at or after `since` and no line carries it yet (it then
+    counts as carried)."""
+    s = next((s for s in reversed(item.get("sessions") or []) if s.get("kind") in kinds), None)
+    if s is None or s.get("ended", 0) < since:
+        return None
+    mark = (item.get("key"), s.get("kind"), s.get("at"), s.get("log_from"))
+    if mark in reported:
+        return None
+    reported.add(mark)
+    return s
+
+
 def _outcome(state: str) -> str | None:
     """How a step that left an item in `state` ended, in today's words: done, failed, skipped, or none (it asks)."""
     if state in OUTCOMES_AFTER:
@@ -65,7 +89,8 @@ def _outcome(state: str) -> str | None:
 
 
 def moved(home: str | os.PathLike[str], item: Mapping[str, Any], was: Mapping[str, Any] | None,
-          costs: dict[str, float], clock: Callable[[], float] = time.time) -> None:
+          costs: dict[str, float], clock: Callable[[], float] = time.time,
+          reported: set[tuple[Any, ...]] | None = None) -> None:
     """Called for every item on every save: when its stage log got a new entry after `was` (hub_state.note_stage),
     write the step that ended and the one that began. `costs` keeps what each ticket has cost: a save that changes
     no state adds it, and the item loses it just before it closes."""
@@ -88,14 +113,18 @@ def moved(home: str | os.PathLike[str], item: Mapping[str, Any], was: Mapping[st
 
     ended = {"running": "worker ended", "checking": "check", "review": "review", "landing": "landing"}.get(str(before))
     if ended and (state != before or cur.get("try") != (was or {}).get("try")):
-        line(ended, try_=(was or {}).get("try"), outcome=_outcome(str(state)), reason=note,
-             cost=cost if before == "running" else None)
+        kinds = {"running": ("worker", "integrator"), "review": ("review",)}.get(str(before))
+        use = unreported(item, kinds, (was or {}).get("at") or 0, set() if reported is None else reported) if kinds else None
+        line("integrator ended" if use and use["kind"] == "integrator" else ended, try_=(was or {}).get("try"),
+             outcome=_outcome(str(state)), reason=note, use=use)
     if state == "queued":
         line("queued", try_=cur.get("try"), reason=note)
     elif state == "running":
         line("started", try_=cur.get("try"), reason=str(item.get("runner") or "") or None)
     elif state in ENDED:
-        line("closed", try_=cur.get("try"), outcome=str(state), reason=note, cost=cost)
+        each = [s["cost_usd"] for s in item.get("sessions") or [] if s.get("cost_usd") is not None]
+        line("closed", try_=cur.get("try"), outcome=str(state), reason=note,
+             total=round(sum(each), 4) if each else cost)
         costs.pop(key, None)
 
 
@@ -128,6 +157,10 @@ def words(e: Mapping[str, Any]) -> str:
         parts.append(str(e["outcome"]))
     if e.get("cost_usd") is not None:
         parts.append("${:.2f}".format(e["cost_usd"]))
+    if e.get("total_usd") is not None:
+        parts.append("total ${:.2f}".format(e["total_usd"]))
+    if e.get("step") == "check run":
+        parts.append("exit {}".format(e["exit"]) if e.get("exit") is not None else "timed out")
     if e.get("reason"):
         parts.append("({})".format(" ".join(str(e["reason"]).split())))
     return "  ".join(parts)

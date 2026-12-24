@@ -110,9 +110,9 @@ class CheckRecord(TypedDict):
     tail: str  # its last CHECK_TAIL output lines
 
 
-def _recording(checks: list[CheckRecord]) -> Callable[..., subprocess.CompletedProcess[Any]]:
+def _recording(checks: list[CheckRecord], done: Callable[[CheckRecord], None] | None = None) -> Callable[..., subprocess.CompletedProcess[Any]]:
     """A `run` for sbqueue.verdict that also keeps each check (the shell commands) as {cmd, code, secs, tail}:
-    code None when it timed out, tail its last CHECK_TAIL output lines."""
+    code None when it timed out, tail its last CHECK_TAIL output lines. `done` gets each as it is kept."""
     def run(cmd: Any, **kw: Any) -> subprocess.CompletedProcess[Any]:  # Any: a str whenever shell=True, the one case kept
         if not kw.get("shell"):
             return subprocess.run(cmd, **kw)
@@ -122,10 +122,14 @@ def _recording(checks: list[CheckRecord]) -> Callable[..., subprocess.CompletedP
         except subprocess.TimeoutExpired:
             checks.append({"cmd": cmd, "code": None, "secs": round(time.time() - began, 1),
                            "tail": "timed out after {:g} minutes".format((kw.get("timeout") or 0) / 60)})
+            if done:
+                done(checks[-1])
             raise
         out = ((r.stdout or "") + (r.stderr or "")).splitlines()[-CHECK_TAIL:]
         checks.append({"cmd": cmd, "code": r.returncode, "secs": round(time.time() - began, 1),
                        "tail": "\n".join(line[:300] for line in out)})
+        if done:
+            done(checks[-1])
         return r
     return run
 

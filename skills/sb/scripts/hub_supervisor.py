@@ -1138,22 +1138,18 @@ class Supervisor:
     def _add_spend(self, item: Item, run: Run, res: Result | None = None, over: bool = False) -> None:
         """Add this try's cost (worker minutes, check minutes, tokens from its part of the log) to the item's
         `spend`; it goes on the ticket's note when the item ends (_note_spend). The session itself (_session_of) is
-        appended to the item's `sessions`, which no later try or requeue drops."""
+        kept on the item too (Hub.keep_session)."""
         with self.hub._lock:
             cur = next((i for i in self.hub._data["queue"]["items"] if i["key"] == item["key"]), None)
             prev = dict((cur or {}).get("spend") or {})
-            had = list((cur or {}).get("sessions") or [])
-        self._update(item["key"], spend=self._spend_of(item, run, res, prev), sessions=had + [self._session_of(item, run)])
+        self.hub.keep_session([item["key"]], self._session_of(item, run))
+        self._update(item["key"], spend=self._spend_of(item, run, res, prev))
 
     def _session_of(self, item: Item, run: Run) -> dict[str, Any]:
-        """One worker's or integrator's session as the item keeps it: what hub_usage.session_usage reads in its part
-        of the log, with when it started and ended and which account ran it."""
-        rec: dict[str, Any] = {"kind": "integrator" if item.get("integrate") else "worker",
-                               "at": item.get("started") or self.hub.now(), "ended": self.hub.now(),
-                               "account": run.get("agent") or item.get("runner"),
-                               "model": item.get("model") or (run.get("t") or {}).get("tier") or "sonnet"}
-        rec.update(hub_usage.session_usage(run.get("log"), run.get("start") or 0))
-        return rec
+        """One worker's or integrator's session as the item keeps it (hub_usage.session_record)."""
+        return hub_usage.session_record(
+            "integrator" if item.get("integrate") else "worker", run, item.get("started") or self.hub.now(), self.hub.now(),
+            run.get("agent") or item.get("runner"), item.get("model") or (run.get("t") or {}).get("tier") or "sonnet")
 
     def _spend_of(self, item: Item, run: Run, res: Result | None = None, prev: Mapping[str, Any] | None = None) -> Spend:
         """This try's cost added to `prev` (an item's `spend` so far): see _add_spend."""
@@ -1254,6 +1250,7 @@ class Supervisor:
                 if item["kind"] == "job":
                     hub_base._CHECKING.key = item["key"]
                     try:
+                        self.hub.keep_session([item["key"]], self._session_of(item, run))
                         self._finish_job(item, run, over)
                     except hub_base.StopAsked:  # Stop ended its checks: it ends as stopped by you
                         self._stopped_in_checks(item["key"])
@@ -1304,6 +1301,8 @@ class Supervisor:
                  "from": item["state"] if item["state"] not in hub_base.CHECKING else (item.get("check") or {}).get("from")}
         note = ("its checks run again: the hub restarted while they ran" if resumed else
                 "its checks run again" if recheck else "its worker ended; its checks run")
+        if not (recheck or resumed):  # before the state turns, so its `worker ended` line carries the cost
+            self.hub.keep_session([key], self._session_of(item, run))
         if not self._update(key, state="checking", check=check, pid=None, pid_start=None, note=note):
             return None
         th = threading.Thread(target=self._checked, args=(item, run, over, recheck, check["id"]), daemon=True,
@@ -1571,6 +1570,9 @@ class Supervisor:
                 except Exception:
                     pass
         if item.get("bundle") and item.get("base_sha"):  # what it finished lands, the rest go back as single runs
+            if run is not None and run.get("log"):
+                self.hub.keep_session([key], self._session_of(item, run))
+                self.hub.session_line("worker ended", key, "worker", reason="stopped by you")
             self._finish_bundle(item, self._bundle_run(item, run), False, cut="stopped by you: " + asked["reason"])
             return
         if run is not None and run.get("log"):
@@ -2163,7 +2165,8 @@ class Supervisor:
                     c.get("secs") or 0 for c in res.get("checks") or []) / 60, 4)
                 it["spend"] = part
             if cuts:
-                it["sessions"] = list(item.get("sessions") or []) + [cuts[len(made)]]
+                whole = (b["session"]["at"], b["session"].get("log_from"))
+                it["sessions"] = [s for s in item.get("sessions") or [] if (s["at"], s.get("log_from")) != whole] + [cuts[len(made)]]
             made.append(it)
         me = threading.current_thread()
         with self.hub._lock:
@@ -2667,7 +2670,14 @@ class Supervisor:
                 del self.reviews[m]
                 self._play_free(rv)
                 self._consume(rv, final=True)  # its usage readings pace its account like a worker's
+                self.hub.keep_session(rv["keys"], hub_usage.session_record(
+                    "review", rv, rv.get("at") or self.hub.now(), self.hub.now(), rv.get("agent"), rv.get("model") or "opus"))
                 self._review_end(rv, over)
+                with self.hub._lock:
+                    again = [i["key"] for i in self.hub._data["queue"]["items"]
+                             if i["key"] in rv["keys"] and i["state"] == "review"]
+                for key in again:  # no state changed, so no `review` line: this session gets its own
+                    self.hub.session_line("review", key, "review", outcome="failed", reason="its review runs again")
             except Exception as e:  # the commits and the claims stay: the review runs again later
                 self.reviews.pop(m, None)
                 hub_git.drop_review_tree(rv)

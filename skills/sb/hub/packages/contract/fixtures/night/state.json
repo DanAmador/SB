@@ -95,7 +95,17 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
+     },
+     {
+      "account": "main",
+      "at": 1794528000.0,
+      "ended": 1794528000.0,
+      "kind": "review",
+      "log_from": 0,
+      "model": "opus",
+      "shared": 2
      }
     ],
     "stages": [
@@ -252,6 +262,24 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
+      "model": "sonnet"
+     },
+     {
+      "account": "main",
+      "at": 1794528000.0,
+      "ended": 1794528000.0,
+      "kind": "review",
+      "log_from": 0,
+      "model": "opus",
+      "shared": 2
+     },
+     {
+      "account": "main",
+      "at": 1794528000.0,
+      "ended": 1794528000.0,
+      "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
      },
      {
@@ -259,13 +287,15 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
-      "model": "sonnet"
+      "log_from": 0,
+      "model": "opus"
      },
      {
       "account": "main",
       "at": 1794528000.0,
       "ended": 1794528000.0,
-      "kind": "worker",
+      "kind": "review",
+      "log_from": 0,
       "model": "opus"
      }
     ],

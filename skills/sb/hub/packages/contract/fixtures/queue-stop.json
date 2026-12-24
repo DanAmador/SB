@@ -188,14 +188,14 @@
       },
       "runs": {},
       "seeded": true,
-      "version": 36
+      "version": 38
     }
   },
   "contentType": "application/json",
   "request": {
     "key": "repo/one#2",
     "reason": "It edits the wrong checkout.",
-    "version": 35
+    "version": 37
   },
   "route": "POST /api/queue/stop",
   "status": 200

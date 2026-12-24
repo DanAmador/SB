@@ -291,6 +291,7 @@ const sessionUse = z.strictObject({
   at: Seconds,
   ended: Seconds,
   account: z.string().nullable(),
+  log_from: z.number().int().optional(),
   model: z.string(),
   tokens_in: z.number().int().optional(),
   tokens_out: z.number().int().optional(),

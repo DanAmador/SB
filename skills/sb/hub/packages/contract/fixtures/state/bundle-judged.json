@@ -93,6 +93,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
      },
      "total": {
@@ -128,6 +129,16 @@
     "runner": "main",
     "session": "00000000-0000-0000-0000-000000000000",
     "session_dir": "/tmp/sb/.claude-main",
+    "sessions": [
+     {
+      "account": "main",
+      "at": 1794528000.0,
+      "ended": 1794528000.0,
+      "kind": "worker",
+      "log_from": 0,
+      "model": "sonnet"
+     }
+    ],
     "stages": [
      {
       "agent": null,
@@ -177,7 +188,7 @@
   },
   "seeded": true,
   "stop_at": null,
-  "version": 11
+  "version": 12
  },
  "seen": [],
  "tickets_read": {

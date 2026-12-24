@@ -1165,7 +1165,7 @@ class UnityKind(hub_kinds.PlainKind):
                 checks_i: list[hub_base.CheckRecord] = []
                 before_t = {**t, "checks": sbqueue.before_landing(t["checks"])}
                 report_i = folder / "{}.md".format(int(t["num"]))
-                passed, reason_i, sha_i = sbqueue.verdict(before_t, tree_i, tip, run=hub_base._recording(checks_i),
+                passed, reason_i, sha_i = sbqueue.verdict(before_t, tree_i, tip, run=sup.runner.recording(checks_i, k),
                                                           report=report_i, first_base=run.get("base"))
                 if passed and sha_i:
                     candidates.append({"key": k, "t": t, "tree": tree_i, "branch": branch_i, "before": tip,
@@ -1229,7 +1229,7 @@ class UnityKind(hub_kinds.PlainKind):
                 sup.runner.checking(bundle_landing, True)
                 try:
                     changed = hub_git._git(repo, "diff", "--name-only", head, tip)
-                    failed = sup.runner.run_checks(after, repo, hub_base._recording(compile_checks), changed, bundle_landing)
+                    failed = sup.runner.run_checks(after, repo, sup.runner.recording(compile_checks), changed, bundle_landing)
                 finally:
                     sup.runner.checking(bundle_landing, False)
             if failed:

@@ -106,6 +106,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
      },
      {
@@ -113,6 +114,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
      },
      {
@@ -120,6 +122,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "opus"
      }
     ],
@@ -293,6 +296,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
      },
      {
@@ -300,6 +304,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
      },
      {
@@ -307,6 +312,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "opus"
      }
     ],
@@ -423,7 +429,7 @@
   "runs": {},
   "seeded": true,
   "stop_at": null,
-  "version": 43
+  "version": 49
  },
  "seen": [],
  "tickets_read": {

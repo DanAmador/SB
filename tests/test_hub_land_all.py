@@ -12,6 +12,7 @@ from unittest import mock
 from test_hub_runner import TEMPLATES, git, settled_state, state_fixture
 from test_hub_worktrees import WorktreeCase, add_commit
 import hub_cli
+import hub_events
 import hub_git
 
 A, B, C = "repo/one#1", "repo/one#2", "repo/one#3"
@@ -110,6 +111,8 @@ class LandAllTest(LandCase):
         self.assertEqual(len(self.all_workers()), ran)
         self.assertEqual([f["key"] for f in self.fixers()], [B])
         self.assertNotIn("land_n", self.items()[A])
+        self.assertIn("fixer", [s["kind"] for s in self.items()[B]["sessions"]])
+        self.assertIn("fixer ended", [e["step"] for e in hub_events.read(self.hub.home, B)])
         self.assertEqual(self.trees(), [str(self.repo)])
         self.assertEqual(git(self.repo, "branch", "--list", "sb/*"), "")
 

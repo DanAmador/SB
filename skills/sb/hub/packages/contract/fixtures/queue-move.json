@@ -64,14 +64,14 @@
       "repos": {},
       "runs": {},
       "seeded": true,
-      "version": 21
+      "version": 23
     }
   },
   "contentType": "application/json",
   "request": {
     "key": "repo/one#3",
     "to": 0,
-    "version": 20
+    "version": 22
   },
   "route": "POST /api/queue/move",
   "status": 200

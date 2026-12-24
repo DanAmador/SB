@@ -71,6 +71,20 @@ class UnityStageTest(RunnerCase):
     def workers(self):
         return [l for l in self.launched if not l["brief"].startswith("# Bring ")]
 
+    def test_the_integrator_leaves_its_cost_on_its_line(self):
+        log = self.root / "session.jsonl"
+        log.write_text(json.dumps({"type": "result", "model_usage_since_last_result": {"claude-sonnet": {
+            "inputTokens": 10, "outputTokens": 5, "costUSD": 0.25}}}) + "\n")
+        with mock.patch.dict(os.environ, FAKE_LOG_FILE=str(log)):
+            self.only(1)
+            self.until(lambda: self.state_of("repo/one#1") == "done")
+        import hub_events  # beside sbhub, on the path the import above set
+        got = hub_events.read(self.hub.home, "repo/one#1")
+        costs = {e["step"]: e.get("cost_usd") for e in got}
+        self.assertEqual(costs.get("integrator ended"), 0.25, got)
+        sessions = self.items()["repo/one#1"]["sessions"]
+        self.assertIn(("integrator", 0.25), [(s["kind"], s["cost_usd"]) for s in sessions])
+
     def test_the_worker_is_fenced_off_unity_and_the_integrator_plays_it_on_main_holding_the_lock(self):
         os.environ["FAKE_INTEGRATE_DIRTY"] = "one/done.txt"  # Unity writes a file the landing brought
         before = git(self.repo, "rev-parse", "HEAD")

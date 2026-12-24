@@ -531,6 +531,15 @@ def session_usage(path: str | os.PathLike[str] | None, start: int = 0) -> dict[s
     return out
 
 
+def session_record(kind: str, run: Mapping[str, Any], at: float, now: float, account: str | None, model: str) -> dict[str, Any]:
+    """One session as its item keeps it (`sessions`): what session_usage reads in its part of `run`'s log, with when
+    it started and ended, where in the log it began and which account ran it."""
+    start = run.get("start") or 0
+    rec: dict[str, Any] = {"kind": kind, "at": at, "ended": now, "account": account, "model": model, "log_from": start}
+    rec.update(session_usage(run.get("log"), start))
+    return rec
+
+
 def split_session(rec: Mapping[str, Any], shares: list[float]) -> list[dict[str, Any]]:
     """One session's record cut into each ticket's by `shares` (a bundle's, or a map review's): the counts and the
     cost by share, the rounding on the last so the parts add up to the whole; the rest the same, `shared` how many."""

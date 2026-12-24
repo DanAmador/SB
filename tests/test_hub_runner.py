@@ -1587,7 +1587,7 @@ class SessionUseTest(RunnerCase):
                   self.answer("m2", 5, 20, 5000, 300), self.answer("m3", 7, 30, 3000, 0))
         self.only(1)
         self.until(lambda: self.state_of("repo/one#1") in ("done", "failed"))
-        [s] = self.items()["repo/one#1"]["sessions"]
+        [s] = [s for s in self.items()["repo/one#1"]["sessions"] if s["kind"] != "review"]
         self.assertEqual({k: s[k] for k in ("kind", "tokens_in", "tokens_out", "cache_read", "cache_write", "turns",
                                             "max_context", "model", "account")},
                          {"kind": "worker", "tokens_in": 112, "tokens_out": 60, "cache_read": 9000, "cache_write": 500,
@@ -1609,7 +1609,7 @@ class SessionUseTest(RunnerCase):
         [(row,)] = con.execute("SELECT json FROM items WHERE key = 'repo/one#1'").fetchall()
         got = json.loads(row)["sessions"]
         self.assertEqual(got, self.items()["repo/one#1"]["sessions"])
-        self.assertEqual([(s["kind"], s["tokens_out"], s["cost_usd"]) for s in got], [("worker", 900, 0.25)] * 2)
+        self.assertEqual([(s["kind"], s["tokens_out"], s["cost_usd"]) for s in got], [("worker", 900, 0.25)] * 2 + [("review", 900, 0.25)])
 
 
 class ReviewTest(RunnerCase):

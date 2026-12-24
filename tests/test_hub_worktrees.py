@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_hub_runner import TEMPLATES, RunnerCase, git, go, make_repo
+import hub_events
 import hub_git
 import hub_run
 import hub_undo
@@ -358,6 +359,8 @@ class ConflictLandingTest(WorktreeCase):
         self.assertNotIn("+the owner's line", review["brief"])
         self.assertEqual(self.trees(), [str(self.repo)])
         self.assertEqual(git(self.repo, "branch", "--list", "sb/*"), "")
+        self.assertIn("fixer", [s["kind"] for s in self.items()["repo/one#1"]["sessions"]])
+        self.assertIn("fixer ended", [e["step"] for e in hub_events.read(self.hub.home, "repo/one#1")])
 
     def test_another_ticket_of_the_repo_starts_and_lands_while_the_fixer_runs(self):
         self.sup.check_async = True  # as `serve` runs it: checks on threads of their own

@@ -97,6 +97,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
      }
     ],
@@ -207,6 +208,7 @@
       "at": 1794528000.0,
       "ended": 1794528000.0,
       "kind": "worker",
+      "log_from": 0,
       "model": "sonnet"
      }
     ],
@@ -272,7 +274,7 @@
   },
   "seeded": true,
   "stop_at": null,
-  "version": 15
+  "version": 17
  },
  "seen": [],
  "tickets_read": {
