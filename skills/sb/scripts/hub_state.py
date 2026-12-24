@@ -655,6 +655,7 @@ class Hub:
         self.event_reported: set[tuple[Any, ...]] = set()  # sessions a line of the record already carries (hub_events)
         self.event_costs: dict[str, float] = {}  # ticket -> what it has cost, for its `closed` event (hub_events)
         self.windows: dict[str, Any] | None = None  # how much of each 5-hour window was used (hub_window), for the page
+        self.kept_folders: list[hub_git.KeptTree] = []  # resolved tickets' folders the sweep could not remove
         self._scan_lock = threading.Condition()  # guards the _scan fields; never held while git runs
         # (when, the signature it was read for, unlanded_scan's rows)
         self._scan: tuple[float, tuple[Any, ...] | None, list[hub_git.UnlandedBranch] | None] = (0.0, None, None)
@@ -1851,6 +1852,8 @@ class Hub:
                     out["queue_lock"] = dict(self.queue_lock)
                 if self.windows:
                     out["windows"] = self.windows
+                if self.kept_folders:
+                    out["kept_folders"] = hub_git.kept_by_repo(self.kept_folders)
                 self._last_state = out
                 parts["copy"] = time.monotonic() - t
             finally:
@@ -3738,7 +3741,7 @@ class Hub:
                 raise ValueError("its branch {} is checked out in {}, which is not the hub's folder".format(branch, there))
             return str(there)
         tree = tree or hub_git.tree_of(self.home, repo, t["map"], t["num"])[0]
-        why = hub_git.make_tree(repo, tree, branch, branch, t.get("paths"))
+        why = hub_git.make_tree(repo, tree, branch, branch, t.get("paths"), sbqueue.key(t))
         if why:
             raise ValueError("its worktree could not be made again from its branch {}: {}".format(branch, hub_base.firstline(why)))
         return tree

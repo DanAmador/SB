@@ -59,7 +59,7 @@ REACHES = {
     "skills/sb/scripts/hub_events.py": "hub_events hub_stages safe_restart hub_stops hub_window",
     "skills/sb/scripts/hub_window.py": "hub_window",
     "skills/sb/scripts/hub_outcomes.py": "hub_outcomes hub_events hub_runner run_ticket contract_fixtures hub_runs",
-    "skills/sb/scripts/hub_git.py": "hub_git hub_branches hub_submodules hub_set_aside hub_tidy hub_layers",
+    "skills/sb/scripts/hub_git.py": "hub_git hub_worktrees hub_branches hub_submodules hub_set_aside hub_tidy hub_layers",
     "skills/sb/scripts/hub_history.py": "hub_history",
     "skills/sb/scripts/hub_http.py": "hub safe_restart hub_try_feed hub_stops ticket_list_cache",
     "skills/sb/scripts/hub_kinds.py": "hub_kinds",

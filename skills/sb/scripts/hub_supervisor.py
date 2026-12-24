@@ -232,6 +232,8 @@ class Supervisor:
         # the hourly tidy of the hub's old work folders (ticket 251): `serve` turns it on; tests of other things never
         # touch their temp home's worktrees. tidy_at: when the last pass started; tidying: one runs now (its thread)
         self.tidy_on, self.tidy_async, self.tidy_at, self.tidying = False, False, 0.0, False
+        self.swept_at = 0.0
+        self.folder_sizes: dict[str, tuple[float, int]] = {}
         # the board's quiet rows leave on their own every CLEAR_QUIET_EVERY (ticket 252), counted from the hub's start
         self.quiet_at = float(hub.now())
         self.idle_unsaid: dict[str, int] = {}  # _set_waits: queued, nothing running, no reason -> calls in a row
@@ -740,16 +742,54 @@ class Supervisor:
                 print("sbhub: hub-now.md not written: " + err, file=sys.stderr)
 
     def _tidy(self) -> None:
-        """Once every TIDY_EVERY s (with `tidy_on`), the tidy pass over the hub's old work folders, on a thread of
-        its own when `tidy_async` (a git status of a Unity copy must not hold the tick)."""
+        """With `tidy_on`: every SWEEP_EVERY s the sweep of resolved tickets' folders, and once every TIDY_EVERY s the
+        tidy pass over the hub's old work folders, after it, on a thread of their own when `tidy_async` (a git status
+        of a Unity copy must not hold the tick)."""
         now = self.hub.now()
-        if not self.tidy_on or self.tidying or now - self.tidy_at < hub_git.TIDY_EVERY:
+        if not self.tidy_on or self.tidying or now - self.swept_at < hub_git.SWEEP_EVERY:
             return
-        self.tidy_at, self.tidying = now, True
+        self.swept_at, self.tidying = now, True
+        hourly = now - self.tidy_at >= hub_git.TIDY_EVERY
+        if hourly:
+            self.tidy_at = now
+
+        def clean() -> None:
+            try:
+                self.sweep(now)  # first, so the tidy sees what it keeps
+                if hourly:
+                    self.tidy(now)
+            finally:
+                self.tidying = False
+
         if self.tidy_async:
-            threading.Thread(target=self.tidy, args=(now,), daemon=True).start()
+            threading.Thread(target=clean, daemon=True).start()
         else:
-            self.tidy(now)
+            clean()
+
+    def sweep(self, now: float | None = None) -> None:
+        """Remove the folders and branches of resolved tickets (hub_git.sweep_resolved); what stays is the hub's
+        `kept_folders`, which api/state carries. Never raises."""
+        at: float = self.hub.now() if now is None else now
+
+        def resolved(key: str) -> bool:
+            project, _, rest = key.partition("/")  # a closed map is archived under <repo>/archive/<map>
+            return any(hub_run.closed_note(k)[1].startswith("resolved")
+                       for k in (key, "{}/archive/{}".format(project, rest)))
+
+        def held() -> set[str]:  # a landed, failed or ended item holds nothing of a resolved ticket
+            with self.hub._lock:
+                live = [i for i in self.hub._data["queue"]["items"]
+                        if i["state"] not in ("done", "landed", "skipped", "failed")]
+                texts = [i.get("tree") for i in live]
+            texts += [run.get("tree") for run in list(self.procs.values())]
+            return {os.path.realpath(t) for t in texts if t}
+
+        try:
+            self.hub.kept_folders = hub_git.sweep_resolved(
+                self.hub.home, resolved, held, self.folder_sizes, at,
+                lambda line: print("sb hub sweep: " + line, file=sys.stderr, flush=True))
+        except Exception as e:  # housekeeping, as the tidy: told, and the next pass tries again
+            print("sb hub sweep: the pass failed: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
 
     def _held_trees(self) -> set[str]:
         """The real paths of every work folder a queue item or a running worker names: any string an item holds (its
@@ -777,6 +817,8 @@ class Supervisor:
             real = os.path.realpath(f)
             if any(str(f) in t or real in t for t in texts):
                 found.add(real)
+        # what the sweep keeps is listed on the board: the tidy leaves it where it is
+        found.update(os.path.realpath(k["tree"]) for k in self.hub.kept_folders if k["tree"])
         return found
 
     def tidy(self, now: float | None = None) -> list[str]:
@@ -792,8 +834,6 @@ class Supervisor:
         except Exception as e:  # the tidy is housekeeping: a pass that fails is told and the next hour tries again
             print("sb hub tidy: the pass failed: {}: {}".format(type(e).__name__, e), file=sys.stderr, flush=True)
             return []
-        finally:
-            self.tidying = False
 
     def _note_on_disk(self) -> str | None:
         try:
@@ -2160,7 +2200,7 @@ class Supervisor:
             why = hub_git.submodules_home(repo, src_tree, sha)
             if why:
                 return self.runner.fail(it, sub, "could not land: " + why, sha)
-        why = hub_git.make_tree(repo, tree, branch, at, t.get("paths")) if at else "the checkout has no commit"
+        why = hub_git.make_tree(repo, tree, branch, at, t.get("paths"), sbqueue.key(t)) if at else "the checkout has no commit"
         if why:
             return self.runner.fail(it, sub, "could not make its worktree: " + hub_base.firstline(why), sha)
         return self.runner.finish(it, sub, False, recheck=True)
@@ -2322,7 +2362,7 @@ class Supervisor:
             stem, n = tree, 2
             while Path(tree).exists():
                 tree, n = "{}-{}".format(stem, n), n + 1
-            why = hub_git.make_tree(repo, tree, branch, branch, run["t"].get("paths"))
+            why = hub_git.make_tree(repo, tree, branch, branch, run["t"].get("paths"), sbqueue.key(run["t"]))
             if why:
                 return "its worktree could not be made again from its branch {}: {}".format(branch, why)
         if tree != run.get("tree"):

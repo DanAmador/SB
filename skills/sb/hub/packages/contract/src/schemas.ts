@@ -984,6 +984,15 @@ export const WindowUse = z.strictObject({
 });
 export type WindowUse = z.infer<typeof WindowUse>;
 
+/** What the sweep of resolved tickets' work folders could not remove in one repo (ticket 282): `count` folders of
+ * `bytes` on disk, and each thing kept with why; a `tree` of null is a branch whose folder is gone. */
+export const KeptFolders = z.strictObject({
+  count: z.number().int(),
+  bytes: z.number().int(),
+  items: z.array(z.strictObject({ key: z.string(), branch: z.string(), tree: z.string().nullable(), reason: z.string(), bytes: z.number().int() })),
+});
+export type KeptFolders = z.infer<typeof KeptFolders>;
+
 export const State = z.strictObject({
   /** A queue item's key or a joined chat's id -> the branch its agent works in; only live ones, and none for a folder
    * that is gone. */
@@ -1020,6 +1029,8 @@ export const State = z.strictObject({
       }),
     )
     .optional(),
+  /** Repo path -> the folders and branches of its resolved tickets that are still there; absent when none is. */
+  kept_folders: z.record(z.string(), KeptFolders).optional(),
   /** Who holds ~/.sb-hub/queue.lock: `mine` is false on a hub that serves read-only beside another that runs the queue. */
   queue_lock: z.strictObject({ mine: z.boolean(), holder: z.string() }).optional(),
   /** How much of each 5-hour window was used; absent until a usage sample is on the hub's record. */

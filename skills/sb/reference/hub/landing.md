@@ -28,6 +28,10 @@ Finished work has one door into a repo's session branch. Seven rules, each held 
 5. **Work lives in one place until it lands: its own branch.** No `save/` branches, no stashes. A branch or
    worktree goes only once all its commits are on the session branch; anything else is listed "not landed: why".
    Test: `test_unlanded.py` `test_landed_goes_failed_stays_and_is_listed_with_its_reason`.
+   A landing keeps a folder with uncommitted files. Once a ticket is resolved, a folder the hub made for it
+   (noted in `$SB_HUB_HOME/trees.json`, so none older is touched) goes with its branch (`git branch -d`); what
+   would lose work is kept, and api/state's `kept_folders` and the board's Settings list it with its size and why.
+   Test: `test_hub_worktrees.py` `ResolvedTreeTest`.
 6. **Checks leave the tree as they found it.** A check that changes a tracked file fails, naming the file.
    Test: `test_check_dirties_tracked.py` `test_editing_a_tracked_file_fails_naming_it_and_restores`.
 7. **The hub never switches on its own code mid-landing.** A landed hub change waits until no landing of that

@@ -1169,7 +1169,7 @@ class UnityKind(hub_kinds.PlainKind):
                         pre_done[k] = {"key": k, "res": sup.runner.fail(it_i, sub_i, "could not land: " + why, commit_k)}
                         broken = k
                         continue
-                why = hub_git.make_tree(repo, tree_i, branch_i, at, t.get("paths")) if at else "the checkout has no commit"
+                why = hub_git.make_tree(repo, tree_i, branch_i, at, t.get("paths"), sbqueue.key(t)) if at else "the checkout has no commit"
                 if why:
                     pre_done[k] = {"key": k, "res": sup.runner.fail(it_i, sub_i, "could not make its worktree: " + hub_base.firstline(why), commits.get(k))}
                     broken = k

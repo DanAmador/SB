@@ -13,6 +13,7 @@ import { say } from "@/lib/notice.ts";
 import { setTheme, useTheme } from "@/lib/theme.ts";
 import { cn } from "@/lib/utils";
 import { RunIcon } from "./bits.tsx";
+import { KeptFolders } from "./KeptFolders.tsx";
 import { PhoneLink } from "./PhoneLink.tsx";
 import { Status } from "./Status.tsx";
 import { useBoard } from "./context.tsx";
@@ -390,7 +391,8 @@ const LAYOUTS: readonly [GraphLayout, string, string][] = [
   ["horizontal", "Horizontal", "Time runs across; a ticket's box is as wide as its run took."],
 ];
 
-/** The board's settings, for this browser: how the run's graph and a map's graph are laid out, plus the phone link. */
+/** The board's settings: how the run's graph and a map's graph are laid out (for this browser), the work folders the
+ * hub kept, and the phone link. */
 function Settings(): React.JSX.Element {
   const layout = useGraphLayout();
   const [open, setOpen] = useState(false);
@@ -423,6 +425,7 @@ function Settings(): React.JSX.Element {
             </button>
           ))}
         </div>
+        <KeptFolders />
         {!IN_PHONE && !IN_WIDGET && open && <PhoneLink />}
       </PopoverContent>
     </Popover>

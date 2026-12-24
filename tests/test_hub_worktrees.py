@@ -249,6 +249,98 @@ if mode == "sticky" or mode == "broken" and broken and os.path.exists(broken) an
 """
 
 
+class ResolvedTreeTest(WorktreeCase):
+    """Ticket 282: a resolved ticket's work folder and branch go; what would lose work stays and is listed."""
+
+    def made(self, num):
+        """A ticket's folder as the hub makes it, with one commit in it."""
+        tree, branch = hub_git.tree_of(self.hub.home, self.repo, "repo/one", num)
+        key = "repo/one#{}".format(num)
+        self.assertIsNone(hub_git.make_tree(str(self.repo), tree, branch, "HEAD", None, key))
+        name = "work{}.txt".format(num)
+        (Path(tree) / name).write_text("work\n")
+        git(tree, "add", name)
+        git(tree, "commit", "-q", "-m", "work {}".format(num))
+        return Path(tree), branch
+
+    def resolve(self, num):
+        r = self.sb("resolve", "repo/one", "{:03d}".format(num), "--gist", "done", "--answer", "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def sweep(self):
+        self.sup.tidy_on = True
+        self.clock.t += hub_git.SWEEP_EVERY
+        self.sup.tick()
+        return self.hub.state().get("kept_folders", {}).get(str(self.repo), {"count": 0, "bytes": 0, "items": []})
+
+    def branches(self):
+        return git(self.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/sb/").split()
+
+    def test_a_resolved_tickets_landed_folder_and_branch_go_and_an_open_ones_stay(self):
+        tree, branch = self.made(1)
+        git(self.repo, "merge", "-q", "--ff-only", branch)
+        other, other_branch = self.made(2)
+        git(self.repo, "merge", "-q", "--no-edit", other_branch)
+        self.assertEqual(self.sweep()["items"], [])
+        self.assertTrue(tree.is_dir())  # open: nothing goes yet
+        self.resolve(1)
+        self.assertEqual(self.sweep()["items"], [])
+        self.assertFalse(tree.exists())
+        self.assertEqual(self.branches(), [other_branch])
+        self.assertTrue(other.is_dir())
+        self.assertEqual(list(hub_git.made_trees(self.hub.home)), [str(other)])
+
+    def test_uncommitted_files_and_commits_not_on_the_checkout_are_kept_and_listed(self):
+        dirty, b1 = self.made(1)
+        git(self.repo, "merge", "-q", "--ff-only", b1)
+        (dirty / "notes.txt").write_text("not committed\n")
+        ahead, b2 = self.made(2)
+        self.resolve(1)
+        self.resolve(2)
+        kept = self.sweep()
+        self.assertEqual((kept["count"], sorted(self.branches())), (2, sorted([b1, b2])))
+        self.assertGreater(kept["bytes"], 0)
+        self.assertEqual({k["key"]: k["reason"] for k in kept["items"]},
+                         {"repo/one#1": "uncommitted files: notes.txt",
+                          "repo/one#2": "it has commits not on the checkout's branch"})
+        self.assertTrue((dirty / "notes.txt").is_file() and ahead.is_dir())
+        self.assertIn(os.path.realpath(dirty), self.sup._held_trees())  # the hourly tidy leaves a listed folder
+        self.assertFalse(hub_git.drop_tree(str(self.repo), dirty, b1))  # nor does a landing take unsaved files
+        self.assertTrue((dirty / "notes.txt").is_file())
+
+    def test_a_ticket_of_an_archived_map_still_reads_as_resolved(self):
+        tree, branch = self.made(1)
+        git(self.repo, "merge", "-q", "--ff-only", branch)
+        for num in (1, 2, 3):
+            self.resolve(num)
+        maps = self.vault / "wayfinder" / "repo"  # where `sbmap close` puts it; the close itself needs the wiki skill
+        (maps / "archive").mkdir()
+        (maps / "one").rename(maps / "archive" / "one")
+        self.assertEqual(self.sweep()["items"], [])
+        self.assertFalse(tree.exists())
+        self.assertEqual(self.branches(), [])
+
+    def test_a_folder_gone_with_a_branch_not_on_the_checkout_lists_the_branch(self):
+        tree, branch = self.made(1)
+        git(self.repo, "worktree", "remove", str(tree))
+        self.resolve(1)
+        [row] = self.sweep()["items"]
+        self.assertEqual((row["tree"], row["reason"]), (None, "its branch has commits not on the checkout's branch"))
+        self.assertEqual(self.branches(), [branch])
+
+    def test_folders_and_branches_made_before_are_never_swept(self):
+        tree, branch = hub_git.tree_of(self.hub.home, self.repo, "repo/one", 1)
+        git(self.repo, "worktree", "add", "-q", "-b", branch, tree)  # as an earlier hub left it: not noted
+        self.resolve(1)
+        self.assertEqual(self.sweep()["items"], [])
+        self.assertTrue(Path(tree).is_dir())
+        # its folder made again by this hub from the old branch: the folder goes, the branch that was there stays
+        self.assertIsNone(hub_git.make_tree(str(self.repo), tree, branch, "HEAD", None, "repo/one#1"))
+        self.assertEqual(self.sweep()["items"], [])
+        self.assertFalse(Path(tree).exists())
+        self.assertEqual(self.branches(), [branch])
+
+
 class BlameTest(RunnerCase):
     """A compile after landing that fails in files the landing did not touch blames the earlier landing that last
     touched them (2026-11-16: 1223 landed a test that did not compile, and 1231 and 1221 were backed out for it)."""

@@ -345,17 +345,21 @@ def bundle_commits(where: str | Path, base: str, rows: Sequence[Mapping[str, Any
 
 
 def make_tree(repo: str | Path, tree: str | Path, branch: str, base: str,
-              paths: Iterable[str] | None = None) -> str | None:
+              paths: Iterable[str] | None = None, key: str | None = None) -> str | None:
     """A fresh worktree at `tree` on `branch`, reset to `base` (an old one there goes first): None, or why not.
-    `paths`: the ticket's paths; one that names a package.json or pnpm-lock.yaml gets its own install (ready_tree)."""
+    `paths`: the ticket's paths; one that names a package.json or pnpm-lock.yaml gets its own install (ready_tree).
+    `key`: the ticket (`map#N`); the tree is then noted so sweep_resolved removes it once the ticket is resolved."""
     if Path(tree).exists():
         _git_run(repo, "worktree", "remove", "--force", tree)
         shutil.rmtree(tree, ignore_errors=True)
     _git_run(repo, "worktree", "prune")
     Path(tree).parent.mkdir(parents=True, exist_ok=True)
+    new_branch = _git_run(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)[0] != 0
     rc, out, err = _git_run(repo, *NO_SUBMODULE_FETCH, "worktree", "add", "--quiet", "-B", branch, tree, base)
     if rc != 0:
         return err or out or "git worktree add failed"
+    if key:
+        _note_tree(Path(tree), str(repo), branch, key, new_branch)
     why = init_submodules(repo, tree)
     if why:
         print("sb hub: {} in {}".format(why, tree), file=sys.stderr, flush=True)
@@ -531,12 +535,12 @@ def tree_unsaved(tree: str | Path) -> list[str]:
 
 
 def place_tree(repo: str | Path, tree: str, branch: str, base: str,
-               paths: Iterable[str] | None = None) -> tuple[str, str, str, str | None, str | None]:
+               paths: Iterable[str] | None = None, key: str | None = None) -> tuple[str, str, str, str | None, str | None]:
     """(tree, branch, base, note, why) for a ticket's first start. A branch that already has a worktree (an earlier
     try's, git's 'already used by worktree') is not an error: a clean one is reused as it is (`base` becomes its fork
     point from `base`), a dirty one (or the main folder) is kept and the try goes on in a new worktree on `branch-2`,
     `-3`, ... cut from `base`. `note` names both folders (None when there was no clash); `why`: it could not be made.
-    `paths`: the ticket's paths, for make_tree."""
+    `paths`, `key`: the ticket's, for make_tree."""
     found = checked_out(repo, branch)
     if found and Path(found).resolve() != Path(repo).resolve() and Path(found).is_dir():
         unsaved = tree_unsaved(found)
@@ -551,7 +555,7 @@ def place_tree(repo: str | Path, tree: str, branch: str, base: str,
                                                          "refs/heads/" + new_branch)[0] != 0:
                 break
             n += 1
-        why = make_tree(repo, new_tree, new_branch, base, paths)
+        why = make_tree(repo, new_tree, new_branch, base, paths, key)
         return new_tree, new_branch, base, (
             "The branch {} already had its worktree {} with unsaved work ({}); it is kept as it was, and this try "
             "runs on the new branch {} in {}.".format(branch, found, ", ".join(unsaved[:5]), new_branch, new_tree)), why
@@ -560,10 +564,10 @@ def place_tree(repo: str | Path, tree: str, branch: str, base: str,
         while _git_run(repo, "rev-parse", "--verify", "--quiet", "refs/heads/{}-{}".format(branch, n))[0] == 0:
             n += 1
         new_tree, new_branch = "{}-{}".format(tree, n), "{}-{}".format(branch, n)
-        why = make_tree(repo, new_tree, new_branch, base, paths)
+        why = make_tree(repo, new_tree, new_branch, base, paths, key)
         return new_tree, new_branch, base, "The branch {} is checked out in the main folder; this try runs on {} in {}.".format(
             branch, new_branch, new_tree), why
-    return tree, branch, base, None, make_tree(repo, tree, branch, base, paths)
+    return tree, branch, base, None, make_tree(repo, tree, branch, base, paths, key)
 
 
 def modules_source(repo: str | Path) -> str:
@@ -702,8 +706,9 @@ def unreviewed(item: Mapping[str, Any]) -> bool:
 
 
 def drop_tree(repo: str | Path, tree: str | Path, branch: str, onto: str = "HEAD") -> bool:
-    """Remove a ticket's worktree and its branch, only once all its commits are on `onto` (the session branch: the
-    checkout's, or a stack layer's), by id or by patch. Otherwise both stay. True when they went (ticket 162)."""
+    """Remove a ticket's worktree and its branch after its landing, only once all its commits are on `onto` (the
+    session branch: the checkout's, or a stack layer's), by id or by patch. A folder with uncommitted files stays
+    (ticket 282). Otherwise both go. True when they went (ticket 162)."""
     head = _git_run(tree, "rev-parse", "HEAD")[1] if Path(tree).is_dir() else ""
     for ref in (head, branch):
         if ref and commits_ahead(repo, ref, onto) not in (0, None):
@@ -713,12 +718,178 @@ def drop_tree(repo: str | Path, tree: str | Path, branch: str, onto: str = "HEAD
         return False
     if head and submodules_home(repo, tree, head):
         return False  # a submodule commit lives only in this worktree's git folder: it stays until it is home
-    _git_run(repo, "worktree", "remove", "--force", tree)
-    shutil.rmtree(tree, ignore_errors=True)
+    if Path(tree).is_dir() and (tree_unsaved(tree) or _unforced_remove(repo, tree)):
+        return False
     _git_run(repo, "worktree", "prune")
     if branch and _git_run(repo, "branch", "-D", branch)[0] == 0:
         DELETED_BRANCHES[(os.path.realpath(repo), branch)] = GIT_WRITES[0]
     return True
+
+
+def _unforced_remove(repo: str | Path, tree: str | Path) -> str | None:
+    """`git worktree remove` of a clean worktree: None when the folder is gone, else git's words. git removes no
+    worktree with submodules without --force, so one that tree_unsaved just called clean gets it."""
+    rc, out, err = _git_run(repo, "worktree", "remove", tree, timeout=600)
+    if rc != 0 and "submodules" in err and not tree_unsaved(tree):
+        rc, out, err = _git_run(repo, "worktree", "remove", "--force", tree, timeout=600)
+    return None if rc == 0 else err or out or "git worktree remove failed"
+
+
+def _delete_branch(repo: str | Path, branch: str) -> str | None:
+    """`git branch -d` (never -D): None when the branch is gone or was not there, else git's words."""
+    if _git_run(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)[0] != 0:
+        return None
+    rc, out, err = _git_run(repo, "branch", "-d", branch)
+    if rc != 0:
+        return err or out or "git branch -d failed"
+    DELETED_BRANCHES[(os.path.realpath(repo), branch)] = GIT_WRITES[0]
+    return None
+
+
+# ---- the work folders of resolved tickets (ticket 282): make_tree notes each folder it makes for a ticket in
+# $SB_HUB_HOME/trees.json, and only noted ones are ever swept, so nothing made before is. A resolved ticket's folder
+# and sb/ branch go once its commit is on the checkout's branch; what cannot go is kept and listed ----
+
+
+class MadeTree(TypedDict):
+    """One row of trees.json, under the folder's path."""
+    repo: str
+    branch: str
+    key: str
+    own_branch: bool  # the branch was made with this folder or an earlier noted one: only such a branch is deleted
+
+
+class KeptTree(TypedDict):
+    """A resolved ticket's folder or branch that could not be removed (api/state's `kept_folders`)."""
+    repo: str
+    key: str
+    branch: str
+    tree: str | None  # None: the folder is gone, only the branch is left
+    reason: str
+    bytes: int
+
+
+def _edit_trees(home: Path, change: Callable[[dict[str, MadeTree]], None]) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    with open(home / "trees.lock", "a") as lock:  # `run-ticket` makes trees beside the running hub
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = made_trees(home)
+        change(rows)
+        tmp = home / "trees.json.tmp"
+        tmp.write_text(json.dumps(rows, indent=1), encoding="utf-8")
+        os.replace(tmp, home / "trees.json")
+
+
+def made_trees(home: str | Path) -> dict[str, MadeTree]:
+    """{folder: row} of the ticket folders make_tree noted; {} when there is none."""
+    try:
+        rows = json.loads((Path(home) / "trees.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return rows if isinstance(rows, dict) else {}
+
+
+def _note_tree(tree: Path, repo: str, branch: str, key: str, new_branch: bool) -> None:
+    if tree.parent.parent.name != "worktrees":
+        return  # not a folder under the hub's home
+
+    def add(rows: dict[str, MadeTree]) -> None:
+        own = new_branch or any(r["branch"] == branch and r["repo"] == repo and r["own_branch"] for r in rows.values())
+        rows[str(tree)] = {"repo": repo, "branch": branch, "key": key, "own_branch": own}
+
+    try:
+        _edit_trees(tree.parents[2], add)
+    except OSError as e:  # the folder is made; unnoted, it is only never swept
+        print("sb hub: {} is not noted for removal: {}".format(tree, e), file=sys.stderr, flush=True)
+
+
+def folder_bytes(folder: str | Path) -> int:
+    """The disk a folder takes, links not followed (a linked node_modules is not its own)."""
+    total = 0
+    for root, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+def _why_kept(repo: str, tree: str, branch: str, own: bool) -> str | None:
+    """Remove one resolved ticket's folder and branch: None when nothing is left to keep, else why it stays."""
+    if Path(tree).is_dir():
+        unsaved = tree_unsaved(tree)
+        if unsaved:
+            return "uncommitted files: {}{}".format(", ".join(unsaved[:5]), " and {} more".format(len(unsaved) - 5)
+                                                    if len(unsaved) > 5 else "")
+        head = _git(tree, "rev-parse", "HEAD")
+        for ref in (head, branch if own else ""):
+            if ref and _git_run(repo, "rev-parse", "--verify", "--quiet", ref)[0] == 0 and \
+                    _git_run(repo, "merge-base", "--is-ancestor", ref, "HEAD")[0] != 0:
+                return "it has commits not on the checkout's branch"
+        if not head:
+            return "git cannot read it"
+        why = submodules_home(repo, tree, head) or _unforced_remove(repo, tree)
+        if why:
+            return "it could not be removed: " + why.splitlines()[0]
+        _git_run(repo, "worktree", "prune")
+    else:
+        _git_run(repo, "worktree", "prune")  # a folder removed by hand still holds its branch until pruned
+    if own and _delete_branch(repo, branch):
+        return "its branch has commits not on the checkout's branch" \
+            if _git_run(repo, "merge-base", "--is-ancestor", branch, "HEAD")[0] != 0 else "its branch could not be deleted"
+    return None
+
+
+def kept_by_repo(kept: Sequence[KeptTree]) -> dict[str, dict[str, Any]]:
+    """api/state's `kept_folders`: per repo the number and size of the folders kept, and each thing kept."""
+    out: dict[str, dict[str, Any]] = {}
+    for repo in dict.fromkeys(k["repo"] for k in kept):
+        mine = [k for k in kept if k["repo"] == repo]
+        out[repo] = {"count": sum(k["tree"] is not None for k in mine), "bytes": sum(k["bytes"] for k in mine),
+                     "items": [{x: v for x, v in k.items() if x != "repo"} for k in mine]}
+    return out
+
+
+def sweep_resolved(home: str | Path, resolved: Callable[[str], bool], held: Callable[[], set[str]],
+                   sizes: dict[str, tuple[float, int]], now: float,
+                   log: Callable[[str], None] | None = None) -> list[KeptTree]:
+    """One pass over the noted folders: each of a resolved ticket (`resolved(key)`) that no run holds (`held()`: real
+    paths) goes with its branch, or is returned with why it stays. A row whose folder and branch are both gone is
+    forgotten. `sizes`: {folder: (measured at, bytes)}, the caller's, so a kept folder is walked once an hour."""
+    home = Path(home)
+    kept: list[KeptTree] = []
+    gone: list[str] = []
+    for tree, row in made_trees(home).items():
+        repo, branch, key, own = row["repo"], row["branch"], row["key"], row["own_branch"]
+        if not Path(repo).is_dir():
+            continue
+        there = Path(tree).is_dir()
+        if not there and not (own and _git_run(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)[0] == 0):
+            gone.append(tree)
+            continue
+        if not resolved(key) or os.path.realpath(tree) in held():
+            continue
+        why = _why_kept(repo, tree, branch, own)
+        if why is None:
+            gone.append(tree)
+            if log:
+                log("removed {}: {} is resolved".format(tree, key))
+            continue
+        there = Path(tree).is_dir()
+        at, size = sizes.get(tree, (0.0, 0))
+        if there and now - at >= TIDY_EVERY:
+            at, size = now, folder_bytes(tree)
+            sizes[tree] = (at, size)
+        kept.append({"repo": repo, "key": key, "branch": branch, "tree": tree if there else None, "reason": why,
+                     "bytes": size if there else 0})
+    def forget(rows: dict[str, MadeTree]) -> None:
+        for tree in gone:
+            rows.pop(tree, None)
+
+    if gone:
+        _edit_trees(home, forget)
+    return kept
 
 
 # ---- the hourly tidy of $SB_HUB_HOME/worktrees (ticket 251): a folder no queue item names and nobody changed for
@@ -726,6 +897,7 @@ def drop_tree(repo: str | Path, tree: str | Path, branch: str, onto: str = "HEAD
 # hand on 2026-12-05 with the owner's yes: 17 folders, 7 patches, no branch lost; every board refresh had read them ----
 
 TIDY_EVERY = 3600  # one pass an hour
+SWEEP_EVERY = 60  # how often resolved tickets' folders are swept (ticket 282)
 TIDY_QUIET = 6 * 3600  # a folder changed this recently is somebody's: left alone
 TIDY_UNLANDED = 3 * 86400  # a clean folder whose branch holds commits not landed goes once its newest is this old
 TIDY_PLAIN = 86400  # a folder with no .git (a worktree add that died, a copy) goes once this old

@@ -26,6 +26,7 @@ from unittest import mock
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `python3 -m unittest tests.test_contract_fixtures` runs
 from helpers import SBMAP, free_port  # noqa: E402
 import hub_quick  # noqa: E402
 import recordings  # noqa: E402
@@ -227,6 +228,26 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual(got[staged["key"]]["integrate"]["sha"], head)
         self.assertTrue(got[passed["key"]]["integrate_only"])
 
+    def record_kept_folders(self):
+        """The state answer while a resolved ticket's work folder cannot be removed (ticket 282): a folder the hub's
+        make_tree made, with an uncommitted file, swept by the hub with that ticket read as resolved."""
+        tree, branch = sbhub.tree_of(self.hub.home, self.repo, "repo/one", 9)
+        self.assertIsNone(sbhub.make_tree(str(self.repo), tree, branch, "HEAD", None, "repo/one#9"))
+        (Path(tree) / "notes.txt").write_text("not committed\n")
+        self.subs[Path(tree).parent.name] = "repo-fixture"  # the folder's tag is a hash of the temp path
+        with mock.patch.object(sbhub.hub_run, "closed_note", lambda key: ("T9", "resolved")), \
+                mock.patch.object(sbhub.hub_git, "folder_bytes", lambda folder: 345_000_000):  # a disk's own sizes differ
+            self.hub.supervisor.sweep()
+        try:
+            body = self.record("state-kept-folders", "/api/state")
+            [row] = body["kept_folders"].values()
+            self.assertEqual((row["count"], row["items"][0]["reason"]), (1, "uncommitted files: notes.txt"))
+        finally:
+            self.hub.kept_folders = []
+            (self.hub.home / "trees.json").unlink()
+            git(self.repo, "worktree", "remove", "--force", tree)
+            git(self.repo, "branch", "-D", branch)
+
     # ---- the run ----
 
     def test_every_route_answers_in_its_contract_shape(self):
@@ -393,6 +414,7 @@ class ContractFixturesTest(unittest.TestCase):
         # every GET, in the state above
         self.record("state", "/api/state")
         self.record_unity_stage()
+        self.record_kept_folders()
         self.record("runs", "/api/runs")
         self.record("runs-page", "/api/runs?limit=1&offset=1&since={}".format(int(START - 2 * 86400)))
         self.record("run", "/api/run?key=" + quote("repo/one#1"))
