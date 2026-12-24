@@ -1,5 +1,5 @@
 """Queueing a goal ticket with every open ticket it still needs, across maps (ticket 260): queue_route, Queue this map
-and `sbhub queue add <map> +<NNN>`, on a vault sbmap writes. And GET /api/route, what the page draws of it (ticket 261)."""
+and `sbhub queue add <map> +<NNN>`, on a vault sbmap writes."""
 import json
 import os
 import subprocess
@@ -7,12 +7,9 @@ import sys
 import tempfile
 import threading
 import unittest
-import urllib.error
-import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
-from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 from helpers import SCRIPT, VaultCase  # noqa: E402
@@ -130,65 +127,6 @@ class Route(Goal):
             with self.assertRaises(ValueError):
                 self.hub.queue_route(key)
         self.assertEqual(self.queued(), [])
-
-
-class Read(Goal):
-    def get(self, port, key):
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:{}/api/route?key={}".format(port, quote(key)), timeout=90) as r:
-                return r.status, json.load(r)
-        except urllib.error.HTTPError as e:
-            return e.code, json.load(e)
-
-    def test_the_route_holds_every_ticket_once_with_its_waves_and_its_live_state(self):
-        self.hub.queue_add([self.side, self.deep])
-        self.claim(self.deep)  # as the runner does for the ticket it works on
-        self.hub.tickets(fresh=True)  # not the list cached before the claim
-        with self.hub._lock:
-            next(i for i in self.hub._data["queue"]["items"] if i["key"] == self.deep)["state"] = "running"
-        code, out = self.get(self.serve(), self.goal)
-        self.assertEqual(code, 200, out)
-        self.assertEqual([[n["key"] for n in w] for w in out["waves"]], [[self.deep, self.side], [self.bottom], [self.goal]])
-        nodes = {n["key"]: n for w in out["waves"] for n in w}
-        self.assertEqual(len(nodes), sum(len(w) for w in out["waves"]))
-        live = {k: (n["map"], n["state"], n["queued"], n["item"]) for k, n in nodes.items()}
-        self.assertEqual(live, {self.deep: ("r/three", "claimed", True, "running"),
-                                self.side: ("r/three", "ready", True, "queued"),
-                                self.bottom: ("r/two", "ready", False, None),
-                                self.goal: ("r/one", "blocked", False, None)})
-        self.assertEqual(sorted((e["from"], e["to"]) for e in out["edges"]),
-                         sorted([(self.deep, self.bottom), (self.bottom, self.goal), (self.side, self.goal)]))
-        rows = {sbqueue.key(t): t for t in self.hub.tickets()}
-        for k, n in nodes.items():  # the words /api/tickets uses
-            self.assertEqual((n["state"], n["reason"], n["queued"]), tuple(rows[k][f] for f in ("state", "reason", "queued")))
-        self.assertEqual(out["would_add"], 2)
-        self.assertEqual(len(self.hub.queue_route(self.goal)["added"]), 2)
-        self.assertEqual(self.get(self.serve(), self.goal)[1]["would_add"], 0)
-
-    def test_would_add_is_what_queueing_adds_past_a_claim_and_a_failed_run(self):
-        self.hub.queue_add([self.side])
-        with self.hub._lock:
-            self.hub._data["queue"]["items"][0]["state"] = "failed"  # ticked again, it is queued afresh
-        self.claim(self.deep)  # so it and everything behind it stays out
-        self.hub.tickets(fresh=True)
-        out = self.hub.goal_route(self.goal)
-        self.assertEqual(out["would_add"], 1)
-        self.assertEqual(self.hub.queue_route(self.goal)["added"], [self.side])
-
-    def test_a_blocker_that_names_nothing_is_a_node_the_arrows_name(self):
-        note = next((Path(self.env()["SB_VAULT"]) / "wayfinder" / "r" / "two" / "issues").glob("* Bottom part.md"))
-        text = note.read_text(encoding="utf-8")
-        note.write_text(text.replace("blocked_by:\n", "blocked_by:\n  - \"[[No such note]]\"\n"), encoding="utf-8")
-        out = self.hub.goal_route(self.goal)
-        gone = [n for w in out["waves"] for n in w if n["num"] is None]
-        self.assertEqual([(n["status"], n["state"], n["item"]) for n in gone], [("missing", None, None)])
-        self.assertIn({"from": gone[0]["key"], "to": self.bottom}, out["edges"])
-
-    def test_what_is_no_open_ticket_is_a_404(self):
-        port = self.serve()
-        for key in ("", "r/one", "r/one#99", "r/nowhere#1", "../r/one#1"):
-            code, out = self.get(port, key)
-            self.assertEqual((code, out["ok"]), (404, False), key)
 
 
 class Command(Goal):

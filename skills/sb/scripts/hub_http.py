@@ -250,12 +250,6 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     self.send(200, hub.map_tickets((parse_qs(urlsplit(self.path).query).get("map") or [""])[0]))
                 except KeyError:
                     self.send(404, {"ok": False, "error": "no such map"})
-            elif path == "/api/route":
-                from urllib.parse import parse_qs, urlsplit
-                try:
-                    self.send(200, hub.goal_route((parse_qs(urlsplit(self.path).query).get("key") or [""])[0]))
-                except ValueError as e:
-                    self.send(404, {"ok": False, "error": str(e)})
             elif path == "/api/ticket":
                 from urllib.parse import parse_qs, urlsplit
                 try:

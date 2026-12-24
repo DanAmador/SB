@@ -1169,39 +1169,6 @@ export const MapRoute = z.strictObject({
 });
 export type MapRoute = z.infer<typeof MapRoute>;
 
-/** One node of GET /api/route: an open ticket the goal needs (the goal too), or a reference that names nothing
- * (`num` null, `map` "", `key` "missing:<ref>"). */
-export const RouteNode = z.strictObject({
-  /** `<map>#<num>`: how `blocked_by` and `edges` name it. */
-  key: z.string(),
-  map: z.string(),
-  num: z.number().int().nullable(),
-  title: z.string(),
-  /** sbmap's word: the ticket's claim or what it waits for; "missing" for a reference that names nothing. */
-  status: z.enum(["open", "claimed", "waits for the owner", "missing"]),
-  blocked_by: z.array(z.string()),
-  /** The hub's state word, reason and `queued` as /api/tickets gives them; state and reason null for no open ticket. */
-  state: TicketState.nullable(),
-  reason: z.string().nullable(),
-  queued: z.boolean(),
-  /** The state of its queue item ("running", "landed", ...); null when the queue has none. */
-  item: ItemState.nullable(),
-});
-export type RouteNode = z.infer<typeof RouteNode>;
-
-/** GET /api/route?key=<map>#<num>: every open ticket a goal ticket still needs, across maps (`sbmap route --json`). */
-export const GoalRoute = z.strictObject({
-  goal: z.string(),
-  /** Blockers first: a node waits only on nodes of earlier waves (a loop aside). */
-  waves: z.array(z.array(RouteNode)),
-  edges: z.array(z.strictObject({ from: z.string(), to: z.string() })),
-  /** How many resolved or out-of-scope blockers are left out. */
-  cleared: z.number().int(),
-  /** How many tickets POST /api/queue/route would add now. */
-  would_add: z.number().int(),
-});
-export type GoalRoute = z.infer<typeof GoalRoute>;
-
 export const TrailFile = z.strictObject({
   name: z.string(),
   path: z.string(),

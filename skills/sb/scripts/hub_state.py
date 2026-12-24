@@ -2701,9 +2701,11 @@ class Hub:
         out = self._queue_write(version, change, needs_tickets=True, by=agent)
         return cast(QueueMapReply, {**out, "left_out": left}) if out["ok"] else out
 
-    def _sbmap_route(self, key: str) -> dict[str, Any]:
-        """sbmap's `route --json` answer for goal ticket `<map>#<num>`. ValueError when the key is none or sbmap has
-        no answer for it."""
+    def queue_route(self, key: str, agent: str | None = None, account: str | None = None) -> QueueRouteReply:
+        """Queue goal ticket `key` (`<map>#<num>`) and every open ticket it still needs, across maps (`sbmap route`),
+        in wave order. It takes no version, as queue_add. A ticket that cannot be queued is in `left_out` with why,
+        and so is every ticket behind it, naming that root; the rest of the route is queued. An installed `account`
+        pins the tickets this adds. ValueError when the goal is no open ticket."""
         name, _, num = str(key).rpartition("#")
         if not num.isdigit() or ".." in name or not self.MAP_NAME.fullmatch(name):
             raise ValueError("name the goal as <map>#<NNN>")
@@ -2714,66 +2716,15 @@ class Hub:
             route = None
         if not isinstance(route, dict):
             raise ValueError((err.splitlines() or ["sbmap did not answer with a route"])[-1][:200])
-        return cast("dict[str, Any]", route)
-
-    @staticmethod
-    def _route_keys(route: Mapping[str, Any]) -> tuple[list[list[str]], list[str]]:
-        """A route's ticket keys, by wave and in one line: a reference that names nothing is no ticket."""
-        waves = [[sbqueue.key(n) for n in w if n["num"] is not None] for w in route["waves"]]
-        waves = [w for w in waves if w]
-        return waves, [k for w in waves for k in w]
-
-    def goal_route(self, key: str) -> dict[str, Any]:
-        """GET /api/route: sbmap's route of goal ticket `key` (cached like the ticket list), each node with its `key`,
-        the hub's `state`, `reason` and `queued` as /api/tickets gives them (None for what is no open ticket in the
-        list) and `item`, the state of its queue item (None with none). `would_add` is how many tickets queue_route
-        would add now. ValueError when the goal is no open ticket."""
-        now = self.now()
-        with self._lock:
-            at, route = self._mcache.get(key, (0.0, None))  # no map name holds a `#`
-        if route is None or now - at >= hub_base.TICKETS_CACHED_FOR:
-            route = self._sbmap_route(key)
-            with self._lock:
-                self._mcache = {k: v for k, v in self._mcache.items() if now - v[0] < hub_base.TICKETS_CACHED_FOR}
-                self._mcache[key] = (now, route)
-        goal = str(route["goal"])
-        _, keys = self._route_keys(route)
-        rows = {sbqueue.key(t): t for t in self.tickets()}
-        if not rows.keys() >= set(keys):  # a ticket written a moment ago is in the route before it is in the cached list
-            rows = {sbqueue.key(t): t for t in self.tickets(fresh=True)}
-        if goal not in rows:
-            raise ValueError("{} is not an open ticket".format(goal))
-        with self._lock:
-            live = self._live_keys()
-            items = [(k, i["state"]) for i in self._data["queue"]["items"] if i["kind"] == "ticket"
-                     for k in sbqueue.item_keys(i)]
-        state_of = dict(items)  # the newest item of a key is last
-        # as _apply_selection has it: a failed or skipped item is queued afresh, any other one holds its ticket
-        held = {k for k, state in items if state not in ("failed", "skipped")}
-        take, _ = sbqueue.queueable(list(rows.values()), keys, live)
-
-        def node(n: Mapping[str, Any]) -> dict[str, Any]:
-            k = sbqueue.key(n) if n["num"] is not None else "missing:{}".format(n["title"])  # as `blocked_by` names it
-            row = rows.get(k) or {}
-            return {**n, "key": k, "state": row.get("state"), "reason": row.get("reason"),
-                    "queued": k in live, "item": state_of.get(k)}
-
-        return {**route, "waves": [[node(n) for n in w] for w in route["waves"]],
-                "would_add": len([k for k in take if k not in held])}
-
-    def queue_route(self, key: str, agent: str | None = None, account: str | None = None) -> QueueRouteReply:
-        """Queue goal ticket `key` (`<map>#<num>`) and every open ticket it still needs, across maps (`sbmap route`),
-        in wave order. It takes no version, as queue_add. A ticket that cannot be queued is in `left_out` with why,
-        and so is every ticket behind it, naming that root; the rest of the route is queued. An installed `account`
-        pins the tickets this adds. ValueError when the goal is no open ticket."""
-        route = self._sbmap_route(key)
         goal = str(route["goal"])
         rows = self._fresh_tickets()  # a ticket written a moment ago is in the route: it must be in the list too
         if rows is None:
             raise ValueError("tickets unavailable")
         if goal not in {sbqueue.key(t) for t in rows}:
             raise ValueError("{} is not an open ticket".format(goal))
-        waves, keys = self._route_keys(route)
+        waves = [[sbqueue.key(n) for n in w if n["num"] is not None] for w in route["waves"]]
+        waves = [w for w in waves if w]
+        keys = [k for w in waves for k in w]
         left: list[dict[str, str]] = []
         had: set[str] = set()
 
