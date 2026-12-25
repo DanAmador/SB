@@ -307,8 +307,13 @@ class Supervisor:
         self.runner.limit = value
 
     def _limit_of(self, item: Item) -> float:
-        """How long this running item may take from its `started`: a stage (its item holds `integrate`) has its own."""
-        return hub_base.INTEGRATE_LIMIT if item.get("integrate") else self.limit
+        """How long this running item may take from its `started`: a stage (its item holds `integrate`) has its own,
+        scaled by the tickets it plays (`integrate["members"]`, those that landed)."""
+        stage = item.get("integrate")
+        if not stage:
+            return self.limit
+        members = stage.get("members") if isinstance(stage, Mapping) else None
+        return hub_base.integrate_limit(len(members) if isinstance(members, (list, tuple)) else 1)
 
     def run(self, every: float = hub_base.TICK_EVERY) -> None:
         """The daemon thread `serve` starts: find the agents once if none are known, then tick forever."""

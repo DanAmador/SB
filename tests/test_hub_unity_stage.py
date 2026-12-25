@@ -577,9 +577,9 @@ class StageLimitTest(StageCase):
         self.start_single()
         self.stopped_after(40)
 
-    def test_a_bundles_stage_is_stopped_at_40_minutes(self):
+    def test_a_bundles_stage_is_stopped_at_its_scaled_limit(self):
         self.start_bundle()
-        self.stopped_after(40)
+        self.stopped_after(55)
 
     def test_a_worker_still_gets_90_minutes(self):
         self.start_worker()
@@ -613,11 +613,12 @@ class StageLimitTest(StageCase):
         self.start_bundle()
         self.assertEqual(len(self.briefs), 2)
         self.assertIn("Bring bundle duo", self.briefs[1])
-        for brief in self.briefs:
+        for brief, mins in zip(self.briefs, (25, 37)):
             with self.subTest(brief.splitlines()[0]):
                 text = " ".join(brief.split())
                 for said in ("At most 15 minutes of Play in all", "the shortest checks first", "played in part",
-                             "That alone is never `broken`", "## Found on the way", "within about 25 minutes"):
+                             "That alone is never `broken`", "## Found on the way",
+                             "within about {} minutes".format(mins)):
                     self.assertIn(said, text)
 
     def test_a_bug_found_on_the_way_changes_no_verdict_of_a_bundle(self):
