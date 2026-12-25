@@ -68,12 +68,13 @@ def _signed_in(path: Path) -> bool:
         return False
 
 
-def _run(cmd: Sequence[str], **kw: Any) -> str:  # Any: keyword options forwarded to subprocess.run
+def _run(cmd: Sequence[str], **kw: Any) -> str | None:  # Any: keyword options forwarded to subprocess.run
+    """What `cmd` printed; None when it failed or was cut off at 20 s, so "nothing" is never read from a failure."""
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=20, **kw)
     except (OSError, subprocess.SubprocessError):
-        return ""
-    return r.stdout.strip() if r.returncode == 0 else ""
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
 
 
 def generic_provider(project: str) -> RepoProvider:
@@ -82,12 +83,13 @@ def generic_provider(project: str) -> RepoProvider:
     # the project's landings waited (sk4te, 2026-12-25)
     git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", project]
     branch = _run(git + ["rev-parse", "--abbrev-ref", "HEAD"]) or "unknown"
-    dirty = len(_run(git + ["status", "--porcelain"]).splitlines())
+    status = _run(git + ["status", "--porcelain"])
+    dirty = "unknown" if status is None else str(len(status.splitlines()))
     last = _run(git + ["log", "-1", "--format=%s (%cr)"]) or "none"
-    maps = _run([sys.executable, str(hub_base.SBMAP), "maps", "--repo", project]).splitlines()[:8]
+    maps = (_run([sys.executable, str(hub_base.SBMAP), "maps", "--repo", project]) or "").splitlines()[:8]
     return {"title": "Repo and maps", "icon": "git", "widgets": [
         {"kind": "status", "label": "Branch", "value": branch, "level": "ok"},
-        {"kind": "status", "label": "Uncommitted files", "value": str(dirty), "level": "warn" if dirty else "ok"},
+        {"kind": "status", "label": "Uncommitted files", "value": dirty, "level": "ok" if dirty == "0" else "warn"},
         {"kind": "status", "label": "Last commit", "value": last, "level": "ok"},
         {"kind": "log", "label": "Maps in the vault", "lines": maps}]}
 

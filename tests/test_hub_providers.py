@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from helpers import HubCase, free_port, wait_for
 
@@ -50,6 +51,27 @@ class ProviderCase(unittest.TestCase):
         self.assertEqual((w["Uncommitted files"]["value"], w["Uncommitted files"]["level"]), ("1", "warn"))
         self.assertIn("first commit", w["Last commit"]["value"])
         self.assertEqual(w["Maps in the vault"]["kind"], "log")
+
+    def test_a_count_that_was_cut_off_or_failed_is_unknown_not_zero(self):
+        real = subprocess.run
+
+        def cut_off(cmd, **kw):
+            if "status" in cmd:
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return real(cmd, **kw)
+
+        def failed(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal") if "status" in cmd else real(cmd, **kw)
+
+        for run in (cut_off, failed):
+            with self.subTest(run.__name__), mock.patch.object(subprocess, "run", run):
+                w = {x["label"]: x for x in generic_provider(self.repo)["widgets"]}
+                self.assertEqual((w["Uncommitted files"]["value"], w["Uncommitted files"]["level"]), ("unknown", "warn"))
+                self.assertIn("first commit", w["Last commit"]["value"])  # the rest of the panel still reads
+
+    def test_a_clean_repo_counts_zero(self):
+        w = {x["label"]: x for x in generic_provider(self.repo)["widgets"]}
+        self.assertEqual((w["Uncommitted files"]["value"], w["Uncommitted files"]["level"]), ("0", "ok"))
 
     def test_a_project_script_adds_its_widgets(self):
         script(self.repo, "tests", 'print(json.dumps({"title": "Suite", "widgets": [{"kind": "counts", "label": "Tests", "items": {"pass": 3, "fail": 0}}]}))')
