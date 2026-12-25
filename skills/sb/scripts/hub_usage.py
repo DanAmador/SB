@@ -608,7 +608,7 @@ def session_usage(path: str | os.PathLike[str] | None, start: int = 0, codex_hom
     if not agy_total:
         for got in steps.values():
             add(got)
-    out: dict[str, Any] = dict(total) if counted or pending or steps else {}
+    out: dict[str, Any] = {**total} if counted or pending or steps else {}
     if turns or steps:
         out.update(turns=len(turns) + len(steps), max_context=largest)
     if model:

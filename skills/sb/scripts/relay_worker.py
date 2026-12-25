@@ -150,7 +150,7 @@ def end_together():
     when the connection goes), Windows ends them too."""
     import ctypes
     from ctypes import wintypes as w
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]  # Windows only: this never runs elsewhere
     k.CreateJobObjectW.restype = k.GetCurrentProcess.restype = w.HANDLE
     k.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
     k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
@@ -163,7 +163,7 @@ def end_together():
     limits.flags = 0x2000  # KILL_ON_JOB_CLOSE; the handle is never closed here, so it closes when this process ends
     if not (job and k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
             and k.AssignProcessToJobObject(job, k.GetCurrentProcess())):
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise ctypes.WinError(ctypes.get_last_error())  # pyright: ignore[reportAttributeAccessIssue]  # Windows only: this never runs elsewhere
 
 
 def drop_rights():
@@ -171,11 +171,11 @@ def drop_rights():
     when Windows refuses: an unattended worker never runs as administrator."""
     import ctypes
     from ctypes import wintypes as w
-    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]  # Windows only: this never runs elsewhere
 
     def ok(done):
         if not done:
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise ctypes.WinError(ctypes.get_last_error())  # pyright: ignore[reportAttributeAccessIssue]  # Windows only: this never runs elsewhere
 
     class Label(ctypes.Structure):
         _fields_ = [("sid", ctypes.c_void_p), ("attributes", w.DWORD)]
@@ -234,8 +234,8 @@ def drop_rights():
 
         def __getattr__(self, name):
             return getattr(real, name)
-    real = subprocess._winapi
-    subprocess._winapi = Api()
+    real = subprocess._winapi  # pyright: ignore[reportAttributeAccessIssue]  # Windows only: this never runs elsewhere
+    subprocess._winapi = Api()  # pyright: ignore[reportAttributeAccessIssue]  # Windows only: this never runs elsewhere
 
 
 def end(p):
@@ -322,8 +322,8 @@ def fresh_tree(home, mirror, job, sent):
     if going:
         word = "\n\nThe run before this one was cut off here: its files, saved and unsaved, are in this worktree. Go on from them.\n"
     elif more and more not in sent["states"]:
-        word = "\n\nA run before this one was cut off and its last work is not in this worktree: `git show {}` has it.\n".format(left[1])
-    head, wip = left if going else (job["head"], job["wip"])
+        word = "\n\nA run before this one was cut off and its last work is not in this worktree: `git show {}` has it.\n".format(left[1])  # pyright: ignore[reportOptionalSubscript]  # `more` is set only when `left` is
+    head, wip = left if going else (job["head"], job["wip"])  # pyright: ignore[reportGeneralTypeIssues]  # `going` is true only when `left` is set
     git(mirror, "worktree", "prune")
     git(mirror, "worktree", "add", "-q", "--detach", str(tree), head)
     show(tree, head, head, wip)
@@ -480,8 +480,8 @@ def run(job, tree, folder, tools, parcels, beat, mine):
 
     def feed():
         try:
-            p.stdin.write(brief.encode("utf-8"))
-            p.stdin.close()
+            p.stdin.write(brief.encode("utf-8"))  # pyright: ignore[reportOptionalMemberAccess]  # started with stdin=PIPE
+            p.stdin.close()  # pyright: ignore[reportOptionalMemberAccess]  # started with stdin=PIPE
         except OSError:
             pass  # it ended before it read its brief: its output says why
     threading.Thread(target=feed, daemon=True).start()
@@ -490,7 +490,7 @@ def run(job, tree, folder, tools, parcels, beat, mine):
     following = threading.Thread(target=parcels.follow, args=(over,), daemon=True)
     following.start()
     try:
-        for line in p.stdout:
+        for line in p.stdout:  # pyright: ignore[reportOptionalIterable]  # started with stdout=PIPE
             say(line if line.endswith(b"\n") else line + b"\n")
         return p.wait()
     finally:

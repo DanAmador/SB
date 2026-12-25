@@ -1786,7 +1786,7 @@ class Supervisor:
                 "wave_clean": None, "verdict": None, "review": None}
             self._update(key, state="landed", wave_held=True, ended=None, landed_at=self.hub.now(), commit=res["commit"],
                          checked=res["checked"], pid=None, pid_start=None, rechecks=None, recheck_at=None, note=res["note"],
-                         **more)
+                         **more)  # pyright: ignore[reportArgumentType]  # `more` holds item fields, never `front` or `drop`
             return
         if state == "landed":  # the checks passed and the work landed: its map's second pass judges it (_reviews)
             # its compile and its play, each kept only when this landing had one: an earlier landing's never lingers
@@ -3470,7 +3470,7 @@ class Supervisor:
 
         def ok(t: Row) -> bool:
             return (not sbqueue.layer_of(t) and not t.get("bundle") and t.get("type") not in sbqueue.WAVE_NOT + sbqueue.JUDGED_FIRST
-                    and not self.kinds.of(t.get("repo")).stage(t.get("repo")) and sbqueue.key(t) in by)
+                    and not self.kinds.of(t.get("repo")).stage(t.get("repo")) and sbqueue.key(t) in by)  # pyright: ignore[reportArgumentType]  # a ticket row the queue can start has its repo
         for chain in sbqueue.waves(list(rows), fresh & set(by), ok):
             if all(k in queued for k in chain):
                 for i in items:
