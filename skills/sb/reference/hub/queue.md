@@ -7,9 +7,11 @@ The owner ticks tickets on the page; the hub orders them, runs each through a he
 the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CLI, page and
 `sb_queue` go through its API and refuse when it is down.
 
-- **The ticket list** comes from `sbmap tickets --json`, which opens only the notes that changed since its last
-  run: it keeps their text in `$SB_HUB_HOME/sbmap-notes-<vault>.json`, by path, size and change time. Delete that
-  file at will: the next read is a full one. When a read fails or takes over 60 s the hub keeps its last list, tries
+- **The ticket list** comes from `sbmap tickets --json`, which opens only the notes and folders that changed since
+  its last run: it keeps the notes' text and the folders' names in `$SB_HUB_HOME/sbmap-notes-<vault>.json`, by path,
+  size and change time. It looks for maps in no `runs/`, no `issues/` and nothing inside a map. Closing a ticket keeps
+  every note's links the same way, in `sbmap-links-<vault>.json`, so it opens only the notes that link to the moved
+  one. Delete either file at will: the next read is a full one. When a read fails or takes over 60 s the hub keeps its last list, tries
   again and says so: `/api/state` has `tickets_read {at, failing_since, why}` (the last good read; since when and why
   reads fail, else null), the page shows "Ticket list from 20:50, trying again", `sbhub queue` prints the same and
   the log gets one line when it starts and one when it ends. `queue add` looks a ticket the list lacks up by its

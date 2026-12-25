@@ -1,7 +1,8 @@
 """The ticket list is read without opening every note, and the hub says when its list is old (ticket 356).
 
 Everything here is real sbmap on a throwaway vault. `NotesOpenedTest` counts the notes one `sbmap tickets --json`
-opens, by Python's own audit event for an open file. `OldListTest` runs a real hub that calls sbmap itself, through a
+opens, by Python's own audit event for an open file; `FoldersOpenedTest` counts the folders it lists the same way, and
+`CloseTest` what closing a ticket opens. `OldListTest` runs a real hub that calls sbmap itself, through a
 wrapper that refuses the whole list while a file says so (as a busy Mac did on 22 Dec) and passes everything else on.
 """
 import json
@@ -20,6 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 import helpers  # noqa: E402
 from helpers import SBMAP, HubCase, VaultCase, wait_for  # noqa: E402
 import hub_base  # noqa: E402
+import sbmap  # noqa: E402
 from sbhub import Hub  # noqa: E402
 
 GOOD = "1. Command: `python3 -m unittest tests.test_x` passes."
@@ -34,6 +36,11 @@ atexit.register(lambda: open(out, "w").write("\\n".join(got)))
 sys.argv = sys.argv[2:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
+# the same, with every folder it lists too, but for Python's own
+WALK_COUNTER = COUNTER.replace("import atexit, runpy, sys", "import atexit, os, runpy, sys").replace(
+    'if e == "open" and str(a[0]).endswith(".md")',
+    'if e == "open" and str(a[0]).endswith(".md") or e in ("os.scandir", "os.listdir") '
+    'and os.path.realpath(str(a[0])).startswith(os.path.realpath(os.environ["SB_VAULT"]))')
 
 
 def new(sb, map_name, title, *extra):
@@ -162,6 +169,137 @@ class NotesOpenedTest(VaultCase):
         r = subprocess.run([sys.executable, "-c", killed], env=self.env(), cwd=self.vault, capture_output=True, text=True)
         self.assertEqual(r.returncode, 9, r.stderr)
         self.assertEqual(len(self.read_ok()), full - 3)
+
+
+class WalkCase(VaultCase):
+    def setUp(self):
+        super().setUp()
+        self.hub_home = str(Path(self._tmp.name) / "hub")
+        for m in ("repo/one", "repo/two"):
+            self.sb("init", m, "--title", m, "--why", "Why.", "--destination", "There.", "--repo", self._tmp.name)
+        for title in ("First", "Second"):
+            new(self.sb, "repo/one", title)
+        self.old()
+
+    def old(self):
+        """Every folder's last change is long enough ago for its listing to be kept."""
+        time.sleep(1.1)
+
+    def opened(self, *args):
+        """(what sbmap printed, the notes and folders of the vault it opened, by their path in it)."""
+        log = Path(self._tmp.name) / "opened"
+        r = subprocess.run([sys.executable, "-c", WALK_COUNTER, str(log), str(SBMAP), *args], capture_output=True,
+                           text=True, env=self.env(), cwd=self.vault, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        top = os.path.realpath(self.vault)
+        return r.stdout, sorted(os.path.relpath(os.path.realpath(p), top) for p in log.read_text().splitlines())
+
+
+class FoldersOpenedTest(WalkCase):
+    def maps(self):
+        out, opened = self.opened("tickets", "--json")
+        return [(t["map"], t["num"]) for t in json.loads(out)], opened
+
+    def test_a_folder_is_listed_again_only_when_it_changed(self):
+        rows, first = self.maps()
+        self.assertEqual(rows, [("repo/one", 1), ("repo/one", 2)])
+        self.assertIn("wayfinder/repo/one/issues", first)
+        self.assertEqual(self.maps(), (rows, []), "nothing changed: no note and no folder is opened")
+
+        new(self.sb, "repo/two", "Third")
+        rows, opened = self.maps()
+        self.assertEqual(rows, [("repo/one", 1), ("repo/one", 2), ("repo/two", 3)])
+        self.assertNotIn("wayfinder/repo/one/issues", opened)
+        self.assertIn("wayfinder/repo/two/issues", opened)
+
+        note = next((self.vault / "wayfinder/repo/one/issues").glob("001*"))
+        note.unlink()
+        self.assertEqual(self.maps()[0], [("repo/one", 2), ("repo/two", 3)])
+        (self.vault / "wayfinder/repo/one").rename(self.vault / "wayfinder/repo/uno")
+        self.assertEqual(self.maps()[0], [("repo/two", 3), ("repo/uno", 2)])
+
+    def test_a_folder_that_just_changed_is_read_but_not_kept(self):
+        """Two changes within one tick of a coarse disk clock leave the same times: the second would never be seen."""
+        self.maps()
+        new(self.sb, "repo/two", "Third")
+        self.assertIn("wayfinder/repo/two/issues", self.maps()[1])
+        kept = json.loads(next(Path(self.hub_home).glob("sbmap-notes-*.json")).read_text())["folders"]
+        self.assertIn(str(self.vault / "wayfinder/repo/one/issues"), kept)
+        changed = (self.vault / "wayfinder/repo/two/issues").stat().st_mtime
+        if time.time() - changed < 1:  # a slow Mac may have let it settle
+            self.assertNotIn(str(self.vault / "wayfinder/repo/two/issues"), kept)
+
+    def test_a_folder_that_could_not_be_opened_is_not_kept_as_empty(self):
+        env = mock.patch.dict(os.environ, {"SB_HUB_HOME": self.hub_home})
+        env.start()
+        self.addCleanup(env.stop)
+        issues = self.vault / "wayfinder/repo/one/issues"
+        refused = sbmap.NoteCache(self.vault)
+        with mock.patch.object(sbmap, "read_folder", side_effect=PermissionError("not now")):
+            self.assertEqual(refused.listing(issues), ([], []))
+        refused.save()
+        self.assertEqual(len(sbmap.NoteCache(self.vault).listing(issues)[0]), 2)
+
+    def test_run_folders_and_a_maps_own_folders_are_not_searched(self):
+        self.write("wayfinder/repo/runs/2026-12-25-night/map.md", "# A run's copy\n")
+        self.write("wayfinder/repo/one/research/deep/map.md", "# Not a map\n")
+        self.write("wayfinder/repo/archive/closed/map.md", "# Closed\n")
+        self.ticket("repo/archive/closed", 7, "Long done")
+        _, opened = self.maps()
+        self.assertEqual([p for p in opened if "/runs" in p or "/research" in p], [])
+        self.assertIn("wayfinder/repo/archive/closed/map.md", opened)
+        self.assertEqual(self.sb("next", "repo/one").stdout.strip(), "008")  # an archived ticket keeps its number
+        self.assertEqual(json.loads(self.opened("tickets", "--json", "--map", "repo/archive/closed")[0])["title"], "Closed")
+
+    def test_a_list_kept_before_folders_were_is_read_on(self):
+        self.maps()
+        cache = next(Path(self.hub_home).glob("sbmap-notes-*.json"))
+        d = json.loads(cache.read_text())
+        for folders in (None, 3, {str(self.vault / "wayfinder"): [1, 2]}):
+            with self.subTest(folders=folders):
+                cache.write_text(json.dumps({k: v for k, v in {**d, "folders": folders}.items() if v is not None}))
+                rows, opened = self.maps()
+                self.assertEqual(rows, [("repo/one", 1), ("repo/one", 2)])
+                self.assertEqual([p for p in opened if p.endswith(".md")], [], "its notes are still good")
+
+
+    def test_a_short_name_is_the_live_map_of_that_name(self):
+        for home in ("repo/archive/ships", "repo/tall-ships", "team/ships", "zoo/archive/small-boats", "zoo/big-boats"):
+            self.write(f"wayfinder/{home}/map.md", f"# {home}\n")
+        for name, home in (("ships", "team/ships"), ("boats", "zoo/big-boats"), ("repo/ships", "repo/archive/ships"),
+                           ("small-boats", "zoo/archive/small-boats")):
+            with self.subTest(name=name):
+                self.assertIn(f"# {home}", self.sb("info", name).stdout)
+
+
+class CloseTest(WalkCase):
+    """Closing a ticket moves its note and rewrites the links to it, without opening every note of the vault."""
+
+    def close(self, num):
+        return self.opened("resolve", "repo/one", num, "--gist", "Done", "--answer", "It works.", "--no-sync")[1]
+
+    def test_only_changed_and_linking_notes_are_opened(self):
+        first = next((self.vault / "wayfinder/repo/one/issues").glob("001*")).stem
+        second = next((self.vault / "wayfinder/repo/one/issues").glob("002*")).stem
+        self.write("wiki/still/plain.md", "Nothing here, [[a name]] and [a page](https://example.com/x) aside.\n")
+        self.write("wiki/full.md", f"See [[wayfinder/repo/one/issues/{first}|it]] and [[wayfinder/repo/one/issues/{second}]].\n")
+        self.write("wiki/late.md", "No link yet.\n")
+        self.write("wayfinder/repo/runs/night/001.md", f"[it](../../one/issues/{first.replace(' ', '%20')}.md)\n")
+        self.old()
+        opened = self.close("001")
+        self.assertIn("wiki/still/plain.md", opened)
+        self.assertEqual(self.read("wiki/full.md"), f"See [[wayfinder/repo/one/issues/done/{first}|it]] and "
+                                                    f"[[wayfinder/repo/one/issues/{second}]].\n")
+        self.assertEqual(self.read("wayfinder/repo/runs/night/001.md"), 
+                         f"[it](../../one/issues/done/{first.replace(' ', '%20')}.md)\n")
+
+        self.write("wiki/late.md", f"Now [[issues/{second}]].\n")  # linked after its links were kept
+        opened = self.close("002")
+        self.assertNotIn("wiki/still/plain.md", opened)
+        self.assertNotIn("wiki/still", opened)
+        self.assertEqual(self.read("wiki/late.md"), f"Now [[issues/done/{second}]].\n")
+        self.assertEqual(self.read("wiki/full.md"), f"See [[wayfinder/repo/one/issues/done/{first}|it]] and "
+                                                    f"[[wayfinder/repo/one/issues/done/{second}]].\n")
 
 
 # sbmap, but the whole list is refused while the file named in SB_TEST_FAIL is there: its text is what sbmap says;

@@ -413,18 +413,26 @@ class NoteCache:
     while the file's size, mtime and ctime are the ones it was read with. The text is kept, not what was parsed from
     it, so a newer sbmap never answers from an older one's parse.
 
+    What each folder holds is kept the same way (`listing`): a folder is opened again only when its own times moved,
+    which every file added, removed or renamed in it does. Asking for the times costs next to nothing; opening a
+    folder or a note took up to 0.1 s each on a busy Mac, and one list read opened hundreds (2026-12-25).
+
     A cache that is missing, broken or of another VERSION is a full read, and one that cannot be written is let go:
     neither is ever an error. It is swapped in whole, so of two runs at once the last one's stands. A long run saves
     every SAVE_EVERY seconds: a first read the hub cuts short is taken up by the next one where it stopped."""
 
     VERSION = 1
     SAVE_EVERY = 5
+    NAME = "sbmap-notes"
+    SETTLED = 1  # seconds a folder must be unchanged before its listing is kept: some disks' times are that coarse
 
     def __init__(self, vault):
         home = Path(os.environ.get("SB_HUB_HOME") or Path.home() / ".sb-hub")
         name = hashlib.sha256(os.path.realpath(vault).encode("utf-8", "surrogatepass")).hexdigest()[:12]
-        self.path = home / f"sbmap-notes-{name}.json"  # one per vault: a second vault never empties the first's
-        self.kept = self._load()  # path -> [mtime_ns, ctime_ns, size, text], this run's reads among them
+        self.path = home / f"{self.NAME}-{name}.json"  # one per vault: a second vault never empties the first's
+        self.kept, self.lists = self._load()  # path -> [mtime_ns, ctime_ns, size, text], this run's reads among them;
+        # and folder -> [mtime_ns, ctime_ns, size, its files, its folders]
+        self.listed = {}  # what this run was told of each folder it asked for: good to its end
         self.seen = set()  # the paths this run asked for: their entries are good to its end
         self.missing = set()  # the paths it asked for that are not there (most maps have no digest.md)
         self.folders = {}
@@ -434,11 +442,44 @@ class NoteCache:
     def _load(self):
         try:
             d = json.loads(self.path.read_text(encoding="utf-8"))
-            notes = d["notes"] if d["version"] == self.VERSION else {}
-            return {k: v for k, v in notes.items()
-                    if isinstance(v, list) and len(v) == 4 and isinstance(v[3], str)}
+            if d["version"] != self.VERSION:
+                return {}, {}
+            notes = {k: v for k, v in d["notes"].items()
+                     if isinstance(v, list) and len(v) == 4 and isinstance(v[3], str)}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            return {}
+            return {}, {}
+        lists = d.get("folders")  # a cache from before folders were kept has none
+        return notes, {k: v for k, v in (lists.items() if isinstance(lists, dict) else ())
+                       if isinstance(v, list) and len(v) == 5
+                       and all(isinstance(x, list) and all(isinstance(n, str) for n in x) for x in v[3:])}
+
+    def form(self, text):
+        """What is kept of a note's text: all of it."""
+        return text
+
+    def listing(self, folder):
+        """What `read_folder` says of a folder (none when it cannot be read), which is opened only when it changed since it was last kept."""
+        key = str(folder)
+        if key not in self.listed:
+            try:
+                now = self._stamp(os.stat(key))  # before the read: a change during it moves the times
+            except OSError:
+                self.listed[key] = ([], [])
+                return self.listed[key]
+            was = self.lists.get(key)
+            if was and was[:3] == now:
+                self.listed[key] = (was[3], was[4])
+            else:
+                self.lists.pop(key, None)
+                self.dirty = True
+                try:
+                    self.listed[key] = files, dirs = read_folder(key)
+                except OSError:  # macOS or a disk refused it this once: never kept as an empty folder
+                    self.listed[key] = ([], [])
+                    return self.listed[key]
+                if time.time_ns() - max(now[:2]) > self.SETTLED * 10**9:
+                    self.lists[key] = [*now, files, dirs]
+        return self.listed[key]
 
     @staticmethod
     def _stamp(st):
@@ -462,7 +503,7 @@ class NoteCache:
         if self.kept.get(key, ())[:3] != now:
             with open(key, encoding="utf-8", errors=errors) as f:
                 stamp = self._stamp(os.fstat(f.fileno()))  # before the read: a write during it changes the stamp
-                self.kept[key] = [*stamp, f.read()]
+                self.kept[key] = [*stamp, self.form(f.read())]
             self.dirty = True
         self.seen.add(key)
         if self.dirty and time.monotonic() - self.saved_at >= self.SAVE_EVERY:
@@ -475,6 +516,7 @@ class NoteCache:
         if not self.dirty:
             return
         notes = {k: v for k, v in self.kept.items() if k in self.seen or os.path.exists(k)}
+        lists = {k: v for k, v in self.lists.items() if k in self.listed or os.path.isdir(k)}
         tmp = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -483,7 +525,7 @@ class NoteCache:
                     old.unlink()
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.stem + ".", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(json.dumps({"version": self.VERSION, "notes": notes}))
+                f.write(json.dumps({"version": self.VERSION, "notes": notes, "folders": lists}))
             os.replace(tmp, self.path)
             self.dirty = False
         except (OSError, ValueError):  # a full disk, a folder that cannot be written: the next run reads them again
@@ -496,6 +538,30 @@ NOTES = None  # the NoteCache while `tickets --json` runs; every other command r
 
 def note_text(path, errors="strict"):
     return NOTES.text(path, errors) if NOTES else Path(path).read_text(encoding="utf-8", errors=errors)
+
+
+def read_folder(folder):
+    """(the names of a folder's files, of its folders), each sorted. A link to a folder is in neither, as a walk
+    leaves it out."""
+    files, dirs = [], []
+    with os.scandir(folder) as entries:
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                dirs.append(e.name)
+            elif not e.is_dir():
+                files.append(e.name)
+    return sorted(files), sorted(dirs)
+
+
+def listing(folder):
+    """What `read_folder` says of a folder, from the NoteCache while there is one; none when it is not there or cannot
+    be read."""
+    if NOTES:
+        return NOTES.listing(folder)
+    try:
+        return read_folder(folder)
+    except OSError:
+        return [], []
 
 
 # ---- model ----------------------------------------------------------------
@@ -561,9 +627,9 @@ class Map:
     def read_tickets(self):
         issues = self.folder / "issues"
         for d in (issues, issues / "done"):  # open work, then resolved and out-of-scope
-            for p in sorted(d.glob("*.md")) if d.is_dir() else []:
-                if re.match(r"\d+", p.name):
-                    t = Ticket(p)
+            for name in listing(d)[0]:
+                if name.endswith(".md") and re.match(r"\d+", name):
+                    t = Ticket(d / name)
                     self.tickets[t.num] = t
 
     @property
@@ -664,10 +730,33 @@ class Map:
         self.__init__(self.folder)
 
 
+NOT_MAPS = {"issues", "runs", "backups", ".system"}  # folders no map lies in; most of the vault's folders are runs'
+
+
+def map_homes(top):
+    """`top` and every folder below it where a map can lie. Nothing inside a map is looked at, but for a project's own
+    folder, which may be a flat map with others beside its notes."""
+    yield top
+    for name in listing(top)[1]:
+        if name not in NOT_MAPS:
+            d = top / name
+            if top != WAYFINDER and (d / "map.md").exists():
+                yield d
+            else:
+                yield from map_homes(d)
+
+
+def map_folders():
+    """The folder of every map of the vault, closed ones too, in the order of their paths."""
+    return sorted((d for d in map_homes(WAYFINDER) if (d / "map.md").exists()), key=lambda d: d / "map.md")
+
+
 def repo_tickets(repo):
     """Every ticket file of a repo's maps, done and archived ones too; nested maps before flat ones."""
-    return [f for p in (f"{repo}/**/issues/", f"{repo}-*/issues/") for sub in ("", "done/")
-            for f in WAYFINDER.glob(p + sub + "*.md")]
+    nested = list(map_homes(WAYFINDER / repo))
+    flat = [WAYFINDER / n for n in listing(WAYFINDER)[1] if n.startswith(f"{repo}-")]
+    return [d / "issues" / sub / name for homes in (nested, flat) for sub in ("", "done") for d in homes
+            for name in listing(d / "issues" / sub)[0] if name.endswith(".md")]
 
 
 def sibling_ticket(m, num):
@@ -691,26 +780,22 @@ def load(arg):
         dash_p = WAYFINDER / arg.replace("-", "/", 1)
         if (dash_p / "map.md").exists():
             return Map(dash_p)
-    for f in WAYFINDER.glob("**/map.md"):
-        if "backups" in f.parts:
-            continue
-        rel_str = str(f.parent.relative_to(WAYFINDER))
+    found = []  # (how well it fits, its folder): its own name before a name that ends in it, a live map before a closed one
+    for home in map_folders():
+        rel_str = str(home.relative_to(WAYFINDER))
         live = rel_str.replace("/archive/", "/", 1)  # a closed map answers to the name it had
         slug = rel_str.replace("/", "-")
-        if (f.parent.name == arg or arg in (rel_str, live, slug, live.replace("/", "-"))
-                or f.parent.name.endswith(f"-{arg}")):
-            return Map(f.parent)
+        own = home.name == arg or arg in (rel_str, live, slug, live.replace("/", "-"))
+        if own or home.name.endswith(f"-{arg}"):
+            found.append(((not own, live != rel_str), home))
+    if found:
+        return Map(min(found, key=lambda f: f[0])[1])
     sys.exit(f"sbmap: no map.md in {folder}")
 
 
 def all_maps(tickets=True):
     """Every map of the vault; `tickets=False`: their map.md alone, for a caller that reads the tickets of a few."""
-    maps = []
-    for f in sorted(WAYFINDER.glob("**/map.md")):
-        if "backups" in f.parts or ".system" in f.parts:
-            continue
-        maps.append(Map(f.parent, tickets))
-    return maps
+    return [Map(d, tickets) for d in map_folders()]
 
 
 def obsidian(*args, timeout=15):
@@ -1476,6 +1561,24 @@ def link_key(path):
     return path[:-3] if path.endswith(".md") else path
 
 
+def link_marks(text):
+    """The links of a note that `relink` could change, one a line, spelled so that its patterns find them again: a name
+    with no folder in it resolves wherever a file goes, so it is left out."""
+    return "\n".join([m.group(0) + "]" for m in WIKILINK.finditer(text) if "/" in m.group(1)]
+                     + [m.group(0) + ")" for m in MDLINK.finditer(text) if "/" in m.group(2)])
+
+
+class LinkCache(NoteCache):
+    """The links of every note of the vault (`link_marks`), kept between runs as NoteCache keeps texts: closing a
+    ticket asks each of some 14,000 notes whether it links to the moved one, and opens only those that changed since
+    or do. A run that is cut short keeps what it read."""
+
+    NAME = "sbmap-links"
+
+    def form(self, text):
+        return link_marks(text)
+
+
 def reencoded(new, raw):
     """`new` spelled with `raw`'s own segments where they are the same, so `%20`, a raw `;` or `+`
     stay as they were; a segment that is new (`done`) gets spaces encoded only."""
@@ -1494,15 +1597,19 @@ def relink(moves, relative, write):
             return files[t]
         return next(((n + (t + "/")[len(o):]).rstrip("/") for o, n in folders if (t + "/").startswith(o)), None)
 
+    links = LinkCache(VAULT)
     notes, keys, by_name = [], set(), {}  # one walk: the notes to read, and every file a link can name
-    for root, dirs, names in os.walk(VAULT):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]  # .obsidian, .trash
+    todo = [""]
+    while todo:
+        at = todo.pop()  # a folder's path in the vault, "" or with its last slash
+        names, dirs = links.listing(VAULT / at)
+        todo += [f"{at}{d}/" for d in dirs if not d.startswith(".")]  # .obsidian, .trash
         for name in names:
-            key = link_key(os.path.relpath(os.path.join(root, name), VAULT))
+            key = link_key(at + name)
             keys.add(key)
             by_name.setdefault(key.rsplit("/", 1)[-1], []).append(key)
             if name.endswith(".md"):
-                notes.append((Path(root) / name, key))
+                notes.append((VAULT / (at + name), key))
 
     def resolved(src, d):
         """The file a link path names from note `src`: its full path, else relative to the note, else
@@ -1539,9 +1646,8 @@ def relink(moves, relative, write):
             new = "/".join(n[p - kept:] if kept >= 0 else n[-len(k.split("/")):])
         return reencoded(new + ext, raw) if md else new + ext
 
-    rewrites, changed = 0, set()
-    for f, src in notes:
-        text = f.read_text(encoding="utf-8")
+    def relinked(src, text):
+        """(the note's text with its links to the moved files rewritten, how many)."""
         hits = [0]
 
         def sub(mm):
@@ -1561,17 +1667,27 @@ def relink(moves, relative, write):
                 return mm.group(0)
             hits[0] += 1
             return mm.group(1) + new
-        new_text = text
-        for old, new in relative.get(f, []):  # first, so the Decisions links are 012's alone
-            hits[0] += new_text.count(f"]({old})")
-            new_text = new_text.replace(f"]({old})", f"]({new})")
-        new_text = WIKILINK.sub(sub, new_text) if "[[" in new_text else new_text
-        new_text = MDLINK.sub(msub, new_text) if "](" in new_text else new_text
-        if new_text != text:
-            rewrites += hits[0]
-            changed.add(f)
-            if write:
-                write_atomic(f, new_text)
+        text = WIKILINK.sub(sub, text) if "[[" in text else text
+        return MDLINK.sub(msub, text) if "](" in text else text, hits[0]
+
+    rewrites, changed = 0, set()
+    try:
+        for f, src in notes:
+            if f not in relative and not relinked(src, links.text(f))[1]:
+                continue
+            text = new_text = f.read_text(encoding="utf-8")
+            n = 0
+            for old, new in relative.get(f, []):  # first, so the Decisions links are 012's alone
+                n += new_text.count(f"]({old})")
+                new_text = new_text.replace(f"]({old})", f"]({new})")
+            new_text, more = relinked(src, new_text)
+            if new_text != text:
+                rewrites += n + more
+                changed.add(f)
+                if write:
+                    write_atomic(f, new_text)
+    finally:
+        links.save()
     return rewrites, changed
 
 
@@ -3869,7 +3985,8 @@ def blocker_report(t_b, map_name):
     first. A project's maps number their tickets alone, so a report counts only when it names the ticket's
     commit or `<map>/<num>`; with neither to match, the newest is taken. "" when there is none."""
     folder = t_b.path.parent.parent if t_b.path.parent.name == "done" else t_b.path.parent
-    cands = sorted(folder.parent.parent.glob(f"runs/*/{t_b.num}.md"), key=lambda p: p.parent.name, reverse=True)
+    runs = folder.parent.parent / "runs"
+    cands = [p for run in reversed(listing(runs)[1]) for p in [runs / run / f"{t_b.num}.md"] if p.exists()]
     texts = [note_text(p, "replace") for p in cands]
     sha = str(t_b.props.get("commit") or "")[:7]
     tag = f"{map_name}/{t_b.num:03d}"
