@@ -82,10 +82,13 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   **The Unity stage** (a repo with `ProjectSettings/ProjectVersion.txt`): Unity is a ticket's last stage, one
   ticket at a time.
   1. **The worker codes without Unity.** It always runs in its own worktree, and its guard refuses any `unity`
-     command (`SB_HUB_UNITY=off`). Its brief asks for a `## Play checks` section in its report.
+     command (`SB_HUB_UNITY=off`). Its brief asks for a `## Play checks` section in its report:
+     for each In Play line the exact command, its probe script (committed or in the run folder, and compiled), the
+     number expected and the minutes it plays.
   2. **The integrator plays it on the checkout.** Once the work lands, the hub keeps the lock `unity:<repo>` and
-     starts an integrator (Opus, `templates/integrate.md`) in the checkout. The integrator compiles through the hub, plays the
-     Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
+     starts an integrator (Opus, `templates/integrate.md`) in the checkout. Its brief holds the
+     Done when, that section (or says it is missing) and the changed files, so its first command is the compile,
+     through the hub. It then plays the Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
      `VERDICT: works|broken|no unity`. Its turn, a ticket's or a bundle's, ends 40 minutes after its own start
      (`INTEGRATE_LIMIT`), also across a hub restart. Its brief names 25 minutes, at most 15 of them in Play, the
      shortest checks first; a longer check is played in part, and a bug the ticket did not cause goes under

@@ -324,14 +324,28 @@ NO_UNITY = "the integrator could not reach the Unity Editor"
 UNITY_DOWN_POLL = 2 * 60
 UNITY_HANGS_MAX = 2  # a ticket whose own Unity stage left Unity not answering this many times fails for the owner
 UNITY_PROBE = 30  # seconds `unity command editor status` may take before the Editor counts as not answering
+CHANGED_MAX = 80  # changed files an integrator's brief lists
+NO_PLAY_CHECKS = "Work out each check from the Done when."
 UNITY_WORKER = ("\n\n## Unity is the last stage, not yours\n\nThis is a Unity project, and you work in your own folder. "
                 "The one Unity Editor has the main folder open, so it never sees your code: any `unity` command is "
                 "refused for you, and so is starting a batch Editor or a clone. This overrides the repo's rule to "
                 "validate in the live Editor. After you commit, the hub lands your work on the main folder, and an "
-                "integrator compiles it and plays it there, one ticket at a time. You cannot compile, so read the "
-                "source of every type and member you call before you use it. In your report, add a section "
-                "`## Play checks`: numbered steps that show your change working in Play, each with what should "
-                "happen and the numbers to measure. A test the ticket asks for is met when it is written and compiles: "
+                "integrator compiles it and plays it there, one ticket at a time. Compile your work with the repo's "
+                "`tools/compile-here` when it has one; without it you cannot compile, so read the source of every type "
+                "and member you call before you use it.\n\n"
+                "In your report, add a section `## Play checks`: checks the integrator runs as they are, because every "
+                "minute it spends writing one the Editor sits idle. Write one numbered check for each In Play line of "
+                "the Done when (with no such line, for what your change does in Play), each with:\n"
+                "- **Command**: the exact command, whole, to run from the main folder (the repo's own Play command, such "
+                "as `tools/play` with its setup, or a `unity command`), never a description of what to do;\n"
+                "- **Probe**: any script the command runs, already written: committed when the repo keeps such scripts, "
+                "else saved in the run folder and named by its full path. Never name a file in your own worktree: it is "
+                "gone by then. Compile it first: `tools/compile-here` only sees C# under `Assets`, so for a probe that "
+                "is a bare method body, wrap it in a method of a throwaway class there, compile, and delete that file "
+                "before you commit. Say in the check that it compiled, or why it could not;\n"
+                "- **Expect**: the number the command prints when it works, with its unit and its limits;\n"
+                "- **Minutes**: how many minutes it plays. All checks together play at most 15.\n\n"
+                "A test the ticket asks for is met when it is written and compiles: "
                 "nobody runs a test in the night, because Unity's save-scenes box would freeze the Editor.\n")
 
 BLOCKED_BY_DIALOG = "blocked_by_dialog"
@@ -690,6 +704,45 @@ def is_unity(repo: str | Path | None) -> bool:
     return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
 
 
+def play_checks(report: str | Path) -> str:
+    """The text under a worker report's last `## Play checks`, whole, for the integrator's brief; a line that says it
+    is missing when the report has none. Not `sbmap.sections`: that cuts at a `###` and at a `## ` inside a code block,
+    and a check may carry its script."""
+    try:
+        text = Path(report).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "**Missing**: there is no worker's report at `{}`. {}".format(report, NO_PLAY_CHECKS)
+    found: list[str] = []
+    inside, fence = False, ""
+    for line in text.splitlines():
+        mark = re.match(r"\s*(`{3,}|~{3,})(.*)", line)
+        if mark and not fence:
+            fence = mark[1]
+        elif mark and mark[1].startswith(fence) and not mark[2].strip():
+            fence = ""
+        elif not fence and re.match(r"##? ", line):
+            inside = bool(re.match(r"## Play checks\b", line, re.I))
+            if inside:
+                found = []
+            continue
+        if inside:
+            found.append(line)
+    return "\n".join(found).strip() or "**Missing**: the worker's report has no `## Play checks` section. " + NO_PLAY_CHECKS
+
+
+def handed_over(report: str | Path, repo: str | Path, spans: Iterable[tuple[str, str]]) -> str:
+    """What an integrator's brief carries of one ticket after its Done when: the worker's Play checks, and the files
+    changed in each (before, after) of `spans`. Put in by code, not through a {name} of the template: a hub still
+    running older code reads the same template file and cannot fill a name it does not know."""
+    files = sorted({f for before, after in spans
+                    for f in hub_git._git(repo, "diff", "--name-only", before, after).splitlines()})
+    listed = ["- `{}`".format(f) for f in files[:CHANGED_MAX]] or ["- none found: see its commits above"]
+    if len(files) > CHANGED_MAX:
+        listed.append("- and {} more: see its commits above".format(len(files) - CHANGED_MAX))
+    return ("\n\n### The worker's Play checks, to run as they are\n\n" + play_checks(report) +
+            "\n\n### Changed files\n\n" + "\n".join(listed))
+
+
 def bundle_integrate_brief(name: str, members: Sequence[Mapping[str, Any]], repo: str | Path,
                            before: str, sha: str, folder: str | Path, out: str | Path, sbmap: str) -> str:
     """The integrator's prompt for a Unity bundle (templates/integrate.md, its `bundle` and `bundle ticket` forms):
@@ -701,13 +754,13 @@ def bundle_integrate_brief(name: str, members: Sequence[Mapping[str, Any]], repo
         num = int(t["num"])
         nnn = "{:03d}".format(num)
         plays = sbqueue.play_lines(t.get("done_when"))
-        play_text = "\n".join("  - " + p for p in plays) if plays else "  - (no In Play lines; verify its Play checks from the worker's report)"
+        play_text = "\n".join("  - " + p for p in plays) if plays else "  - (no In Play lines; verify its Play checks)"
         parts.append(sbqueue._fill(INTEGRATE, {
             "position": str(n), "title": t["title"], "ticket": "{}/{}".format(t["map"], nnn),
             "sbmap": sbmap, "map": t["map"], "num3": nnn, "commit": str(m["sha"])[:12],
             "report": str(folder_p / "{}.md".format(num)),
             "done_when": t.get("done_when") or "(none written)", "play_lines": play_text,
-        }, form="bundle ticket").rstrip("\n"))
+        }, form="bundle ticket").rstrip("\n") + handed_over(folder_p / "{}.md".format(num), repo, [(m["before"], m["sha"])]))
     first_t = members[0]["t"]
     return sbqueue._fill(INTEGRATE, {
         "name": name, "count": str(len(members)), "repo_name": Path(str(repo)).name, "repo": str(repo),
@@ -1012,12 +1065,17 @@ class UnityKind(hub_kinds.PlainKind):
                 raise OSError("{} cannot run an integrator".format(
                     "its agent {} ({})".format(name, inst.get("kind")) if inst else "it has no agent that"))
             landed = stage_landed(stage, res.get("review"))
+            report = res.get("report") or folder / "{}.md".format(num)
+            spans = [(stage["before"], stage["sha"])]
+            if stage.get("only"):  # a pass lands nothing: the ticket's own commits, from its landed one on
+                spans = [(c + "^", c) for c in hub_undo.stage_commits(repo, res["commit"] + "^", key)]
             brief = sbqueue._form(INTEGRATE).format(
                 ticket="{}/{}".format(t["map"], nnn), repo_name=Path(repo).name, repo=repo, title=t["title"],
                 landed=landed, lock=unity_lock(repo),
                 sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3=nnn,
-                done_when=t.get("done_when") or "(none written)", minutes=INTEGRATE_MINUTES,
-                report=res.get("report") or folder / "{}.md".format(num), out=folder / "{}-integrate.md".format(num),
+                done_when=(t.get("done_when") or "(none written)") + handed_over(report, repo, spans),
+                minutes=INTEGRATE_MINUTES,
+                report=report, out=folder / "{}-integrate.md".format(num),
                 compiled="{} {} compiled --file {} --".format(  # the hub's own Python: a bare python3 may be older
                     shlex.quote(sys.executable), shlex.quote(str(hub_base.SBHUB)),
                     shlex.quote(str(hub_run.compiles_file(folder, num)))))
