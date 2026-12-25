@@ -134,6 +134,23 @@ class LookTest(DevicesCase):
         self.assertNotIn("uuid-1", json.dumps(self.list()))
         self.assertIsNone(hub_relay.held("one"))
 
+    def test_an_account_here_under_two_names_is_the_one_the_hub_can_use(self):
+        self.claude("true")
+        same = self.installed["personal"]
+        for old in ({"hidden": True}, {"login": "expired"}):
+            self.installed = {"main": {**same, **old}, "personal": same}
+            hub_devices.set_device(self.home, "one", accounts=[])
+            self.look()
+            self.assertEqual(hub_relay.machines(self.home)["one"]["accounts"], ["personal"], old)
+        self.installed = {"main": {**same, "hidden": True}, "personal": same}
+        hub_devices.set_device(self.home, "one", accounts=["main"])  # what an earlier look wrote
+        self.look()
+        self.assertEqual(hub_relay.machines(self.home)["one"]["accounts"], ["personal"])
+        self.installed = {"a": same, "b": same}
+        hub_devices.set_device(self.home, "one", accounts=["b"])
+        self.look()
+        self.assertEqual(hub_relay.machines(self.home)["one"]["accounts"], ["b"])
+
     def test_each_thing_that_is_missing_has_its_one_command(self):
         self.assertIn("Claude Code is missing", self.look()["words"])
         self.claude("false")

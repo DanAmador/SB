@@ -148,10 +148,12 @@ def key() -> str | None:
     return None
 
 
-def _account_of(ids: Any, installed: Mapping[str, Mapping[str, Any]]) -> str | None:
-    """The hub's account that is signed in with `ids` [account, organisation], or None."""
+def _accounts_of(ids: Any, installed: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """The hub's accounts signed in with `ids` [account, organisation]. One account may be here under two names (an old
+    folder, hidden or signed out by now): the one the hub can use comes first."""
     if not isinstance(ids, list) or len(ids) != 2 or not ids[0]:
-        return None
+        return []
+    found: list[str] = []
     for name, inst in installed.items():
         if (inst.get("kind") or "claude") != "claude":
             continue
@@ -162,8 +164,9 @@ def _account_of(ids: Any, installed: Mapping[str, Mapping[str, Any]]) -> str | N
             except (OSError, ValueError, AttributeError):
                 continue
             if [a.get("accountUuid"), a.get("organizationUuid")] == ids:
-                return name
-    return None
+                found.append(name)
+                break
+    return sorted(found, key=lambda n: (bool(installed[n].get("hidden")), installed[n].get("login") == "expired"))
 
 
 def _found(host: str, code: int, out: str, err: str) -> dict[str, Any]:
@@ -213,12 +216,13 @@ def look(home: str | os.PathLike[str], name: str, installed: Mapping[str, Mappin
     except OSError as e:
         got = {"state": "off", "words": "ssh does not run here: {}".format(e), "fix": None, "where": None}
     if got["state"] == "ready":
-        account = _account_of(got["facts"].get("account"), installed)
-        if account is None:
+        found = _accounts_of(got["facts"].get("account"), installed)
+        usable = [n for n in found if not installed[n].get("hidden")] or found
+        if not found:
             got.update(state="setup", words="Claude there is signed in to an account this hub does not have. Sign in with one "
                        "of the hub's, or add that one here.", fix="claude auth login", where="there")
-        elif account not in (m.get("accounts") or ()):
-            set_device(home, name, accounts=[account])
+        elif not set(m.get("accounts") or ()) & set(usable):  # a name the owner gave it stays
+            set_device(home, name, accounts=usable[:1])
     if got.get("facts"):
         got["facts"] = {k: got["facts"].get(k) for k in ("claude", "windows")}
     with _LOCK:
