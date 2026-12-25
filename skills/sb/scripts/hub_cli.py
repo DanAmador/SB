@@ -966,8 +966,20 @@ def cmd_agents(a: argparse.Namespace) -> int:
 
 def cmd_machines(a: argparse.Namespace) -> int:
     """`machines`: each computer, whether it answers, its accounts and projects. `machines set NAME --host H --accounts
-    A,B`; `machines home REPO NAME` (NAME `here`: the hub's own); `machines off|on NAME`. Writes machines.json; the hub needs no restart."""
+    A,B`; `machines home REPO NAME` (NAME `here`: the hub's own); `machines off|on NAME`; `machines editor NAME REPO
+    [COMMIT]`. Writes machines.json; the hub needs no restart."""
     home = _hub_home()
+    if a.action == "editor":
+        import hub_editors
+        try:
+            got = hub_editors.sync(home, a.name or "", a.to or "", a.commit, a.folder)
+        except (ValueError, RuntimeError) as e:
+            print("sbhub: {}".format(e), file=sys.stderr)
+            return 2 if isinstance(e, ValueError) else 1
+        if got.get("patch"):
+            print("saved local changes to {}".format(got["patch"]), file=sys.stderr)
+        print("{}  {}".format(got["folder"], got["commit"]))
+        return 0
     try:
         if a.action == "set":
             hub_devices.set_device(home, a.name or "", a.host, None if a.accounts is None else a.accounts.split(","), a.python)
@@ -1272,8 +1284,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("--mode", {"default": "after"}), ("--drain", {"action": "store_true"}), ("--agent", {}),
         ("--role", {"default": "integrator", "choices": hub_state.JOIN_ROLES}))
     add("agents", ("--scan", {"action": "store_true"}), ("--model", {"metavar": "NAME:TIER=MODEL"}))
-    add("machines", ("action", {"nargs": "?", "default": "list", "choices": ("list", "set", "home", "remove", "on", "off")}), ("name", {"nargs": "?"}),
-        ("to", {"nargs": "?"}), ("--host", {}), ("--accounts", {}), ("--python", {}))
+    add("machines", ("action", {"nargs": "?", "default": "list", "choices": ("list", "set", "home", "remove", "on", "off", "editor")}), ("name", {"nargs": "?"}),
+        ("to", {"nargs": "?"}), ("commit", {"nargs": "?"}), ("--host", {}), ("--accounts", {}), ("--python", {}), ("--folder", {}))
     add("watch", ("--chat", {}), ("--every", {"type": float, "default": 5.0}), ("--timeout", {"type": float}))
     add("integrate", ("key", {}), ("action", {"choices": ("land", "back")}), ("--agent", {}), ("--note", {}))
     add("take", ("key", {}), ("--agent", {}))

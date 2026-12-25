@@ -16,6 +16,7 @@ sbhub.py machines set sovereign --host me@sovereign.local --accounts personal
 sbhub.py machines home ~/Code/camino sovereign                its tickets run there from now on (`here`: back)
 sbhub.py machines off sovereign                               nothing new starts there (`on`: back)
 sbhub.py machines remove sovereign                            off the list; its projects run here again
+sbhub.py machines editor sovereign ~/Code/camino [commit]     bring the fixed editor folder there to a commit (default: main)
 ```
 
 It writes `$SB_HUB_HOME/machines.json`; the hub reads a change by itself.
@@ -57,3 +58,10 @@ queue uses tonight are used there.
 resumed session (a second try starts afresh from the kept work). Codex and agy run only here. A project with
 submodules or Git LFS is refused. A run file by another name than `N.md`, `N-progress.md` or in `N-media/`, or over 64 MB,
 stays there; the log names it.
+
+**Editor folder** (`hub_editors.py`, `sbhub.py machines editor <name> <repo> [<commit>]`): keeps one fixed checkout of a
+project on another computer (by default `~/sb-editor/<repo>`, outside OneDrive; recorded per project under `editors` in
+`machines.json`) so a second Unity editor can stay open on it and only re-read what changed. Reuses the relay's SSH
+connection and incremental git bundle; sets `core.autocrlf=false` and `core.longpaths=true` before the first checkout.
+Untracked files (including Unity's `Library`) are never touched; changes to tracked files are saved to a `.patch` beside
+the folder before moving on. A transfer cut off midway leaves the folder untouched at its previous commit.

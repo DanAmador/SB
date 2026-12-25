@@ -147,6 +147,19 @@ def give(home: str | os.PathLike[str], repo: str, name: str | None) -> str:
     return path
 
 
+def set_editor(home: str | os.PathLike[str], name: str, repo: str, folder: str) -> None:
+    """Record the editor folder on `name` for `repo` in machines.json."""
+    path = os.path.realpath(os.path.expanduser(repo))
+    with _WRITING:
+        all_ = {n: dict(e) for n, e in hub_relay.machines(home).items()}
+        if name not in all_:
+            raise ValueError("no device named {}".format(name))
+        editors = dict(all_[name].get("editors") or {})
+        editors[path] = folder
+        all_[name]["editors"] = editors
+        save(home, all_)
+
+
 # ---- a look at one computer ----
 
 def key() -> str | None:
