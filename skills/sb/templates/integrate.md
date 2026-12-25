@@ -34,6 +34,10 @@ again in a later call. A slow command takes `--timeout` in seconds, e.g. `unity 
    Only a command that waits for the compile and fails on its errors goes through it, never one that just starts it.
 3. **Play.** Play each of the report's Play checks and the ticket's Done when, and measure what the ticket promises. Fix what
    does not work, staying inside what the ticket asked for. Stop Play before you edit any file.
+   **At most 15 minutes of Play in all**, the shortest checks first. A check that asks for more is played for the
+   time that is left: write it down as played in part, with the numbers you saw. That alone is never `broken`.
+   **A bug the ticket did not cause** is not fixed in this turn: describe it under `## Found on the way` in your
+   report. Only a compile error is fixed whoever caused it.
 4. **Leave the folder clean.** Commit every change you mean, including the `.meta` files Unity made for new files,
    by path:
    `git commit -m "fix(integrate): <what you fixed, in plain words>" -m "Ticket: {map}/{num3}" -- <paths>`.
@@ -59,8 +63,9 @@ stopped. The hub then backs out the landing (on a Unity pass, only your fixes) a
 ## Your report
 
 Write it to `{out}`. Open with `## In plain words`: two to four sentences the owner can read on a phone, saying what
-you played, what works, and what you fixed or could not fix. Then, for each Play check, what you saw. Then your
-commits. The **last line** is exactly one of:
+you played, what works, and what you fixed or could not fix. Then, for each Play check, what you saw (all of it, or
+played in part). Then your commits. Then, when you found a bug the ticket did not cause, `## Found on the way`: one
+line each, what happens and where. The **last line** is exactly one of:
 
     VERDICT: works
     VERDICT: broken
@@ -95,9 +100,14 @@ again in a later call. A slow command takes `--timeout` in seconds, e.g. `unity 
    recompile if you edit a file (following the repo's AGENTS.md, as one single shell call, never a hand-written poll).
 3. **Play in one session.** Enter Play once and check every ticket's In Play lines and Play checks in bundle order
    (1 through {count}), measuring what each ticket promises. Fix what does not work, staying inside what that ticket
-   asked for (stop Play before you edit any file). If you cannot make a ticket work within about {minutes} minutes, or
-   making it work needs a decision, stop: the tickets before it stay landed and played, and it and those after go back
-   as single runs with your finding.
+   asked for (stop Play before you edit any file). If you cannot make a ticket work within about {minutes} minutes for
+   the whole bundle, or making it work needs a decision, stop: the tickets before it stay landed and played, and it and
+   those after go back as single runs with your finding.
+   **At most 15 minutes of Play in all**, for the whole bundle, the shortest checks first within each ticket. A check
+   that asks for more is played for the time that is left: write it down as played in part, with the numbers you saw.
+   That alone is never `broken`.
+   **A bug these tickets did not cause** is not fixed in this turn: describe it under `## Found on the way` in your
+   report. Only a compile error is fixed whoever caused it.
 4. **Leave the folder clean.** Commit every change you mean, including the `.meta` files Unity made for new files, by
    path, naming the ticket it belongs to:
    `git commit -m "fix(integrate): <what you fixed, in plain words>" -m "Ticket: {map}/<its num3>" -- <paths>`.
@@ -125,6 +135,9 @@ checks, any finding or commit, and ending that section with exactly one of:
 
     VERDICT: works
     VERDICT: broken
+
+When you found a bug these tickets did not cause, add `## Found on the way` after the last ticket's section: one line
+each, what happens and where, with no `VERDICT:` line in it.
 
 If the Editor could not be reached at all, end the report with:
 

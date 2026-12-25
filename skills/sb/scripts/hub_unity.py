@@ -312,7 +312,7 @@ def unity_check(line: str, cwd: str | Path, run: RunFn = subprocess.run, wait: f
 INTEGRATE = Path(__file__).resolve().parents[1] / "templates" / "integrate.md"
 INTEGRATE_MODEL = "sonnet"  # a ticket's first Unity stage (ticket 196)...
 INTEGRATE_RETRY_MODEL = "opus"  # ...and every stage after one of its stages failed (`unity` on its fails)
-INTEGRATE_MINUTES = 45
+INTEGRATE_MINUTES = 25  # the time its brief names; the hub ends it at hub_base.INTEGRATE_LIMIT
 UNITY_WAIT = "waits for Unity"  # a recheck note: another ticket is in its Unity stage; not a try, not counted
 UNITY_POLL = 2 * 60
 STAGE_WAIT = "is in its Unity stage"  # ...the words of stage_wait: what Hub._wake_waiting looks for
@@ -926,7 +926,7 @@ class UnityKind(hub_kinds.PlainKind):
                 return {**runner.result(item, "integrate", "{}; its Unity stage runs again".format(flood), run,
                                       stage["sha"], checks), "integrate": stage, "t": t}
         if verdict in ("broken", "no unity"):
-            why = ("the integrator ran past {} minutes".format(int(runner.limit // 60)) if over else
+            why = ("the integrator " + hub_usage.ran_past(hub_base.INTEGRATE_LIMIT) if over else
                    "the integrator could not make it work in Unity" if verdict == "broken" else NO_UNITY)
             err = hub_undo.undo_landing(landing, why)
             if err and verdict == "no unity" and not over and hub_undo.main_backed_out(landing):  # Unity was out of reach
@@ -1370,7 +1370,7 @@ class UnityKind(hub_kinds.PlainKind):
         hub_undo.tidy_stage(repo, stage, folder / "{}-unity-leftovers.patch".format(lead_num))
         head = hub_git._git(repo, "rev-parse", "HEAD") or stage["sha"]
         if over:
-            why_over = "the integrator ran past {} minutes".format(int(sup.runner.limit // 60))
+            why_over = "the integrator " + hub_usage.ran_past(hub_base.INTEGRATE_LIMIT)
             whole_v: str | None = "broken"
             verdicts: dict[str, tuple[str | None, str]] = {k: ("broken", why_over) for k in member_keys}
         else:

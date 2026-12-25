@@ -225,7 +225,7 @@ def _found(host: str, code: int, out: str, err: str) -> dict[str, Any]:
                   "curl -fsSL https://claude.ai/install.sh | bash", "there", **more)
     if not facts.get("signed_in"):
         return no("setup", "Claude is signed out there. The desktop app's sign-in is a separate one.", "claude update; claude auth login", "there", **more)
-    return no("ready", "Ready.", **more)
+    return no("ready", "Ready.", **more)  # pyright: ignore[reportArgumentType]  # `more` holds the facts about the device, never `fix` or `where`
 
 
 def look(home: str | os.PathLike[str], name: str, installed: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:

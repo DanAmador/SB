@@ -283,7 +283,7 @@ class StageResultTest(SupCase):
     def test_an_integrator_past_its_limit_is_broken_whatever_it_wrote(self):
         res = self.judge("works", over=True)
         self.assertEqual(res["state"], "retry")
-        self.assertIn("the integrator ran past", self.undone[0][1])
+        self.assertEqual(self.undone[0][1], "the integrator ran past 40 minutes")  # its own limit, not a worker's
 
     def test_no_unity_backs_out_with_no_try_spent_and_lands_again(self):
         res = self.judge("no unity")
@@ -485,6 +485,130 @@ class AppliedTest(SupCase):
         self.sup._apply(item, {**self.result(item, "landed", "landed and played"), "checked": "works"})
         self.assertEqual(self.item()["state"], "landed")
         self.assertNotIn("unity_hangs", self.item())
+
+
+class StageLimitTest(SupCase):
+    """Ticket 364: a Unity stage, a ticket's or a bundle's, is stopped 40 minutes after its own start, also by a hub
+    that restarted meanwhile; a worker keeps its 90. The stages are started by the kind itself (start_stage,
+    integrate_bundle) on a fake clock, the integrator being a real process that only sleeps."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.root / "run"
+        self.folder.mkdir()
+        self.briefs, self.judged = [], []
+        with self.hub._lock:
+            self.hub._data["installed"]["claude"] = {"kind": "claude"}
+        self.hub.launcher = self.launch
+        self.watch(self.sup)
+
+    def launch(self, inst, brief, repo, model, env, log):
+        self.briefs.append(brief)
+        Path(log).write_text("started\n")
+        p = subprocess.Popen(["sleep", "300"], start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def watch(self, sup):
+        """Record what `sup` hands on to be judged, in place of judging it: (key, over)."""
+        p = mock.patch.object(sup, "_check", lambda item, run, over: self.judged.append((item["key"], over)))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def ticket(self, n):
+        return {"num": n, "map": "game/m", "title": "T{}".format(n), "repo": str(self.repo), "checks": [],
+                "done_when": "1. In Play: it moves"}
+
+    def landing(self):
+        return {"key": "game/m#1", "repo": str(self.repo), "before": "a" * 40, "sha": "b" * 40, "tree": "",
+                "branch": "sb/m-1"}
+
+    def start_single(self):
+        item = self.add(runner="claude", state="checking")
+        self.kind.start_stage(self.sup, item, {"t": self.ticket(1), "run": str(self.folder), "base": "a" * 40,
+                                               "commit": "b" * 40, "integrate": self.landing()})
+
+    def start_bundle(self):
+        b = {"keys": ["game/m#1", "game/m#2"], "name": "duo"}
+        item = self.add(runner="claude", state="checking", bundle=b)
+        members = [{"key": "game/m#{}".format(n), "t": self.ticket(n), "before": "a" * 40, "sha": "b" * 40}
+                   for n in (1, 2)]
+        self.kind.integrate_bundle(self.sup, item, {}, b, members, {
+            **self.landing(), "folder": str(self.folder), "log": str(self.folder / "1-integrate.log"),
+            "members": [{"key": m["key"]} for m in members]})
+
+    def start_worker(self):
+        log = str(self.folder / "1.log")
+        p = self.launch(None, "", None, None, None, log)
+        item = self.add(runner="claude", started=self.clock(), pid=p.pid)
+        self.sup._track(item["key"], {"p": p, "t": self.ticket(1), "agent": "claude", "inst": {"kind": "claude"},
+                                      "log": log, "start": 0})
+
+    def stopped_after(self, minutes):
+        """It runs on at `minutes` from its start and is stopped, its process gone, one second later."""
+        p = self.sup.procs["game/m#1"]["p"]
+        self.clock.t += minutes * 60
+        self.sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 1
+        self.sup._reap()
+        self.assertEqual(self.judged, [("game/m#1", True)])
+        self.assertIsNotNone(p.poll())
+
+    def test_a_tickets_stage_is_stopped_at_40_minutes(self):
+        self.start_single()
+        self.stopped_after(40)
+
+    def test_a_bundles_stage_is_stopped_at_40_minutes(self):
+        self.start_bundle()
+        self.stopped_after(40)
+
+    def test_a_worker_still_gets_90_minutes(self):
+        self.start_worker()
+        self.stopped_after(90)
+
+    def test_a_stage_running_when_the_hub_restarts_is_stopped_at_40_minutes_from_its_own_start(self):
+        self.start_single()
+        p = self.sup.procs["game/m#1"]["p"]
+        self.clock.t += 30 * 60
+        again = Hub(self.root / "hub", now=self.clock)  # reads what the first hub saved
+        self.addCleanup(again.inbox.close)
+        again._fresh_tickets = lambda: []
+        sup = Supervisor(again, port=4321)
+        sup.close_off = False
+        self.addCleanup(sup.stop)
+        self.watch(sup)
+        sup._reap()  # it adopts the integrator
+        self.assertTrue(sup.procs["game/m#1"]["adopted"])
+        self.clock.t += 10 * 60  # 40 from its start, 10 from the restart
+        sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 1
+        sup._reap()
+        self.assertEqual(self.judged, [("game/m#1", True)])
+        self.assertIsNotNone(p.poll())
+
+    def test_both_briefs_name_the_play_time_the_order_and_where_other_bugs_go(self):
+        self.start_single()
+        with self.hub._lock:
+            self.hub._data["queue"]["items"].clear()
+        self.start_bundle()
+        self.assertEqual(len(self.briefs), 2)
+        self.assertIn("Bring bundle duo", self.briefs[1])
+        for brief in self.briefs:
+            with self.subTest(brief.splitlines()[0]):
+                text = " ".join(brief.split())
+                for said in ("At most 15 minutes of Play in all", "the shortest checks first", "played in part",
+                             "That alone is never `broken`", "## Found on the way", "within about 25 minutes"):
+                    self.assertIn(said, text)
+
+    def test_a_bug_found_on_the_way_changes_no_verdict_of_a_bundle(self):
+        report = self.folder / "1-integrate.md"
+        report.write_text("## game/m/001 T1\n\nVERDICT: works\n\n## game/m/002 T2\n\nPlayed in part: 4 of 20 min.\n\n"
+                          "VERDICT: works\n\n## Found on the way\n\n- The menu flickers; it is broken on main too.\n")
+        whole, each = hub_unity.bundle_stage_verdicts(report, ["game/m#1", "game/m#2"])
+        self.assertEqual((whole, [v for v, _ in each.values()]), ("works", ["works", "works"]))
 
 
 class UndoStageTest(SupCase):

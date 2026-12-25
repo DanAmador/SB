@@ -86,7 +86,10 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   2. **The integrator plays it on the checkout.** Once the work lands, the hub keeps the lock `unity:<repo>` and
      starts an integrator (Opus, `templates/integrate.md`) in the checkout. The integrator compiles through the hub, plays the
      Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
-     `VERDICT: works|broken|no unity`.
+     `VERDICT: works|broken|no unity`. Its turn, a ticket's or a bundle's, ends 40 minutes after its own start
+     (`INTEGRATE_LIMIT`), also across a hub restart. Its brief names 25 minutes, at most 15 of them in Play, the
+     shortest checks first; a longer check is played in part, and a bug the ticket did not cause goes under
+     `## Found on the way` in its report.
   3. **The hub judges when it ends.**
      - **The stage's own files** (the landing's and the integrator's commits') that Unity left changed during Play
        are saved to `<num>-unity-leftovers.patch` and restored. Any other file is left as it is.
@@ -156,7 +159,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   a clean folder never pays for this. Then `sbmap resolve`. Anything else stays open with the reason
   as a comment (no colour codes; of a failed check's output its last 6 lines, the run's report named for the
   rest); the commit is left in place; the repo's next ticket still runs.
-- **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails. A new queue
+- **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails (a Unity stage past 40). A new queue
   starts **paused**: nothing runs until the owner (or `tonight`) resumes it.
   A worker whose log has not grown for 20 minutes (`WORKER_SILENT`) is hung: it is killed and tried again like one
   past its time limit, its note saying "wrote nothing for 20 minutes".

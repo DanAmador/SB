@@ -298,6 +298,10 @@ class Supervisor:
     def limit(self, value: float) -> None:
         self.runner.limit = value
 
+    def _limit_of(self, item: Item) -> float:
+        """How long this running item may take from its `started`: a stage (its item holds `integrate`) has its own."""
+        return hub_base.INTEGRATE_LIMIT if item.get("integrate") else self.limit
+
     def run(self, every: float = hub_base.TICK_EVERY) -> None:
         """The daemon thread `serve` starts: find the agents once if none are known, then tick forever."""
         with self.hub._lock:
@@ -1314,7 +1318,7 @@ class Supervisor:
                     self._recover(item)
                     continue
                 ended = run["p"].poll() is not None
-                over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self.limit
+                over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self._limit_of(item)
                 if not (ended or over) and self._silent(run) and not self.hub.worker_waits(item["key"]):
                     over, run["over_why"] = True, "wrote nothing for {} minutes, so it was hung".format(hub_base.WORKER_SILENT // 60)
                 if not (ended or over):
@@ -1786,7 +1790,7 @@ class Supervisor:
                 "wave_clean": None, "verdict": None, "review": None}
             self._update(key, state="landed", wave_held=True, ended=None, landed_at=self.hub.now(), commit=res["commit"],
                          checked=res["checked"], pid=None, pid_start=None, rechecks=None, recheck_at=None, note=res["note"],
-                         **more)
+                         **more)  # pyright: ignore[reportArgumentType]  # `more` holds item fields, never `front` or `drop`
             return
         if state == "landed":  # the checks passed and the work landed: its map's second pass judges it (_reviews)
             # its compile and its play, each kept only when this landing had one: an earlier landing's never lingers
@@ -3470,7 +3474,7 @@ class Supervisor:
 
         def ok(t: Row) -> bool:
             return (not sbqueue.layer_of(t) and not t.get("bundle") and t.get("type") not in sbqueue.WAVE_NOT + sbqueue.JUDGED_FIRST
-                    and not self.kinds.of(t.get("repo")).stage(t.get("repo")) and sbqueue.key(t) in by)
+                    and not self.kinds.of(t.get("repo")).stage(t.get("repo")) and sbqueue.key(t) in by)  # pyright: ignore[reportArgumentType]  # a ticket row the queue can start has its repo
         for chain in sbqueue.waves(list(rows), fresh & set(by), ok):
             if all(k in queued for k in chain):
                 for i in items:

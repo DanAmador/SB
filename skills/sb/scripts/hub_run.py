@@ -139,6 +139,10 @@ class RunResult(TypedDict):
     compiled: NotRequired[dict[str, Any]]  # a Unity stage's after-landing checks passed: {sha, at} they compiled
     played: NotRequired[dict[str, Any]]  # its integrator played it (verdict works): {sha, at, by, report}
     unplayed: NotRequired[str]  # landed and compiled, but its In Play lines were not played: why; it waits for an integrator
+    wave_held: NotRequired[bool]  # landed: its checks passed and it waits, held in its wave, with nothing landed yet
+    wave_clean: NotRequired[bool]  # with `wave_held`: its own review found it works
+    wave_look: NotRequired[dict[str, Any] | None]  # with `wave_clean`: what the owner should look at, if anything
+    wave_landed: NotRequired[dict[str, Any]]  # the earlier tickets of its wave that this landing carried
     done_when_changed: NotRequired[hub_base.DoneWhenChange]  # recheck: its Done when is not the one its run was handed (ticket 268)
 
 
@@ -1113,7 +1117,7 @@ class TicketRun:
             if stopped:
                 return stopped
         unsaved = [] if over or recheck else self.unsaved(t, run)
-        landed_with: dict = {}  # the earlier tickets of its wave that one landing carries
+        landed_with: dict[str, Any] = {}  # the earlier tickets of its wave that one landing carries
         if over:
             passed, reason, sha = False, run.get("over_why") or hub_usage.ran_past(self.limit), None
         elif unsaved:  # finished work left unsaved is not a worker that did nothing (ticket 270)
@@ -1161,7 +1165,7 @@ class TicketRun:
             if landed_with:
                 wait = "landed with {} before it in its wave, in one landing; the Opus review judges it with its map's next batch".format(
                     ", ".join(sorted(landed_with)))
-            return {**self.result(item, "landed", wait, run, sha, checks), "checked": reason,
+            return {**self.result(item, "landed", wait, run, sha, checks), "checked": reason,  # pyright: ignore[reportReturnType]  # the conditional ** below is a plain dict to pyright; `wave_landed` is a RunResult key
                     **({"wave_landed": landed_with} if landed_with else {})}
         # a failed run whose own output (not an earlier try's) names a usage limit or a logout is tried again
         if not over and not recheck:
