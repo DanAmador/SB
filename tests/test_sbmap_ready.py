@@ -84,6 +84,26 @@ class Rules(unittest.TestCase):
         self.assertEqual(sbmap.done_when_advice(body(five)),
                          ["5 items: two to four land best; split the ticket or move steps into the Question"])
 
+    def test_in_play_minutes_parsing_and_limit(self):
+        # 15 minutes is allowed; 16 is over the limit
+        self.assertEqual(sbmap.done_when_advice(body("1. In Play: a fifteen-minute watch on Tower.")), [])
+        over = sbmap.done_when_advice(body("1. In Play: a sixteen-minute watch on Tower."))
+        self.assertEqual(len(over), 1)
+        self.assertIn("16 minutes (max 15)", over[0])
+        self.assertIn("Done when 1 (16 min)", over[0])
+        # Command: and Owner: lines are not counted toward In Play: minutes
+        self.assertEqual(sbmap.done_when_advice(body(
+            "1. Command: `tests/test_x.py --minutes 30` passes.\n"
+            "2. Owner: play 20 minutes.\n"
+            "3. In Play: 10 minutes on Tower.")), [])
+        # words two to sixty and multipliers (levels, runs, twice, named lists)
+        items = lambda s: sbmap.list_items(s)[0]
+        self.assertEqual(sbmap.play_minutes(items("1. In Play: two minutes on three levels.")), ([(1, 6)], 6))
+        self.assertEqual(sbmap.play_minutes(items("1. In Play: --minutes=10 twice.")), ([(1, 20)], 20))
+        self.assertEqual(sbmap.play_minutes(items("1. In Play: thirty-five minutes on Tower.")), ([(1, 35)], 35))
+        self.assertEqual(sbmap.play_minutes(items("1. In Play: sixty minutes.")), ([(1, 60)], 60))
+        self.assertEqual(sbmap.play_minutes(items("1. In Play: 5 minutes on Tower and Island.")), ([(1, 10)], 10))
+
 
 class Command(VaultCase):
     """`sbmap ready`, `new --not-decided`, `set not_decided=`, `rule --entry` and `tickets --json`, run as the agent runs them."""
@@ -194,6 +214,61 @@ class Command(VaultCase):
         self.assertEqual(rows[2], [no_prover.format(n) for n in range(1, 4)])
         self.assertEqual(rows[3], [no_prover.format(1), no_prover.format(2)])  # its In Play items 3 and 4 pass
         self.assertEqual({n: f.read_text(encoding="utf-8") for n, f in paths.items()}, before)  # read, never rewritten
+
+    def test_in_play_minutes_refused_on_new_warned_on_set_and_listed_by_ready(self):
+        # Ticket sk4te/tall-levels 2358 as it stood before 2026-12-25: six levels at --minutes 10 (60 min total).
+        old_2358 = (
+            "1. In Play: a bot walled in on three sides is out and moving within 6 s.\n"
+            "2. In Play: `sk4te_bot_stalls --minutes 10` on the Tower, the Crossing and the Workshop "
+            "finds 0 stalls longer than 6 s on each.\n"
+            "3. In Play: the same on the Battlefield, the Island and Gap; the report gives before and after."
+        )
+        # new refuses 60 minutes, naming the lines and total, and writes nothing
+        r = self.sb("new", MAP, "--why", "Because.", "--title", "Long watch", "--question", "Do it.",
+                    "--done-when", old_2358.replace("\n", "\\n"), "--no-sync", "--not-a-duplicate", ok=False)
+        self.assertIn("60 minutes (max 15)", r.stderr)
+        self.assertIn("Done when 2 (30 min)", r.stderr)
+        self.assertIn("Done when 3 (30 min)", r.stderr)
+        self.assertEqual(list((self.vault / "wayfinder" / MAP / "issues").glob("*.md")), [])
+
+        # new also refuses word numbers and explicit level/run counts over 15 min
+        for bad_dw, expected in (
+            ("1. In Play: `sk4te_bot_stalls --minutes 10` on six levels.", "60 minutes (max 15)"),
+            ("1. In Play: ten minutes on two runs.", "20 minutes (max 15)"),
+            ("1. In Play: a twenty-five-minute watch on Tower.", "25 minutes (max 15)"),
+            ("1. In Play: sixty minutes on Tower.", "60 minutes (max 15)"),
+        ):
+            r = self.sb("new", MAP, "--why", "Because.", "--title", "Too long", "--question", "Do it.",
+                        "--done-when", bad_dw, "--no-sync", "--not-a-duplicate", ok=False)
+            self.assertIn(expected, r.stderr, bad_dw)
+
+        # new takes a ticket whose In Play lines add up to 12 minutes
+        twelve = (
+            "1. In Play: `sk4te_bot_stalls --stage Tower --minutes 4` finds 0 stalls.\n"
+            "2. In Play: four minutes on Island.\n"
+            "3. In Play: a 4-minute watch on Workshop."
+        )
+        path = self.new("Short watch", twelve.replace("\n", "\\n"))
+        self.assertTrue(path.exists())
+        self.assertEqual(self.ready("001")[0]["advice"], [])
+
+        # set warns on over-15-minute play and still saves
+        r = self.sb("set", MAP, "001", "done_when=" + old_2358.replace("\n", "\\n"), "--no-sync")
+        self.assertIn("would land better", r.stderr)
+        self.assertIn("60 minutes (max 15)", r.stderr)
+        self.assertIn("Done when 2 (30 min)", r.stderr)
+        self.assertIn("Done when 3 (30 min)", r.stderr)
+        self.assertIn("on the Tower, the Crossing and the Workshop", path.read_text(encoding="utf-8"))
+
+        # ready names the open ticket over 15 minutes (text and --json)
+        row = self.ready("001")[0]
+        self.assertEqual(len(row["advice"]), 1)
+        self.assertIn("60 minutes (max 15)", row["advice"][0])
+        self.assertIn("Done when 2 (30 min)", row["advice"][0])
+        self.assertIn("Done when 3 (30 min)", row["advice"][0])
+        out = self.sb("ready", MAP).stdout
+        self.assertIn("001 ready  Short watch", out)
+        self.assertIn("would land better: In Play: lines ask for 60 minutes (max 15)", out)
 
 
 if __name__ == "__main__":

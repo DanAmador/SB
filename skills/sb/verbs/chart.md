@@ -98,6 +98,8 @@ later run alone. This replaces the wayfinder skill's *Chart the map*: load no ot
        screenshots in the ticket's media folder). When the Editor stays busy, or no one could play
        them, the ticket still lands as "waits for your look" and goes on the night's checklist of
        checks to play, never re-queued for them. Keep everything a test can check out of `In Play:`.
+       A ticket's `In Play:` lines together ask for at most 15 minutes (`sbmap new` refuses more): a
+       longer watch is its own ticket that nothing waits for.
    - **Who checks it** (`--check`): `tests` (the default) or `owner`. Anything only the owner can
      do (tap a link on the phone, judge a look, play it) is its own `--check owner` ticket: the
      hub never gives it to a worker and lists it on Home.

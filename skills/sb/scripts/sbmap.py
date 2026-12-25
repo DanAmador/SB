@@ -3473,11 +3473,94 @@ def names_nothing(items):
     return out
 
 
+PLAY_MAX_MINUTES = 15  # total In Play: minutes allowed on one ticket; a longer watch is its own ticket
+_NUM_UNITS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+              "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+              "seventeen": 17, "eighteen": 18, "nineteen": 19}
+_NUM_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60}
+_UNIT_ALT = "|".join(sorted(_NUM_UNITS, key=len, reverse=True))
+_TENS_ALT = "|".join(_NUM_TENS)
+_COMPOUND_NUM = r"(?:twenty|thirty|forty|fifty)[\s-]+(?:one|two|three|four|five|six|seven|eight|nine)"
+_NUM_PAT = rf"(?:\d+(?:\.\d+)?|{_COMPOUND_NUM}|{_TENS_ALT}|{_UNIT_ALT})"
+_PLAY_MINS = re.compile(
+    rf"(?:--minutes(?:=|\s+)(?P<flag>{_NUM_PAT})\b|\b(?P<word>{_NUM_PAT})(?:\s+minutes?\b|-minutes?\b))", re.I)
+_PLAY_MULT = re.compile(
+    rf"\b(?:(?P<n>{_NUM_PAT})\s+(?:levels?|stages?|runs?|maps?|arenas?|matches)\b"
+    rf"|each\s+of\s+(?:the\s+)?(?P<each>{_NUM_PAT})\b|(?P<twice>twice)\b)", re.I)
+_CAP_NAME = r"(?:the\s+)?[A-Z][A-Za-z0-9-]*(?:\s+[A-Z][A-Za-z0-9-]*)*"
+_NAMED_LIST = re.compile(rf"\b(?:on|for|across|in)\s+({_CAP_NAME}(?:\s*,\s*{_CAP_NAME})*\s*(?:,\s*)?\band\s+{_CAP_NAME})\b")
+_THE_SAME = re.compile(r"^(?:the\s+)?same\b", re.I)
+
+
+def _parse_num(token):
+    s = token.strip().lower()
+    if s[0].isdigit():
+        return float(s) if "." in s else int(s)
+    if s in _NUM_UNITS:
+        return _NUM_UNITS[s]
+    if s in _NUM_TENS:
+        return _NUM_TENS[s]
+    a, b = re.split(r"[\s-]+", s, maxsplit=1)
+    return _NUM_TENS[a] + _NUM_UNITS[b]
+
+
+def _fmt_mins(n):
+    return str(int(n)) if n == int(n) else f"{n:g}"
+
+
+def _play_multiplier(text):
+    mult = 1
+    for m in _PLAY_MULT.finditer(text):
+        v = 2 if m.group("twice") else _parse_num(m.group("n") or m.group("each"))
+        if v > 1:
+            mult *= v
+    if mult > 1:
+        return mult
+    listed = _NAMED_LIST.search(text)
+    if listed:
+        parts = [p for p in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", listed.group(1)) if p.strip()]
+        if len(parts) > 1:
+            return len(parts)
+    return 1
+
+
+def play_minutes(items):
+    """Total minutes asked for across a ticket's `In Play:` items as ([(item_num, minutes), ...], total)."""
+    lines, total, prev_base = [], 0, 0
+    for n, text in items:
+        who = _PROVER.match(text)
+        if not who or who.group(1).lower() != "in play" or _PROVER.match(text[who.end():]):
+            continue
+        body = text[who.end():].strip()
+        base = sum(_parse_num(m.group("flag") or m.group("word")) for m in _PLAY_MINS.finditer(body))
+        if base:
+            prev_base = base
+        elif prev_base and _THE_SAME.match(body):
+            base = prev_base
+        if not base:
+            continue
+        line_mins = base * _play_multiplier(body)
+        lines.append((n, line_mins))
+        total += line_mins
+    return lines, total
+
+
+def play_over_limit(items):
+    """One line when a ticket's `In Play:` items together ask for more than PLAY_MAX_MINUTES of play, naming the
+    lines and the total."""
+    lines, total = play_minutes(items)
+    if total <= PLAY_MAX_MINUTES:
+        return []
+    parts = ", ".join(f"Done when {n} ({_fmt_mins(m)} min)" for n, m in lines)
+    return [f"In Play: lines ask for {_fmt_mins(total)} minutes (max {PLAY_MAX_MINUTES}): {parts}; "
+            f"a longer watch is its own ticket that nothing waits for"]
+
+
 def done_when_advice(body):
     """What would make a ticket land better without making it not ready: `sbmap ready` prints these and counts the
     ticket ready all the same, so a ticket written before the rule keeps queueing."""
     items, _ = list_items(sections(body).get("Done when", ""))
-    advice = names_nothing(items)
+    advice = names_nothing(items) + play_over_limit(items)
     if len(items) > 4:
         advice.append(f"{len(items)} items: two to four land best; split the ticket or move steps into the Question")
     return advice
@@ -3505,10 +3588,12 @@ def done_when_form(done):
 
 def refuse_done_when(done, new=True):
     """Exit with each form fault of a Done when named; a ticket is never written or changed with one. A Command item
-    that names nothing to run is refused on a new ticket only: on `set` it is a warning, so the hub can put back the
-    Done when of a ticket written before the rule and the owner can still edit one."""
+    that names nothing to run, or In Play items asking for more than PLAY_MAX_MINUTES together, are refused on a new
+    ticket only: on `set` they warn, so the hub can put back the Done when of a ticket written before the rule and the
+    owner can still edit one."""
     bad = done_when_form(done)
-    vague = names_nothing(list_items(done)[0]) if (done or "").strip() else []
+    items = list_items(done)[0] if (done or "").strip() else []
+    vague = names_nothing(items) + play_over_limit(items)
     if new:
         bad += vague
     elif vague and not bad:
@@ -3516,7 +3601,8 @@ def refuse_done_when(done, new=True):
     if bad:
         sys.exit("sbmap: the Done when is not ready for its form, so nothing was written:\n  - " + "\n  - ".join(bad)
                  + "\nNumber each line and start it with Command:, In Play:, Owner: or Picture: (one only); "
-                 "a Command: line names the test, file or command to run.")
+                 f"a Command: line names the test, file or command to run; In Play: lines together ask for at most "
+                 f"{PLAY_MAX_MINUTES} minutes.")
 
 
 def not_ready(body):
