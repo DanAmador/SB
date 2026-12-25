@@ -118,8 +118,8 @@ function DeviceCard({ d, pub, projects, off, change }: { d: Device; pub: string 
             on={d.on}
             label={`${d.name} takes work`}
             title={d.on ? "Switch it off: nothing new starts there" : "Switch it on"}
-            disabled={off}
-            onFlip={() => { void change(() => post("POST /api/devices/switch", { name: d.name, on: !d.on }), d.on ? `${d.name} is off: nothing new starts there.` : `${d.name} is on again.`); }}
+            disabled={READONLY} // not while it is sent: a disabled button loses the keyboard's focus
+            onFlip={() => { if (!off) void change(() => post("POST /api/devices/switch", { name: d.name, on: !d.on }), d.on ? `${d.name} is off: nothing new starts there.` : `${d.name} is on again.`); }}
           />
         </span>
       </div>
@@ -252,7 +252,7 @@ function Projects({ data, off, change }: { data: DevicesAnswer; off: boolean; ch
           {data.projects.map((p) => <ProjectLine key={p.path} p={p} data={data} off={off} change={change} />)}
         </ul>
       )}
-      <p className="text-xs text-muted-foreground">New tickets of a project start on its device. Finished work comes back to this Mac by itself.</p>
+      <p className="text-xs text-muted-foreground">New tickets of a project start on its device while that is switched on. Finished work comes back to this Mac by itself.</p>
     </section>
   );
 }

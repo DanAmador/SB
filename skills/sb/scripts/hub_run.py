@@ -978,6 +978,8 @@ class TicketRun:
                 rows = []
             redo = {**redo, "around": sbqueue.around(t, rows, _plain_words(t))}
         machine = hub_relay.machine_for(self.hub.home, t["repo"]) if tree else None  # another computer runs it
+        if machine and name not in (machine.get("accounts") or ()):
+            machine = None  # switched on after its account was picked for here: this run stays here
         if machine:
             sid = None  # its sessions stay there, and one from here does not exist there
         elif asked and asked.get("session"):  # the session that asked (ticket 134), in the worktree it asked in

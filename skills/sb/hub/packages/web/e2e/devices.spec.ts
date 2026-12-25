@@ -57,8 +57,9 @@ test("a device is connected, signed in, given a project and removed", async ({ p
   await page.setViewportSize({ width: 375, height: 800 });
   await expect.poll(() => fits(page)).toBe(true);
   await shot(page, "devices-off-phone");
-  await flip.click();
+  await flip.press("Space");
   await expect(card.getByTestId("device-state")).toHaveText("Ready");
+  await expect(flip).toBeFocused();
   await page.setViewportSize({ width: 375, height: 800 });
   await expect.poll(() => fits(page)).toBe(true);
   await expect(card).toBeInViewport();

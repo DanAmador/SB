@@ -3696,11 +3696,14 @@ class Supervisor:
                     elif layer or item.get("wave") or parallel(t["repo"]) > 1 or self.kinds.of(t["repo"]).stage(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                             item.get("finish") and item.get("branch") and Path(str(item.get("tree") or "/dev/null")).is_dir()) or (
                             item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
+                            (item.get("resume") or item.get("tries") or item.get("asks")) and item.get("branch") and Path(
+                                str(item.get("tree") or "/dev/null")).is_dir()) or (
                             hub_agents.driver_for(inst).needs_worktree(inst or {})) or hub_relay.machine_for(
                             self.hub.home, (t or {}).get("repo")):  # its own worktree; a later
                         # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
                         # ticket that failed, which goes on from its commit, and one the owner sent on
-                        # with Finish it from its kept worktree; a sandboxed agy worker's checkout .git is
+                        # with Finish it from its kept worktree, and any later try whose worktree is there (it holds the
+                        # work so far: its other computer may be switched off by now); a sandboxed agy worker's checkout .git is
                         # read-only, so its ticket always gets one, and so does one another computer runs (hub_relay)
                         tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
                                         else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above

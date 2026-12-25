@@ -16,6 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "sb" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hub_git  # noqa: E402
 import hub_relay  # noqa: E402
 import hub_run  # noqa: E402
 import hub_usage  # noqa: E402
@@ -24,7 +25,7 @@ import relay_worker  # noqa: E402
 import sbhub  # noqa: E402
 from helpers import VaultCase  # noqa: E402
 from light_hub import LightCase  # noqa: E402
-from test_hub_runner import RunnerCase, tearDownModule  # noqa: E402,F401
+from test_hub_runner import RunnerCase, go, tearDownModule  # noqa: E402,F401
 
 LONG = 180  # seconds before a wait is a failure: at load 30 one run took over 60 s; one that works ends at once
 THERE = [sys.executable, "-c", hub_relay.BOOT.split('"')[1]]  # what ssh runs over there, without ssh
@@ -552,6 +553,47 @@ class QueueTest(RunnerCase):
             self.until(lambda: self.state_of("repo/one#1") == "done")
         self.assertIn("Ticket: repo/one/001", sh("git", "log", "-3", "--format=%B", cwd=self.repos["repo/one"]))
         self.assertTrue(list((self.root / "there" / "repos").iterdir()))  # it did run over there
+
+    def test_work_that_came_back_is_gone_on_from_here_once_its_computer_is_switched_off(self):
+        """A repo that runs one ticket at a time works in its checkout: not a ticket with a worktree of its own."""
+        self.hub.home.mkdir(exist_ok=True)
+        repo = self.repos["repo/one"]
+        hub_relay.config(self.hub.home).write_text(json.dumps({"laptop": {
+            "host": "me@laptop", "accounts": ["main"], "repos": [str(repo)], "off": True}}))
+        tree, branch = hub_git.tree_of(self.hub.home, repo, "repo/one", 1)
+        base = sh("git", "rev-parse", "HEAD", cwd=repo)
+        sh("git", "worktree", "add", "-q", "-b", branch, tree, cwd=repo)
+        (Path(tree) / "came-back.txt").write_text("x")
+        sh("git", "add", "came-back.txt", cwd=tree)
+        sh("git", "commit", "-qm", "half of it\n\nTicket: repo/one/001", cwd=tree)
+        self.hub.queue_set(["repo/one#1"], self.hub.state()["queue"]["version"])
+        with self.hub._lock:
+            self.hub._data["queue"]["items"][0].update(tree=tree, branch=branch, base_sha=base, resume={
+                "agent": "main", "log": None, "why": "when its computer failed it"})
+        go(self.hub)
+        self.until(lambda: self.launched)
+        self.assertEqual(os.path.realpath(self.launched[0]["cwd"]), os.path.realpath(tree))
+        self.assertIsNone(hub_relay.carried(self.items()["repo/one#1"]["log"]))  # and it runs here
+        self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertIn("half of it", sh("git", "log", "--format=%s", cwd=repo))
+
+    def test_a_computer_switched_on_while_a_ticket_starts_does_not_take_it(self):
+        self.hub.home.mkdir(exist_ok=True)
+        repo = self.repos["repo/one"]
+        sh("git", "config", "sb.parallel", "2", cwd=repo)
+        f = hub_relay.config(self.hub.home)
+        entry = {"host": "me@laptop", "accounts": ["spare"], "repos": [str(repo)], "command": ["false"]}
+        f.write_text(json.dumps({"laptop": {**entry, "off": True}}))
+        real = self.sup.runner.start
+
+        def flipped(*a, **kw):
+            f.write_text(json.dumps({"laptop": entry}))
+            hub_relay._READ.clear()
+            return real(*a, **kw)
+        with mock.patch.object(self.sup.runner, "start", flipped):
+            self.only(1)
+            self.until(lambda: self.state_of("repo/one#1") == "done")
+        self.assertEqual(len(self.launched), 1)
 
     def test_a_connection_that_fails_costs_the_ticket_no_try_and_the_computer_rests(self):
         self.hub.home.mkdir(exist_ok=True)

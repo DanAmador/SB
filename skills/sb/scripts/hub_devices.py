@@ -245,8 +245,11 @@ def look(home: str | os.PathLike[str], name: str, installed: Mapping[str, Mappin
 
 
 def look_soon(home: str | os.PathLike[str], name: str, installed: Mapping[str, Mapping[str, Any]]) -> None:
-    """Look on a thread, one at a time for each computer."""
-    host = str(hub_relay.machines(home)[name]["host"])
+    """Look on a thread, one at a time for each computer; one switched off is left alone."""
+    m = hub_relay.machines(home)[name]
+    if m.get("off"):
+        return
+    host = str(m["host"])
     with _LOCK:
         if host in _LOOKING:
             return
@@ -279,7 +282,7 @@ def listing(home: str | os.PathLike[str], installed: Mapping[str, Mapping[str, A
         host = str(e["host"])
         with _LOCK:
             was = _LOOKS.get(host)
-        if again and not e.get("off") and (was is None or time.time() - was["at"] > LOOK_AGAIN):
+        if again and (was is None or time.time() - was["at"] > LOOK_AGAIN):
             look_soon(home, name, installed)
         with _LOCK:
             busy = host in _LOOKING

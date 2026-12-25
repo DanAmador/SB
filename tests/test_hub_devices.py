@@ -71,13 +71,17 @@ class RecordTest(DevicesCase):
         hub_devices.add(self.home, "me@one.local")
         hub_devices.give(self.home, str(a), "one")
         change = lambda **d: hub_devices.change(self.home, "switch", d, {})
-        with mock.patch.object(hub_devices, "look_soon") as looked:
+        looked = mock.Mock()
+        now = lambda **kw: mock.Mock(start=kw["target"])  # a look's thread, run at once
+        with mock.patch.object(hub_devices, "look", looked), mock.patch.object(hub_devices.threading, "Thread", now):
             change(name="one", on=False)
             self.assertIsNone(hub_relay.machine_for(self.home, a))
             got = hub_devices.listing(self.home, {}, (), (), again=True)
             self.assertEqual(([d["on"] for d in got["devices"]], got["projects"][0]["device"]), ([False], "one"))
             hub_devices.set_device(self.home, "one", accounts=["main"])  # another change leaves the switch
             self.assertIsNone(hub_relay.machine_for(self.home, a))
+            hub_devices.change(self.home, "check", {"name": "one"}, {})
+            hub_devices.change(self.home, "add", {"host": "me@one.local"}, {})
             looked.assert_not_called()  # it is left alone
             change(name="one", on=True)
             looked.assert_called_once()
