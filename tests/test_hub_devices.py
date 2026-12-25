@@ -66,6 +66,28 @@ class RecordTest(DevicesCase):
         hub_devices.give(self.home, str(b), None)
         self.assertIsNone(hub_relay.machine_for(self.home, b))
 
+    def test_a_device_switched_off_keeps_its_projects_which_run_here_meanwhile(self):
+        a = self.repo("a")
+        hub_devices.add(self.home, "me@one.local")
+        hub_devices.give(self.home, str(a), "one")
+        change = lambda **d: hub_devices.change(self.home, "switch", d, {})
+        with mock.patch.object(hub_devices, "look_soon") as looked:
+            change(name="one", on=False)
+            self.assertIsNone(hub_relay.machine_for(self.home, a))
+            got = hub_devices.listing(self.home, {}, (), (), again=True)
+            self.assertEqual(([d["on"] for d in got["devices"]], got["projects"][0]["device"]), ([False], "one"))
+            hub_devices.set_device(self.home, "one", accounts=["main"])  # another change leaves the switch
+            self.assertIsNone(hub_relay.machine_for(self.home, a))
+            looked.assert_not_called()  # it is left alone
+            change(name="one", on=True)
+            looked.assert_called_once()
+        self.assertEqual(hub_relay.machine_for(self.home, a)["name"], "one")
+        self.assertNotIn("off", hub_relay.machines(self.home)["one"])
+        with self.assertRaisesRegex(ValueError, "true or false"):
+            change(name="one", on="no")
+        with self.assertRaisesRegex(ValueError, "no device named two"):
+            change(name="two", on=False)
+
     def test_a_project_that_cannot_leave_is_refused_with_its_reason(self):
         a = self.repo("a")
         (a / ".gitmodules").write_text("")

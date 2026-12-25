@@ -8,16 +8,20 @@ over SSH (`hub_devices.py`: does it answer, does it take this computer's key, ar
 account is Claude signed in to), shows the one command that is missing, and picks which computer each project runs on.
 The account is found by itself. A look is made while the popup is open, at most every 5 minutes, or by its check button.
 The phone page shows the same and changes nothing. `GET /api/devices`; `POST /api/devices/add {host}`, `remove {name}`,
-`check {name}`, `home {repo, name|null}`, each answering the whole list. The same from a terminal:
+`check {name}`, `switch {name, on}`, `home {repo, name|null}`, each answering the whole list. The same from a terminal:
 
 ```
 sbhub.py machines                                             each computer, whether it answers, its projects
 sbhub.py machines set sovereign --host me@sovereign.local --accounts personal
 sbhub.py machines home ~/Code/camino sovereign                its tickets run there from now on (`here`: back)
+sbhub.py machines off sovereign                               nothing new starts there (`on`: back)
 sbhub.py machines remove sovereign                            off the list; its projects run here again
 ```
 
 It writes `$SB_HUB_HOME/machines.json`; the hub reads a change by itself.
+
+**Switched off** (the switch on its line): nothing new starts there, the hub does not contact it, and its projects run
+here until it is on again; they stay its own. What runs there now ends first.
 
 **What that computer needs**: an SSH server that takes this computer's key, `git`, `python` (3.8+; `--python` names
 another), and a `claude` signed in on its command line (`claude auth login`; the desktop app's sign-in is its own) and

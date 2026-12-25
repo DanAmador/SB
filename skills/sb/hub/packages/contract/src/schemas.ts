@@ -1543,7 +1543,10 @@ export type PhoneAnswer = z.infer<typeof PhoneAnswer>;
 export const Device = z.strictObject({
   name: z.string(),
   host: z.string(),
+  /** The owner's switch. Off: nothing new starts there, and its projects run here meanwhile. */
+  on: z.boolean(),
   accounts: z.array(z.string()),
+  /** What the last look found; `off`: it did not answer. */
   state: z.enum(["ready", "setup", "off", "resting", "new"]),
   words: z.string(),
   fix: z.string().nullable(),
@@ -1568,4 +1571,5 @@ export const DevicesAnswer = z.strictObject({
 export type DevicesAnswer = z.infer<typeof DevicesAnswer>;
 export const DeviceAddBody = z.strictObject({ host: z.string() });
 export const DeviceNameBody = z.strictObject({ name: z.string() });
+export const DeviceSwitchBody = z.strictObject({ name: z.string(), on: z.boolean() });
 export const DeviceHomeBody = z.strictObject({ repo: z.string(), name: z.string().nullable() });

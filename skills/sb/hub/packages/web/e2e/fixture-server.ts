@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { AnswerBody, DeviceAddBody, DeviceHomeBody, DeviceNameBody, DevicesAnswer, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueFinishBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
+import { AnswerBody, DeviceAddBody, DeviceHomeBody, DeviceNameBody, DevicesAnswer, DeviceSwitchBody, PhoneAnswer, QueueAgentHideBody, QueueAgentMaxBody, QueueAgentsBody, QueueItemAgentBody, QueueOptionsBody, Quick, QuickAsked, QuickBody, QueueParallelBody, QueueMapBody, QueueFinishBody, QueueMoveBody, QueueMoveMapBody, QueueSetBody, QueueStopBody, NightFreshBody, NightRenameBody, NightStopBody, NightStartBody, NightsAnswer, NightDetail, HistoryPage, TicketActionBody, RunDetail, RunSeenBody, MapRoute, RunsPage, SendBody, State, Tickets, Trail, ItemFeed, ReviewNowBody, ReviewNowAnswer, addLinks, type FeedEvent, type LinkContext, type Message, type QueueItem, type TicketItem, type TicketRow } from "@sb-hub/contract";
 
 /** Every file the fixtures name exists; the server's own vault lookup is covered by the server's tests. */
 const ctx: LinkContext = { exists: () => true, real: (p) => p, findTicket: (map, num) => `/vault/${map}/issues/${String(num)}.md`, runs: {} };
@@ -430,10 +430,13 @@ createServer((req, res) => {
         if (what === "add") {
           const { host } = DeviceAddBody.parse(b);
           if (!host.includes("@")) { send(res, 400, { ok: false, error: "write it as user@name.local: the user is the one you sign in to that device with" }); return; }
-          devices.devices.push({ name: host.split("@")[1]?.split(".")[0] ?? host, host, accounts: [], state: "new", words: "Not looked at yet.", fix: null, where: null, looking: true, at: null, running: 0, claude: null });
+          devices.devices.push({ name: host.split("@")[1]?.split(".")[0] ?? host, host, on: true, accounts: [], state: "new", words: "Not looked at yet.", fix: null, where: null, looking: true, at: null, running: 0, claude: null });
         } else if (what === "home") {
           const { repo, name } = DeviceHomeBody.parse(b);
           for (const p of devices.projects) if (p.path === repo) p.device = name;
+        } else if (what === "switch") {
+          const { name, on } = DeviceSwitchBody.parse(b);
+          for (const d of devices.devices) if (d.name === name) d.on = on;
         } else {
           const { name } = DeviceNameBody.parse(b);
           if (what === "remove") {

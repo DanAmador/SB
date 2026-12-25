@@ -66,6 +66,7 @@ const OTHER_ROUTES = {
   "POST /api/devices/add": post(s.DeviceAddBody, { 200: s.DevicesAnswer }),
   "POST /api/devices/remove": post(s.DeviceNameBody, { 200: s.DevicesAnswer }),
   "POST /api/devices/check": post(s.DeviceNameBody, { 200: s.DevicesAnswer }),
+  "POST /api/devices/switch": post(s.DeviceSwitchBody, { 200: s.DevicesAnswer }),
   "POST /api/devices/home": post(s.DeviceHomeBody, { 200: s.DevicesAnswer }),
   "POST /api/review/now": post(s.ReviewNowBody, { 200: s.ReviewNowAnswer }),
   "POST /api/restart": post(s.RestartBody, { 200: s.RestartAnswer, 409: s.RestartLanding }),

@@ -97,12 +97,13 @@ def machines(home: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
 
 
 def machine_for(home: str | os.PathLike[str], repo: str | os.PathLike[str] | None) -> dict[str, Any] | None:
-    """The computer `repo`'s tickets run on, its entry with its `name`; None: this one."""
+    """The computer `repo`'s tickets run on, its entry with its `name`; None: this one, also while the owner has that
+    computer switched off (`off`, hub_devices.switch)."""
     if not repo:
         return None
     want = os.path.realpath(repo)
     for name, e in machines(home).items():
-        if any(os.path.realpath(os.path.expanduser(str(r))) == want for r in e.get("repos") or ()):
+        if not e.get("off") and any(os.path.realpath(os.path.expanduser(str(r))) == want for r in e.get("repos") or ()):
             return {**e, "name": name}
     return None
 

@@ -14,7 +14,7 @@ import { get, post, READONLY, type PostResult } from "@/lib/api.ts";
 import { plural } from "@/lib/board.ts";
 import { say } from "@/lib/notice.ts";
 import { cn } from "@/lib/utils";
-import { SectionTitle } from "./bits.tsx";
+import { SectionTitle, Toggle } from "./bits.tsx";
 
 export function Devices(): React.JSX.Element {
   const [open, setOpen] = useState(false);
@@ -104,26 +104,40 @@ function DeviceCard({ d, pub, projects, off, change }: { d: Device; pub: string 
           <span className="truncate font-medium" title={d.host}>{d.name}</span>
         </span>
         <span data-testid="device-state" className="inline-flex items-center gap-1.5 text-xs font-medium">
-          <span className={cn("size-2 rounded-full", d.looking ? "animate-pulse bg-brand" : DOTS[d.state])} aria-hidden />
-          {d.looking ? "Checking…" : STATES[d.state]}
+          <span className={cn("size-2 rounded-full", !d.on ? DOTS.new : d.looking ? "animate-pulse bg-brand" : DOTS[d.state])} aria-hidden />
+          {!d.on ? "Switched off" : d.looking ? "Checking…" : STATES[d.state]}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="icon-sm" aria-label={`Check ${d.name} now`} title="Check it now" disabled={off || d.looking} onClick={() => { void change(() => post("POST /api/devices/check", { name: d.name })); }}>
+          <Button variant="ghost" size="icon-sm" aria-label={`Check ${d.name} now`} title="Check it now" disabled={off || !d.on || d.looking} onClick={() => { void change(() => post("POST /api/devices/check", { name: d.name })); }}>
             <IconRefresh className={cn(d.looking && "animate-spin")} aria-hidden />
           </Button>
           <Button variant="ghost" size="icon-sm" aria-label={`Remove ${d.name}`} title="Take it off the list" disabled={off} onClick={() => { setRemoving(true); }}>
             <IconTrash aria-hidden />
           </Button>
+          <Toggle
+            on={d.on}
+            label={`${d.name} takes work`}
+            title={d.on ? "Switch it off: nothing new starts there" : "Switch it on"}
+            disabled={off}
+            onFlip={() => { void change(() => post("POST /api/devices/switch", { name: d.name, on: !d.on }), d.on ? `${d.name} is off: nothing new starts there.` : `${d.name} is on again.`); }}
+          />
         </span>
       </div>
       <p className="text-xs text-muted-foreground">
         {[d.host, d.claude === null ? null : `Claude ${d.claude}`, d.accounts.length > 0 ? `account ${d.accounts.join(", ")}` : null, plural(projects, "project"), d.running > 0 ? `${String(d.running)} running` : null].filter((w) => w !== null).join(" · ")}
       </p>
-      {!d.looking && d.state !== "ready" && <p className="text-xs">{d.words}</p>}
-      {!d.looking && d.fix !== null && (
+      {!d.on && (
+        <p className="text-xs">
+          Nothing new starts there.
+          {projects > 0 && ` Its ${plural(projects, "project")} ${projects === 1 ? "runs" : "run"} on this Mac until it is on again.`}
+          {d.running > 0 && " What runs there now finishes first."}
+        </p>
+      )}
+      {d.on && !d.looking && d.state !== "ready" && <p className="text-xs">{d.words}</p>}
+      {d.on && !d.looking && d.fix !== null && (
         <Command text={d.fix} label={d.where === "here" ? "Run this in a terminal on this Mac, then check again:" : `Run this in a terminal on ${d.name}, then check again:`} />
       )}
-      {!d.looking && d.where === "key" && <LetIn pub={pub} />}
+      {d.on && !d.looking && d.where === "key" && <LetIn pub={pub} />}
       {removing && (
         <div role="group" aria-label={`Remove ${d.name}?`} className="flex flex-wrap items-center gap-2 rounded-md bg-muted px-2 py-1.5 text-xs">
           <span className="min-w-0 flex-1">
@@ -256,12 +270,12 @@ function ProjectLine({ p, data, off, change }: { p: DeviceProject; data: Devices
           disabled={off}
           onChange={(ev) => {
             const name = ev.currentTarget.value === "" ? null : ev.currentTarget.value;
-            void change(() => post("POST /api/devices/home", { repo: p.path, name }), `${p.name} runs on ${name ?? "this Mac"} from its next ticket.`);
+            void change(() => post("POST /api/devices/home", { repo: p.path, name }), data.devices.some((d) => d.name === name && !d.on) ? `${p.name} runs on ${name ?? ""} once that is on again.` : `${p.name} runs on ${name ?? "this Mac"} from its next ticket.`);
           }}
           className="h-8 max-w-44 shrink-0 rounded-md border bg-background px-2 text-xs disabled:opacity-50"
         >
           <option value="">This Mac</option>
-          {data.devices.map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
+          {data.devices.map((d) => <option key={d.name} value={d.name}>{d.on ? d.name : `${d.name} (off)`}</option>)}
         </select>
       )}
     </li>

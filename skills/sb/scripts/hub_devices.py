@@ -115,6 +115,19 @@ def remove(home: str | os.PathLike[str], name: str) -> None:
         save(home, all_)
 
 
+def switch(home: str | os.PathLike[str], name: str, on: bool) -> None:
+    """Switch a computer off or on again. Off: nothing new starts there and the hub leaves it alone; its projects stay
+    its own and run here meanwhile. What runs there now ends first."""
+    with _WRITING:
+        all_ = {n: dict(e) for n, e in hub_relay.machines(home).items()}
+        if name not in all_:
+            raise ValueError("no device named {}".format(name))
+        all_[name].pop("off", None)
+        if not on:
+            all_[name]["off"] = True
+        save(home, all_)
+
+
 def give(home: str | os.PathLike[str], repo: str, name: str | None) -> str:
     """Run a project's tickets on the computer `name` from now on (None: here). The project's folder, resolved."""
     path = os.path.realpath(os.path.expanduser(repo))
@@ -266,7 +279,7 @@ def listing(home: str | os.PathLike[str], installed: Mapping[str, Mapping[str, A
         host = str(e["host"])
         with _LOCK:
             was = _LOOKS.get(host)
-        if again and (was is None or time.time() - was["at"] > LOOK_AGAIN):
+        if again and not e.get("off") and (was is None or time.time() - was["at"] > LOOK_AGAIN):
             look_soon(home, name, installed)
         with _LOCK:
             busy = host in _LOOKING
@@ -276,7 +289,7 @@ def listing(home: str | os.PathLike[str], installed: Mapping[str, Mapping[str, A
         d = was or {"state": "new", "words": "Not looked at yet.", "fix": None, "where": None, "at": None}
         if why and d["state"] == "ready":
             d = {**d, "state": "resting", "words": "Its last run failed there, so it rests for up to 10 minutes: " + why}
-        out.append({"name": name, "host": host, "accounts": list(e.get("accounts") or ()), "state": d["state"], "words": d["words"],
+        out.append({"name": name, "host": host, "on": not e.get("off"), "accounts": list(e.get("accounts") or ()), "state": d["state"], "words": d["words"],
                     "fix": d["fix"], "where": d["where"], "looking": busy, "at": d["at"], "running": running.get(name, 0),
                     "claude": str((d.get("facts") or {}).get("claude") or "").split(" ")[0] or None})
     known = {os.path.realpath(os.path.expanduser(r)) for r in repos if r} | set(home_of)
@@ -288,12 +301,18 @@ def listing(home: str | os.PathLike[str], installed: Mapping[str, Mapping[str, A
 
 def change(home: str | os.PathLike[str], what: str, d: Mapping[str, Any], installed: Mapping[str, Mapping[str, Any]]) -> None:
     """One POST /api/devices/<what>. ValueError or KeyError when it cannot be done."""
-    if not all(v is None or isinstance(v, str) for v in d.values()):
-        raise ValueError("every field is text")
+    if not all(v is None or isinstance(v, str) for k, v in d.items() if k != "on"):
+        raise ValueError("every field but `on` is text")
     if what == "add":
         look_soon(home, add(home, d["host"]), installed)
     elif what == "remove":
         remove(home, d["name"])
+    elif what == "switch":
+        if not isinstance(d["on"], bool):
+            raise ValueError("`on` is true or false")
+        switch(home, d["name"], d["on"])
+        if d["on"]:
+            look_soon(home, d["name"], installed)
     elif what == "home":
         give(home, d["repo"], d["name"])
     elif what == "check":

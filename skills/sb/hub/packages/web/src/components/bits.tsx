@@ -426,3 +426,21 @@ export function ScrollRow({ children, className, label }: { children: React.Reac
     </div>
   );
 }
+
+/** An on/off switch; `label` says what is on when it is. */
+export function Toggle({ on, label, title, disabled, onFlip }: { on: boolean; label: string; title: string; disabled: boolean; onFlip: () => void }): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      title={title}
+      disabled={disabled}
+      onClick={onFlip}
+      className={cn("relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50", on ? "bg-brand" : "bg-muted")}
+    >
+      <span className={cn("block size-3.5 rounded-full bg-background shadow transition-transform", on ? "translate-x-4.5" : "translate-x-0.5")} />
+    </button>
+  );
+}

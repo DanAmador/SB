@@ -9,6 +9,7 @@
         "host": "me@laptop.local",
         "looking": false,
         "name": "laptop",
+        "on": true,
         "running": 0,
         "state": "new",
         "where": null,

@@ -11,7 +11,7 @@ import { poolWith, repoLines } from "@/lib/night.ts";
 import { say } from "@/lib/notice.ts";
 import { accountNow, agyLine, GATE_5H, GATE_7D, poolPace, resetAt, signIn, type AccountPace, type AccountTone, type PoolPace } from "@/lib/pace.ts";
 import { cn } from "@/lib/utils";
-import { SectionTitle } from "./bits.tsx";
+import { SectionTitle, Toggle } from "./bits.tsx";
 import { useBoard } from "./context.tsx";
 
 const NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
@@ -121,18 +121,7 @@ function Account({ a, e }: { a: AccountPace; e: Installed }): React.JSX.Element 
             disabled={!can}
             onPick={(n) => { void queueWrite("POST /api/queue/agent_max", { name: a.name, n, version: state.queue.version }, n === null ? `${a.name} is back on automatic.` : `${a.name} runs up to ${String(n)} at once.`); }}
           />
-          <button
-            type="button"
-            role="switch"
-            aria-checked={a.inPool}
-            aria-label={`${a.name} takes work in the run`}
-            title={a.inPool ? "In the run's accounts" : "Out of the run's accounts"}
-            disabled={!can || (a.inPool && pool.length <= 1)}
-            onClick={flip}
-            className={cn("relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50", a.inPool ? "bg-brand" : "bg-muted")}
-          >
-            <span className={cn("block size-3.5 rounded-full bg-background shadow transition-transform", a.inPool ? "translate-x-4.5" : "translate-x-0.5")} />
-          </button>
+          <Toggle on={a.inPool} label={`${a.name} takes work in the run`} title={a.inPool ? "In the run's accounts" : "Out of the run's accounts"} disabled={!can || (a.inPool && pool.length <= 1)} onFlip={flip} />
         </span>
       </div>
       {e.login === "expired" ? <SignIn e={e} /> : <Use a={a} now={state.now} />}

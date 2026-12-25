@@ -500,6 +500,10 @@ class WhereTest(LightCase):
         self.assertIsNone(name)
         self.assertIn("laptop does not answer", why)
         self.assertEqual(self.pick()[0], "main")  # another project's ticket goes on here
+        self.assertEqual(self.cli("off", "laptop"), 0)  # switched off by the owner: it does not wait, it runs here
+        self.assertEqual(self.where(False)[0], "main")
+        self.assertEqual(self.cli("on", "laptop"), 0)
+        self.assertIn("laptop does not answer", self.where(False)[1])
         self.assertEqual(self.cli("home", str(self.repo), "here"), 0)
         self.assertEqual(self.where(False)[0], "main")
 

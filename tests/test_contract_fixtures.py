@@ -239,6 +239,10 @@ class ContractFixturesTest(unittest.TestCase):
             self.assertEqual((d["name"], d["state"]), ("laptop", "new"))
             moved = self.record("devices-home", "/api/devices/home", {"repo": str(self.repo), "name": "laptop"})
             self.assertEqual([p["device"] for p in moved["projects"] if p["path"] == str(self.repo)], ["laptop"])
+            [d] = self.record("devices-switch", "/api/devices/switch", {"name": "laptop", "on": False})["devices"]
+            self.assertFalse(d["on"])
+            self.record("devices-switch-refused", "/api/devices/switch", {"name": "laptop", "on": "no"}, 400)
+            self.record("devices-switch-on", "/api/devices/switch", {"name": "laptop", "on": True})
             self.record("devices-check", "/api/devices/check", {"name": "laptop"})
             self.record("devices", "/api/devices")
             self.record("devices-remove", "/api/devices/remove", {"name": "laptop"})

@@ -1,0 +1,37 @@
+{
+  "body": {
+    "devices": [
+      {
+        "accounts": [],
+        "at": null,
+        "claude": null,
+        "fix": null,
+        "host": "me@laptop.local",
+        "looking": false,
+        "name": "laptop",
+        "on": false,
+        "running": 0,
+        "state": "new",
+        "where": null,
+        "words": "Not looked at yet."
+      }
+    ],
+    "here": "fixture-mac",
+    "key": "ssh-ed25519 AAAA",
+    "projects": [
+      {
+        "device": "laptop",
+        "name": "repo",
+        "path": "/fixture/repo",
+        "why_not": null
+      }
+    ]
+  },
+  "contentType": "application/json",
+  "request": {
+    "name": "laptop",
+    "on": false
+  },
+  "route": "POST /api/devices/switch",
+  "status": 200
+}

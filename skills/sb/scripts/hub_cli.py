@@ -966,7 +966,7 @@ def cmd_agents(a: argparse.Namespace) -> int:
 
 def cmd_machines(a: argparse.Namespace) -> int:
     """`machines`: each computer, whether it answers, its accounts and projects. `machines set NAME --host H --accounts
-    A,B`; `machines home REPO NAME` (NAME `here`: the hub's own). Writes machines.json; the hub needs no restart."""
+    A,B`; `machines home REPO NAME` (NAME `here`: the hub's own); `machines off|on NAME`. Writes machines.json; the hub needs no restart."""
     home = _hub_home()
     try:
         if a.action == "set":
@@ -975,14 +975,17 @@ def cmd_machines(a: argparse.Namespace) -> int:
             hub_devices.give(home, a.name or "", None if a.to == "here" else a.to or "")
         elif a.action == "remove":
             hub_devices.remove(home, a.name or "")
+        elif a.action in ("on", "off"):
+            hub_devices.switch(home, a.name or "", a.action == "on")
     except ValueError as e:
         print("sbhub: {}".format(e), file=sys.stderr)
         return 2
     all_ = hub_relay.machines(home)
     for n, e in sorted(all_.items()):
-        hub_relay._try(e["host"])
+        if not e.get("off"):
+            hub_relay._try(e["host"])
         print("{}  {}  {}  accounts: {}  projects: {}".format(
-            n, e["host"], "answers" if hub_relay.answers(e) else "does not answer", ", ".join(e.get("accounts") or ()) or "none",
+            n, e["host"], "switched off" if e.get("off") else "answers" if hub_relay.answers(e) else "does not answer", ", ".join(e.get("accounts") or ()) or "none",
             ", ".join(Path(r).name for r in e.get("repos") or ()) or "none"))
     if not all_:
         print("every project runs here")
@@ -1269,7 +1272,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("--mode", {"default": "after"}), ("--drain", {"action": "store_true"}), ("--agent", {}),
         ("--role", {"default": "integrator", "choices": hub_state.JOIN_ROLES}))
     add("agents", ("--scan", {"action": "store_true"}), ("--model", {"metavar": "NAME:TIER=MODEL"}))
-    add("machines", ("action", {"nargs": "?", "default": "list", "choices": ("list", "set", "home", "remove")}), ("name", {"nargs": "?"}),
+    add("machines", ("action", {"nargs": "?", "default": "list", "choices": ("list", "set", "home", "remove", "on", "off")}), ("name", {"nargs": "?"}),
         ("to", {"nargs": "?"}), ("--host", {}), ("--accounts", {}), ("--python", {}))
     add("watch", ("--chat", {}), ("--every", {"type": float, "default": 5.0}), ("--timeout", {"type": float}))
     add("integrate", ("key", {}), ("action", {"choices": ("land", "back")}), ("--agent", {}), ("--note", {}))

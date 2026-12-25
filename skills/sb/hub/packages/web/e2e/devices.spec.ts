@@ -42,6 +42,23 @@ test("a device is connected, signed in, given a project and removed", async ({ p
   await expect(card).toContainText("1 project");
   await expect(pop.locator('[data-project="game"]')).toContainText("This Mac only");
   await shot(page, "devices");
+
+  // switched off: it keeps its project, which runs here meanwhile, and asks for nothing
+  const flip = card.getByRole("switch", { name: "laptop takes work" });
+  await expect(flip).toHaveAttribute("aria-checked", "true");
+  await flip.click();
+  await expect(card.getByTestId("device-state")).toHaveText("Switched off");
+  await expect(flip).toHaveAttribute("aria-checked", "false");
+  await expect(card).toContainText("Its 1 project runs on this Mac until it is on again.");
+  await expect(card.getByRole("button", { name: "Check laptop now" })).toBeDisabled();
+  await expect(pop.getByLabel("Where camino runs")).toHaveValue("laptop");
+  await expect(pop.getByLabel("Where camino runs").locator("option:checked")).toHaveText("laptop (off)");
+  await shot(page, "devices-off");
+  await page.setViewportSize({ width: 375, height: 800 });
+  await expect.poll(() => fits(page)).toBe(true);
+  await shot(page, "devices-off-phone");
+  await flip.click();
+  await expect(card.getByTestId("device-state")).toHaveText("Ready");
   await page.setViewportSize({ width: 375, height: 800 });
   await expect.poll(() => fits(page)).toBe(true);
   await expect(card).toBeInViewport();

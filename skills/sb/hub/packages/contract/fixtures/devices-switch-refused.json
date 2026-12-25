@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "`on` is true or false",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "request": {
+    "name": "laptop",
+    "on": "no"
+  },
+  "route": "POST /api/devices/switch",
+  "status": 400
+}
