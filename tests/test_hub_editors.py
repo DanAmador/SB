@@ -233,7 +233,6 @@ class EditorsTest(unittest.TestCase):
 
     def test_custom_folder_is_recorded_and_reused_and_invalid_inputs_fail_cleanly(self):
         custom = self.root / "custom-editor" / "game"
-        hub_devices.switch(self.home, "laptop", False)  # off for tickets, still reachable for explicit editor sync
         res = hub_editors.sync(self.home, "laptop", self.repo, self.c1, folder=str(custom))
         self.assertEqual(res["folder"], custom.resolve().as_posix())
         self.assertEqual(hub_relay.machines(self.home)["laptop"]["editors"][str(self.repo)], custom.resolve().as_posix())
@@ -251,6 +250,52 @@ class EditorsTest(unittest.TestCase):
             code, _, err = self._cli(*bad_args)
             self.assertEqual(code, 2)
             self.assertIn(msg, err)
+
+    def test_switched_off_device_is_refused_before_connecting(self):
+        touched = self.root / "should-not-connect"
+        all_ = hub_relay.machines(self.home)
+        all_["laptop"]["command"] = [sys.executable, "-c", f"open({str(touched)!r}, 'w').write('ran')"]
+        hub_devices.save(self.home, all_)
+        hub_devices.switch(self.home, "laptop", False)
+
+        code, out, err = self._cli("editor", "laptop", str(self.repo), self.c1)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("switched off", err)
+        self.assertFalse(touched.exists())
+        self.assertFalse((self.there / "sb-editor" / "camino").exists())
+        self.assertNotIn("editors", hub_relay.machines(self.home)["laptop"])
+
+        with self.assertRaisesRegex(ValueError, "switched off"):
+            hub_editors.sync(self.home, "laptop", self.repo, self.c1)
+        self.assertFalse(touched.exists())
+
+    def test_untracked_file_colliding_with_new_commit_is_saved_to_patch(self):
+        first = hub_editors.sync(self.home, "laptop", self.repo, self.c1)
+        folder = Path(first["folder"])
+        lib_file = folder / "Library" / "keep.bin"
+        lib_file.parent.mkdir()
+        lib_file.write_text("keep-library\n", encoding="utf-8")
+
+        clash = folder / "Assets" / "new_asset.txt"
+        clash.write_text("made on laptop\n", encoding="utf-8")
+        c2 = self._commit("Assets/new_asset.txt", "from mac\n", "add new_asset")
+
+        res = hub_editors.sync(self.home, "laptop", self.repo, c2)
+        self.assertEqual(res["commit"], c2)
+        self.assertIsNotNone(res["patch"])
+        self.assertEqual(clash.read_text(encoding="utf-8"), "from mac\n")
+        self.assertEqual(lib_file.read_text(encoding="utf-8"), "keep-library\n")
+
+        patch_path = Path(res["patch"])
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("made on laptop", patch_text)
+        self.assertNotIn("keep-library", patch_text)
+
+        verify_dir = self.root / "verify-untracked-patch"
+        sh("git", "clone", "-q", str(self.repo), str(verify_dir))
+        sh("git", "checkout", "-q", "--detach", self.c1, cwd=verify_dir)
+        sh("git", "apply", "--check", str(patch_path), cwd=verify_dir)
 
 
 if __name__ == "__main__":

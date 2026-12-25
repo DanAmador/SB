@@ -3,10 +3,10 @@
 
 Reuses the relay's SSH invocation (`hub_relay.SSH` and `hub_relay.BOOT`) and its incremental git bundle
 (`relay_worker.bundle`) so only commits missing on that computer travel over the network. Before the first checkout it
-sets `core.autocrlf=false` and `core.longpaths=true` on the folder. Untracked files (such as Unity's `Library`) are
-never touched; changes to tracked files are saved to a patch beside the folder before moving on. A transfer cut off
-midway leaves the folder untouched at its previous commit. The folder path is recorded per project under the machine's
-`editors` map in `$SB_HUB_HOME/machines.json`.
+sets `core.autocrlf=false` and `core.longpaths=true` on the folder. Untracked files (such as Unity's `Library`) are left alone; changes to tracked files—and any untracked file at a path
+the target commit adds—are saved to a patch beside the folder before moving on. A switched-off device is refused before
+connecting. A transfer cut off midway leaves the folder untouched at its previous commit. The folder path is recorded
+per project under the machine's `editors` map in `$SB_HUB_HOME/machines.json`.
 """
 from __future__ import annotations
 
@@ -101,6 +101,15 @@ def main(stdin, out):
                             stdin=subprocess.DEVNULL, capture_output=True,
                             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
     if head_r.returncode == 0:
+        added_r = subprocess.run(["git", "-C", str(folder), "diff", "--no-renames", "--name-only", "--diff-filter=A",
+                                  "-z", "HEAD", commit],
+                                 stdin=subprocess.DEVNULL, capture_output=True,
+                                 env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+        if added_r.returncode == 0 and added_r.stdout:
+            clashes = [p for p in added_r.stdout.decode("utf-8", "surrogateescape").split("\0")
+                       if p and ((folder / p).is_file() or (folder / p).is_symlink())]
+            for i in range(0, len(clashes), 100):
+                git(folder, "add", "-f", "--", *clashes[i:i + 100])
         diff_r = subprocess.run(["git", "-C", str(folder), "diff", "--binary", "HEAD"],
                                 stdin=subprocess.DEVNULL, capture_output=True,
                                 env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
@@ -217,6 +226,8 @@ def sync(home: str | os.PathLike[str], name: str, repo: str | os.PathLike[str], 
     m = hub_relay.machines(home).get(name)
     if not m:
         raise ValueError("no device named {}".format(name))
+    if m.get("off"):
+        raise ValueError("{} is switched off; turn it on first (sbhub.py machines on {})".format(name, name))
     repo_path, sha = resolve_commit(repo, commit)
     recorded = (m.get("editors") or {}).get(repo_path) if isinstance(m.get("editors"), dict) else None
     target_folder = folder or (str(recorded) if recorded else None)

@@ -62,6 +62,7 @@ stays there; the log names it.
 **Editor folder** (`hub_editors.py`, `sbhub.py machines editor <name> <repo> [<commit>]`): keeps one fixed checkout of a
 project on another computer (by default `~/sb-editor/<repo>`, outside OneDrive; recorded per project under `editors` in
 `machines.json`) so a second Unity editor can stay open on it and only re-read what changed. Reuses the relay's SSH
-connection and incremental git bundle; sets `core.autocrlf=false` and `core.longpaths=true` before the first checkout.
-Untracked files (including Unity's `Library`) are never touched; changes to tracked files are saved to a `.patch` beside
-the folder before moving on. A transfer cut off midway leaves the folder untouched at its previous commit.
+connection and incremental git bundle; sets `core.autocrlf=false` and `core.longpaths=true` before the first checkout. A
+switched-off device is refused without contacting it. Untracked files (including Unity's `Library`) are left alone;
+changes to tracked files—and any untracked file at a path the target commit adds—are saved to a `.patch` beside the
+folder before moving on. A transfer cut off midway leaves the folder untouched at its previous commit.
