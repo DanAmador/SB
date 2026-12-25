@@ -954,6 +954,7 @@ class UnityBundleConflictTest(unittest.TestCase):
         t = {"map": "repo/one", "num": 1, "title": "A", "repo": str(repo), "paths": ["one/"], "checks": []}
         sup, b = mock.Mock(), {"keys": ["repo/one#1"], "done": []}
         sup.hub.home = repo.parent / "hub"
+        sup.runner.rebuild.first.return_value = False  # no restart waits to go first
         sup._member_item.side_effect = lambda item, run, t, tree, branch: {"key": "repo/one#1", "tree": tree}
         sup.runner.result.side_effect = lambda item, state, note, run, sha=None, checks=(): {
             "state": state, "note": note, "commit": sha}
