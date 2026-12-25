@@ -66,7 +66,8 @@ let kept: { tag: string; data: RouteAnswer<"GET /api/state">; problem: string | 
 export async function get<K extends JsonGet>(route: K, query?: Record<string, string>, path?: string): Promise<RouteAnswer<K>> {
   const qs = query ? `?${new URLSearchParams(query).toString()}` : "";
   const had = route === "GET /api/state" ? kept : null;
-  const r = await fetch(`${BASE}${path ?? pathOf(route)}${qs}`, { cache: "no-store", ...(had ? { headers: { "If-None-Match": had.tag } } : {}) });
+  // the browser opens six connections: dozens of maps read at once kept what the owner had just opened waiting 50 s
+  const r = await fetch(`${BASE}${path ?? pathOf(route)}${qs}`, { cache: "no-store", ...(route === "GET /api/map" ? { priority: "low" as const } : {}), ...(had ? { headers: { "If-None-Match": had.tag } } : {}) });
   if (r.status === 304 && had) {
     noteProblem(route, had.problem);
     // the hub's clock is not part of the tag: it runs on here, so durations on the page keep counting
