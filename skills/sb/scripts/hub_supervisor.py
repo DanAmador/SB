@@ -306,6 +306,10 @@ class Supervisor:
     def limit(self, value: float) -> None:
         self.runner.limit = value
 
+    def _limit_of(self, item: Item) -> float:
+        """How long this running item may take from its `started`: a stage (its item holds `integrate`) has its own."""
+        return hub_base.INTEGRATE_LIMIT if item.get("integrate") else self.limit
+
     def run(self, every: float = hub_base.TICK_EVERY) -> None:
         """The daemon thread `serve` starts: find the agents once if none are known, then tick forever."""
         with self.hub._lock:
@@ -1322,7 +1326,7 @@ class Supervisor:
                     self._recover(item)
                     continue
                 ended = run["p"].poll() is not None
-                over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self.limit
+                over = not ended and self.hub.now() - (item.get("started") or self.hub.now()) > self._limit_of(item)
                 if not (ended or over) and self._silent(run) and not self.hub.worker_waits(item["key"]):
                     over, run["over_why"] = True, "wrote nothing for {} minutes, so it was hung".format(hub_base.WORKER_SILENT // 60)
                 if not (ended or over):

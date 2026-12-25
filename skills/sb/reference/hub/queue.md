@@ -86,11 +86,17 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   ticket at a time. Work that changed no file under `Assets/`, `Packages/` or `ProjectSettings/` and has no In Play
   line lands without one, and without the live compile; it still waits for the Unity lock to land.
   1. **The worker codes without Unity.** It always runs in its own worktree, and its guard refuses any `unity`
-     command (`SB_HUB_UNITY=off`). Its brief asks for a `## Play checks` section in its report.
+     command (`SB_HUB_UNITY=off`). Its brief asks for a `## Play checks` section in its report:
+     for each In Play line the exact command, its probe script (committed or in the run folder, and compiled), the
+     number expected and the minutes it plays.
   2. **The integrator plays it on the checkout.** Once the work lands, the hub keeps the lock `unity:<repo>` and
-     starts an integrator (Opus, `templates/integrate.md`) in the checkout. The integrator compiles through the hub, plays the
-     Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
-     `VERDICT: works|broken|no unity`.
+     starts an integrator (Opus, `templates/integrate.md`) in the checkout. Its brief holds the
+     Done when, that section (or says it is missing) and the changed files, so its first command is the compile,
+     through the hub. It then plays the Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
+     `VERDICT: works|broken|no unity`. Its turn, a ticket's or a bundle's, ends 40 minutes after its own start
+     (`INTEGRATE_LIMIT`), also across a hub restart. Its brief names 25 minutes, at most 15 of them in Play, the
+     shortest checks first; a longer check is played in part, and a bug the ticket did not cause goes under
+     `## Found on the way` in its report.
   3. **The hub judges when it ends.**
      - **The stage's own files** (the landing's and the integrator's commits') that Unity left changed during Play
        are saved to `<num>-unity-leftovers.patch` and restored. Any other file is left as it is.
@@ -160,7 +166,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   a clean folder never pays for this. Then `sbmap resolve`. Anything else stays open with the reason
   as a comment (no colour codes; of a failed check's output its last 6 lines, the run's report named for the
   rest); the commit is left in place; the repo's next ticket still runs.
-- **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails. A new queue
+- **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails (a Unity stage past 40). A new queue
   starts **paused**: nothing runs until the owner (or `tonight`) resumes it.
   A worker whose log has not grown for 20 minutes (`WORKER_SILENT`) is hung: it is killed and tried again like one
   past its time limit, its note saying "wrote nothing for 20 minutes".
