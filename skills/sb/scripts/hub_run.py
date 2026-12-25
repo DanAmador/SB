@@ -292,8 +292,8 @@ def record_compile(path: str | Path, cmd: Sequence[str], cwd: str | Path | None 
 
     def dirty() -> list[str]:
         try:  # not hub_git._git: it strips the first line's leading status column
-            r = subprocess.run(["git", "-C", here, "status", "--porcelain", "-z", "--untracked-files=normal"],
-                               capture_output=True, text=True, timeout=60)
+            r = subprocess.run(["git", "--no-optional-locks", "-C", here, "status", "--porcelain", "-z",
+                                "--untracked-files=normal"], capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.SubprocessError) as e:
             return ["unknown ({})".format(e)]
         if r.returncode:

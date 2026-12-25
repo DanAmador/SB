@@ -1442,7 +1442,7 @@ def verdict(t, repo, base_sha, run=subprocess.run, report=None, first_base=None,
         return None, failed, sha
     # Others' uncommitted work in the shared folder can break a check the commit itself passes: only then, try the
     # checks once more on a clean copy of the commit. A clean folder never pays for this.
-    dirty = run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
+    dirty = run(["git", "--no-optional-locks", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
                 capture_output=True, text=True).stdout.split("\n")
     dirty = [l[3:] for l in dirty if l.strip()]
     if not dirty:
@@ -1517,7 +1517,7 @@ def _run_checks(checks, cwd, run, changed="", unity=None, unjudged=None):
 
 def _tracked_dirty(repo, run):
     """The tracked files with uncommitted changes in `repo` (untracked build output is left out)."""
-    r = run(["git", "-C", str(repo), "status", "--porcelain", "-z", "--untracked-files=no"],
+    r = run(["git", "--no-optional-locks", "-C", str(repo), "status", "--porcelain", "-z", "--untracked-files=no"],
             capture_output=True, text=True)
     if r.returncode != 0:
         return []

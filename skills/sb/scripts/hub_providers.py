@@ -78,7 +78,9 @@ def _run(cmd: Sequence[str], **kw: Any) -> str:  # Any: keyword options forwarde
 
 def generic_provider(project: str) -> RepoProvider:
     """Branch, uncommitted files, last commit and the vault's maps for a project."""
-    git = ["git", "-c", "core.fsmonitor=false", "-C", project]
+    # no optional locks: `git status` takes the checkout's index.lock, and one killed at _run's limit left it there, so
+    # the project's landings waited (sk4te, 2026-12-25)
+    git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", project]
     branch = _run(git + ["rev-parse", "--abbrev-ref", "HEAD"]) or "unknown"
     dirty = len(_run(git + ["status", "--porcelain"]).splitlines())
     last = _run(git + ["log", "-1", "--format=%s (%cr)"]) or "none"
