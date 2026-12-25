@@ -3636,6 +3636,13 @@ def not_ready(body):
     return reasons
 
 
+def names_no_paths(t):
+    """The reason a task that names no paths is not ready, in a list, or []: the queue cannot tell which files it will
+    change, so nothing else of its repo could run beside it."""
+    return ["it names no paths, so nothing else in its repo could run while it does: name the files or folders it "
+            "changes (sbmap set <map> <NNN> paths=...)"] if t.type == "task" and not t.paths else []
+
+
 def cmd_ready(args):
     """sbmap ready <map> [<NNN>] [--json]: is each open ticket (or the one named) ready to run alone, and if not,
     why. It reads each ticket file now and only reports: it changes no ticket and refuses nothing."""
@@ -3645,7 +3652,7 @@ def cmd_ready(args):
     rows = []
     for t in tickets:
         text = t.path.read_text(encoding="utf-8")  # the file as it is now, never a cached body
-        reasons = not_ready(text)
+        reasons = not_ready(text) + names_no_paths(t)
         rows.append({"map": m.rel_name, "num": t.num, "title": t.title, "status": t.status, "ready": not reasons,
                      "not_ready": reasons, "advice": done_when_advice(text), "file": str(t.path)})
     if "--json" in args:
@@ -3941,7 +3948,7 @@ def queue_rows(m):
             "after": after_notes(m, t), "digest": digest_text(m), "digest_path": str(m.folder / "digest.md"),
             "repo": str(m.props.get("repo", "")), "file": str(t.path),
             "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
-            "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body),
+            "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body) + names_no_paths(t),
             "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
     return rows
 

@@ -4254,7 +4254,7 @@ class Hub:
         the new hub, going back to the previous build when the check fails. Workers keep running. `waits` says what
         it waits for now (None: it builds and restarts now). A second ask while one waits adds nothing."""
         root = os.path.realpath(str(rb.root))
-        if not rb.busy(root):
+        if not rb.under_way(root):
             rb.ask(root, "restart", change="restart asked on the board")
         waits = rb.held(root, "restart")
         with self._lock:

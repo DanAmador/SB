@@ -781,7 +781,8 @@ class QueueHttpTest(HubCase):
         sb("init", "repo/one", "--title", "One", "--why", "Why.", "--destination", "Somewhere.")
         sb("mapset", "repo/one", "checks=true")
         for t in ("A", "B"):
-            sb("new", "repo/one", "--title", t, "--why", "Because.", "--done-when", "1. Command: the test works.", "--no-sync")
+            sb("new", "repo/one", "--title", t, "--why", "Because.", "--done-when", "1. Command: the test works.", "--paths", t + "/",
+               "--no-sync")
         patcher = mock.patch.dict(os.environ, {"SB_VAULT": str(self.vault), "HOME": str(self.root_home()),
                                                   "PATH": "/usr/bin:/bin"})
         patcher.start()
@@ -999,6 +1000,75 @@ class WaitsTest(unittest.TestCase):
         self.assertEqual((w["r/a#1"], w["r/a#3"]), (None, None))  # running: waiting for nothing
         self.assertEqual((w["r/a#2"]["kind"], w["r/a#2"]["with"]), ("files", "r/a#1"))
         self.assertIn("one/sub/x.py", w["r/a#2"]["text"])
+
+    def retry(self, num, **kw):
+        with self.h._lock:
+            i = next(i for i in self.h._data["queue"]["items"] if i["key"] == "r/a#{}".format(num))
+            i.update(tries=1, **kw)
+
+    def test_a_retry_that_can_start_goes_before_the_rest_and_one_that_cannot_holds_only_its_files(self):
+        self.parallel(3)
+        self.rows = [tk(n, map="r/a", repo=str(self.repo), paths=p) for n, p in (
+            (1, ["one/"]), (2, ["one/x.py", "four/"]), (3, ["two/"]), (4, ["three/"]), (5, ["four/y.py"]))]
+        self.rows[3]["blocked_by_open"] = [2]
+        self.queue(1, 2, 3, 4, 5)
+        self.retry(2)
+        with self.h._lock:  # 1 runs and holds a file of the retry, 2
+            next(i for i in self.h._data["queue"]["items"] if i["key"] == "r/a#1").update(
+                state="running", tree="/t", repo=str(self.repo), paths=["one/"])
+        self.waits()
+        w = self.waits()  # the retry's own wait is known from the look before
+        self.assertEqual((w["r/a#2"]["kind"], w["r/a#3"], w["r/a#5"]["with"]), ("files", None, "r/a#2"))
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#3"])  # 5 shares a file with the retry: it waits for it, 3 does not
+        self.started.clear()
+        with self.h._lock:
+            for i in self.h._data["queue"]["items"]:
+                if i["key"] == "r/a#1":
+                    i.update(state="done")
+                elif i["key"] == "r/a#3":
+                    i.update(state="queued", started=None, runner=None)
+        self.parallel(1)
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#2"])  # it can start now: before 3, which is ahead of it in the queue or not
+
+    def test_a_retry_that_waits_for_its_time_holds_no_ticket_of_other_files(self):
+        self.parallel(3)
+        self.rows[0]["paths"], self.rows[1]["paths"] = ["one/"], ["three/"]
+        self.rows[2]["blocked_by_open"] = [1]
+        self.queue(1, 2, 3)
+        self.retry(1, not_before=self.h.now() + 3600)
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#2"])
+
+    def test_research_that_names_no_paths_waits_for_nobodys_files_and_holds_nobody(self):
+        self.parallel(4)
+        self.rows[0].update(type="research", paths=[])
+        self.rows.append(tk(4, map="r/a", repo=str(self.repo), paths=[], type="research"))
+        self.queue(1, 3, 4)
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1", "r/a#3", "r/a#4"])
+        self.assertEqual({k: v for k, v in self.waits().items() if v}, {})
+
+    def test_a_task_that_names_no_paths_still_runs_alone(self):
+        self.parallel(4)
+        self.rows[0]["paths"] = []  # queued before the queue refused one
+        self.queue(1, 2, 3)
+        self.sup._start()
+        self.assertEqual(self.started, ["r/a#1"])
+        self.assertEqual(self.waits()["r/a#3"]["kind"], "files")
+
+    def test_a_restart_that_goes_first_starts_no_worker_in_the_hubs_repo_and_says_so(self):
+        self.parallel(3)
+        self.queue(1, 3)
+        rb = self.sup.runner.rebuild
+        with mock.patch.object(rb, "first", return_value=True), mock.patch.object(rb, "root", str(self.repo)):
+            self.sup._start()
+            self.assertEqual(self.started, [])
+            self.assertEqual({w["kind"] for w in self.waits().values()}, {"hub"})
+        with mock.patch.object(rb, "first", return_value=True), mock.patch.object(rb, "root", "/elsewhere"):
+            self.sup._start()  # a worker of another repo is not cut by a restart: it starts
+        self.assertEqual(self.started, ["r/a#1", "r/a#3"])
 
     def test_a_repo_at_its_limit_gives_limit(self):
         self.parallel(2)

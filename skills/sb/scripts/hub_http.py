@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence, TextIO, TypedDict
 
 import sbinbox
+import sbqueue
 import sbruns
 
 
@@ -557,6 +558,7 @@ def serve(port: int) -> int:
         print("sb hub: not started: a hub is already running ({}{}), holding {}. Use that one, or stop it first.".format(
             holder, on, home / "queue.lock"), file=sys.stderr, flush=True)
         return 1
+    sbqueue.keep_templates()  # the briefs this code fills, as they are now: a later landing's come with its restart
     hub = hub_state.Hub(home)
     queue_lock: QueueLock = {"mine": True, "holder": "pid {}".format(os.getpid())}
     hub.event("hub start", reason=start_reason(home))

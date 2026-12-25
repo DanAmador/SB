@@ -37,7 +37,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 def new(sb, map_name, title, *extra):
-    sb("new", map_name, "--title", title, "--why", "Because.", "--done-when", GOOD, "--no-sync", *extra)
+    sb("new", map_name, "--title", title, "--why", "Because.", "--done-when", GOOD, "--paths", title + "/",
+       "--no-sync", *extra)
 
 
 class NotesOpenedTest(VaultCase):

@@ -328,8 +328,9 @@ UNITY_WORKER = ("\n\n## Unity is the last stage, not yours\n\nThis is a Unity pr
                 "The one Unity Editor has the main folder open, so it never sees your code: any `unity` command is "
                 "refused for you, and so is starting a batch Editor or a clone. This overrides the repo's rule to "
                 "validate in the live Editor. After you commit, the hub lands your work on the main folder, and an "
-                "integrator compiles it and plays it there, one ticket at a time. You cannot compile, so read the "
-                "source of every type and member you call before you use it. In your report, add a section "
+                "integrator compiles it and plays it there, one ticket at a time. If your checks list has a compile "
+                "command, it works in this folder without the Editor: write the code, run it, fix what it names. Read "
+                "only the members your change needs. In your report, add a section "
                 "`## Play checks`: numbered steps that show your change working in Play, each with what should "
                 "happen and the numbers to measure. A test the ticket asks for is met when it is written and compiles: "
                 "nobody runs a test in the night, because Unity's save-scenes box would freeze the Editor.\n")
@@ -685,6 +686,9 @@ def stage_landed(stage: Mapping[str, Any], review: str | None) -> str:
     return "Its work has just landed in this folder as `{}..{}`.".format(stage["before"][:12], stage["sha"][:12])
 
 
+EDITOR_READS = ("Assets/", "Packages/", "ProjectSettings/")  # the folders of a Unity project the Editor loads
+
+
 def is_unity(repo: str | Path | None) -> bool:
     """A Unity project (it has ProjectSettings/ProjectVersion.txt): its tickets end in a Unity stage."""
     return bool(repo) and (Path(str(repo)) / "ProjectSettings" / "ProjectVersion.txt").is_file()
@@ -845,6 +849,11 @@ class UnityKind(hub_kinds.PlainKind):
 
     def stage(self, repo: str | Path) -> bool:
         return True
+
+    def stage_for(self, repo: str | Path, files: Iterable[str]) -> bool:
+        """A landing that touches nothing the Editor reads (a script under tools/, a doc) needs no turn in it."""
+        files = list(files)
+        return not files or any(f.lstrip('"').startswith(EDITOR_READS) for f in files)  # git quotes an odd name
 
     def closed_for_git(self, repo: str | Path) -> scenes_closed:
         """The Editor's open scenes are closed around a git write to the main folder (scenes_closed)."""
@@ -1129,6 +1138,9 @@ class UnityKind(hub_kinds.PlainKind):
             busy = owner_in_unity()
             if busy:
                 defer("could not land yet: " + busy)
+                return
+            if sup.runner.rebuild.first():
+                defer("could not land yet: " + hub_rebuild.RESTART_FIRST)
                 return
             wrong = hub_git.session_branch_wait(repo)
             if wrong:
@@ -1721,6 +1733,7 @@ import hub_usage  # noqa: E402
 import hub_agents  # noqa: E402
 import hub_git  # noqa: E402
 import hub_http  # noqa: E402
+import hub_rebuild  # noqa: E402
 import hub_run  # noqa: E402
 import hub_undo  # noqa: E402
 

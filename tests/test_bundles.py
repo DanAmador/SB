@@ -109,7 +109,7 @@ class Bundles(VaultCase):
         self.sb("init", umap, "--why", "Because.", "--title", "Dots", "--destination", "Play.", "--repo", str(unity_repo))
         for n in ("a", "b", "c", "d", "e"):
             self.sb("new", umap, "--title", n, "--why", "Because.", "--question", "Do " + n,
-                    "--done-when", "1. In Play: " + n + " works", "--no-sync")
+                    "--done-when", "1. In Play: " + n + " works", "--paths", n + "/", "--no-sync")
         self.sb("bundle", umap, "1,2", "--name", "first")
         self.sb("bundle", umap, "3,4,5", "--name", "second")
         raw = self.sb("tickets", "--json").stdout

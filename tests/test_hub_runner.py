@@ -357,6 +357,9 @@ class RunnerCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         # a review whose work no other program can judge runs at once here; ReviewPickTest measures the wait
+        reads = mock.patch.object(sbhub.hub_unity, "EDITOR_READS", ("",))  # the fake workers' files count as the Editor's
+        reads.start()
+        self.addCleanup(reads.stop)
         waits = mock.patch.object(sbhub.hub_agents, "COUNTER_WAIT", 0)
         waits.start()
         self.addCleanup(waits.stop)
@@ -2147,7 +2150,8 @@ class StopsTest(RunnerCase):
         self.assertEqual(self.open_tickets()[1]["status"], "open")
 
     def test_three_failures_with_no_commit_pause_the_queue(self):
-        self.sb("new", "repo/one", "--title", "C", "--why", "Because.", "--done-when", "1. Command: the test works.", "--no-sync")
+        self.sb("new", "repo/one", "--title", "C", "--why", "Because.", "--done-when", "1. Command: the test works.",
+                "--paths", "c/", "--no-sync")
         for n in ("001", "002", "003"):
             self.sb("set", "repo/one", n, "tier=opus", "--no-sync")
         self.mode = "nothing"

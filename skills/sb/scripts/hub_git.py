@@ -96,10 +96,12 @@ def _git_run(repo: str | Path, *args: str | Path, timeout: float = 120, strip: b
 
 
 # A checkout's index.lock that no process holds open, with no git running in the checkout since before the lock was
-# written, is a crashed git's leftover once it is STALE_LOCK_AGE old: the hub removes it before it lands (2026-11-19: one left at 17:52 in
-# sk4te failed every landing for hours, and each failure ran its worker again). A younger or held one is waited for:
-# the ticket is held (CHECKOUT_LOCKED), not failed, and tries to land again every LOCK_POLL seconds.
-STALE_LOCK_AGE = 10 * 60
+# written, is a crashed git's leftover once it is STALE_LOCK_AGE old and two looks LOCK_LOOKS apart both found it so: the
+# hub removes it before it lands (2026-11-19: one left at 17:52 in sk4te failed every landing for hours, and each failure
+# ran its worker again). A younger or held one is waited for: the ticket is held (CHECKOUT_LOCKED), not failed, and
+# tries to land again every LOCK_POLL seconds.
+STALE_LOCK_AGE = 2 * 60
+LOCK_LOOKS = 2  # seconds between the two looks
 LOCK_POLL = 60
 CHECKOUT_LOCKED = "another git holds the checkout's index.lock"
 
@@ -167,6 +169,12 @@ def checkout_lock(repo: str | Path) -> str | None:
     users = _lock_users(repo, lock)
     if users == [] and age >= STALE_LOCK_AGE:
         try:
+            seen = lock.stat()
+            time.sleep(LOCK_LOOKS)
+            users = _lock_users(repo, lock)
+            now = lock.stat()
+            if users != [] or (now.st_ino, now.st_mtime) != (seen.st_ino, seen.st_mtime):
+                return "{} (another git took it a moment ago)".format(CHECKOUT_LOCKED)
             lock.unlink()
         except FileNotFoundError:
             return None
@@ -224,8 +232,20 @@ def parallel_auto(repo: str | Path) -> bool:
     return _git(repo, "config", "--get", "sb.parallel") == PARALLEL_AUTO
 
 
+NO_FILES = ["(no file of the repo)"]  # what a ticket that writes none holds (held_paths): it meets no other ticket
+
+
+def held_paths(t: Mapping[str, Any] | None, paths: Iterable[str] | None) -> list[str]:
+    """The paths a ticket holds against the others of its repo: `paths`, or NO_FILES for research that names none. Its
+    finding goes in the vault, so it waits for nobody's files and nobody waits for it (2026-12-25)."""
+    paths = list(paths or [])
+    return list(NO_FILES) if not paths and (t or {}).get("type") == "research" else paths
+
+
 def paths_overlap(a: Iterable[str] | None, b: Iterable[str] | None) -> bool:
     """True when two tickets' path lists could touch the same file: either names none, or one path lies in another."""
+    if NO_FILES in (a, b):
+        return False
     a = [str(x).strip().strip("/") for x in a or []]
     b = [str(y).strip().strip("/") for y in b or []]
     if not a or not b:
@@ -235,6 +255,8 @@ def paths_overlap(a: Iterable[str] | None, b: Iterable[str] | None) -> bool:
 
 def shared_path(a: Iterable[str] | None, b: Iterable[str] | None) -> str | None:
     """The first path of `a` that meets one of `b` (their overlap rule), or None; a ticket naming no path meets all."""
+    if NO_FILES in (a, b):
+        return None
     a = [str(x).strip().strip("/") for x in a or []]
     b = [str(y).strip().strip("/") for y in b or []]
     for x in a:
@@ -325,7 +347,7 @@ def bundle_paths(item: Mapping[str, Any], t: Mapping[str, Any],
                  by: Mapping[str, Mapping[str, Any]]) -> list[str] | None:
     """The paths a queue item holds while it runs: a bundle's, every member's (ticket 117); else its ticket's."""
     if not item.get("bundle"):
-        return t.get("paths")
+        return held_paths(t, t.get("paths"))
     rows = [by.get(k) or {} for k in sbqueue.item_keys(item)]
     return list(dict.fromkeys(p for r in rows for p in r.get("paths") or []))
 

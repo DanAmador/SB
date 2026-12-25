@@ -17,7 +17,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
 - **Ready** only when the ticket's type is `task`, `research` or `prototype`, it has a `Done when`,
   it has checks (its own or its map's), and every blocker is resolved or queued ahead of it. Else it
   shows on the page with its reason: `blocked`, `waits for you` (grilling, architecture),
-  `not ready` (no done-when; a ticket with no check commands still runs and the review judges it), `claimed`.
+  `not ready` (no done-when, or a task that names no `paths`: nothing else of its repo could run beside it; research
+  that names none waits for nobody's files; a ticket with no check commands still runs and the review judges it), `claimed`.
 - **Checks**: shell commands, run in the ticket's repo after the worker exits, that all exit 0:
   `sbmap mapset <map> checks="cmd one; cmd two"` on the map, or `sbmap set <map> <NNN> checks="…"`
   on one ticket. The repo's fast loop only: they run once per ticket. Three layers, first found wins:
@@ -80,7 +81,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   mid-check backs it out like an after-landing lock. One that stops inside a `unity-session:` line leaves the
   lock with its landing, cleared by that same recovery. `after-landing:` and plain lines work as before.
   **The Unity stage** (a repo with `ProjectSettings/ProjectVersion.txt`): Unity is a ticket's last stage, one
-  ticket at a time.
+  ticket at a time. Work that changed no file under `Assets/`, `Packages/` or `ProjectSettings/` and has no In Play
+  line lands without one, and without the live compile; it still waits for the Unity lock to land.
   1. **The worker codes without Unity.** It always runs in its own worktree, and its guard refuses any `unity`
      command (`SB_HUB_UNITY=off`). Its brief asks for a `## Play checks` section in its report.
   2. **The integrator plays it on the checkout.** Once the work lands, the hub keeps the lock `unity:<repo>` and
@@ -262,7 +264,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   and the review's one more try go on with that session (`claude -p --resume <id> "<what happened>"`,
   same worktree, same model); on another account its file is copied into that account's `projects/`
   first. A failed try's retry (the Opus one too) starts a new session, told every earlier try's commit
-  and the last report. No session kept, its file missing or older than a day, or a resume that ends
+  and the last report. A retry its map waits on goes before the rest of its repo while it can start; while something
+  else holds it, only the tickets that share its files wait for it. No session kept, its file missing or older than a day, or a resume that ends
   with an error before any turn: the try starts afresh with the whole brief and the old log's path.
 - **The review's tries**: a ticket judged `partly` or `not met` gets one more try, first in the queue, in its
   worker's session, told the lines not met. Judged short again, it gets a third and last try (`REDOS_MAX`): after
@@ -290,7 +293,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   have such lines takes the repo's Unity lock (`unity:<repo>`, held by `sb-hub review <map>`) before it starts,
   plays them on main and records what it saw (numbers, screenshots in `<run>/<num>-media/`); the hub frees the
   lock when it ends, and a restarted hub frees one left over. A review without In Play lines never takes it. While
-  someone else holds the lock the review waits, up to 10 minutes; then it starts without it and marks those lines
+  someone else holds the lock the review waits, up to 10 minutes; then it starts without it. Either way it first
+  judges each line from the integrator's report; one that report does not cover and the review cannot play is
   `not played yet`, never `not met`. A ticket whose only open items are lines no one played (`not played yet`)
   resolves as **landed, waits for your look**: no redo, no re-queue, `done` on the page with a `look` field (the
   lines and the checklist note). Each such ticket goes on the night's one checklist note for its repo,

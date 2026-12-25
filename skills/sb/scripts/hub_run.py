@@ -1208,11 +1208,12 @@ class TicketRun:
         """`t` with the after-landing checks of the held tickets before it added: they run once, after the one landing."""
         if not earlier:
             return t
-        cmds = list(t["checks"])
+        cmds, plays = list(t["checks"]), False
         for i in earlier:
             found, row = self.row(i["key"])
+            plays = plays or row is None or bool(sbqueue.play_lines(row.get("done_when")))
             cmds += [c for c in sbqueue.after_landing((row or {}).get("checks") or []) if c not in cmds]
-        return {**t, "checks": cmds}
+        return {**t, "checks": cmds, "wave_plays": plays}  # an In Play line of theirs needs the stage too (_land)
 
     def wave_commits(self, t: Mapping[str, Any], earlier: Sequence[Mapping[str, Any]], run: Mapping[str, Any],
                      sha: str | None) -> dict[str, str]:
@@ -1545,7 +1546,7 @@ class TicketRun:
             return "could not start: the hub is stopping"
         nnn = "{:03d}".format(int(t["num"]))
         base = hub_git._git(t["repo"], "merge-base", lt, ut) or ut
-        brief = hub_git.MERGE_FIX.read_text(encoding="utf-8").format(
+        brief = sbqueue.template_text(hub_git.MERGE_FIX).format(
             low=low, up=up, repo_name=Path(t["repo"]).name, tree=tree, repo=t["repo"], title=t["title"],
             sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3=nnn, layer=sbqueue.layer_of(t),
             files=", ".join("`{}`".format(f) for f in files) or "(git named none)", low_sha=lt, up_sha=ut,
@@ -1600,6 +1601,8 @@ class TicketRun:
             down = None if nothing else self.down(t["repo"])  # research with no commit lands nothing (ticket 193)
             if down:  # no landing while the repo's tool does not answer (ticket 189)
                 return None, "could not land yet: " + down, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
+            if not nothing and run.get("no_fixer") != "chat" and self.rebuild.first():  # its checks and stage run after it
+                return None, "could not land yet: " + hub_rebuild.RESTART_FIRST, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
             busy = "" if nothing else kind.busy(t["repo"])
             if busy:  # the owner works in the repo's tool: it waits as for a busy one, no try spent
                 return None, "could not land yet: " + busy, hub_git._git(tree, "rev-parse", "HEAD") or None, checks
@@ -1657,14 +1660,20 @@ class TicketRun:
                 return passed, reason, sha, checks
             if sha:
                 self.on_landing(sbqueue.key(t), sha)
-            stage = kind.stage(t["repo"])
+            staged = kind.stage(t["repo"])
+            # a landing its kind's tool never reads, with nothing to play, holds the lock while it lands and has no stage
+            stage = staged and (bool(unjudged or t.get("wave_plays") or sbqueue.play_lines(t.get("done_when"))) or not sha
+                                or kind.stage_for(t["repo"], hub_git._git(tree, "diff", "--name-only", head, sha).splitlines()))
+            if staged and not stage:
+                after = [c for c in after if not (sbqueue.is_compile_line(c) or sbqueue.is_unity_line(c))]
+                reason += "; it changed no file {0} reads, so it had no {0} stage".format(kind.name)
             if unjudged:  # the live check judges it, never a kept compile (ticket 256)
                 reason += (", so the live check compiles it after landing" if after or stage else
                            ", and this repo has no live check to compile it")
-            landing = (after or stage) and sha and {"key": sbqueue.key(t), "repo": str(t["repo"]), "before": head,
+            landing = (after or staged) and sha and {"key": sbqueue.key(t), "repo": str(t["repo"]), "before": head,
                                                     "sha": sha, "tree": str(tree), "branch": run.get("branch") or ""}
             # a kind's lines alone take no lock here: one that needs it takes it for its one command (line)
-            locked = landing if landing and (stage or not self.kinds.lockless(after)) else None
+            locked = landing if landing and (staged or not self.kinds.lockless(after)) else None
             if locked:
                 held = self.take_lock(locked)  # pyright: ignore[reportArgumentType]  # locked is the landing dict here; pyright widens `landing` with list
                 if held:
@@ -1677,7 +1686,7 @@ class TicketRun:
                 if unjudged:
                     run["integrate"]["not_judged"] = "; ".join(unjudged)
                 return True, reason, sha, checks
-            if landing and why is None:
+            if landing and after and why is None:
                 failed = self.after_landing(landing, after, checks, trust=not unjudged)  # pyright: ignore[reportArgumentType]  # landing is the dict here; pyright widens it with list
                 if failed:
                     return self._as_merged(t, run, t["repo"], failed[0], failed[1], sha) + (checks,)
@@ -1832,7 +1841,7 @@ class TicketRun:
             return waits("no account that can run it is free")
         name, inst = got
         lines = sbqueue.before_landing(t["checks"])
-        brief = hub_git.LAND_FIX.read_text(encoding="utf-8").format(
+        brief = sbqueue.template_text(hub_git.LAND_FIX).format(
             low=main, up=branch, repo_name=Path(t["repo"]).name, tree=tree, repo=t["repo"], title=t["title"],
             sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3="{:03d}".format(int(t["num"])),
             files=", ".join("`{}`".format(f) for f in files) or "(git named none)", low_sha=head, up_sha=tip,

@@ -64,6 +64,15 @@ class CoreNamesNoToolTest(unittest.TestCase):
         self.assertEqual(kinds.of("/x/repo").lock("/x/repo"), "unity:repo")  # one landing lock name for every kind
 
 
+    def test_only_a_landing_the_editor_reads_needs_its_stage(self):
+        unity = sbhub.UnityKind()
+        for files, needs in ((["tools/match-table", "tools/tests/test_match_table.py", "docs/Assets/x.md"], False),
+                             (["tools/a.py", "Assets/Scripts/A.cs"], True), (["Packages/manifest.json"], True),
+                             (["ProjectSettings/TagManager.asset"], True), (['"Assets/caf\\303\\251.mat"'], True), ([], True)):
+            self.assertEqual(unity.stage_for("/r", files), needs, files)
+        self.assertFalse(hub_kinds.PlainKind().stage_for("/r", ["Assets/a.cs"]))
+
+
 class FakeKind(hub_kinds.PlainKind):
     """A third kind, known only to this test: a repo with `.fakekind` at its root. Its worker is told a line, and
     while `busy` holds a note a landing waits (no try spent)."""

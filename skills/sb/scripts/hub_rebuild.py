@@ -28,6 +28,8 @@ REBUILD_TAIL = 12  # lines of a failed build shown to the owner
 SERVICE_SH = Path(__file__).resolve().parent / "sbhub_service.sh"
 ON_DISK = ("done", "landed")  # a result whose commit is in the checkout: the hub's own code may have changed
 RESTART_HOLD = 120  # seconds no review starts after the real restart was sent, while the service ends this process
+RESTART_PATIENCE = 20 * 60  # seconds a hub restart waits for a gap by itself; then nothing new starts that it would cut
+RESTART_FIRST = "the hub restarts first, onto the changes that landed"
 HOLD_POLL = 5  # seconds between looks at what a waiting hub restart waits for (a landing that ends wakes it sooner)
 SWITCH_FILE = "hub-switch.json"  # in the hub's home: the last restart onto new hub code and how its check went
 PIN_FILE = "hub-pinned.json"  # in the hub's home: the previous build the hub runs after a failed switch
@@ -191,7 +193,7 @@ class Rebuild:
     which runs `sbhub_service.sh restart` (it ends this very process, whose workers are adopted by the next one). A
     page-only change builds once no ticket of the repo is landing. A restart (ticket 135) waits until nothing it would
     cut runs: a ticket checking, landing or rechecking in any repo, a worker of this repo, a Unity stage or a review
-    anywhere (`held`); every hub change that lands meanwhile joins the same wait, so they switch on in one build and
+    anywhere (`held`), and after RESTART_PATIENCE no new one of those starts (`first`); every hub change that lands meanwhile joins the same wait, so they switch on in one build and
     one restart, and the board's Run tab names how many and what they wait for (queue["hub_update"]). A failed build
     or restart leaves the running hub alone and puts a line in Waits for you."""
 
@@ -218,6 +220,7 @@ class Rebuild:
         self.since: dict[str, float] = {}  # repo -> when the first of them landed
         self.urgent: set[str] = set()  # repos whose restart waits only for a landing: the queue loop is stuck (ask(now=True))
         self.working: set[str] = set()  # repos whose rebuild is waiting, building or restarting
+        self.waits: set[str] = set()  # those of them that wait for something to end, with nothing under way
         self.going: dict[str, float] = {}  # repo -> until when this process, restarted by the service, is about to end
         self.switch_until: float = 0  # no landing starts before this: the real restart was sent and this process ends
         self.sent: list[str] = []  # the changes the restart under way switches on (the real restart writes them down)
@@ -262,12 +265,28 @@ class Rebuild:
         return self.ask(repo, kind, change) if kind else None
 
     def busy(self, repo: Path | str) -> bool:
-        """A rebuild or restart is waiting or under way for `repo`, or the hub is being ended: nothing may start a
-        review on it."""
+        """No review of `repo` may start: its rebuild or restart is under way, or the hub is being ended, or a waiting
+        restart goes first now, whatever the repo. One that still waits for a gap holds no review (2026-12-25: a
+        restart that waited for hours kept every review of the hub's repo waiting with it)."""
+        return self.first() or self.under_way(repo) and os.path.realpath(str(repo)) not in self.waits
+
+    def under_way(self, repo: Path | str) -> bool:
+        """A rebuild or restart of `repo` is asked for, waiting or going, or the hub is being ended."""
         repo = os.path.realpath(str(repo))
         with self.cond:
             return (repo in self.pending or repo in self.working or self.going.get(repo, 0) > time.time()
                     or time.time() < self.switch_until)
+
+    def first(self) -> bool:
+        """A restart has waited RESTART_PATIENCE for a gap: no landing, stage or review starts in any repo, and no
+        worker in the hub's own, until it has gone. Not while a worker of the hub's repo runs: that takes hours, and
+        everything would wait for it. Never call it holding the hub's lock."""
+        with self.cond:
+            since = min(self.since.values(), default=None)
+        if since is None or time.time() - since < RESTART_PATIENCE:
+            return False
+        sup = getattr(self.hub, "supervisor", None)
+        return sup is None or not self.root or not sup.builds_in(self.root)
 
     def ask(self, repo: Path | str | None, kind: RebuildKind, change: str | None = None,
             now: bool = False) -> threading.Thread:  # repo accepts None because hub_supervisor passes rb.root after stale()
@@ -325,6 +344,7 @@ class Rebuild:
             self.since.pop(repo, None)
             self.urgent.discard(repo)
             self.working.discard(repo)
+            self.waits.discard(repo)
             if self.going.get(repo, 0) <= time.time():
                 self.switch_until = 0  # the restart never went: landings and reviews go on with this process
             if self.thread is threading.current_thread():
@@ -359,8 +379,10 @@ class Rebuild:
                 self.working.add(repo)
             self.step = "looking at what a {} waits for".format("restart" if kind == "restart" else "page build")
             why = self.held(repo, kind)
+            with self.cond:
+                (self.waits.add if why else self.waits.discard)(repo)
             if why:
-                self._show(repo, why)
+                self._show(repo, why + ("; no new landing or review starts before it" if self.first() else ""))
                 with self.cond:
                     if repo not in self.pending:
                         self.cond.wait(self.poll)  # a landing that ends or a change that lands wakes it sooner

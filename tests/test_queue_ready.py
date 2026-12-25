@@ -28,7 +28,7 @@ OLD_DAY, NEW_DAY = "2026-11-20", "2026-12-05"  # before and after sbqueue.READY_
 
 def make_vault(vault):
     """A map of five tickets, made through sbmap: 1 ready, 2 with an open Not decided entry, 3 an old ticket with an
-    unlabelled item, 4 a new one with the same item, 5 ready itself but behind 2. Returns the sbmap runner."""
+    unlabelled item and no paths, 4 a new one with the same item, 5 ready itself but behind 2. Returns the sbmap runner."""
     (vault / "wayfinder").mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "SB_VAULT": str(vault), "PATH": "/usr/bin:/bin", "SB_HUB_HOME": str(vault.parent / "no-hub")}
 
@@ -45,7 +45,7 @@ def make_vault(vault):
                                ("New unlabelled", UNLABELLED, []),
                                ("Behind undecided", GOOD, ["--blocked-by", "2"])):
         sb("new", MAP, "--title", title, "--why", "Because.", "--done-when", GOOD if done == UNLABELLED else done,
-           "--no-sync", *extra)
+           "--no-sync", *([] if title == "Old unlabelled" else ["--paths", "src/{}/".format(title)]), *extra)
     for num in (3, 4):  # written before sbmap refused a line with no prover: put straight in the file
         rewrite_done_when(vault, MAP, num, UNLABELLED)
     for num, day in (("001", NEW_DAY), ("002", NEW_DAY), ("003", OLD_DAY), ("004", NEW_DAY), ("005", NEW_DAY)):
@@ -130,8 +130,9 @@ class HubQueueTest(unittest.TestCase):
     def test_the_rows_are_sbmaps_own(self):
         self.assertEqual([(r["num"], r["created"]) for r in self.rows],
                          [(1, NEW_DAY), (2, NEW_DAY), (3, OLD_DAY), (4, NEW_DAY), (5, NEW_DAY)])
-        self.assertEqual(self.rows[2]["not_ready"],  # sbmap reports the unlabelled item; the hub forgives an old ticket
-                         ["Done when 2 does not start with who proves it: Command:, In Play:, Owner: or Picture:"])
+        unlabelled, no_paths = self.rows[2]["not_ready"]  # sbmap reports both; the hub forgives an old ticket
+        self.assertEqual(unlabelled, "Done when 2 does not start with who proves it: Command:, In Play:, Owner: or Picture:")
+        self.assertTrue(no_paths.startswith("it names no paths"), no_paths)
         self.assertTrue(sbqueue.is_old(self.rows[2]) and not sbqueue.is_old(self.rows[3]))
         self.assertTrue(sbqueue.is_old({"created": sbqueue.READY_SINCE}))  # the landing day itself counts as before
         self.assertTrue(sbqueue.is_old({}))  # a file with no created property was made before too

@@ -12,6 +12,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import VaultCase  # noqa: E402
+import hub_base  # noqa: E402
+import hub_git  # noqa: E402
+import hub_unity  # noqa: E402
 import hub_usage  # noqa: E402
 import sbqueue  # noqa: E402
 from sbqueue import (brief, bundle_brief, chains, classify, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
@@ -87,6 +90,34 @@ class MapsTest(unittest.TestCase):
         self.assertEqual(dict(left), {"r/a#4": "waits for you: a grilling ticket needs you",
                                       "r/a#5": "behind r/a#4 (T4), which waits for you: a grilling ticket needs you", "r/a#6": "blocked: after map r/z"})
         self.assertEqual(map_queueable(ts, "r/a", {"r/a#1"})[0], ["r/a#2", "r/a#3"])
+
+
+class KeptTemplatesTest(unittest.TestCase):
+    """The hub fills the templates it read as it started: one that lands meanwhile comes with the restart."""
+
+    def test_a_template_changed_after_the_hub_started_is_not_used_and_one_it_never_read_is_read_from_disk(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sbqueue._KEPT, clear=True):
+            brief_file, other = Path(tmp) / "brief.md", Path(tmp) / "other.md"
+            brief_file.write_text("Do {question}\n")
+            self.assertEqual(sbqueue._fill(brief_file, {"question": "it"}), "Do it\n")
+            sbqueue.keep_templates(tmp)
+            brief_file.write_text("Do {question} by {a_new_name}\n")
+            self.assertEqual(sbqueue._fill(brief_file, {"question": "it"}), "Do it\n")
+            other.write_text("Late {question}\n")
+            self.assertEqual(sbqueue._fill(other, {"question": "it"}), "Late it\n")
+
+    def test_the_hub_keeps_every_template_it_fills(self):
+        with mock.patch.dict(sbqueue._KEPT, clear=True):
+            sbqueue.keep_templates()
+            for f in (sbqueue.BRIEF_TEMPLATE, sbqueue.REVIEW_TEMPLATE, sbqueue.REVIEW_TICKET_TEMPLATE, hub_unity.INTEGRATE,
+                      hub_git.MERGE_FIX, hub_git.LAND_FIX, hub_base.FIX_BUILD, hub_base.CLOSE_OFF):
+                self.assertEqual(sbqueue._KEPT.get(str(f)), f.read_text(encoding="utf-8"), f)
+
+    def test_both_briefs_tell_the_worker_to_look_for_a_copy_and_to_commit_early(self):
+        for form in (None, "bundle"):
+            text = sbqueue._form(sbqueue.BRIEF_TEMPLATE, form)
+            self.assertEqual(text.count("Before you add a function, `sem find` its name"), 1, form)
+            self.assertEqual(text.count("Then give any longer check 10 minutes"), 1, form)
 
 
 class ClassifyTest(unittest.TestCase):

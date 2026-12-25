@@ -53,7 +53,11 @@ class BriefsTest(unittest.TestCase):
         self.assertIn(sbqueue.PLAY_VERDICT, held)
         busy = sbqueue.review_brief([sec], "/repo", unity={"lock": "unity:repo", "held": False, "who": "chat-1"})
         self.assertIn("held by chat-1 for over ten minutes", busy)
-        self.assertIn("`not played yet`, never `not met`", busy)
+        self.assertIn("Judge each In Play line from\nthe integrator's report", busy)
+        self.assertIn("Write `not played yet` only for", busy)
+        hold = sbqueue.review_brief([sec], "/repo", unity={"lock": "unity:repo", "hold": "hold --", "by": "r"})
+        self.assertIn("First read the integrator's report", hold)
+        self.assertIn("Do not play it again.", hold)
         self.assertNotIn("The hub took", busy)
 
     def test_a_review_with_no_in_play_line_reads_as_before(self):

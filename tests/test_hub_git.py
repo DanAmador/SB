@@ -45,6 +45,27 @@ class FsmonitorLockTest(unittest.TestCase):
         self.assertIsNone(hub_git.checkout_lock(self.repo))
         self.assertFalse(self.lock.exists())
 
+    def test_a_lock_two_minutes_old_goes_only_when_two_looks_both_find_it_held_by_none(self):
+        self.assertEqual(hub_git.STALE_LOCK_AGE, 120)
+        young = time.time() - 60
+        os.utime(self.lock, (young, young))
+        self.assertIn("held by no process yet", hub_git.checkout_lock(self.repo) or "")
+        old = time.time() - 121
+        os.utime(self.lock, (old, old))
+        looks = iter([[], ["77 git"]])
+        with mock.patch.object(hub_git, "LOCK_LOOKS", 0), mock.patch.object(hub_git, "_lock_users", lambda *a: next(looks)):
+            self.assertIn(hub_git.CHECKOUT_LOCKED, hub_git.checkout_lock(self.repo) or "")
+        self.assertTrue(self.lock.exists())  # the second look found a git in it
+
+        # a new git took the lock between the looks: the file is its own
+        with mock.patch.object(hub_git.time, "sleep", lambda s: os.utime(self.lock)):
+            os.utime(self.lock, (old, old))
+            self.assertIn("another git took it", hub_git.checkout_lock(self.repo) or "")
+        self.assertTrue(self.lock.exists())
+        os.utime(self.lock, (old, old))
+        self.assertIsNone(hub_git.checkout_lock(self.repo))
+        self.assertFalse(self.lock.exists())
+
     def live_git(self):
         (self.tmp / "bin").mkdir()
         p = run_named_git(self.tmp / "bin", self.repo)

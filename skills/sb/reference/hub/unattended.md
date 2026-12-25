@@ -54,8 +54,11 @@ notifications use `notify-send`.
   fills) waits until nothing a restart would cut runs: a ticket landing or rechecking, or its checks or hand-off
   running, in any repo; a worker of the hub's own repo; a Unity stage or a review anywhere. Every hub change that
   lands meanwhile joins the same wait and they switch on in one build and one restart. The Run tab says
-  `hub update waiting: N changes, switches on when X ends`. No review of the hub's repo starts while one waits,
-  and no landing or review starts in the seconds the restart takes.
+  `hub update waiting: N changes, switches on when X ends`. Reviews go on while it waits.
+  After 20 minutes the restart goes first: no landing, Unity stage or review starts in any repo, and no worker in
+  the hub's own, until it has gone (`Rebuild.first`; not while a worker of the hub's repo runs, which can take
+  hours). No landing or review starts in the seconds the restart takes. The hub reads its templates as it starts, so
+  a changed one switches on with the code that fills it.
   One restart does not wait for workers: a queue loop that fails the same way again and again while the
   checkout holds newer hub code restarts onto it once a landing under way ends, since the loop that would end
   the workers is the one stuck; the next hub adopts them. The code is `Rebuild` and `SwitchWatch` in

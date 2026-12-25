@@ -85,18 +85,44 @@ class RebuildTest(unittest.TestCase):
         self.assertEqual(rebuild_kind(["skills/sb/templates/review-brief.md"]), "restart")
         self.assertIsNone(rebuild_kind(["skills/sb/scripts/sbmap.py", "skills/sb/SKILL.md"]))
 
-    def test_a_review_waits_while_a_rebuild_is_pending_or_under_way(self):
+    def test_a_review_waits_while_a_rebuild_is_under_way_and_not_while_it_waits_for_a_gap(self):
         repo = str(self.repo)
         self.assertFalse(self.rb.busy(repo))
         self.rb.landing_in(repo, 1)
         self.commit("skills/sb/templates/x.md")
         th = self.rb.after(self.repo, ["skills/sb/templates/x.md"])
-        self.assertTrue(self.rb.busy(repo))
+        self.until(lambda: not self.rb.busy(repo))  # it waits for the landing: a review may start meanwhile
+        self.assertTrue(self.rb.under_way(repo))
         self.rb.landing_in(repo, -1)
         th.join(10)
         self.assertEqual(self.calls, ["build", "restart"])
         self.assertEqual(self.during, [True, True])  # busy through the build and the restart
         self.assertFalse(self.rb.busy(repo))  # done (or failed): reviews start again
+
+    def until(self, cond):
+        end = time.time() + 5
+        while not cond() and time.time() < end:
+            time.sleep(0.01)
+        self.assertTrue(cond())
+
+    def test_a_restart_that_waited_twenty_minutes_goes_first_unless_a_worker_of_the_hubs_repo_runs(self):
+        repo, builds = str(self.repo.resolve()), []
+        hold = ["the Unity stage of g/m#7"]
+        self.hub.supervisor = SimpleNamespace(restart_hold=lambda root: hold[0], builds_in=lambda root: bool(builds))
+        self.rb.poll = 0.02
+        th = self.rb.ask(repo, "restart", "abc")
+        self.until(lambda: repo in self.rb.waits)
+        self.assertEqual((self.rb.first(), self.rb.busy(repo), self.rb.busy("/a/game")), (False, False, False))
+        self.rb.since[repo] -= hub_rebuild.RESTART_PATIENCE
+        self.assertEqual((self.rb.first(), self.rb.busy(repo), self.rb.busy("/a/game")), (True, True, True))
+        self.until(lambda: "no new landing or review starts before it" in self.hub.state()["queue"]["hub_update"]["waits"])
+        builds.append(1)  # a worker of the hub's own repo takes hours: nothing else waits for it
+        self.assertEqual((self.rb.first(), self.rb.busy("/a/game")), (False, False))
+        builds.clear()
+        hold[0] = None
+        th.join(10)
+        self.assertEqual(self.calls, ["build", "restart"])
+        self.assertEqual((self.rb.first(), self.rb.busy(repo), self.rb.waits), (False, False, set()))
 
     def test_an_ask_after_the_thread_ended_starts_a_new_one(self):
         self.commit("skills/sb/scripts/sbqueue.py")

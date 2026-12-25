@@ -289,6 +289,14 @@ class Supervisor:
             return "the review of " + m
         return None
 
+    def builds_in(self, root: str | Path) -> bool:
+        """A worker the hub started runs in `root`: a restart that waits for it holds nothing else up (Rebuild.first)."""
+        root = os.path.realpath(str(root))
+        with self.hub._lock:
+            return any(i["state"] == "running" and not i.get("integrate") and i.get("runner") != hub_state.CHAT_RUNNER
+                       and os.path.realpath(str(i.get("repo") or i.get("project") or os.sep)) == root
+                       for i in self.hub._data["queue"]["items"])
+
     @property
     def limit(self) -> float:
         """How long a worker may run before its process group is killed (the runner's, so both agree)."""
@@ -2333,6 +2341,8 @@ class Supervisor:
         with self.hub._lock:
             due = [dict(i) for i in self.hub._data["queue"]["items"]
                    if i["kind"] == "ticket" and i["state"] == "recheck" and i.get("recheck_due")]
+        if due and self.runner.rebuild.first():
+            return  # the hub restarts first: they stay due, and the next hub runs them
         for item in sorted(due, key=lambda i: i.get("land_n") or 0):
             if self._lands_after(item):
                 continue  # it stays due
@@ -2553,7 +2563,7 @@ class Supervisor:
         h = b["held"]
         name = Path(repo).name
         try:
-            template = hub_base.FIX_BUILD.read_text(encoding="utf-8")
+            template = sbqueue.template_text(hub_base.FIX_BUILD)
         except OSError as e:
             print("sb hub queue: fix-build template: {}".format(e), file=sys.stderr, flush=True)
             return
@@ -3260,7 +3270,7 @@ class Supervisor:
             maps = sorted({i.get("map") or i["key"].rsplit("#", 1)[0] for i in others if i["kind"] == "ticket"})
             self.hub._save()
         try:
-            template = hub_base.CLOSE_OFF.read_text(encoding="utf-8")
+            template = sbqueue.template_text(hub_base.CLOSE_OFF)
         except OSError as e:
             print("sb hub queue: close-off template: {}".format(e), file=sys.stderr, flush=True)
             return
@@ -3441,7 +3451,7 @@ class Supervisor:
     @staticmethod
     def _retry_first(items: Sequence[Item], by: Mapping[str, Row]) -> dict[str | None, str]:
         """{repo: key} of the first queued ticket on a later try that a queued ticket of its map waits on: nothing
-        else of its repo starts before it goes again. One that itself waits on an open ticket is not first: it cannot
+        else of its repo starts before it goes again, while it can go (_after_retry). One that itself waits on an open ticket is not first: it cannot
         start, so holding its repo for it would hold the ticket it waits on too."""
         waited = {sbqueue._blocker_key(by[i["key"]], b, list(by.values())) for i in items if i["state"] == "queued" and i["key"] in by
                   for b in by[i["key"]]["blocked_by_open"]}
@@ -3451,6 +3461,20 @@ class Supervisor:
                     and not (by.get(str(i["key"])) or {}).get("blocked_by_open")):
                 out.setdefault((by.get(i["key"]) or {}).get("repo") or i.get("repo"), i["key"])  # pyright: ignore[reportArgumentType]  # pyright infers the `{}` fallback from setdefault; both are plain lookups
         return out
+
+    @staticmethod
+    def _after_retry(retry: str | None, goes: bool, item: Item, by: Mapping[str, Row]) -> bool:
+        """`item` waits for its repo's `retry` (_retry_first). While that one can start now (`goes`), it does, before
+        anything else of its repo. While something else holds it (a file, an account, its time), only what shares its
+        files waits, so it finds them free: on 2026-12-25 one held a whole repo for six hours."""
+        if not retry or retry == item["key"]:
+            return False
+        a, b = by.get(retry), by.get(item["key"])
+        if goes or a is None or b is None:
+            return goes
+        repo = a.get("repo")
+        return hub_git.paths_overlap(hub_git.claim_paths(repo, hub_git.held_paths(a, a.get("paths"))),
+                                     hub_git.claim_paths(repo, hub_git.held_paths(b, b.get("paths"))))
 
     @staticmethod
     def _wave_before(item: Item) -> str | None:
@@ -3544,6 +3568,7 @@ class Supervisor:
             if q["paused"] or not startable:
                 return  # nothing could start: no need to read the tickets
             tickets = any(i["kind"] == "ticket" for i in startable)
+            free = {i["key"] for i in startable}  # their time has come and an account has room for them
         rows = self.hub._fresh_tickets() if tickets else []  # re-read just before starting: the vault may have changed
         if rows is None:
             return
@@ -3552,6 +3577,8 @@ class Supervisor:
         mine = {k: ({**t, "status": "open", "claimed_by": None} if hub_run._hub_holds(t) else t) for k, t in by.items()}
         picks, changed = [], False
         known = self._parallel_now([t.get("repo") for t in rows])
+        rebuild = self.runner.rebuild
+        restarts = rebuild.first()  # nothing starts that a waiting restart of the hub would then wait for
         with self.hub._lock:
             q = self.hub._data["queue"]
             if q["paused"]:
@@ -3595,7 +3622,8 @@ class Supervisor:
             # one being checked or landed still holds its repo: its checks may run in the checkout itself
             for i in [i for i in q["items"] if i["state"] in hub_base.BUSY]:  # a layer ticket holds its repo against every ticket outside the stack (None)
                 busy.setdefault(i.get("repo"), []).append(
-                    hub_git.claim_paths(i.get("repo"), list(i.get("paths") or [])) if i.get("tree") and not i.get("layer") else None)
+                    hub_git.claim_paths(i.get("repo"), hub_git.held_paths(by.get(i["key"]), i.get("paths")))
+                    if i.get("tree") and not i.get("layer") else None)
                 if i["key"] in self.fixing:
                     aside[i.get("repo")] = aside.get(i.get("repo"), 0) + 1
 
@@ -3611,6 +3639,15 @@ class Supervisor:
                 return not b or (n > len(b) - (aside.get(repo, 0) if n > 1 else 0) and None not in b
                                  and not any(hub_git.paths_overlap(hub_git.claim_paths(repo, paths), x) for x in b))
 
+            def goes(key: str | None) -> bool:  # this queued retry can start in this pass
+                r = next((i for i in q["items"] if i["key"] == key and i["state"] == "queued"), None)
+                t = by.get(str(key))
+                if r is None or t is None or key not in free or hub_git.parked_hold(q["items"], str(key), t.get("paths")) \
+                        or hub_undo.undo_hold(q, t.get("repo"), str(key), t.get("paths")):
+                    return False
+                return not self._layer_hold(t, q["items"], by) if sbqueue.layer_of(t) else room(
+                    t.get("repo"), hub_git.bundle_paths(r, t, by))
+
             def take(name: str, need: float) -> None:  # what this pass started counts against its agent at once
                 l = load.setdefault(name, [0, 0.0])
                 l[0] += 1
@@ -3624,6 +3661,9 @@ class Supervisor:
                     continue  # its repo is held (ticket 223): nothing new starts there until Retry or a restart
                 before = befores[item["key"]] = dict(item)  # what goes back in the queue when its launch raises
                 try:  # one item that raises here never holds the others, nor another repo
+                    if restarts and (item.get("integrate_only") or rebuild.mine(
+                            item.get("repo") or (by.get(item["key"]) or {}).get("repo") or os.sep)):
+                        continue  # the hub restarts first
                     if item["kind"] == "job":
                         if busy.get(item.get("repo")):
                             continue
@@ -3648,7 +3688,7 @@ class Supervisor:
                         continue  # its map's landing, or one its paths touch, could not be backed out: it waits for you
                     if item.get("integrate_only") and self.kinds.down(q, repo):
                         continue  # a pass on main is an integrator: none starts while the repo's tool does not answer
-                    if first.get(repo, item["key"]) != item["key"]:
+                    if self._after_retry(first.get(repo), goes(first.get(repo)), item, by):
                         continue  # a failed ticket its map waits on goes again before anything else of its repo
                     if t is not None and sbqueue.layer_of(t):
                         if self._layer_hold(t, q["items"], by):
@@ -3718,7 +3758,7 @@ class Supervisor:
                                 model=model, started=now, ended=None, note="starting", **self._fell_of(item), tree=tree, branch=branch,
                                 paths=paths, layer=layer, **hub_run.frozen_of(t))
                     take(name, need)
-                    busy.setdefault(t["repo"], []).append(paths if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                    busy.setdefault(t["repo"], []).append(hub_git.held_paths(t, paths) if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
                     picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportGeneralTypeIssues]  # t is set (skipped above when None); _pick returns an entry with a name
                     changed = True
                 except Exception as e:  # counted against its repo once the lock is free
@@ -3797,6 +3837,8 @@ class Supervisor:
         known = self._parallel_now([t.get("repo") for t in self.hub._tcache[1] or []])
         autos = {r for r, n in known.items() if n == hub_git.PARALLEL_MAX and hub_git.parallel_auto(r)}
         holds = self._holds()
+        rebuild = self.runner.rebuild
+        restarts = rebuild.first()
         with self.hub._lock:
             q = self.hub._data["queue"]
             by = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
@@ -3818,6 +3860,9 @@ class Supervisor:
             keys = {x["key"] for x in items}
 
             first = self._retry_first(items, by)
+            # a retry that waits for a place (or for nothing) goes next; one held by anything else holds its files alone
+            goes = {k: ((next(i for i in items if i["key"] == k).get("waits") or {}).get("kind") or "limit") == "limit"
+                    for k in first.values()}
 
             def ahead(t: Row) -> str | None:  # a blocker still in the queue that has not landed
                 return next((k for k in (sbqueue._blocker_key(t, b, list(by.values())) for b in t["blocked_by_open"])
@@ -3830,7 +3875,7 @@ class Supervisor:
                 t = by.get(i["key"])
                 repo = (t or {}).get("repo") or i.get("repo")
                 if i["kind"] == "ticket" and t is not None:
-                    queued_paths.setdefault(repo, []).append(list(t.get("paths") or []))
+                    queued_paths.setdefault(repo, []).append(hub_git.held_paths(t, t.get("paths")))
                 w = None
                 here = [r for r in held if r.get("repo") == repo]
                 if self.hub._waits_start(i):
@@ -3845,6 +3890,8 @@ class Supervisor:
                     h = q["builds"][str(repo)]["held"]
                     w = ("build", None, "{}'s build is broken in {}: nothing new starts until it builds again".format(
                         Path(repo or "").name, ", ".join(Path(f).name for f in h.get("files") or []) or "files"))
+                elif restarts and (i.get("integrate_only") or rebuild.mine(repo or os.sep)):
+                    w = ("hub", None, hub_rebuild.RESTART_FIRST)
                 elif i["kind"] == "ticket" and hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None):
                     w = ("build", None, hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None)[1])  # pyright: ignore[reportOptionalSubscript]  # undo_hold is truthy on the test just above
                 elif i.get("integrate_only") and (down := self.kinds.down(q, repo)):
@@ -3854,7 +3901,7 @@ class Supervisor:
                 elif t is not None and hub_git.parked_hold(items, i["key"], t.get("paths")):
                     pk, shared = hub_git.parked_hold(items, i["key"], t.get("paths"))  # pyright: ignore[reportGeneralTypeIssues]  # parked_hold is truthy on the test just above
                     w = ("files", pk, "shares {} with {}, which is parked: its work has not landed".format(shared, pk))
-                elif i["kind"] == "ticket" and first.get(repo, i["key"]) != i["key"]:
+                elif i["kind"] == "ticket" and self._after_retry(first.get(repo), goes.get(first.get(repo) or "", False), i, by):
                     w = ("after", first[repo], "comes after the next try of {}, which its map waits on".format(first[repo]))
                 elif t is not None and sbqueue.layer_of(t):
                     w = self._layer_hold(t, items, by)
@@ -3862,7 +3909,8 @@ class Supervisor:
                     w = ("limit", None, "{} runs tickets of a stack layer".format(Path(repo or "").name or "the repo"))
                 elif here and i["kind"] == "ticket":
                     for r in here:
-                        shared = hub_git.shared_path(r.get("paths"), (t or {}).get("paths")) if r.get("tree") else None
+                        shared = hub_git.shared_path(hub_git.held_paths(by.get(r["key"]), r.get("paths")), hub_git.held_paths(
+                            t, (t or {}).get("paths"))) if r.get("tree") else None
                         if shared:
                             w = ("files", r["key"], "shares {} with {}, which is running".format(shared, r["key"]))
                             break
@@ -3904,7 +3952,8 @@ class Supervisor:
                 out[repo] = {"at_once": at_once(repo), "running": len(here),
                              "side_by_side": hub_git.side_by_side(queued_paths.get(repo, []))}
                 if repo in autos:  # the page's time left and lanes go by at_once: the ceiling would promise too much
-                    fits = hub_git.side_by_side([list(r.get("paths") or []) for r in here] + queued_paths.get(repo, []))
+                    fits = hub_git.side_by_side([hub_git.held_paths(by.get(r["key"]), r.get("paths")) for r in here]
+                                                + queued_paths.get(repo, []))
                     out[repo].update(auto=True, at_once=max(1, len(here), min(fits, at_once(repo))))
             self.idle_unsaid = idle
             if q.get("repos") != out:

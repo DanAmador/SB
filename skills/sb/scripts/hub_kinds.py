@@ -47,6 +47,7 @@ class ProjectKind(Protocol):
     def lock(self, repo: str | Path) -> str: ...
     def closed_for_git(self, repo: str | Path) -> ContextManager[object]: ...  # held around a git write to the main folder
     def stage(self, repo: str | Path) -> bool: ...
+    def stage_for(self, repo: str | Path, files: Iterable[str]) -> bool: ...  # ...and a landing of these files needs it
     def stage_wait(self, other: str) -> str: ...  # a landing's note while `other` is in its stage
     def stage_result(self, runner: TicketRun, item: Mapping[str, Any], run: dict[str, Any], over: bool) -> RunResult: ...
     def start_stage(self, sup: Supervisor, item: dict[str, Any], res: Mapping[str, Any]) -> None: ...
@@ -97,6 +98,9 @@ class PlainKind:
 
     def stage(self, repo: str | Path) -> bool:
         return False
+
+    def stage_for(self, repo: str | Path, files: Iterable[str]) -> bool:
+        return self.stage(repo)
 
     def stage_wait(self, other: str) -> str:
         return "waits for the stage of {}".format(other)

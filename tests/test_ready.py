@@ -24,7 +24,7 @@ class Refusal(VaultCase):
 
     def new(self, done_when, *extra, ok=True, title="T"):
         return self.sb("new", MAP, "--why", "Because.", "--title", title, "--question", "Do it.",
-                       "--done-when", done_when, "--no-sync", "--not-a-duplicate", *extra, ok=ok)
+                       "--done-when", done_when, "--paths", "src/", "--no-sync", "--not-a-duplicate", *extra, ok=ok)
 
     def issues(self):
         return sorted((self.vault / "wayfinder" / MAP / "issues").glob("*.md")) \

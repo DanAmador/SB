@@ -961,13 +961,29 @@ NO_CHANGE = re.compile(r"^#{1,6}\s*No change needed\s*$", re.M | re.I)
 NEEDS_YOU = re.compile(r"^#{1,6}[ \t]*Needs you[ \t]*$\s*(.*)", re.M | re.I)
 
 
+_KEPT = {}  # template file -> its text, as this process keeps it (keep_templates)
+
+
+def keep_templates(folder=REVIEW_TEMPLATE.parent):
+    """Read every template of `folder` now and use that text from here on. The hub does this as it starts, so a template
+    that lands while it runs switches on with the code that fills it, at the next restart (2026-12-25: a template read
+    from disk named a value the running hub could not fill, and briefs failed until it restarted)."""
+    _KEPT.update({str(f): f.read_text(encoding="utf-8") for f in sorted(Path(folder).glob("*.md"))})
+
+
+def template_text(template):
+    """A template file's text: as kept by keep_templates, else as it is on disk now."""
+    kept = _KEPT.get(str(template))
+    return Path(template).read_text(encoding="utf-8") if kept is None else kept
+
+
 FORM = re.compile(r"^<!-- form: ([\w ]+?)\.\s.*?-->\n+", re.M | re.S)
 
 
 def _form(template, form=None):
     """A template's text without its opening comment: the part before its first `<!-- form: <name>. ... -->`
     comment, or with `form`, the part after that form's comment up to the next one."""
-    text = re.sub(r"\A<!--.*?-->\n+", "", Path(template).read_text(encoding="utf-8"), flags=re.S)
+    text = re.sub(r"\A<!--.*?-->\n+", "", template_text(template), flags=re.S)
     cuts = list(FORM.finditer(text))
     if form is None:
         return text[:cuts[0].start()] if cuts else text
@@ -1088,17 +1104,19 @@ which waits for the repo's Unity lock `{lock}`, takes it for that command alone 
 
 For the repo's own `tools/play` or `tools/compile`, add `--by "{by}"` so they run under the lock the hold took, as in
 `cd {repo} && {hold} tools/play --by "{by}" probe.cs`. Never take or free that lock yourself. Main may move between two
-of your commands as tickets land: recompile at the start of each Play. For each In Play line enter Play, do what it
-says, measure what it promises, and stop Play, all in one held command. Edit no file and commit nothing. In that line
+of your commands as tickets land: recompile at the start of each Play. First read the integrator's report under the
+ticket. An In Play line it played, with the number or behaviour it saw, is judged from that report: `met` or `not met`.
+Do not play it again. Play only a line the report skips, or one the code contradicts, in one held command. Edit no file and commit nothing. In that line
 of the review, record what you saw: the numbers you measured, and the screenshots you saved in the ticket's media
 folder (named under it). A line you played and saw work is `met`; one you saw fail is `not met`, with what you saw.
 One you could not play is `{not_played}`, with why: when the hold gave up (exit 75) because the Editor stayed busy,
 name who held it, as the hold said."""
 
-PLAY_BUSY = """## The In Play lines: not played yet
+PLAY_BUSY = """## The In Play lines: judged from the integrator's report
 
-Some tickets list In Play lines, but {why}, so the Editor is not yours: do not touch it. Write each In Play line as
-`{not_played}`, never `not met`, and judge every other item as usual."""
+Some tickets list In Play lines, but {why}, so the Editor is not yours: do not touch it. Judge each In Play line from
+the integrator's report under the ticket: `met` or `not met` when it says what it saw. Write `{not_played}` only for a
+line that report does not cover. Judge every other item as usual."""
 
 # the review's line naming who built the work and who judges it (ticket 290)
 PROGRAMS = "Who built it and who judges it: {}. Read the work for what its builder could not see in its own work."

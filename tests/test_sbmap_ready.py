@@ -115,7 +115,8 @@ class Command(VaultCase):
 
     def new(self, title, done_when, *extra):
         return Path(self.sb("new", MAP, "--why", "Because.", "--title", title, "--question", "Do it.",
-                            "--done-when", done_when, "--no-sync", "--not-a-duplicate", *extra).stdout.strip())
+                            "--done-when", done_when, "--paths", "src/", "--no-sync", "--not-a-duplicate",
+                            *extra).stdout.strip())
 
     def ready(self, *args):
         return json.loads(self.sb("ready", MAP, *args, "--json").stdout)
@@ -136,6 +137,17 @@ class Command(VaultCase):
         self.assertIn("1 of 2 open ticket(s) ready", text)
         tickets = {r["num"]: r["not_ready"] for r in json.loads(self.sb("tickets", "--json").stdout)}
         self.assertEqual(tickets, {1: [], 2: rows[1]["not_ready"]})
+
+    def test_a_task_that_names_no_paths_is_not_ready_and_research_is(self):
+        self.new("A task", GOOD.replace("\n", "\\n"))
+        self.new("A finding", GOOD.replace("\n", "\\n"), "--type", "research")
+        for num in ("001", "002"):
+            self.sb("set", MAP, num, "paths=", "--no-sync")
+        rows = {r["num"]: r for r in json.loads(self.sb("tickets", "--json").stdout)}
+        self.assertEqual((rows[1]["paths"], rows[2]["paths"], rows[2]["not_ready"]), ([], [], []))
+        [why] = rows[1]["not_ready"]
+        self.assertTrue(why.startswith("it names no paths"), why)
+        self.assertEqual([r["not_ready"] for r in self.ready()], [[why], []])
 
     def test_ready_prints_advice_and_still_counts_the_ticket_ready(self):
         self.new("An old one", GOOD.replace("\n", "\\n"))

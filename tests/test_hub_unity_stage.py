@@ -112,6 +112,19 @@ class UnityStageTest(RunnerCase):
         self.assertNotIn(1, self.open_tickets())
 
 
+    def test_work_the_editor_never_reads_lands_with_no_stage_and_no_live_compile(self):
+        with mock.patch.object(hub_unity, "EDITOR_READS", ("Assets/", "Packages/", "ProjectSettings/")):
+            self.only(1)  # it changes one/done.txt
+            self.until(lambda: self.state_of("repo/one#1") == "done")
+            self.assertEqual((self.stages(), self.compiles()), ([], []))
+            self.assertTrue((self.repo / "one" / "done.txt").exists())
+            self.assertEqual(self.hub.state()["locks"], {})
+            self.sb("set", "repo/one", "002", "done_when=1. Command: the test works.\\n2. In Play: it opens.", "--no-sync")
+            self.only(2)  # an In Play line needs the Editor whatever it changes
+            self.until(lambda: self.state_of("repo/one#2") == "done")
+            self.assertEqual(len(self.stages()), 1)
+
+
 class NeedsUnityTest(unittest.TestCase):
     def test_the_review_asks_for_a_unity_pass_only_on_a_line_of_its_own(self):
         for text in ("- a: not met\n\nNeeds: unity-pass\nVerdict: partly\n", "**Needs:** unity-pass", "needs unity-pass",
