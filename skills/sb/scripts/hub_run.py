@@ -2437,6 +2437,8 @@ class TicketRun:
         brief = sbqueue.review_brief(sections, t0["repo"], unity=play, fit=fit,
                                      programs=agent.get("note") if agent else None,
                                      digest=t0.get("digest_path"))
+        # one that could not run gets twice the time, then three times: a busy machine that ran it out once does so again
+        again = min(3, max(2 + i["rechecks"] if i.get("rechecks") is not None else 1 for i, _, _ in entries))
         log = str(folder / ("{}-review.log".format(int(t0["num"])) if len(entries) == 1 else "review.log"))
         try:
             start = os.path.getsize(log)
@@ -2468,7 +2470,7 @@ class TicketRun:
                 hub_git.drop_review_tree({"tree": tree, "repo": t0["repo"]})
             raise
         return {"p": p, "tree": tree, "repo": t0["repo"], "agent": name, "inst": inst, "log": log, "start": start, "files": files,
-                "keys": [i["key"] for i, _, _ in entries], "limit": hub_base.review_limit(len(entries)),
+                "keys": [i["key"] for i, _, _ in entries], "limit": hub_base.review_limit(len(entries)) * again,
                 "fit": str(fit) if fit else None, "model": model, "note": agent.get("note") if agent else None}
 
     def review_end(self, item: Mapping[str, Any], run: Mapping[str, Any], sha: str | None, checked: str,

@@ -291,7 +291,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   at once for every map with landed tickets, busy or not, and answers `{ok, started: [maps]}`; `{map}`
   (`--map`, the page's Review this map now) starts that map's alone. A landed ticket's `review_hold` says what it
   waits for: its map's tickets by what they are at (`queued`, `running`, `checking`, `recheck`, `asks`, `handed`),
-  `reviewing`, or `counter_until`. A map whose review runs starts nothing new, and the next review then takes only the leftovers. A review of two tickets or more also writes
+  `reviewing`, or `counter_until`. A map whose review runs starts no second review: the next one takes only the leftovers. What waits on a
+  landed ticket starts while its review runs, or waits to run again. A review of two tickets or more also writes
   how they fit together (`<run>/review-fit.md`); the hub appends its lines to the map's run board and comments
   each line on the tickets it names (`#<num>`). It closes and reopens nothing. No review starts while the hub
   rebuilds its own code. A review running when the hub stops is started afresh, once, by the next hub, even on a
@@ -309,7 +310,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   `wayfinder/<repo>/runs/<date>-validate.md` (one checkbox per ticket: what to do in Play and its link); the
   morning note links it under **Play these**. A look that fails: the owner reopens the ticket. A ticket with any other item
   `not met` gets its one more try as before.
-- **A review's time limit** (10 minutes plus 5 per ticket) leaves out its waiting for the Editor, up to an hour. A
+- **A review's time limit** (10 minutes plus 5 per ticket, twice that when it runs again because it could not run,
+  then three times) leaves out its waiting for the Editor, up to an hour. A
   review stopped at its limit still judges each ticket whose file ends in a verdict; the others are reviewed again.
 - **Items by label** (ticket 248): the review judges each Done when item by its label. `Command:` and an unlabelled
   item: `met` or `not met`. `In Play:`: as above. `Owner:` (or an item only the owner can do: their playtest, their

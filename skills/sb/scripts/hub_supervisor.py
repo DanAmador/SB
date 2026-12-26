@@ -3617,8 +3617,7 @@ class Supervisor:
                 self.hub._sync_maps(q)
             running = [i for i in q["items"] if i["state"] == "running"]
             # not judged yet: no longer holds anything, but a research or gate ticket holds until judged
-            landed = {i["key"] for i in q["items"] if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))
-                      and not sbqueue.wave_waits(i)}  # a wave member waits for its own review first (ticket 275)
+            landed = {i["key"] for i in q["items"] if sbqueue.frees_next(i, by.get(i["key"]))}
             load, par = self._load(running), {}
             busy = {}  # repo -> the paths of each worktree ticket running in it; None for one in the checkout itself
             aside = {}  # repo -> those a merge fixer has now: their files stay taken, their place is free (ticket 344)
@@ -3849,8 +3848,7 @@ class Supervisor:
             items = q["items"]
             running = [i for i in items if i["state"] == "running"]
             held = [i for i in items if i["state"] in hub_base.BUSY]  # a repo is held while its tickets are checked or land too
-            landed = {i["key"] for i in items if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))
-                      and not sbqueue.wave_waits(i)}
+            landed = {i["key"] for i in items if sbqueue.frees_next(i, by.get(i["key"]))}
             load, par, repos = self._load(running), {}, {}
 
             def at_once(repo: str | None) -> int:

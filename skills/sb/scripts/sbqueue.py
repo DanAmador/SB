@@ -276,6 +276,15 @@ def wave_waits(item):
     return bool(item.get("wave_held")) and not item.get("wave_clean")
 
 
+def frees_next(item, t):
+    """True when queue `item`, of ticket row `t`, holds nothing that waits on it: its work is on the branch. That stays
+    so while its review runs, and while a review that could not run waits to run again (a recheck with `checked` set:
+    its checks passed, only the review is left)."""
+    state = item.get("state")
+    return ((state in ("landed", "review") or state == "recheck" and item.get("checked") is not None)
+            and frees_on_landing(t) and not wave_waits(item))
+
+
 def waves(rows, keys, ok=lambda t: True):
     """[[key, ...], ...]: the chains of two or more among `keys` (queue keys of open ticket `rows`), each in order, first
     blocker first. A chain is the tickets of one map linked by blocked-by, one blocker and one dependent each, no

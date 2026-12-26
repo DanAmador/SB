@@ -1465,6 +1465,25 @@ class WholeMapsTest(unittest.TestCase):
             self.sup._apply(item, {"state": "recheck", "note": "check could not run: the tool did not answer",
                                    "commit": "c0ffee", "t": {"repo": str(self.r1)}})
 
+    def test_a_ticket_starts_while_the_landed_one_before_it_is_reviewed_or_its_review_waits_to_run_again(self):
+        """26 December: a review of four tickets ran out of time, and 42 tickets behind them waited for it to run again."""
+        def left(**fields):
+            """`r/a#1` as the hub leaves it with `fields`: does what waits on it start?"""
+            self.h.queue_map("r/a", self.v())
+            with self.h._lock:
+                item = next(i for i in self.h._data["queue"]["items"] if i["key"] == "r/a#1")
+                item.update({"checked": None, "wave_held": None, "commit": "c0ffee", **fields})
+                for i in self.h._data["queue"]["items"]:
+                    if i["key"] != "r/a#1":
+                        i.update(state="queued", started=None)
+            self.started.clear()
+            self.sup._start()
+            return "r/a#2" in self.started
+        self.assertTrue(left(state="review", checked="ok"))
+        self.assertTrue(left(state="recheck", checked="ok", recheck_at=self.h.now() + 600))
+        self.assertFalse(left(state="recheck", recheck_at=self.h.now() + 600))  # its checks are left: not landed yet
+        self.assertFalse(left(state="review", checked="ok", wave_held=True))  # held in its wave: nothing landed yet
+
     def test_a_ticket_after_one_in_recheck_stays_queued_and_runs_once_the_recheck_passes(self):
         """Ticket 103: the tickets after a recheck were skipped as stuck, since the live set left `recheck` out."""
         self.h.queue_map("r/a", self.v())

@@ -4398,12 +4398,12 @@ class ReviewBriefTest(ReviewUnitCase):
             self.launches.append({"brief": brief, "cwd": cwd, "model": model, "env": env, "log": log}), _Proc())[1]
         del self.sup.runner.review_start  # the real one
 
-    def start(self, *nums, redo=None, note=None):
+    def start(self, *nums, redo=None, note=None, rechecks=None):
         entries = []
         for n in nums:
             folder = self.home / "run"
             folder.mkdir(exist_ok=True)
-            item = {**Hub._item("repo/one#{}".format(n)), "run": str(folder), "runner": "main",
+            item = {**Hub._item("repo/one#{}".format(n)), "run": str(folder), "runner": "main", "rechecks": rechecks,
                     **({"redo": redo} if redo else {})}
             row = next(r for r in self.rows if sbqueue.key(r) == item["key"])
             entries.append((item, self.sup._review_run(item, row), "{}".format(n) * 40))
@@ -4433,6 +4433,12 @@ class ReviewBriefTest(ReviewUnitCase):
         self.assertEqual((Path(run["log"]).name, rv["limit"]), ("review.log", (10 + 5 * 3) * 60))
         for n in (1, 2, 3):
             self.assertIn("{}-review.md".format(n), run["brief"])
+
+    def test_a_review_that_could_not_run_gets_twice_the_time_then_three_times(self):
+        self.assertEqual([self.start(1, 2, rechecks=n)[0]["limit"] // 60 for n in (None, 0, 1, 4)], [20, 40, 60, 60])
+
+    def test_the_brief_asks_for_each_file_as_soon_as_its_ticket_is_judged(self):
+        self.assertIn("as soon as that ticket is judged", " ".join(self.start(1, 2)[1]["brief"].split()))
 
     def test_a_later_try_is_judged_with_both_tries_commits(self):
         first = "a" * 40

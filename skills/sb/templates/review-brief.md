@@ -19,7 +19,9 @@ code that uses it. Open a whole file only when those leave a question. The only 
 
 ## What you write
 
-For each ticket, write its review to the file named under it, nothing in another ticket's file.
+For each ticket, write its review to the file named under it, nothing in another ticket's file. Judge the tickets
+one at a time and write each file, its verdict line included, as soon as that ticket is judged, before you open the
+next: the hub ends a review after about 10 minutes plus 5 per ticket, and only the files already written count.
 
 One line per item of the ticket's Done when, in its order, each starting `- `: the item in a few words, then
 `met`, or `not met` and why (what is missing, wrong, or claimed but never run). Judge what the change and the repo
