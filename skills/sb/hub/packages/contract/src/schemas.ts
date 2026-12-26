@@ -429,8 +429,11 @@ const itemFields = {
 };
 
 /** What a landed ticket's review waits for (ticket 297): its map's tickets the run has yet to end, counted by what
- * they are at; or its map's review already running; or, until `counter_until`, room on another program (ticket 290). */
+ * they are at; or its map's review already running; or, until `counter_until`, room on another program (ticket 290).
+ * On a map set `gate=feature` (ticket 375) `feature` names the feature it is reviewed with, and the counts are that
+ * feature's tickets alone. */
 export const ReviewHold = z.strictObject({
+  feature: z.string().optional(),
   queued: z.number().int().optional(),
   running: z.number().int().optional(),
   checking: z.number().int().optional(),
@@ -535,6 +538,8 @@ export const TicketItem = z.strictObject({
       /** Its throwaway worktree and the repo it was cut from: removed once the adopted review ends. */
       tree: z.string().nullable().optional(),
       repo: z.string().nullable().optional(),
+      /** The ticket's own key when it is judged alone on a map set `gate=feature` (ticket 375). */
+      unit: z.string().optional(),
     })
     .optional(),
   /** While `handed`: the chat it waits for, and since when. */
@@ -1065,6 +1070,9 @@ export const TicketRow = z.strictObject({
    * an older hub runs. */
   layer: z.string().nullable().optional(),
   stack: z.array(z.string()).optional(),
+  /** On a map set `gate=feature` (ticket 375): it is reviewed with its feature, or alone when it says `gate=ticket`
+   * itself. Absent on every other map. */
+  gate: z.enum(["feature", "ticket"]).optional(),
   /** Who can tell it is done: "tests" (a worker's checks) or "owner" (a ticket the owner checks; never run). */
   check: z.enum(["tests", "owner"]),
   has_done_when: z.boolean(),

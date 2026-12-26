@@ -298,6 +298,18 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   each line on the tickets it names (`#<num>`). It closes and reopens nothing. No review starts while the hub
   rebuilds its own code. A review running when the hub stops is started afresh, once, by the next hub, even on a
   busy map.
+- **Feature reviews** (`sbmap mapset <map> gate=feature`, ticket 375; `gate=ticket` or empty turns it off): on such a
+  map no ticket waits for a review, and one review judges a feature. Its queued tickets form no wave: each lands once
+  its checks and its Unity turn pass, and the next starts then, also while the review of the one before it runs. A
+  wave formed earlier ends as one. A feature is a bundle; tickets outside a bundle form one, in the order they
+  landed. Its review starts when none of its tickets is queued or at work, at six landed (`FEATURE_TICKETS`), three
+  hours after its first landed (`FEATURE_AFTER`), or when the run ends, and takes six at most. A failed or skipped
+  ticket holds nothing. The map runs one feature's review at a time, the oldest landing first. `review_hold` then
+  carries `feature`, and its counts are that feature's tickets alone. Research and architecture tickets, and one with
+  its own `gate=ticket` (`sbmap set`), are judged at once, each alone, beside the others; what waits on a research
+  ticket still waits for its verdict. Review this map now starts the oldest feature at once and the others after it,
+  one by one (a restart forgets those not started). The ticket rows carry `gate` on such a map only. Tests:
+  `FeatureReviewTest` (test_reviews.py), `FeatureMapTest` (test_wave.py), test_hub_review_now.py.
 - **In Play lines**: a Done when item that starts `In Play` is checked in the Unity Editor. The worker's brief
   lists it as "played by the review, leave it" and the worker is not judged on it. A map's review whose tickets
   have such lines takes the repo's Unity lock (`unity:<repo>`, held by `sb-hub review <map>`) before it starts,

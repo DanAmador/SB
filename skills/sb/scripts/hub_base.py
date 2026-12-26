@@ -368,6 +368,9 @@ REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 min
 # a busy map's second pass does not wait for its run to end (ticket 295): it starts once this many landed tickets wait
 # for it, or once the first of them has waited this long
 REVIEW_AFTER_TICKETS, REVIEW_AFTER = 4, 60 * 60
+# on a map set `gate=feature` one review holds one feature (ticket 375): at most this many tickets, started at that many
+# landed or this long after the first of them landed, when tickets of the feature are still queued or at work
+FEATURE_TICKETS, FEATURE_AFTER = 6, 3 * 60 * 60
 
 
 def review_limit(n: int) -> int:

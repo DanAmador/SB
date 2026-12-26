@@ -199,6 +199,8 @@ class Supervisor:
         self.judging = set()  # item keys the tick lands or hands now, inline (a hub restart waits for them, ticket 135)
         self.windows_at: float | None = None  # when the window figures were last worked out (_sample_usage)
         self.reviews: dict[str, Review] = {}  # map -> its second pass's {p, agent, inst, log, start, files, keys, limit, at}, while it runs
+        # map -> its landed tickets the owner's Review now asked for, whose feature's review has not started (ticket 375)
+        self.review_asked: dict[str, set[str]] = {}
         self.counter_waits: dict[str, float] = {}  # map -> since when its review waits for another program's room (ticket 290)
         self.review_lock = threading.Lock()  # the tick's reviews and POST /api/review/now never start one map twice
         hub.supervisor = self  # POST /api/review/now reaches the reviews through it
@@ -2921,7 +2923,8 @@ class Supervisor:
         once REVIEW_AFTER_TICKETS landed tickets wait, or REVIEW_AFTER after the first of them landed (an unclosed
         ticket, judged already, counts toward neither). One review at a time per map: a map with one running waits
         for it, and a running review's tickets are never taken again, so each ticket is judged once and a later
-        review takes only the leftovers. Returns the maps started."""
+        review takes only the leftovers. A map set `gate=feature` has its own rules (_due_features). Returns the maps
+        started."""
         with self.review_lock:
             return self._start_reviews_locked(now, only)
 
@@ -2940,7 +2943,8 @@ class Supervisor:
             installed = dict(self.hub._data["installed"])
             locks = dict(self.hub._data["locks"])
         for (pid, started), items in runs.items():
-            m = items[0]["key"] if items[0].get("wave_held") else sbqueue.map_of(items[0]["key"])
+            m = items[0]["review_run"].get("unit") or (
+                items[0]["key"] if items[0].get("wave_held") else sbqueue.map_of(items[0]["key"]))
             if m in self.reviews or not started or hub_agents._proc_start(pid) != started:
                 continue  # never adopt a pid ps cannot tie to the review: it may be another process by now
             r = items[0]["review_run"]
@@ -2962,10 +2966,72 @@ class Supervisor:
             for i in items:
                 self._update(i["key"], note=was + ", started before the hub restarted")
 
+    def _due_features(self, m: str, items: Sequence[Item], rows: Mapping[str, Row], covered: Collection[str],
+                      paused: bool, now: bool) -> tuple[dict[str, list[Item]], dict[str, str], dict[str, dict[str, Any]]]:
+        """The reviews due on map `m`, set `gate=feature` (ticket 375), from its queue `items`: ({review -> its
+        tickets}, {landed ticket -> its feature}, {landed ticket -> what its review waits for}). A ticket judged alone
+        (sbqueue.feature_of) has a review of its own at once, under its own key. The map's one other review at a time,
+        under the map's key, holds one feature, oldest landing first, FEATURE_TICKETS tickets at most: due when none of
+        its tickets is queued or at work, when that many landed, FEATURE_AFTER after its first landed, when a stopped
+        hub left one in `review`, or when the owner asked (`now`; a feature that waits for another's review keeps the
+        asking). `items` are copies."""
+        t = self.hub.now()
+        groups: dict[str, list[Item]] = {}
+        ready: dict[str, list[Item]] = {}
+        busy: dict[str, dict[str, int]] = {}
+        unclosed: list[Item] = []  # judged already: they go along to be ended once closed, and make nothing due
+        for i in items:
+            name = sbqueue.feature_of(rows.get(i["key"]))
+            if i["state"] in ("landed", "review"):
+                if i["key"] in covered or i.get("done_when_changed"):
+                    continue
+                if i.get("unclosed"):
+                    unclosed.append(i)
+                elif name is None:
+                    groups[i["key"]] = [i]
+                else:
+                    ready.setdefault(name, []).append(i)
+            elif name is not None:
+                word = self._holds_review(i, paused)
+                if word:
+                    count = busy.setdefault(name, {})
+                    count[word] = count.get(word, 0) + 1
+        features = {i["key"]: name for name, g in ready.items() for i in g}
+        asked = (set(features) if now else self.review_asked.get(m, set())) & set(features)
+        self.review_asked.pop(m, None)
+        if asked:
+            self.review_asked[m] = asked
+
+        def since(g: Sequence[Item]) -> float:
+            return min(i.get("landed_at") or t for i in g)
+
+        def left(i: Item) -> bool:  # not in `review`: one a stopped hub left there goes first
+            return i["state"] != "review"
+        due = [sorted(g, key=lambda i: (left(i), i.get("landed_at") or t))[:hub_base.FEATURE_TICKETS]
+               for name, g in ready.items()
+               if name not in busy or len(g) >= hub_base.FEATURE_TICKETS or t - since(g) >= hub_base.FEATURE_AFTER
+               or any(not left(i) or i["key"] in asked for i in g)]
+        running = m in self.reviews
+        if not running and due:
+            groups[m] = min(due, key=lambda g: (left(g[0]), since(g))) + unclosed
+        elif not running and unclosed and not busy:
+            groups[m] = unclosed
+        taken = {i["key"] for i in groups.get(m, ())}
+        holds = {i["key"]: {"feature": name, **({"reviewing": True} if running else busy.get(name, {}))}
+                 for name, g in ready.items() for i in g if i["state"] == "landed" and i["key"] not in taken}
+        return groups, features, holds
+
     def _start_reviews_locked(self, now: bool, only: str | None = None) -> list[str]:
         self._adopt_reviews()
         self._play_locks_left()
         with self.hub._lock:
+            unread = self.hub._tcache[1] is None and any(
+                i["kind"] == "ticket" and i["state"] in ("landed", "review") for i in self.hub._data["queue"]["items"])
+        if unread and self.hub._fresh_tickets() is None:  # a new hub: the rows say how a map is reviewed
+            return []
+        with self.hub._lock:
+            types = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
+            by_feature: dict[str, list[Item]] = {t["map"]: [] for t in types.values() if t.get("gate")}
             q = self.hub._data["queue"]
             covered = {k for rv in self.reviews.values() for k in rv["keys"]}
             groups, busy = {}, {}
@@ -2978,6 +3044,8 @@ class Supervisor:
                     # a wave member has its own review, started when its own work is done, not the map's (ticket 275)
                     if i["key"] not in covered and not i.get("wave_clean") and not i.get("done_when_changed"):
                         groups[i["key"]] = [dict(i)]
+                elif m in by_feature:
+                    by_feature[m].append(dict(i))
                 elif st in ("landed", "review") and i["key"] not in covered and not i.get("done_when_changed"):
                     groups.setdefault(m, []).append(dict(i))
                     if st == "landed":
@@ -2989,7 +3057,6 @@ class Supervisor:
                         count[word] = count.get(word, 0) + 1
             # a ticket left in `review` (its review was running when the hub stopped) has its review started again;
             # a landed research or gate ticket is judged at once: what waits on it starts only after its verdict
-            types = {sbqueue.key(t): t for t in self.hub._tcache[1] or []}
             t = self.hub.now()
             # an unclosed ticket is judged already (only its close is left): it stays in its map's group, which ends it
             # once it is closed, but it never makes the group due
@@ -3003,6 +3070,16 @@ class Supervisor:
         holds: dict[str, Mapping[str, Any]] = {
             key: {"reviewing": True} if m in self.reviews else busy.get(m, {})
             for m, keys in landed.items() if m not in groups for key in keys}
+        alone: dict[str, str] = {}  # the key of a review a feature map's ticket has to itself -> its map
+        features: dict[str, dict[str, Any]] = {}  # landed ticket -> {"feature": its feature}, on a feature map
+        self.review_asked = {m: keys for m, keys in self.review_asked.items() if m in by_feature}
+        for m, items in by_feature.items():
+            got, names, waits = self._due_features(m, items, types, covered, q["paused"], now and only in (None, m))
+            groups.update(got)
+            alone.update({k: m for k in got if k != m})
+            features.update({k: {"feature": name} for k, name in names.items()})
+            landed[m] = [i["key"] for i in items if i["key"] in names and i["state"] == "landed"]
+            holds.update(waits)
         for m in [m for m in self.counter_waits if m not in groups]:  # its review started, or its map is busy again
             del self.counter_waits[m]
         started = []
@@ -3012,7 +3089,7 @@ class Supervisor:
             return started  # nothing is due, or the tickets could not be read: tried again at the next look
         by = {sbqueue.key(t): t for t in rows}
         for m, group in groups.items():
-            if only is not None and m != only:
+            if only is not None and alone.get(m, m) != only:
                 continue
             if any(by.get(i["key"]) and self.runner.rebuild.busy(by[i["key"]]["repo"]) for i in group):
                 continue  # the hub is about to restart on new code: no review starts on code it has not loaded
@@ -3035,10 +3112,11 @@ class Supervisor:
                 entries.append((item, self._review_run(item, row), item.get("commit")))
             if not entries:
                 continue
-            pick = self._review_pick(m, entries, now)
+            pick = self._review_pick(m, entries, now or any(
+                i["key"] in self.review_asked.get(m, ()) for i, _, _ in entries))
             if pick is None:
                 until = self.counter_waits[m] + hub_agents.COUNTER_WAIT
-                holds.update({i["key"]: {"counter_until": until} for i, _, _ in entries})
+                holds.update({i["key"]: {**features.get(i["key"], {}), "counter_until": until} for i, _, _ in entries})
                 continue  # it waits for another program than the one that built the work (ticket 290)
             play = self._play_plan(m, entries)  # takes no lock: each of its plays does, for that play alone
             if play and pick["kind"] != "claude":  # ruling on 290: only the reading moves; Claude plays the build
@@ -3064,20 +3142,21 @@ class Supervisor:
             rv["note"] = pick["note"]
             self.counter_waits.pop(m, None)
             self.reviews[m] = rv
-            started.append(m)
+            started.append(alone.get(m, m))
             # its process on record, as a worker's: a hub that restarts while it runs adopts it (_adopt_reviews)
             pid = getattr(rv["p"], "pid", None)
             record = {"pid": pid, "pid_start": hub_agents._proc_start(pid) if pid else None, "agent": rv["agent"],
                       "log": rv["log"], "start": rv["start"], "limit": rv["limit"], "fit": rv.get("fit"),
-                      "at": rv["at"], "tree": rv.get("tree"), "repo": rv.get("repo")}
+                      "at": rv["at"], "tree": rv.get("tree"), "repo": rv.get("repo"),
+                      **({"unit": m} if m in alone else {})}
             for item, _, _ in entries:
                 self._update(item["key"], state="review", review=rv["files"][item["key"]], review_run=record,
                              note=pick["note"], drop=("review_hold",))
             # tickets of the map that landed after this look wait for this review
-            holds.update({key: {"reviewing": True} for key in landed.get(m, ())
+            holds.update({key: {**features.get(key, {}), "reviewing": True} for key in landed.get(m, ())
                           if key not in rv["keys"]})
         self._say_holds(holds)
-        return sorted(started)
+        return sorted(set(started))
 
     def _review_pick(self, m: str, entries: Sequence[tuple[Item, Run, str | None]], now: bool) -> dict[str, Any] | None:
         """The agent a map's review starts on (ticket 290): an installed agent of another program than the one that
@@ -3495,14 +3574,15 @@ class Supervisor:
         """Name each wave (ticket 275) among the queued tickets not started yet: the tickets of one map linked by
         blocked-by into one chain get `wave`, their keys in order, and land together. A ticket with no link to another
         queued one gets nothing and runs as it always did; so does a bundle, a stack layer, a Unity ticket, a research
-        ticket, a retry or a chat's, which have landings of their own. Called with the hub's lock held."""
+        ticket, a retry or a chat's, which have landings of their own, and every ticket of a map set `gate=feature`
+        (ticket 375). A wave named before that setting ends as one. Called with the hub's lock held."""
         fresh = {i["key"] for i in items if i["kind"] == "ticket" and i["state"] == "queued" and not i.get("wave")
                  and not any(i.get(f) for f in ("bundle", "tree", "from_chat", "from_bundle", "integrate_only", "redo",
                                                 "resume", "retry", "tries"))}
         queued = {i["key"] for i in items if i["kind"] == "ticket" and i["state"] == "queued"}
 
         def ok(t: Row) -> bool:
-            return (not sbqueue.layer_of(t) and not t.get("bundle") and t.get("type") not in sbqueue.WAVE_NOT + sbqueue.JUDGED_FIRST
+            return (not sbqueue.layer_of(t) and not t.get("bundle") and not t.get("gate") and t.get("type") not in sbqueue.WAVE_NOT + sbqueue.JUDGED_FIRST
                     and not self.kinds.of(t.get("repo")).stage(t.get("repo")) and sbqueue.key(t) in by)  # pyright: ignore[reportArgumentType]  # a ticket row the queue can start has its repo
         for chain in sbqueue.waves(list(rows), fresh & set(by), ok):
             if all(k in queued for k in chain):
@@ -3622,8 +3702,7 @@ class Supervisor:
                 self.hub._sync_maps(q)
             running = [i for i in q["items"] if i["state"] == "running"]
             # not judged yet: no longer holds anything, but a research or gate ticket holds until judged
-            landed = {i["key"] for i in q["items"] if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))
-                      and not sbqueue.wave_waits(i)}  # a wave member waits for its own review first (ticket 275)
+            landed = {i["key"] for i in q["items"] if sbqueue.frees_next(i, by.get(i["key"]))}  # a wave member waits for its own review first (ticket 275)
             load, par = self._load(running), {}
             busy = {}  # repo -> the paths of each worktree ticket running in it; None for one in the checkout itself
             aside = {}  # repo -> those a merge fixer has now: their files stay taken, their place is free (ticket 344)
@@ -3854,8 +3933,7 @@ class Supervisor:
             items = q["items"]
             running = [i for i in items if i["state"] == "running"]
             held = [i for i in items if i["state"] in hub_base.BUSY]  # a repo is held while its tickets are checked or land too
-            landed = {i["key"] for i in items if i["state"] == "landed" and sbqueue.frees_on_landing(by.get(i["key"]))
-                      and not sbqueue.wave_waits(i)}
+            landed = {i["key"] for i in items if sbqueue.frees_next(i, by.get(i["key"]))}
             load, par, repos = self._load(running), {}, {}
 
             def at_once(repo: str | None) -> int:

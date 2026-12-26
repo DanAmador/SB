@@ -5,14 +5,23 @@ up with merge commits, as the hub's merge up leaves it. GitHub is a fake `gh` th
 GraphQL API returned for monorepo PRs on 2026-12-02 (thread and comment keys, CodeRabbit's markup in
 fixtures/reviews/coderabbit-comment.md with the wording replaced); each comment's diffHunk is cut from the real
 `git diff` of its PR, as GitHub cuts it, at the commented line.
+
+FeatureReviewTest (ticket 375): what one review holds, and when it starts, on a map set `gate=feature`. The rows are
+the ones sbmap makes from a real vault with that setting; the queue and the review start are the hub's own, in memory.
 """
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from unittest import mock
 
 from helpers import VaultCase
+from test_hub_runner import ReviewUnitCase, sbmap_in_process
+import hub_base
+import sbqueue
 
 MAP = "repo/stack"
 FIXTURES = Path(__file__).parent / "fixtures" / "reviews"
@@ -219,6 +228,205 @@ class Reviews(VaultCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("has no stack", r.stdout)
         self.assertFalse(self.gh_log.exists())  # GitHub not even read
+
+
+ONE = "repo/one"
+
+
+class FeatureReviewTest(ReviewUnitCase):
+    """repo/one is set gate=feature: 1-3 are the bundle "door", 4 the bundle "roof", 5 research, 6 says gate=ticket, 7 is
+    an architecture ticket, 8-15 are in no bundle. repo/two (16, 17) is an ordinary map; 17 says gate=ticket."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.vault_root = root = Path(tmp.name).resolve()
+        with mock.patch.dict(os.environ, cls.env()):
+            (root / "Vault" / "wayfinder").mkdir(parents=True)
+            for m, count in ((ONE, 15), ("repo/two", 2)):
+                (root / m).mkdir(parents=True)
+                cls.sb("init", m, "--title", m, "--why", "W.", "--destination", "D.", "--repo", str(root / m))
+                for n in range(count):
+                    cls.sb("new", m, "--title", "{} part {}".format(m, n), "--why", "B.", "--done-when",
+                           "1. Command: the test works.", "--paths", "p{}/".format(n), "--no-sync")
+            for n in (1, 2, 3):
+                cls.sb("set", ONE, str(n), "bundle=door", "position={}".format(n), "--no-sync")
+            cls.sb("set", ONE, "4", "bundle=roof", "position=1", "--no-sync")
+            cls.sb("set", ONE, "5", "type=research", "--no-sync")
+            cls.sb("set", ONE, "6", "gate=ticket", "--no-sync")
+            cls.sb("set", ONE, "7", "type=architecture", "--no-sync")
+            cls.sb("set", "repo/two", "17", "gate=ticket", "--no-sync")
+            cls.sb("mapset", ONE, "gate=feature")
+            cls.ROWS = json.loads(cls.sb("tickets", "--json"))
+
+    @classmethod
+    def env(cls):
+        return {"SB_VAULT": str(cls.vault_root / "Vault"), "HOME": str(cls.vault_root), "PATH": "/usr/bin:/bin"}
+
+    @staticmethod
+    def sb(*a):
+        code, out, err = sbmap_in_process(*a)
+        if code:
+            raise AssertionError("sbmap {}\n{}{}".format(" ".join(a), out, err))
+        return out
+
+    def keys(self, *nums):
+        return ["{}#{}".format(ONE, n) for n in nums]
+
+    def look(self):
+        """One look at what is due: the reviews it started."""
+        before = len(self.started)
+        self.sup._start_reviews()
+        return self.keys_started()[before:]
+
+    def hold(self, n):
+        return self.item("{}#{}".format(ONE, n)).get("review_hold")
+
+    def end_review(self, m=ONE):
+        for key in self.sup.reviews.pop(m)["keys"]:
+            self.sup._update(key, state="done")
+
+    def test_the_rows_carry_the_setting_and_only_on_a_map_that_has_it(self):
+        gates = {sbqueue.key(r): r.get("gate") for r in self.rows}
+        self.assertEqual([gates[k] for k in self.keys(1, 5, 6, 8)], ["feature", "feature", "ticket", "feature"])
+        self.assertEqual([gates["repo/two#16"], gates["repo/two#17"]], [None, None])
+
+    def test_one_review_for_a_finished_bundle_of_three_and_none_while_a_mate_is_at_work(self):
+        self.landed(ONE, 1, 2)
+        self.add(ONE + "#3", "running")
+        self.add(ONE + "#8", "queued")  # another feature's: neither counted nor waited for
+        self.assertEqual(self.look(), [])
+        self.assertEqual([self.hold(1), self.hold(2)], [{"feature": "door", "running": 1}] * 2)
+        self.sup._update(ONE + "#3", state="landed", landed_at=self.clock.t, commit="c" * 40, checked="")
+        self.assertEqual(self.look(), [self.keys(1, 2, 3)])
+        self.assertEqual(self.look(), [])
+        self.assertEqual({self.state_of(k) for k in self.keys(1, 2, 3)}, {"review"})
+
+    def test_a_queued_mate_holds_it_and_a_failed_or_skipped_one_does_not(self):
+        self.landed(ONE, 1)
+        self.add(ONE + "#2", "queued")
+        self.add(ONE + "#3", "failed")
+        self.assertEqual(self.look(), [])
+        self.assertEqual(self.hold(1), {"feature": "door", "queued": 1})
+        self.sup._update(ONE + "#2", state="skipped")
+        self.assertEqual(self.look(), [self.keys(1)])
+
+    def test_three_hours_after_the_first_landed_it_starts_with_a_mate_still_at_work(self):
+        self.landed(ONE, 1)
+        self.clock.t += 3600
+        self.landed(ONE, 2)
+        self.add(ONE + "#3", "running")
+        self.clock.t += 2 * 3600 - 60
+        self.assertEqual(self.look(), [])  # over the hour an ordinary map waits
+        self.clock.t += 60
+        self.assertEqual(self.look(), [self.keys(1, 2)])
+
+    def test_tickets_outside_a_bundle_go_six_at_a_time_in_the_order_they_landed(self):
+        for ago, n in enumerate((8, 9, 10, 11, 12), 1):
+            self.landed(ONE, n, ago=ago)
+        self.add(ONE + "#14", "queued")
+        self.assertEqual(self.look(), [])  # five, over the four an ordinary map waits for
+        self.landed(ONE, 13, 15, ago=0)
+        self.assertEqual(len(self.keys(8, 9, 10, 11, 12, 13)), hub_base.FEATURE_TICKETS)
+        self.assertEqual(self.look(), [self.keys(12, 11, 10, 9, 8, 13)])
+        self.assertEqual(self.hold(15), {"feature": sbqueue.LOOSE, "reviewing": True})
+        self.end_review()
+        self.assertEqual(self.look(), [])  # a new count, a new three hours
+        self.assertEqual(self.hold(15), {"feature": sbqueue.LOOSE, "queued": 1})
+
+    def test_one_review_holds_one_feature_and_the_others_say_which_is_theirs(self):
+        self.landed(ONE, 4, ago=1)
+        self.landed(ONE, 1, 2, 3, ago=5)
+        self.assertEqual(self.look(), [self.keys(1, 2, 3)])
+        self.assertEqual(self.hold(4), {"feature": "roof", "reviewing": True})
+        self.assertEqual(self.look(), [])
+        self.end_review()
+        self.assertEqual(self.look(), [self.keys(4)])
+
+    def test_when_the_run_ends_a_feature_with_tickets_left_in_the_line_is_reviewed(self):
+        self.landed(ONE, 1)
+        self.add(ONE + "#2", "queued", night=None)  # in the line, in no run
+        self.assertEqual(self.look(), [self.keys(1)])
+
+    def test_a_research_an_architecture_and_a_gate_ticket_one_are_judged_at_once_and_alone(self):
+        self.landed(ONE, 1)
+        self.add(ONE + "#2", "running")
+        self.landed(ONE, 5, 6, 7)
+        self.assertEqual(sorted(self.look()), [self.keys(5), self.keys(6), self.keys(7)])
+        self.assertEqual(self.state_of(ONE + "#1"), "landed")
+        self.sup._update(ONE + "#2", state="failed")
+        self.assertEqual(self.look(), [self.keys(1)])  # beside the three that still run
+        self.assertEqual({k: self.item(k)["review_run"].get("unit") for k in self.keys(1, 5)},
+                         {ONE + "#1": None, ONE + "#5": ONE + "#5"})
+
+    def test_a_gate_ticket_one_at_work_holds_no_feature(self):
+        self.landed(ONE, 8)
+        self.add(ONE + "#6", "running")
+        self.assertEqual(self.look(), [self.keys(8)])
+
+    def test_review_now_starts_at_once_and_the_other_features_follow_one_by_one(self):
+        self.landed(ONE, 1, ago=5)
+        self.landed(ONE, 8, ago=1)
+        self.add(ONE + "#2", "running")
+        self.add(ONE + "#9", "queued")
+        self.assertEqual(self.look(), [])
+        self.assertEqual(self.sup.review_now(ONE), [ONE])
+        self.assertEqual(self.keys_started(), [self.keys(1)])
+        self.assertEqual(self.look(), [])
+        self.end_review()
+        self.assertEqual(self.look(), [self.keys(8)])
+        self.landed(ONE, 10)
+        self.end_review()
+        self.assertEqual(self.look(), [])  # it landed after the asking
+
+    def test_what_is_judged_already_makes_no_review_due_and_a_changed_list_stays_parked(self):
+        self.landed(ONE, 1)
+        self.sup._update(ONE + "#1", unclosed=True)
+        self.landed(ONE, 2)
+        self.sup._update(ONE + "#2", done_when_changed={"why": "x"})
+        self.assertEqual(self.look(), [])
+        self.landed(ONE, 3)
+        self.assertEqual(self.look(), [self.keys(3)])
+
+    def test_clearing_the_setting_returns_the_map_to_todays_rules(self):
+        self.landed(ONE, 1, 4)
+        self.add(ONE + "#2", "running")
+        self.look()
+        self.assertEqual(self.hold(4), None)  # the roof's review runs
+        self.end_review()
+        with mock.patch.dict(os.environ, self.env()):
+            self.sb("mapset", ONE, "gate=")
+            self.addCleanup(self.on_again)
+            self.rows = json.loads(self.sb("tickets", "--json"))
+        self.assertEqual({r.get("gate") for r in self.rows}, {None})
+        self.hub._tcache = (self.clock.t, self.rows)
+        self.assertEqual(self.look(), [])
+        self.assertEqual(self.hold(1), {"running": 1})
+        self.landed(ONE, 6, 8, 9)
+        self.assertEqual(self.look(), [self.keys(1, 6, 8, 9)])  # four landed, whatever their feature
+
+    def on_again(self):
+        with mock.patch.dict(os.environ, self.env()):
+            self.sb("mapset", ONE, "gate=feature")
+
+    def test_any_other_value_is_refused_and_leaves_the_notes_as_they_were(self):
+        with mock.patch.dict(os.environ, self.env()):
+            before = self.sb("tickets", "--json")
+            for args in (("mapset", ONE, "gate=bundle"), ("set", ONE, "1", "gate=feature", "--no-sync")):
+                code, _, err = sbmap_in_process(*args)
+                self.assertNotEqual(code, 0, args)
+                self.assertIn("gate", err)
+            self.assertEqual(self.sb("tickets", "--json"), before)
+            self.sb("mapset", "repo/two", "gate=ticket")
+            self.addCleanup(self.two_off)
+            self.assertEqual({r.get("gate") for r in json.loads(self.sb("tickets", "--json"))
+                              if r["map"] == "repo/two"}, {None})
+
+    def two_off(self):
+        with mock.patch.dict(os.environ, self.env()):
+            self.sb("mapset", "repo/two", "gate=")
 
 
 if __name__ == "__main__":

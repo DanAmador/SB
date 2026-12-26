@@ -261,6 +261,29 @@ def frees_on_landing(t):
     return t is None or t.get("type") not in JUDGED_FIRST
 
 
+# ---- features (ticket 375): on a map set `gate=feature` (its rows carry `gate`) one review judges a feature's landed
+# tickets together, and what comes after a landed ticket never waits for that review ----
+JUDGED_ALONE = ("research", "architecture")  # on such a map these are judged at once, each in a review of its own
+LOOSE = "tickets outside a bundle"  # the feature of a ticket with no bundle
+
+
+def feature_of(t):
+    """The feature ticket row `t` of a `gate=feature` map is reviewed with: its bundle's name, or LOOSE (also with no
+    row). None for one judged alone, at once: a research or architecture ticket, or one with its own `gate=ticket`."""
+    if t is not None and (t.get("gate") == "ticket" or t.get("type") in JUDGED_ALONE):
+        return None
+    return (t or {}).get("bundle") or LOOSE
+
+
+def frees_next(item, t):
+    """True when queue item `item` (row `t`) no longer holds what waits on it: it landed, and it is not a kind whose
+    verdict counts first (frees_on_landing) nor a wave's held member. On a `gate=feature` map it stays so while its
+    review runs, or waits to run again."""
+    landed = item["state"] == "landed" or bool((t or {}).get("gate")) and (
+        item["state"] == "review" or item["state"] == "recheck" and item.get("checked") is not None)
+    return landed and frees_on_landing(t) and not wave_waits(item)
+
+
 # ---- waves (ticket 275): the queued tickets of one map linked by blocked-by into one chain land together. Each is
 # built on the work of the one before and checked alone, but none lands until the chain's last has passed its checks;
 # each has its own review, started when its own work is done. A member that passed its checks and waits for the rest

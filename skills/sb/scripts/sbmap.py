@@ -118,10 +118,13 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         ticket properties (status, type, claimed_by, ...)
     sbmap.py mapset   <map> key=value ...
                                         map properties (checks="cmd one; cmd two"; stack="base,mid,top": a
-                                        stack of git branches, bottom to top, each merged into the next);
+                                        stack of git branches, bottom to top, each merged into the next;
+                                        gate=feature: one review judges a whole bundle, and no ticket waits
+                                        for a review; gate=ticket, or empty, turns it off);
                                         `set` also takes tier=small|fast|smart (or haiku|sonnet|opus), checks="..." and layer=<branch>
                                         (one of the map's stack; empty: none) on a ticket
-                                        and names=a,b (as --names; empty drops it)
+                                        and names=a,b (as --names; empty drops it) and gate=ticket (on a
+                                        gate=feature map this ticket is reviewed alone; empty drops it)
     sbmap.py claim    <map> <NNN> --by "<session or harness/model>" [--no-sync]
     sbmap.py block    <map> <NNN> <refs, comma separated: numbers, map folder names, or none> [--no-sync]
                                         a map is every open or claimed ticket of it; a link that closes a
@@ -227,8 +230,8 @@ SHAPES = {  # mermaid node shape per ticket type
 TICKET_KEYS = ["wayfinder", "operonId", "number", "title", "why", "project", "aliases", "status", "type",
                "priority", "tier", "check", "ruling", "created", "filed_during", "completed", "review", "review_note",
                "map", "blocked_by", "claimed_by", "bundle", "bundle_position",
-               "paths", "paths_from", "names", "layer", "repo", "commit", "ref", "pr", "github", "tags"]
-MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "github", "tags"]
+               "paths", "paths_from", "names", "layer", "gate", "repo", "commit", "ref", "pr", "github", "tags"]
+MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "gate", "github", "tags"]
 # Operon's priorities are letters, S highest, C its default; sbmap takes either the letter or a word
 OPERON_PRIORITIES = ("S", "A", "B", "C", "D", "E", "F")
 PRIORITY_WORDS = {"urgent": "S", "critical": "S", "high": "A", "normal": "C", "medium": "C", "low": "E",
@@ -258,6 +261,7 @@ def hub_tier(value):
     """Translate a ticket's tier to the hub's word (`haiku`/`sonnet`/`opus`)."""
     return TIER_HUB[read_tier(value)]
 CHECKERS = ("tests", "owner")  # who can tell it is done: a command a worker runs, or the owner (never a worker)
+MAP_GATES = ("feature", "ticket")  # what one review of the map judges (ticket 375); ticket, or none: as every other map
 REVIEWS = ("met", "partly", "not met", "skipped")  # the second pass's verdict; skipped: closed without one
 REVIEWED_TYPES = ("task", "prototype")  # the types a second pass judges; the others close without one
 
@@ -2276,6 +2280,12 @@ def cmd_set(args):
             if not v:
                 props.pop("layer", None)
                 continue
+        if k == "gate":
+            v = v.strip()  # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]  # a key=value argument is text
+            if not v:
+                props.pop("gate", None)
+                continue
+            one_of("gate", v, ("ticket",))
         props[k] = v
     curr_wf = OPERON_TO_WF_STATUS.get(str(props.get("status", "")).lower(), str(props.get("status", "")).lower())
     if curr_wf != "claimed":
@@ -3491,8 +3501,10 @@ def cmd_mapset(args):
     props = dict(m.props)
     for kv in args[1:]:
         k, _, v = kv.partition("=")
-        props[k] = split_checks(v) if k == "checks" else split_list(v) if k == "stack" else v
-        if k == "stack" and not props[k]:
+        if k == "gate" and v.strip():
+            v = one_of("gate", v.strip(), MAP_GATES)
+        props[k] = split_checks(v) if k == "checks" else split_list(v) if k == "stack" else v.strip() if k == "gate" else v
+        if k in ("stack", "gate") and not props[k]:
             del props[k]
     m.save(props, m.body)
     print(f"{m.folder.name}: " + ", ".join(args[1:]))
@@ -4030,6 +4042,14 @@ def digest_text(m, limit=DIGEST_MAX):
     return "\n".join([ln.rstrip() for ln in text.splitlines() if ln.strip()][:limit])
 
 
+def gate_of(m, t):
+    """What the review of ticket `t` holds on a map set `gate=feature`: "feature", or "ticket" when the ticket says so
+    itself; None on every other map, whatever the ticket says (ticket 375)."""
+    if m.props.get("gate") != "feature":
+        return None
+    return "ticket" if t.props.get("gate") == "ticket" else "feature"
+
+
 def queue_rows(m):
     """The open and claimed tickets of map `m`, as the facts a queue decides on; none for a closed map."""
     if m.archived or m.status == "resolved":
@@ -4066,6 +4086,7 @@ def queue_rows(m):
             "repo": str(m.props.get("repo", "")), "file": str(t.path),
             "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
             "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body) + names_no_paths(t),
+            **({"gate": gate_of(m, t)} if gate_of(m, t) else {}),
             "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
     return rows
 
