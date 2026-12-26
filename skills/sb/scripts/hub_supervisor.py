@@ -3360,7 +3360,8 @@ class Supervisor:
                     raise OSError("the fix ticket could not be read back: " + hub_base.firstline(said[2] or said[1]))
                 self._queue_first(sbqueue.key(fix))
             except Exception:  # left open it would be built beside the second tries of the same lines
-                num = fix["num"] if fix else Path(said[1].strip()).name[:3] if said[0] == 0 else None  # `new` prints its file
+                file = re.match(r"\d+", Path(said[1].strip()).name) if said[0] == 0 else None  # `new` prints its file
+                num = fix["num"] if fix else file and file.group()
                 if num:
                     self.sbmap("set", m, "{:03d}".format(int(num)), "status=out-of-scope")
                 raise

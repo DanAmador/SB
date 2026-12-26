@@ -585,8 +585,8 @@ class FeatureFixTest(ReviewUnitCase):
                     self.assertEqual(self.item("{}#{}".format(ONE, n))["redo"]["findings"], self.LINES[n])
                     self.assertNotIn("moved to #", self.note(n))
 
-    def test_a_ticket_that_was_written_but_not_read_back_is_taken_off(self):
-        self.review(self.LINES, 1, 2, 3)
+    def unread_end(self):
+        """The review ends, and the one read right after the fix ticket was written fails."""
         real, broke = self.read, []
 
         def once():
@@ -597,8 +597,29 @@ class FeatureFixTest(ReviewUnitCase):
         self.read = once
         self.end()
         self.read = real
+        self.assertEqual(broke, [1])
+
+    def test_a_ticket_that_was_written_but_not_read_back_is_taken_off(self):
+        self.review(self.LINES, 1, 2, 3)
+        self.unread_end()
         self.assertEqual(sorted(self.open()), [1, 2, 4, 5])
         self.assertIn("status: Project.Dropped", self.note(6))
+
+    def test_one_with_a_four_digit_number_is_taken_off_and_no_other_ticket(self):
+        issues = Path(os.environ["SB_VAULT"]) / "wayfinder" / ONE / "issues"
+        for old, new in ((4, 118), (5, 1180)):
+            path = next(issues.glob("{:03d} *.md".format(old)))
+            path.rename(path.with_name("{} Part {}.md".format(new, old)))
+        self.hub._fresh_tickets()
+        self.assertEqual(sorted(self.open()), [1, 2, 3, 118, 1180])
+        self.review(self.LINES, 1, 2, 3)
+        self.unread_end()
+        self.assertEqual(sorted(self.open()), [1, 2, 118, 1180])  # #1181 alone is dropped, #118 is left as it was
+        self.assertIn("status: Project.Dropped", self.note(1181))
+        self.assertNotIn("Project.Dropped", self.note(118))
+        self.assertEqual(sorted(self.queued()), [1, 2])
+        for n in (1, 2):
+            self.assertEqual(self.item("{}#{}".format(ONE, n))["redo"]["findings"], self.LINES[n])
 
     def test_nothing_to_fix_makes_no_ticket(self):
         self.review({}, 1, 2, 3, fit=self.FINE)
