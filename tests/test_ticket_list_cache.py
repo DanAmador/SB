@@ -110,6 +110,19 @@ class NotesOpenedTest(VaultCase):
         self.assertIn("Fourth", self.titles())
         self.assertEqual(self.read_ok(), [])
 
+    def test_the_minutes_worked_are_read_from_a_note_the_cache_already_holds(self):
+        def minutes():
+            return [t["run_minutes"] for t in json.loads(self.count("--map", "repo/one")[0])["tickets"]]
+        self.assertEqual(minutes(), [None, None, None])
+        self.assertIn(str(os.path.realpath(self.note(1))), self.caches()[0].read_text(), "the cache holds the note")
+        self.sb("spend", "repo/one", "1", "run_minutes=12.5", "tries=1")
+        self.assertEqual(minutes(), [12.5, None, None])
+        self.assertEqual(self.read_ok("--map", "repo/one"), [], "from the cache, and the same as with none")
+        self.assertEqual(minutes(), [12.5, None, None])
+        p = self.note(2)
+        p.write_text(p.read_text().replace("number: 2\n", "number: 2\nrun_minutes: nan\n"))
+        self.assertEqual(minutes(), [12.5, None, None], "no number: none, and the answer stays JSON")
+
     def test_an_edit_that_keeps_size_and_mtime_is_seen(self):
         self.read_ok()
         p = self.note(2)

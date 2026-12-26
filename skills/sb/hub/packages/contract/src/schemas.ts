@@ -1149,6 +1149,9 @@ export const MapTicket = z.strictObject({
   why: z.string(),
   priority: z.string().nullable(),
   tier: z.string(),
+  /** The minutes worked on it that are on its note (`sbmap spend`); null when the note has none. Absent from an
+   * older sbmap. What is not on the note yet is added by the page (lib/work.ts). */
+  run_minutes: z.number().nullable().optional(),
   /** The bundle (2 to 4 tickets one worker runs together) this ticket is in and its 1-based place; null when none. */
   bundle: z.string().nullable().optional(),
   position: z.number().int().nullable().optional(),
