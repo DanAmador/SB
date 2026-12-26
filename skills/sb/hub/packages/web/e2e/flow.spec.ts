@@ -5,12 +5,15 @@ test.beforeEach(async ({ request }) => {
   await request.post("/api/__restore");
 });
 const dock = (page: Page) => page.getByTestId("flow-dock");
+const card = (page: Page, map: string) => page.getByTestId("night-graph").locator(`[data-testid="map-card"][data-map="${map}"]`);
+/** The live run with the demo board's map open: the steps layout of its tickets. */
+const BOARD = "/next/?view=run&fm=demo%2Fboard";
 const box = (page: Page, title: string) => page.getByTestId("night-graph").locator(".react-flow__node-box").filter({ hasText: title });
 
 test("the panel says which agent runs, ran and reviewed what; Highlight lights only its boxes", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto("/next/?view=run");
+  await page.goto(BOARD);
   const now = dock(page).locator("ul[aria-label$=' works on']");
   await expect(now.locator("button[data-key]")).toHaveCount(3);
   const agent = dock(page).getByTestId("crew-agent").filter({ hasText: "Run the board against the real hub" });
@@ -29,7 +32,7 @@ test("the panel says which agent runs, ran and reviewed what; Highlight lights o
 });
 
 test("a box opens its ticket beside the graph; another box switches it; the arrows step through what runs; Escape goes back to the agents", async ({ page }) => {
-  await page.goto("/next/?view=run");
+  await page.goto(BOARD);
   await box(page, "Run the board against the real hub").locator("button").first().click();
   const ticket = page.getByTestId("docked-ticket");
   await expect(ticket).toContainText("Run the board against the real hub");
@@ -54,7 +57,7 @@ test("a box opens its ticket beside the graph; another box switches it; the arro
 
 test("on a narrower screen a box opens the sheet, and the agents fold above the graph", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 800 });
-  await page.goto("/next/?view=run");
+  await page.goto(BOARD);
   await expect(page.getByTestId("crew-fold")).toBeVisible();
   await expect(dock(page)).toHaveCount(0);
   await box(page, "Run the board against the real hub").locator("button").first().click();
@@ -67,7 +70,7 @@ for (const scheme of ["light", "dark"] as const) {
     test.slow();
     const { default: AxeBuilder } = await import("@axe-core/playwright");
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-    await page.goto("/next/?view=run");
+    await page.goto(BOARD);
     await expect(dock(page).getByTestId("crew-agent").first()).toBeVisible();
     for (const what of ["agents", "ticket"]) {
       if (what === "ticket") {
@@ -83,14 +86,15 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("the graph opens by steps: each ticket below what it waits for, its time on its box, arrows clear of the boxes; pointing at one lights its chain", async ({ page }) => {
+test("the graph opens by steps: each ticket below what it waits for, its time on its box, arrows clear of the boxes; pointing at one lights its chain", async ({ page, request }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto("/next/?view=run");
+  await request.post("/api/__many"); // a map whose own tickets wait for each other
+  await page.goto("/next/?view=run&fm=shop%2Fbasket");
   const g = page.getByTestId("night-graph");
   await expect(g.getByTestId("night-step").filter({ hasText: "Step 1" }).first()).toBeAttached();
-  await expect(g.locator(".react-flow__node-box")).toHaveCount(7);
-  await expect(box(page, "Run the board against the real hub").getByTestId("box-time")).toContainText("since ");
+  await expect(g.locator(".react-flow__node-box")).toHaveCount(5); // the basket's tickets of the run, not the other eleven maps'
+  await expect(box(page, "basket, part 2").getByTestId("box-time")).toContainText("since ");
   // every arrow points down: its box sits lower than the one it comes from
   const edges = g.locator(".react-flow__edge");
   await expect(edges.first()).toBeAttached();
@@ -111,10 +115,113 @@ test("a browser that kept the old Vertical choice opens by steps; Settings still
   await page.addInitScript(() => { if (sessionStorage.getItem("seen") === null) { sessionStorage.setItem("seen", "1"); localStorage.setItem("sbhub.graphLayout", "vertical"); } });
   await page.goto("/next/?view=run");
   const g = page.getByTestId("night-graph");
-  await expect(g.getByTestId("night-step").first()).toBeAttached();
+  await expect(g.getByTestId("map-card")).toHaveCount(2);
   await page.getByRole("button", { name: /settings/i }).click();
   await page.getByRole("radio", { name: /^Vertical/ }).click();
   await page.keyboard.press("Escape");
   await expect(g.locator(".react-flow__node-now")).toHaveCount(1);
   await expect(g.getByTestId("night-step")).toHaveCount(0);
+  await expect(g.getByTestId("map-card")).toHaveCount(0);
+});
+
+test.describe("the run opens on one card per map", () => {
+  const keys = (page: Page) => page.getByTestId("night-graph").locator(".react-flow__node-box").evaluateAll((els) => els.map((e) => e.getAttribute("data-id") ?? "").sort());
+  const BOARDS = ["demo/board#3", "demo/board#5", "demo/board#6", "demo/board#7", "demo/board#8"];
+
+  test("a click on a card opens that map's tickets alone; a reload keeps them; Back and All maps show the cards", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.goto("/next/?view=run");
+    const g = page.getByTestId("night-graph");
+    await expect(g.getByTestId("map-card")).toHaveCount(2);
+    await expect(g.locator(".react-flow__node-box")).toHaveCount(0);
+    await expect(card(page, "demo/board")).toContainText("1 of 5 done");
+    await expect(card(page, "demo/board").getByTestId("card-bar")).toHaveCount(5);
+    // the shop's ticket 3 waits for the board's ticket 7
+    await expect(g.locator(".react-flow__edge")).toHaveCount(1);
+    await expect(g.locator(".react-flow__edge")).toHaveAttribute("data-id", "demo/board>other/site");
+
+    await card(page, "demo/board").click();
+    await expect(page).toHaveURL(/fm=demo%2Fboard/);
+    await expect(g.getByTestId("open-map")).toContainText("The demo board");
+    await expect(g.locator(".react-flow__node-box")).toHaveCount(5);
+    expect(await keys(page)).toEqual(BOARDS);
+    await page.reload();
+    await expect(g.locator(".react-flow__node-box")).toHaveCount(5);
+    expect(await keys(page)).toEqual(BOARDS);
+    await page.goBack();
+    await expect(g.getByTestId("map-card")).toHaveCount(2);
+    await expect(page).not.toHaveURL(/fm=/);
+
+    await card(page, "other/site").click();
+    await expect(g.locator(".react-flow__node-box")).toHaveCount(2);
+    await g.getByRole("button", { name: "All maps" }).click();
+    await expect(g.getByTestId("map-card")).toHaveCount(2);
+    expect(errors).toEqual([]);
+  });
+
+  test("a link with an open ticket opens on that ticket's map, and closing the ticket stays there", async ({ page }) => {
+    await page.goto("/next/?view=run&t=other%2Fsite%233");
+    const g = page.getByTestId("night-graph");
+    await expect(page.getByTestId("docked-ticket")).toBeVisible();
+    await expect(g.getByTestId("open-map")).toContainText("The shop site");
+    expect(await keys(page)).toEqual(["other/site#3", "other/site#4"]);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("docked-ticket")).toHaveCount(0);
+    await expect(g.getByTestId("open-map")).toContainText("The shop site");
+  });
+
+  test("an ended run in History has the same two layers", async ({ page }) => {
+    await page.goto("/next/?view=history&night=n-old");
+    const g = page.getByTestId("night-graph");
+    await expect(g.getByTestId("map-card")).toHaveCount(2);
+    await card(page, "demo/board").click();
+    await expect(page).toHaveURL(/fm=demo%2Fboard/);
+    await expect(g.locator(".react-flow__node-box")).toHaveCount(1);
+    await page.goBack();
+    await expect(g.getByTestId("map-card")).toHaveCount(2);
+  });
+
+  for (const scheme of ["light", "dark"] as const) {
+    test(`twelve maps: every name and count is on its card, unlinked maps stand below, two that wait for each other share one arrow, pointing at a card fades the rest; axe (${scheme}); screenshots`, async ({ page, request }) => {
+      test.slow();
+      const { default: AxeBuilder } = await import("@axe-core/playwright");
+      await request.post("/api/__many");
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width: 1440, height: 1500 }); // tall enough that the whole run opens in view
+      await page.goto("/next/?view=run");
+      const g = page.getByTestId("night-graph");
+      await expect(g.getByTestId("map-card")).toHaveCount(12);
+      await expect(card(page, "shop/basket")).toContainText("Basket");
+      await expect(card(page, "shop/basket")).toContainText("1 of 5 done");
+      await expect(card(page, "shop/basket")).toContainText("1 active");
+      const y = async (map: string): Promise<number> => (await card(page, map).boundingBox())?.y ?? NaN;
+      for (const linked of ["shop/catalogue", "shop/delivery", "shop/help-desk"]) expect(await y("shop/print-labels")).toBeGreaterThan(await y(linked));
+      const both = g.locator('.react-flow__edge[data-id="shop/orders>shop/payments"], .react-flow__edge[data-id="shop/payments>shop/orders"]');
+      await expect(both).toHaveCount(1);
+      await expect(both.locator("path[marker-start][marker-end]")).toHaveCount(1);
+      await page.waitForTimeout(800);
+      const [canvas, ...cards] = await Promise.all([g.locator(".react-flow").boundingBox(), ...(await g.getByTestId("map-card").all()).map((c) => c.boundingBox())]);
+      if (canvas === null) throw new Error("no canvas");
+      for (const b of cards) {
+        expect(b?.x ?? 0).toBeGreaterThanOrEqual(canvas.x);
+        expect((b?.x ?? NaN) + (b?.width ?? NaN)).toBeLessThanOrEqual(canvas.x + canvas.width);
+        expect((b?.y ?? NaN) + (b?.height ?? NaN)).toBeLessThanOrEqual(canvas.y + canvas.height);
+        expect(b?.width ?? 0).toBeGreaterThanOrEqual(180); // of 240: the name reads at 12 px or more
+      }
+      await page.screenshot({ path: test.info().outputPath(`cards-${scheme}.png`) });
+      const r = await new AxeBuilder({ page }).analyze();
+      expect(r.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
+
+      await card(page, "shop/basket").hover();
+      await expect(card(page, "stock/old-barcodes")).toHaveClass(/opacity-25/);
+      await expect(card(page, "shop/catalogue")).not.toHaveClass(/opacity-25/);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: test.info().outputPath(`cards-pointed-${scheme}.png`) });
+      await card(page, "shop/basket").click();
+      await expect(g.locator(".react-flow__node-box")).toHaveCount(5);
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: test.info().outputPath(`opened-${scheme}.png`) });
+    });
+  }
 });

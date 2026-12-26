@@ -13,7 +13,7 @@ export const VIEWS = ["home", "run", "history"] as const;
 export type View = (typeof VIEWS)[number];
 export const DEFAULT_VIEW: View = "home";
 /** The link keys only the Run view reads: a link with one of them and no view opens Run, not Home. */
-const RUN_KEYS = ["rt", "sess", "project", "map", "mv", "ms", "ts", "tt", "tp", "sort", "page", "s"] as const;
+const RUN_KEYS = ["rt", "fm", "sess", "project", "map", "mv", "ms", "ts", "tt", "tp", "sort", "page", "s"] as const;
 
 /** The Run view's own tabs: the graph (the main one), what runs now, the night map by map, and the queue. */
 export const RUN_TABS = ["flow", "running", "maps", "queue"] as const;
@@ -24,6 +24,8 @@ export interface Link {
   readonly view: View;
   /** The Run view's open tab. The old ?view=queue lands on Queue, ?view=sessions on Running. */
   readonly rt: RunTab;
+  /** The map opened from its card in the run's graph (groupOf in nightGraphLayers.ts); "" shows the cards. */
+  readonly fm: string;
   /** The Queue's search words, and which open tickets. */
   readonly q: string;
   /** The sidebar's pick: a project, and one of its maps. Both empty is Everything. */
@@ -57,7 +59,7 @@ export interface Link {
   readonly page: string;
 }
 
-const KEYS = ["view", "rt", "q", "project", "map", "s", "t", "run", "night", "pic", "range", "out", "pics", "acct", "model", "sess", "mv", "ms", "ts", "tt", "tp", "sort", "page"] as const;
+const KEYS = ["view", "rt", "fm", "q", "project", "map", "s", "t", "run", "night", "pic", "range", "out", "pics", "acct", "model", "sess", "mv", "ms", "ts", "tt", "tp", "sort", "page"] as const;
 
 export function readLink(search: string): Link {
   const s = new URLSearchParams(search);
@@ -67,6 +69,7 @@ export function readLink(search: string): Link {
   return {
     view: v === "waits" ? "home" : v === "runs" || v === "queue" || v === "sessions" ? "run" : (VIEWS.find((x) => x === v) ?? (RUN_KEYS.some((k) => s.has(k)) ? "run" : DEFAULT_VIEW)),
     rt: RUN_TABS.find((x) => x === rt) ?? (v === "queue" ? "queue" : v === "sessions" ? "running" : DEFAULT_RUN_TAB),
+    fm: s.get("fm") ?? "",
     q: s.get("q") ?? "",
     project: s.get("project") ?? "",
     map: s.get("map") ?? "",
@@ -120,17 +123,20 @@ function subscribe(fn: () => void): () => void {
   };
 }
 
-export function setLink(change: Partial<Link>): void {
+/** Changes the link. `quiet` never adds a step for Back (the page settling its own address). */
+export function setLink(change: Partial<Link>, quiet = false): void {
   const now = link.get();
   // a new project drops the map, which belonged to the old one
   const pChanged = change.project !== undefined && change.project !== now.project && change.map === undefined;
   // a project or map picked on Home (the sidebar, the menu) is shown by Run: go there
   const picks = (change.project !== undefined && change.project !== "") || (change.map !== undefined && change.map !== "");
   const toRun = picks && change.view === undefined && now.view === "home" ? { view: "run" as const } : {};
-  const next: Link = { ...now, ...change, ...(pChanged ? { map: "" } : {}), ...toRun };
+  const to: Link = { ...now, ...change, ...(pChanged ? { map: "" } : {}), ...toRun };
+  // the map opened in the graph belongs to one run seen one way: another view, run, project or map starts at the cards
+  const next: Link = change.fm === undefined && (["view", "night", "project", "map"] as const).some((k) => to[k] !== now[k]) ? { ...to, fm: "" } : to;
   // Going somewhere (another view, opening a run, a ticket or a picture) is a step Back returns from; a filter is not.
   const opens = (k: "run" | "t" | "pic"): boolean => now[k] === "" && next[k] !== "";
-  const step = next.view !== now.view || next.rt !== now.rt || opens("run") || opens("t") || opens("pic");
+  const step = !quiet && (next.view !== now.view || next.fm !== now.fm || next.rt !== now.rt || opens("run") || opens("t") || opens("pic"));
   try {
     history[step ? "pushState" : "replaceState"](null, "", `${location.pathname}${writeLink(next)}${location.hash}`);
   } catch {

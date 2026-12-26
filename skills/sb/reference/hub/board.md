@@ -30,6 +30,17 @@ shows up to 3 thumbnails and the side panel shows all of them, videos with contr
 `GET /api/media?key=<item>&name=<file>`, which serves a name the item recorded from that folder alone (with
 byte ranges, so a phone plays the clips) and answers anything else with an empty 404.
 
+**The run's graph.** In the Steps layout, the default, Run > Flow opens on one card per map of the run, a frame
+per project: the map's name, its title, how many tickets are done of how many, how many are active (running, or
+in checks, landing or review), and a bar per ticket, step by step, in the colour of its state. An arrow says a
+ticket of one map waits for a ticket of another; two maps that wait for each other share one arrow with two
+heads; an arrow that a longer way already says is left out. Maps no arrow touches stand below the rest. The
+jobs of a project, which have no map, share a card. Pointing at a card lights its arrows and fades the rest. A
+click opens the map: its tickets by steps, alone, with **All maps** to go back up. The open map is `fm=<map>` in
+the page link, so a reload, Back and a shared link keep it; a link with an open ticket (`t=`) opens on that
+ticket's map. An ended run in History has the same two layers. The cards are worked out in
+`packages/web/src/lib/mapCards.ts`. Vertical and Horizontal (Settings) draw every ticket at once, as before.
+
 **Phone page.** `python3 scripts/sbhub_lan.py serve` (port 8766, every interface; the `sb-hub-lan` entry in
 `.claude/launch.json`) serves the same page read-only to a phone on the WiFi: `sbhub_lan.py url` prints its
 address, `http://<the machine's WiFi address>:8766/v/<token>/`. The token (32 characters, `$SB_HUB_HOME/lan-token`)

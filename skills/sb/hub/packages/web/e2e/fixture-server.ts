@@ -106,6 +106,43 @@ const bareRoute = (): unknown => {
   }, ctx));
 };
 
+/** A run of twelve maps in two projects, as a busy day leaves it (flow.spec's map cards): a chain, a fork, two maps that
+ * wait for each other, and four no other map holds. Each ticket: its state and what it waits for (a number in its own
+ * map, or a whole key). POST /api/__many swaps the run for it; __restore ends it. */
+type Many = readonly [QueueItem["state"], readonly (number | string)[]];
+const MANY: readonly (readonly [map: string, title: string, tickets: readonly Many[]])[] = [
+  ["shop/catalogue", "The catalogue every shop page reads", [["done", []], ["done", [1]], ["done", [1]], ["done", [2, 3]], ["done", [4]]]],
+  ["shop/basket", "The basket keeps what you put in it", [["done", ["shop/catalogue#5"]], ["running", [1]], ["queued", [2]], ["queued", [2]], ["queued", [3, 4]]]],
+  ["shop/search-page", "Search finds a product by what people call it", [["done", ["shop/catalogue#4"]], ["review", [1]], ["running", [1]], ["queued", [2, 3]]]],
+  ["shop/payments", "Pay by card, by bank and on delivery, and say plainly what went wrong when a payment does not go through", [["queued", ["shop/basket#5"]], ["queued", [1]], ["queued", [2, "shop/orders#1"]], ["queued", [3]]]],
+  ["shop/orders", "Orders tell where they are", [["queued", ["shop/basket#3"]], ["queued", [1, "shop/payments#2"]], ["queued", [2]]]],
+  ["shop/delivery", "Delivery picks a day and keeps it", [["queued", ["shop/orders#3"]], ["queued", [1]], ["queued", [1]]]],
+  ["shop/help-desk", "The help desk answers from the order", [["queued", ["shop/orders#3", "shop/search-page#4"]], ["queued", [1]]]],
+  ["shop/colour-names", "Colours have one name everywhere", [["done", []], ["failed", [1]]]],
+  ["shop/print-labels", "Labels print at the right size", [["done", []], ["done", []], ["done", [1, 2]]]],
+  ["stock/counting", "Count the shelves once a week", [["done", []], ["running", [1]], ["queued", [2]], ["queued", [3]]]],
+  ["stock/reorder", "Reorder before a shelf is empty", [["queued", ["stock/counting#4", "shop/orders#2"]], ["queued", [1]]]],
+  ["stock/old-barcodes", "Read the old barcodes too", [["queued", []], ["queued", []]]],
+];
+const partOf = (map: string, num: number): string => `${map.slice(map.indexOf("/") + 1).replace(/-/g, " ")}, part ${String(num)}`;
+const manyItems = (): Raw<QueueItem>[] => MANY.flatMap(([map, , tickets]) => tickets.map(([state], n) => ({
+  ...item(`${map}#${String(n + 1)}`, state), title: partOf(map, n + 1),
+  ...(state === "queued" ? {} : { started: start - 3000 + n * 400, run: RUN, log: `${RUN}/m.log` }), ...(state === "done" || state === "failed" ? { ended: start - 2700 + n * 400 } : {}),
+})));
+const manyRoute = (which: string): unknown => {
+  const at = MANY.find(([map]) => map === which);
+  if (at === undefined) return null;
+  const [map, title, tickets] = at;
+  const stateOf = (key: string): string => (queue.items.find((i) => i.key === key)?.state === "done" ? "resolved" : "open");
+  return MapRoute.parse(addLinks("GET /api/map", {
+    map, title: `Map: ${title}`, status: "open", words: title, checks: ["pnpm test"], uri: "obsidian://open?path=%2Fvault%2Fmap.md",
+    tickets: tickets.map(([, after], n) => ({
+      ...mt(n + 1, partOf(map, n + 1), [], { status: stateOf(`${map}#${String(n + 1)}`) }, map),
+      blocked_by: after.map((a) => (typeof a === "number" ? `${map}#${String(a)}` : a)).map((k) => ({ map: k.slice(0, k.indexOf("#")), num: Number(k.slice(k.indexOf("#") + 1)), title: k, status: stateOf(k) })),
+    })),
+  }, ctx));
+};
+
 /** The id of the live run: every item queued while it is live belongs to it, as the hub's own do; with none live
  * an item belongs to no run and waits for Start. */
 let liveId: string | null = "n-live";
@@ -531,6 +568,8 @@ createServer((req, res) => {
     if (req.method === "GET" && path === "/api/map") {
       const which = new URL(req.url ?? "", "http://x").searchParams.get("map");
       if (which === "other/site") { send(res, 200, siteRoute()); return; }
+      const many = manyRoute(which ?? "");
+      if (many !== null) { send(res, 200, many); return; }
       if (which !== "demo/board" && which !== "demo/batch" && which !== "demo/bare") { send(res, 404, { ok: false, error: "no such map" }); return; }
       send(res, 200, which === "demo/bare" ? bareRoute() : which === "demo/batch" ? batchRoute() : mapRoute());
       return;
@@ -776,6 +815,7 @@ createServer((req, res) => {
     }
     if (req.method === "POST" && path === "/api/__bundle") { queue.items = [...queue.items.filter((i) => !bundles.some((b) => b.key === i.key)), ...bundles]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__behind") { queue.items = [...queue.items.filter((i) => !behind.some((b) => b.key === i.key)), ...behind]; queue.version += 1; send(res, 200, { ok: true }); return; }
+    if (req.method === "POST" && path === "/api/__many") { queue.items = manyItems(); syncMaps(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__outcomes") { queue.items = outcomeItems(); queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/__short") { queue.items = [...queue.items.filter((i) => i.key !== shortOne.key), shortOne]; queue.version += 1; send(res, 200, { ok: true }); return; }
     if (req.method === "POST" && path === "/api/answer") { answered = { answer: AnswerBody.parse(await body(req)).answer, at: now() }; send(res, 200, { ok: true }); return; }

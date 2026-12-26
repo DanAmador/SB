@@ -1,11 +1,12 @@
 /**
- * The run's graph, what Everything (or a project) shows where a map's own graph would: a frame per project and in it a
- * row per step, each ticket below what it waits for, its times on its box (lib/nightGraphLayers.ts). With the Vertical
+ * The run's graph, what Everything (or a project) shows where a map's own graph would. It opens on a card per map with
+ * arrows between them (lib/mapCards.ts); a card opens that map's tickets: a row per step, each ticket below what it
+ * waits for, its times on its box (lib/nightGraphLayers.ts). The open map is the link's `fm`. With the Vertical
  * setting it is a timeline instead: oldest at the top, the now line, the rows still to come dashed, one Done box.
  * Map chips above it show or hide each map. Below 768 px it is a list grouped by map. It reads the queue the page
  * already polls, so a box changes in place when its ticket does.
  */
-import { IconArrowUpRight, IconChevronDown, IconChevronRight, IconFilter, IconFlag, IconFocus2, IconFocusCentered, IconLoader2, IconRobot, IconStack2, IconTopologyStar3 } from "@tabler/icons-react";
+import { IconArrowLeft, IconArrowUpRight, IconChevronDown, IconChevronRight, IconFilter, IconFlag, IconFocus2, IconFocusCentered, IconLoader2, IconRobot, IconStack2, IconTopologyStar3 } from "@tabler/icons-react";
 import { Background, BaseEdge, Controls, Handle, MarkerType, MiniMap, Panel, Position, ReactFlow, useReactFlow, useStore, type Edge, type EdgeProps, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -19,12 +20,14 @@ import { liveItems } from "@/lib/night.ts";
 import { NODE_H, NODE_W, type MapNode } from "@/lib/map.ts";
 import { atOnceOf, CLOCK_W, DONE_ID, focusOf, frozenInfo, HEAD, infoOf, nightGraph, spanOf, stageTip, type NightBox, type NightDone, type NightFold, type NightFoldable, type NightFrame, type NightMemo } from "@/lib/nightGraph.ts";
 import { roundedPath, chainOf, type Link, type Point } from "@/lib/layers.ts";
-import { LAYER_H, layerGraph, STEP_W, type LayerBox, type LayerEdge, type LayerStep } from "@/lib/nightGraphLayers.ts";
+import { mapCardGraph, nearCards, CARD_H, CARD_W, type MapCard, type MapEdge } from "@/lib/mapCards.ts";
+import { groupOf, LAYER_H, layerGraph, STEP_W, type LayerBox, type LayerEdge, type LayerStep } from "@/lib/nightGraphLayers.ts";
 import { useGraphLayout } from "@/lib/layout.ts";
 import { useWheelZoom } from "@/lib/wheel.ts";
 import { cn } from "@/lib/utils";
-import { itemProject } from "@/lib/board.ts";
+import { itemInScope, itemProject } from "@/lib/board.ts";
 import { ProjectChips, ScrollRow, tally } from "./bits.tsx";
+import { Apart, Card, CARD_HANDLES, type CardData } from "./MapCards.tsx";
 import { Box, StateGlyph, TONE, useWide, type Data } from "./MapView.tsx";
 import { useNow } from "./QuestionCard.tsx";
 import { useBoard } from "./context.tsx";
@@ -156,8 +159,8 @@ function Step({ data }: NodeProps<Node<{ s: LayerStep }>>): React.JSX.Element {
   );
 }
 /** An arrow on the way the layout found for it: down, sideways between two rows, down again. */
-function Way({ id, data, style, markerEnd }: EdgeProps<Edge<{ points: Point[] }>>): React.JSX.Element {
-  return <BaseEdge id={id} path={roundedPath(data?.points ?? [])} {...(style && { style })} {...(markerEnd !== undefined && { markerEnd })} />;
+function Way({ id, data, style, markerStart, markerEnd }: EdgeProps<Edge<{ points: Point[] }>>): React.JSX.Element {
+  return <BaseEdge id={id} path={roundedPath(data?.points ?? [])} {...(style && { style })} {...(markerStart !== undefined && { markerStart })} {...(markerEnd !== undefined && { markerEnd })} />;
 }
 /** A box's own lines in the steps: its map, then its times and its agent (a running one's live line names it). */
 function About({ b, worker }: { b: LayerBox; worker: RunData["worker"] }): React.JSX.Element {
@@ -191,7 +194,7 @@ function RunBox(p: NodeProps<Node<RunData>>): React.JSX.Element {
     </>
   );
 }
-const nodeTypes = { box: RunBox, clock: Clock, head: Head, now: Now, done: Done, fold: Fold, step: Step };
+const nodeTypes = { box: RunBox, clock: Clock, head: Head, now: Now, done: Done, fold: Fold, step: Step, card: Card, apart: Apart };
 const edgeTypes = { way: Way };
 /** Where a step's box takes and gives its arrows, said outright: they draw at once, before any box is measured. */
 const HANDLES = [
@@ -312,7 +315,7 @@ function Chips({ frames, hide, fit }: { frames: readonly NightFrame[]; hide: (ma
 }
 
 /** The map chips inside the graph: a project's name fits the view to that project's boxes. */
-function FlowChips({ frames, hide, boxes }: { frames: readonly NightFrame[]; hide: (map: string) => void; boxes: readonly Pick<NightBox, "id" | "map">[] }): React.JSX.Element {
+function FlowChips({ frames, hide, boxes }: { frames: readonly NightFrame[]; hide: (map: string) => void; boxes: readonly Pick<Spot, "id" | "map">[] }): React.JSX.Element {
   const rf = useReactFlow();
   const fit = (project: string): void => {
     const ids = boxes.filter((b) => b.map.split("/")[0] === project).map((b) => ({ id: b.id }));
@@ -320,6 +323,9 @@ function FlowChips({ frames, hide, boxes }: { frames: readonly NightFrame[]; hid
   };
   return <Chips frames={frames} hide={hide} fit={fit} />;
 }
+
+/** A box or a card on the canvas: what the view is moved by. */
+type Spot = Pick<NightBox, "id" | "map" | "project" | "x" | "y"> & { w: number; h: number };
 
 /** The narrowest zoom a box still reads at: the graph opens no smaller. */
 const READ_ZOOM = 0.75;
@@ -333,14 +339,14 @@ interface Room {
  * Brings what runs now into view, big enough to read: every running box when they fit, else the project with the most,
  * else its first. Of two projects with as many, the one whose tickets have arrows. Counted from the boxes themselves: the graph may still hold the places of the build before.
  */
-function showRunning(rf: Pick<ReactFlowInstance, "setCenter">, running: readonly NightBox[], linked: ReadonlySet<string>, room: Room, duration = 0): void {
-  const by = new Map<string, NightBox[]>();
+function showRunning(rf: Pick<ReactFlowInstance, "setCenter">, running: readonly Spot[], linked: ReadonlySet<string>, room: Room, duration = 0): void {
+  const by = new Map<string, Spot[]>();
   for (const b of running) by.set(b.project, [...(by.get(b.project) ?? []), b]);
-  const joined = (bs: readonly NightBox[]): number => bs.filter((b) => linked.has(b.id)).length;
+  const joined = (bs: readonly Spot[]): number => bs.filter((b) => linked.has(b.id)).length;
   const most = [...by.values()].reduce((a, b) => (b.length > a.length || (b.length === a.length && joined(b) > joined(a)) ? b : a), []);
-  const around = (bs: readonly NightBox[]) => {
+  const around = (bs: readonly Spot[]) => {
     const [x, y] = [Math.min(...bs.map((b) => b.x)), Math.min(...bs.map((b) => b.y))];
-    const [w, h] = [Math.max(...bs.map((b) => b.x + NODE_W)) - x, Math.max(...bs.map((b) => b.y + b.h)) - y];
+    const [w, h] = [Math.max(...bs.map((b) => b.x + b.w)) - x, Math.max(...bs.map((b) => b.y + b.h)) - y];
     return { x: x + w / 2, y: y + h / 2, zoom: room.w > 0 && room.h > 0 ? Math.min(1, (0.8 * room.w) / w, (0.8 * room.h) / h) : 0.85 };
   };
   const views = [running, most, most.slice(0, 1)].map(around);
@@ -348,20 +354,30 @@ function showRunning(rf: Pick<ReactFlowInstance, "setCenter">, running: readonly
   if (v !== undefined) void rf.setCenter(v.x, v.y, { zoom: Math.max(READ_ZOOM, v.zoom), duration });
 }
 
-/** The graph's own bar: what runs now, and which maps show. */
-function GraphBar({ unread, running, linked, room, frames, hide, boxes, chips, folds }: { /** Maps whose links are still on their way. */ unread: number; running: readonly NightBox[]; linked: ReadonlySet<string>; room: () => Room; frames: readonly NightFrame[]; hide: (map: string) => void; boxes: readonly NightBox[]; chips: React.JSX.Element; folds: React.JSX.Element | null }): React.JSX.Element {
+/** The graph's own bar: the way back up from one map, what runs now, and which maps show. */
+function GraphBar({ up, unread, running, linked, room, frames, hide, boxes, chips, folds }: { /** The open map's name, when a card opened it. */ up: string | null; /** Maps whose links are still on their way. */ unread: number; running: readonly Spot[]; linked: ReadonlySet<string>; room: () => Room; frames: readonly NightFrame[]; hide: (map: string) => void; boxes: readonly Spot[]; chips: React.JSX.Element; folds: React.JSX.Element | null }): React.JSX.Element {
   const rf = useReactFlow();
   const off = frames.filter((f) => f.hidden).length;
   const pill = "inline-flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-xs shadow-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
   return (
     <Panel position="top-left" className="!m-3 flex items-center gap-2">
+      {up !== null && (
+        <>
+          {/* an open ticket holds its own map open: it closes with the map */}
+          <button type="button" className={pill} onClick={() => { setLink({ fm: "", t: "" }); }}>
+            <IconArrowLeft className="size-3.5" aria-hidden />
+            All maps
+          </button>
+          <span data-testid="open-map" className="max-w-72 truncate rounded-full bg-card px-2 text-sm leading-8 font-semibold">{up}</span>
+        </>
+      )}
       {running.length > 0 && (
         <button type="button" className={pill} onClick={() => { showRunning(rf, running, linked, room(), 300); }}>
           <IconFocusCentered className="size-3.5" aria-hidden />
           Show running
         </button>
       )}
-      <Popover>
+      {up === null && <Popover>
         <PopoverTrigger className={pill}>
           <IconFilter className="size-3.5" aria-hidden />
           Choose maps
@@ -372,7 +388,7 @@ function GraphBar({ unread, running, linked, room, frames, hide, boxes, chips, f
           <FlowChips frames={frames} hide={hide} boxes={boxes} />
           {folds}
         </PopoverContent>
-      </Popover>
+      </Popover>}
       {unread > 0 && (
         <span role="status" className="inline-flex h-8 items-center gap-1.5 rounded-full border bg-card px-3 text-xs text-muted-foreground shadow-sm">
           <IconLoader2 className="size-3.5 motion-safe:animate-spin" aria-hidden />
@@ -427,6 +443,10 @@ function List({ frames }: { frames: readonly NightFrame[] }): React.JSX.Element 
 }
 
 const ARROW = { type: MarkerType.ArrowClosed, width: 16, height: 16 } as const;
+const NO_BOXES: readonly NightBox[] = [];
+/** The cards' first view: the room at its sides, and above it for the graph's own bar. */
+const CARDS_PAD = 16;
+const BAR_ROOM = 56;
 /** The room a project's frame leaves around its boxes. */
 const FRAME_PAD = 12;
 
@@ -438,7 +458,7 @@ const FRAME_PAD = 12;
 export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: NightGraphProps): React.JSX.Element | null {
   const lit = rest.lit ?? null;
   const wheel = useWheelZoom();
-  const picked = useLink().t;
+  const { t: picked, fm } = useLink();
   const { state, tickets, scope, ix } = useBoard();
   const wide = useWide();
   const live = liveItems(state.queue, state);
@@ -482,11 +502,25 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
   // the columns (bands) keep their order and size, so an update moves nothing that stays
   const steps = useGraphLayout() !== "timeline";
   const [memo] = useState(() => new Map<boolean, NightMemo>());
+  // the steps open on the maps' cards. The open ticket's map wins over the one in the link; a map this run does not hold opens nothing
+  const here = steps && scope.map === "" ? items.filter((i) => itemInScope(scope, i)) : [];
+  const own = here.find((i) => i.key === picked);
+  const pickedMap = own === undefined ? "" : groupOf(own);
+  const opened = pickedMap !== "" ? pickedMap : here.some((i) => groupOf(i) === fm) ? fm : "";
+  // the ticket's map stays open once the ticket closes, and in a copied link
+  useEffect(() => {
+    if (wide && pickedMap !== "" && pickedMap !== fm) setLink({ fm: pickedMap }, true);
+  }, [wide, pickedMap, fm]);
+  // a map picked in the sidebar is one map already: its steps, as before
+  const cards = steps && scope.map === "" && opened === "";
   const drawn = useMemo(() => {
     const input = { items, maps: order ?? [], info, scope, hidden, atOnce, now: minute };
-    return steps ? { steps: true as const, g: layerGraph({ ...input, prev: memo.get(true) }) } : { steps: false as const, g: nightGraph({ ...input, fold: true, open, prev: memo.get(false) }) };
-  }, [steps, items, order, info, scope, hidden, open, atOnce, minute, memo]);
+    if (cards) return { is: "cards" as const, g: mapCardGraph({ ...input, prev: memo.get(true) }) };
+    if (steps) return { is: "steps" as const, g: layerGraph({ ...input, prev: memo.get(true), ...(opened !== "" && { only: opened }) }) };
+    return { is: "timeline" as const, g: nightGraph({ ...input, fold: true, open, prev: memo.get(false) }) };
+  }, [cards, steps, opened, items, order, info, scope, hidden, open, atOnce, minute, memo]);
   const g = drawn.g;
+  const boxes: readonly NightBox[] = drawn.is === "cards" ? NO_BOXES : drawn.g.boxes;
   useEffect(() => {
     memo.set(steps, g.memo);
   }, [steps, g, memo]);
@@ -498,15 +532,16 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
   }, []);
   const [last] = useState(() => new Map<string, string>());
   const changed = new Set<string>();
-  if (settled) for (const b of g.boxes) if (last.has(b.id) && last.get(b.id) !== b.item.state) changed.add(b.id);
+  if (settled) for (const b of boxes) if (last.has(b.id) && last.get(b.id) !== b.item.state) changed.add(b.id);
   useEffect(() => {
-    for (const b of g.boxes) last.set(b.id, b.item.state);
-  }, [g, last]);
+    for (const b of boxes) last.set(b.id, b.item.state);
+  }, [boxes, last]);
 
-  // the arrows of the ticket pointed at, else of the open one: the whole chain before it and after it
+  // the arrows of the ticket pointed at, else of the open one: the whole chain before it and after it; of a card, its own arrows
   const [over, setOver] = useState("");
   const chain = useMemo(() => {
-    if (!drawn.steps) return null;
+    if (drawn.is === "timeline") return null;
+    if (drawn.is === "cards") return nearCards(drawn.g.edges, over);
     const id = drawn.g.boxes.some((b) => b.id === over) ? over : picked;
     const links = drawn.g.edges.map((e): Link => [e.from, e.to]);
     return links.some((l) => l.includes(id)) ? chainOf(links, id) : null;
@@ -530,7 +565,15 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
     const n = boxNode(b, NODE_W, LAYER_H);
     return { ...n, handles: HANDLES, data: { ...n.data, about: <About b={b} worker={n.data.worker} /> } };
   };
-  const nodes: Node[] = drawn.steps ? [
+  const cardNode = (c: MapCard): Node<CardData> => ({
+    id: c.id, type: "card", position: { x: c.x, y: c.y }, width: CARD_W, height: CARD_H, handles: CARD_HANDLES, draggable: false, connectable: false, selectable: false, focusable: false, style: { pointerEvents: "all" },
+    data: { c, hue: c.hue, dim: chain !== null ? !chain.has(c.id) : over !== c.id && lit !== null && !c.bars.flat().some((b) => lit.has(b.key)) },
+  });
+  const nodes: Node[] = drawn.is === "cards" ? [
+    ...drawn.g.columns.map((c): Node => headNode(c.project, c.ids, c.x, c.w, c.h)),
+    ...drawn.g.notes.map((n): Node => ({ id: n.id, type: "apart", position: { x: n.x, y: n.y }, width: n.w, height: n.h, data: { text: n.text }, ...fixed })),
+    ...drawn.g.cards.map(cardNode),
+  ] : drawn.is === "steps" ? [
     ...drawn.g.columns.map((c): Node => headNode(c.project, c.ids, c.x, c.w, c.h)),
     ...drawn.g.steps.map((s): Node => ({ id: `step:${s.id}`, type: "step", position: { x: s.x, y: s.y }, width: s.w, height: s.h, data: { s }, zIndex: -1, style: { pointerEvents: "none" }, ...fixed })),
     ...drawn.g.boxes.map(stepBox),
@@ -551,36 +594,55 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
     ...(drawn.g.done !== null ? [doneNode(drawn.g.done)] : []),
   ];
   // what still holds a ticket back stands out from what is done; the pointed-at ticket's own chain from both
-  const stepEdge = (e: LayerEdge): Edge => {
-    const mine = chain !== null && chain.has(e.from) && chain.has(e.to);
-    const away = chain !== null ? !mine : lit !== null && !(lit.has(e.from) && lit.has(e.to));
+  const stepEdge = (e: LayerEdge | MapEdge): Edge => {
+    const mine = chain !== null && (drawn.is === "cards" ? e.from === over || e.to === over : chain.has(e.from) && chain.has(e.to));
+    const away = chain !== null ? !mine : drawn.is === "steps" && lit !== null && !(lit.has(e.from) && lit.has(e.to));
     const stroke = mine ? "var(--brand)" : e.holds ? "var(--foreground)" : "var(--muted-foreground)";
     return {
-      id: e.id, source: e.from, target: e.to, focusable: false, markerEnd: { ...ARROW, color: stroke }, zIndex: mine ? 1 : 0,
+      id: e.id, source: e.from, target: e.to, focusable: false, markerEnd: { ...ARROW, color: stroke }, ...("both" in e && e.both && { markerStart: { ...ARROW, color: stroke, orient: "auto-start-reverse" } }), zIndex: mine ? 1 : 0,
       ...(mine && { className: "in-chain" }),
       ...(e.points === null ? { type: "smoothstep" } : { type: "way", data: { points: e.points } }),
       style: { stroke, strokeWidth: mine ? 2.5 : 1.5, opacity: away ? 0.15 : mine || e.holds ? 1 : 0.6, ...(e.across && { strokeDasharray: "5 4" }) },
     };
   };
-  const edges: Edge[] = drawn.steps ? drawn.g.edges.map(stepEdge) : drawn.g.edges.map((e) => ({
+  const edges: Edge[] = drawn.is !== "timeline" ? drawn.g.edges.map(stepEdge) : drawn.g.edges.map((e) => ({
     id: e.id, source: e.from, target: e.to, focusable: false, markerEnd: ARROW,
     style: e.to === DONE_ID
       ? { stroke: "var(--border)", strokeWidth: 1.5 }
       : { stroke: "var(--muted-foreground)", strokeWidth: 1.5, ...(e.across ? { strokeDasharray: "5 4" } : {}), ...(lit !== null && !(lit.has(e.from) && lit.has(e.to)) ? { opacity: 0.2 } : {}) },
   }));
-  const running: readonly NightBox[] = g.boxes.filter((b) => b.item.state === "running");
+  const spots: readonly Spot[] = drawn.is === "cards" ? drawn.g.cards.map((c) => ({ ...c, w: CARD_W, h: CARD_H })) : boxes.map((b) => ({ ...b, w: NODE_W }));
+  const busy = new Set(drawn.is === "cards" ? drawn.g.cards.filter((c) => c.active > 0).map((c) => c.id) : boxes.filter((b) => b.item.state === "running").map((b) => b.id));
+  const running = spots.filter((b) => busy.has(b.id));
   const linked = new Set(g.edges.flatMap((e) => [e.from, e.to]));
   const room = (): Room => ({ w: frame.current?.clientWidth ?? 0, h: frame.current?.clientHeight ?? 0 });
   // opens on what runs now, at a size that reads; with nothing running, on the now line, every column across the page
   // where that still reads. A past run opens whole columns wide
   const centre = (rf: ReactFlowInstance): void => {
+    // a link to a ticket: that ticket
+    const at1 = steps ? spots.filter((b) => b.id === picked) : [];
+    if (at1.length > 0) {
+      showRunning(rf, at1, linked, room());
+      return;
+    }
+    if (drawn.is === "cards") {
+      // the whole run where its names still read, else the maps at work, else the top left
+      const w = Math.max(0, ...drawn.g.columns.map((c) => c.x + c.w));
+      const h = Math.max(0, ...drawn.g.columns.map((c) => c.h));
+      const zoom = Math.min(1, room().w / (w + 2 * CARDS_PAD), (room().h - BAR_ROOM) / (h + CARDS_PAD));
+      if (zoom >= READ_ZOOM) void rf.setViewport({ x: (room().w - w * zoom) / 2, y: BAR_ROOM, zoom });
+      else if (running.length > 0) showRunning(rf, running, linked, room());
+      else void rf.setViewport({ x: CARDS_PAD, y: BAR_ROOM, zoom: READ_ZOOM });
+      return;
+    }
     if (frozen === undefined && running.length > 0) {
       showRunning(rf, running, linked, room());
       return;
     }
-    if (drawn.steps) {
+    if (drawn.is === "steps") {
       // nothing runs: what starts next; an ended run whole
-      const next = drawn.g.boxes.filter((b) => b.place === 1);
+      const first = new Set(drawn.g.boxes.filter((b) => b.place === 1).map((b) => b.id));
+      const next = spots.filter((b) => first.has(b.id));
       if (frozen === undefined && next.length > 0) showRunning(rf, next, linked, room());
       else void rf.fitView({ padding: 0.05 });
       return;
@@ -607,7 +669,7 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
           <div className="min-h-0 flex-1">
           <ReactFlow
             {...wheel}
-            key={steps ? "steps" : "timeline"}
+            key={steps ? `steps:${opened}` : "timeline"}
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
@@ -615,7 +677,12 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
             onMoveStart={(ev) => { if (ev !== null) moved.current = true; }}
             onNodeMouseEnter={(_, n) => { setOver(n.id); }}
             onNodeMouseLeave={() => { setOver(""); }}
-            onInit={centre}
+            onInit={(rf) => {
+              // another layer is another drawing: nothing is pointed at in it yet, and its view is its own
+              moved.current = false;
+              setOver("");
+              centre(rf);
+            }}
             minZoom={0.1}
             maxZoom={1.5}
             nodesDraggable={false}
@@ -627,11 +694,12 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
           >
             <Background gap={24} />
             <GraphBar
-              unread={drawn.steps ? routes.length - read : 0} linked={linked}
-              running={frozen === undefined ? running : []} room={room} frames={g.frames} hide={hide} boxes={g.boxes} chips={chips}
-              folds={!drawn.steps && drawn.g.foldable.length > 0 ? <FoldChips maps={drawn.g.foldable} toggle={toggle} /> : null}
+              up={opened === "" ? null : (g.frames.find((f) => f.map === opened)?.title.replace(/^Map: /, "") ?? "Jobs")}
+              unread={steps ? routes.length - read : 0} linked={linked}
+              running={frozen === undefined ? running : []} room={room} frames={g.frames} hide={hide} boxes={spots} chips={chips}
+              folds={drawn.is === "timeline" && drawn.g.foldable.length > 0 ? <FoldChips maps={drawn.g.foldable} toggle={toggle} /> : null}
             />
-            {drawn.steps && <StepNames steps={drawn.g.steps} />}
+            {drawn.is === "steps" && <StepNames steps={drawn.g.steps} />}
             {steps && <Recentre read={read} moved={moved} centre={centre} />}
             <Follow id={picked} />
             <Controls showInteractive={false} />
@@ -642,7 +710,7 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
               className="!bg-card"
               style={{ width: 150, height: 100 }}
               maskColor="color-mix(in oklab, var(--background) 70%, transparent)"
-              nodeColor={(n) => (n.type === "box" || n.type === "fold" ? ((n.data as { hue?: string }).hue ?? "var(--muted-foreground)") : n.type === "head" ? "var(--muted)" : "transparent")}
+              nodeColor={(n) => (n.type === "box" || n.type === "fold" || n.type === "card" ? ((n.data as { hue?: string }).hue ?? "var(--muted-foreground)") : n.type === "head" ? "var(--muted)" : "transparent")}
               nodeStrokeWidth={0}
             />
           </ReactFlow>

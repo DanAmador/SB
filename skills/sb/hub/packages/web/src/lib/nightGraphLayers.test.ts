@@ -69,6 +69,15 @@ describe("layerGraph", () => {
     for (const b of g.boxes) expect([b.id, box(b.id, later)?.x, box(b.id, later)?.y]).toEqual([b.id, b.x, b.y]);
   });
 
+  it("narrowed to one map draws only its tickets, a hidden map too, and still counts the whole run's clock", () => {
+    const one = layerGraph({ items: items(), maps: ["alpha/one", "alpha/two", "beta/x"], info, scope: EVERYTHING, now: T + 2 * H, only: "alpha/two", hidden: new Set(["alpha/two"]) });
+    expect(one.boxes.map((b) => b.id).sort()).toEqual(["alpha/two#1", "alpha/two#5"]);
+    expect(one.edges).toEqual([]);
+    expect(one.columns.map((c) => c.project)).toEqual(["alpha"]);
+    expect(box("alpha/two#1", one)?.time).toBe(box("alpha/two#1")?.time);
+    expect(box("alpha/two#1", one)?.mapTitle).toBe("");
+  });
+
   it("drops a hidden map with its arrows; its chip stays", () => {
     const h = run(items(), { hidden: new Set(["alpha/two"]) });
     expect(h.boxes.map((b) => b.map)).not.toContain("alpha/two");

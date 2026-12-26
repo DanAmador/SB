@@ -4,6 +4,7 @@
  * Tickets nothing links stand apart below. The time is told, not drawn to scale: each step says from when to when it
  * ran, each box its own start and end, and what is queued about when it starts. Pure: no React, no DOM.
  */
+import type { QueueItem } from "@sb-hub/contract";
 import { itemMapKey } from "./board.ts";
 import { directLinks, layoutLayers, type Link, type Point } from "./layers.ts";
 import { NODE_W } from "./map.ts";
@@ -14,9 +15,9 @@ export const LAYER_H = 112;
 /** The room at a frame's left for its steps' names and times. */
 export const STEP_W = 112;
 /** A frame's room around what it holds. */
-const PAD = 16;
+export const PAD = 16;
 /** Between the last step and the tickets nothing links. */
-const APART = 40;
+export const APART = 40;
 /** A project of single tickets only: how many side by side. */
 const LOOSE_ACROSS = 4;
 /** Seconds a weekday alone names a day for. */
@@ -69,10 +70,20 @@ export interface LayerGraph {
   memo: NightMemo;
 }
 
-const collator = new Intl.Collator("en", { numeric: true });
+export const collator = new Intl.Collator("en", { numeric: true });
 
-export function layerGraph(input: NightInput): LayerGraph {
-  const { all, after, scoped, mapOrder, cardOf, frames, shown } = cardsOf(input);
+/** The card a ticket belongs to on the maps layer: its map, or its project's jobs. */
+export const groupOf = (i: QueueItem): string => (i.kind === "job" ? `jobs:${projectOf(i)}` : itemMapKey(i));
+
+export interface LayerInput extends NightInput {
+  /** The one map opened from its card (groupOf): only its tickets are drawn, hidden or not; the clock still counts the whole run's. */
+  only?: string | undefined;
+}
+
+export function layerGraph(input: LayerInput): LayerGraph {
+  const { only } = input;
+  const { all, after, scoped, mapOrder, cardOf, frames, shown: every } = cardsOf(input);
+  const shown = only === undefined ? every : scoped.filter((i) => groupOf(i) === only);
   const now = input.now ?? Date.now() / 1000;
   // about when each queued ticket starts: the hub's own order, a usual run per turn
   const turn = queueRows(all, input.maps, after, input.atOnce).row;
