@@ -257,6 +257,52 @@ class WaveTest(WaveCase):
         self.assertEqual(sbqueue.waves(rows, keys, ok=lambda t: False), [])
 
 
+class AcrossMapsTest(WaveCase):
+    """What another map waits on in the middle of a chain: 2026-12-26, two chains of HomeStudio's, each waiting on a
+    ticket in the middle of the other. The other map's ticket was let start without the work it waits on."""
+    MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/"), ("C", "three/")), ("repo/two", "repoB", ("D", "four/")))
+
+    def setUp(self):
+        super().setUp()
+        m = next(self.vault.glob("wayfinder/repo/two/map.md"))  # the second map works in the first map's repo
+        m.write_text(m.read_text(encoding="utf-8").replace(str(self.repos["repo/two"]), str(self.repo)), encoding="utf-8")
+        self.hub.tickets()
+
+    def test_a_chain_another_map_waits_on_in_its_middle_is_no_wave(self):
+        self.chain()
+        d = next(t["num"] for t in json.loads(self.sb("tickets", "--json").stdout) if t["map"] == "repo/two")
+
+        def waves(on):
+            rows = json.loads(self.sb("tickets", "--json").stdout)
+            next(t for t in rows if t["map"] == "repo/two").update(blocked_by_open=on)
+            return sbqueue.waves(rows, {sbqueue.key(t) for t in rows if t["map"] == ONE})
+        self.assertTrue(d)
+        whole = [[ONE + "#1", ONE + "#2", ONE + "#3"]]
+        self.assertEqual(waves([]), whole)
+        self.assertEqual(waves([3]), whole)  # it waits on the last one: the chain lands together, then it starts
+        self.assertEqual(waves([2]), [])
+
+    def test_a_held_ticket_frees_only_its_own_chain(self):
+        held = {"state": "landed", "wave_held": True, "wave_clean": True, "wave": [ONE + "#1", ONE + "#2"]}
+        self.assertFalse(sbqueue.unlanded(held, ONE + "#2"))
+        self.assertTrue(sbqueue.unlanded(held, "repo/two#4"))
+        self.assertFalse(sbqueue.unlanded({"state": "landed"}, "repo/two#4"))
+
+    def test_the_other_maps_ticket_starts_only_once_the_wave_landed(self):
+        self.sb("block", ONE, "002", "1", "--no-sync")
+        d = next(t["num"] for t in json.loads(self.sb("tickets", "--json").stdout) if t["map"] == "repo/two")
+        other = "repo/two#{}".format(d)
+        self.only(1, 2)
+        self.until(lambda: self.item(1).get("wave"))
+        self.sb("block", "repo/two", "{:03d}".format(int(d)), "1", "--no-sync")  # it waits on the first, after the wave was named
+        self.hub.tickets()
+        self.hub.queue_add([other])
+        self.until(self.held(1))
+        self.until(lambda: self.item(1).get("wave_clean"))
+        self.until(lambda: self.items()[other]["state"] != "queued")
+        self.assertIn("001", self.trailers())  # what it waits on is on the branch it starts from
+
+
 class JudgeTest(unittest.TestCase):
     def test_a_line_naming_a_changed_contract_is_not_a_finding(self):
         got = sbqueue.judge_findings(["- It works.: met", "- Contract: changed during implementation: x became y: not met"],

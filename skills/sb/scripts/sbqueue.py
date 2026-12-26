@@ -349,6 +349,12 @@ def wave_waits(item):
     return bool(item.get("wave_held")) and not item.get("wave_clean")
 
 
+def unlanded(item, waiting):
+    """True when `item` is held in its wave and the ticket `waiting` (a queue key) is not of that wave: its work is on no
+    branch `waiting` would start from, so it holds `waiting` until its wave lands, its own review clean or not."""
+    return bool(item.get("wave_held")) and waiting not in (item.get("wave") or ())
+
+
 def frees_next(item, t):
     """True when queue `item`, of ticket row `t`, holds nothing that waits on it: its work is on the branch. That stays
     so while its review runs, and while a review that could not run waits to run again (a recheck with `checked` set:
@@ -361,7 +367,8 @@ def frees_next(item, t):
 def waves(rows, keys, ok=lambda t: True):
     """[[key, ...], ...]: the chains of two or more among `keys` (queue keys of open ticket `rows`), each in order, first
     blocker first. A chain is the tickets of one map linked by blocked-by, one blocker and one dependent each, no
-    branch, no loop; `ok(row)` false for any member leaves its whole group as single tickets (a bundle, a stack
+    branch, no loop. One whose ticket, any but its last, an open ticket of another map waits on is no chain either:
+    that ticket could not start until the whole chain landed. `ok(row)` false for any member leaves its whole group as single tickets (a bundle, a stack
     layer, a Unity ticket and a research ticket never wave). A ticket with no link to another is a wave of one: not
     listed."""
     by = {key(t): t for t in rows if key(t) in keys}
@@ -373,6 +380,8 @@ def waves(rows, keys, ok=lambda t: True):
                 after.setdefault(k, []).append(bk)
                 before.setdefault(bk, []).append(k)
     linked = set(after) | set(before)
+    awaited = {bk for t in rows for b in t["blocked_by_open"] for bk in (_blocker_key(t, b, rows),)
+               if bk in by and by[bk]["map"] != t["map"]}
     out, seen = [], set()
     for k in by:
         if k in seen or k not in linked or after.get(k):
@@ -390,7 +399,7 @@ def waves(rows, keys, ok=lambda t: True):
                     group.add(n)
                     stack.append(n)
         seen.update(group)
-        if len(whole) == len(group) and len(whole) > 1 and all(ok(by[x]) for x in whole):
+        if len(whole) == len(group) and len(whole) > 1 and not awaited & set(whole[:-1]) and all(ok(by[x]) for x in whole):
             out.append(whole)
     return out
 

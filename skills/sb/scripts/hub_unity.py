@@ -147,6 +147,36 @@ class scenes_closed:
         return False
 
 
+def integrator_for(sup: Supervisor, item: Mapping[str, Any]) -> tuple[str | None, dict[str, Any], str]:
+    """(agent, its entry, why none) for a Unity stage: the item's builder, unless it cannot take work now (at its usage
+    limit, signed out) or cannot run an integrator (Codex); then the agent of the pool with the most room that can. A
+    builder that is only busy keeps it. With every one out, `why none` is said and nothing is launched to die at once:
+    the ticket waits for an integrator. Called with the hub's lock held."""
+    data = sup.hub._data
+    installed, runner = data["installed"], item.get("runner")
+    inst = dict(installed.get(runner) or {})
+    if not inst:  # a chat built it, or its agent is gone: judged on its checks, as before
+        return runner, inst, ""
+    load = sup._load([i for i in data["queue"]["items"] if i["state"] == "running" and i["key"] != item["key"]])
+    clock, tier = sup.hub.now(), integrate_model(item)
+
+    def fit(name: str) -> tuple[Any, str]:
+        entry = installed.get(name)
+        score, _, why = sup._fit(name, entry, hub_usage.size_of(entry, tier), load, clock)
+        return score, why
+
+    able = hub_agents.can_integrate(inst)
+    why = fit(runner)[1] if able else ""
+    if able and not isinstance(why, hub_usage._Hard):
+        return runner, inst, ""
+    others = [(score, n) for n in hub_usage.pool(data["queue"]) if n != runner
+              and hub_agents.can_integrate(installed.get(n)) for score in (fit(n)[0],) if score is not None]
+    if others:
+        name = max(others, key=lambda o: o[0])[1]
+        return name, dict(installed[name]), ""
+    return runner, inst, str(why)
+
+
 def no_integrator_reason(error: Exception) -> str:
     """Why nothing was played when an integrator could not be started: the stage's `unplayed`, kept on the item."""
     why = str(error) if "cannot run an integrator" in str(error) else "the integrator could not start: {}".format(error)
@@ -1088,13 +1118,16 @@ class UnityKind(hub_kinds.PlainKind):
             start = 0
         stage["log_start"] = start
         with sup.hub._lock:
-            name = item.get("runner")
-            inst = dict(sup.hub._data["installed"].get(name) or {})
+            name, inst, out = integrator_for(sup, item)
+            if name != item.get("runner"):
+                stage["agent"] = name
         run = {"t": t, "agent": name, "inst": inst, "base": res["base"], "first_base": item.get("first_base"),
                "log": stage["log"], "start": start, "folder": str(folder), "tree": stage["tree"],
                "branch": stage["branch"], "integrate": stage}
         repo, nnn = stage["repo"], "{:03d}".format(num)
         try:
+            if out:
+                raise OSError(out)
             if not hub_agents.can_integrate(inst):
                 raise OSError("{} cannot run an integrator".format(
                     "its agent {} ({})".format(name, inst.get("kind")) if inst else "it has no agent that"))
@@ -1417,11 +1450,14 @@ class UnityKind(hub_kinds.PlainKind):
             start = 0
         stage["log_start"] = start
         with sup.hub._lock:
-            name = item.get("runner")
-            inst = dict(sup.hub._data["installed"].get(name) or {})
+            name, inst, out = integrator_for(sup, item)
+            if name != item.get("runner"):
+                stage["agent"] = name
         int_run: dict[str, Any] = {**run, "t": candidates[0]["t"], "agent": name, "inst": inst, "log": stage["log"],
                         "start": start, "folder": str(folder), "integrate": stage}
         try:
+            if out:
+                raise OSError(out)
             if not hub_agents.can_integrate(inst):
                 raise OSError("{} cannot run an integrator".format(
                     "its agent {} ({})".format(name, inst.get("kind")) if inst else "it has no agent that"))

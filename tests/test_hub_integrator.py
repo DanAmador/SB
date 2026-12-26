@@ -6,6 +6,7 @@ Three tests start a whole hub, one per flow: a chat's hand-off and send-back whi
 and an integrator that fixes a landed ticket (PlayedTest). Every decision on the way is a unit test over a Hub state
 and a fake clock (light_hub.LightCase: no vault, no repo, no git, no worker)."""
 import unittest
+from unittest import mock
 
 from helpers import go  # noqa: E402  (puts the scripts on the path)
 from light_hub import LightCase  # noqa: E402
@@ -545,6 +546,35 @@ class StageLimitAndBriefTest(StageCase):
         self.sup._reap()
         self.assertEqual(self.judged, [("game/m#1", True)])
         self.assertIsNotNone(p.poll())
+
+    def stage_on(self, limited=(), builder="agy"):
+        """Start ticket 1's stage, built by `builder`, with these accounts at their limit; its item afterwards."""
+        with self.hub._lock:
+            self.hub._data["installed"].update({n: {"kind": k, "limited_until": self.clock.t + 9999 if n in limited else None}
+                                                for n, k in (("agy", "agy"), ("codex", "codex"), ("claude", "claude"))})
+            self.hub._data["queue"]["agents"] = ["codex", "agy", "claude"]
+        item = self.add(runner=builder, state="checking")
+        with mock.patch.object(self.kind, "stage_result", lambda *a: {}), mock.patch.object(
+                self.sup, "_apply", lambda item, got: self.judged.append(got)):
+            self.kind.start_stage(self.sup, item, {"t": self.ticket(1), "run": str(self.folder), "base": "a" * 40,
+                                                   "commit": "b" * 40, "integrate": self.landing()})
+        return next(i for i in self.hub.state()["queue"]["items"] if i["key"] == "game/m#1")
+
+    def test_an_integrator_never_starts_on_an_account_at_its_limit(self):
+        import hub_usage
+        item = self.stage_on(limited=("agy", "codex"))
+        self.assertEqual((item["runner"], hub_usage.agent_of(item)), ("agy", "claude"))  # who built it stays on record
+        self.assertEqual(self.sup.procs["game/m#1"]["agent"], "claude")
+        self.assertEqual(self.sup._load([item]).keys(), {"claude"})  # it counts against the account it runs on
+
+    def test_a_builder_with_room_plays_its_own_ticket(self):
+        item = self.stage_on()
+        self.assertNotIn("agent", item["integrate"])
+        self.assertEqual(self.sup.procs["game/m#1"]["agent"], "agy")
+
+    def test_with_every_account_at_its_limit_nothing_is_launched_to_die(self):
+        self.stage_on(limited=("agy", "codex", "claude"))
+        self.assertEqual((self.briefs, self.judged), ([], [{}]))  # judged at once as not played: it waits for an integrator
 
     def test_a_ticket_that_makes_a_full_build_gets_90_minutes_and_its_brief_says_75(self):
         import hub_base

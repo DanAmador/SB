@@ -105,7 +105,7 @@ class ReviewNowCase(RunnerCase):
     def test_a_review_waiting_for_another_program_says_until_when(self):
         with self.hub._lock:
             self.hub._data["installed"]["codex"] = {"kind": "codex", "dir": str(self.root / ".codex"), "model": None,
-                                                    "limited_until": self.clock.t + 24 * 3600}
+                                                    "limited_until": self.clock.t + 600}  # it has room again within the wait
         with mock.patch.object(sbhub.hub_agents, "COUNTER_WAIT", 1800):
             self.only(1)
             self.until(lambda: self.state_of("repo/one#1") == "landed")
@@ -113,6 +113,16 @@ class ReviewNowCase(RunnerCase):
             since = self.sup.counter_waits["repo/one"]
             self.assertEqual(self.hold("repo/one#1"), {"counter_until": since + 1800})
             self.assertEqual(self.reviewed, [])
+
+    def test_a_review_does_not_wait_for_a_program_that_is_out_past_the_wait(self):
+        with self.hub._lock:
+            self.hub._data["installed"]["codex"] = {"kind": "codex", "dir": str(self.root / ".codex"), "model": None,
+                                                    "limited_until": self.clock.t + 24 * 3600}
+        with mock.patch.object(sbhub.hub_agents, "COUNTER_WAIT", 1800):
+            self.only(1)
+            self.until(lambda: [x["keys"] for x in self.reviewed] == [["repo/one#1"]])
+        note = self.sup.reviews["repo/one"]["note"] if "repo/one" in self.sup.reviews else self.items()["repo/one#1"]["note"]
+        self.assertNotIn("waits for another program", note)
 
     def test_a_feature_maps_review_starts_by_hand_and_a_restarted_hub_adopts_the_running_one(self):
         self.sb("mapset", "repo/one", "gate=feature")

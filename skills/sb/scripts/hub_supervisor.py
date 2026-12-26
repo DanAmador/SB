@@ -1038,7 +1038,7 @@ class Supervisor:
                 if not self.idle_usage:
                     return
                 names, every = dict.fromkeys(hub_usage.pool(q)), hub_usage.IDLE_USAGE
-            busy = {i.get("runner") for i in q["items"] if i["state"] == "running"}
+            busy = {hub_usage.agent_of(i) for i in q["items"] if i["state"] == "running"}
             todo = []
             for n in names:
                 inst = self.hub._data["installed"].get(n)
@@ -1681,7 +1681,7 @@ class Supervisor:
         if run is None and item.get("pid"):  # this hub did not start it (it restarted): the item knows the worker
             pid, started = item["pid"], item.get("pid_start")
             sure = bool(started) and hub_agents._proc_start(pid) == started
-            run = {"p": hub_agents._Adopted(pid, started if sure else None), "adopted": True, "agent": item.get("runner"),
+            run = {"p": hub_agents._Adopted(pid, started if sure else None), "adopted": True, "agent": hub_usage.agent_of(item),
                    "log": item.get("log"), "start": item.get("log_start") or 0}
         left = False
         if run is not None:
@@ -2081,14 +2081,14 @@ class Supervisor:
         sure = bool(started) and now_start == started
         if pid and (sure or (not started or now_start is None) and hub_agents._pid_exists(pid)):
             with self.hub._lock:
-                inst = dict(self.hub._data["installed"].get(item.get("runner")) or {})
+                inst = dict(self.hub._data["installed"].get(hub_usage.agent_of(item)) or {})
             self.procs[item["key"]] = {"p": hub_agents._Adopted(pid, started if sure else None), "t": None, "adopted": True,
-                                       "agent": item.get("runner"), "inst": inst, "base": item.get("base_sha"),
+                                       "agent": hub_usage.agent_of(item), "inst": inst, "base": item.get("base_sha"),
                                        "first_base": item.get("first_base"),
                                        "log": (item.get("integrate") or {}).get("log") or item.get("log"),
                                        "start": (item.get("integrate") or {}).get("log_start", 0) if item.get("integrate") else item.get("log_start") or 0, "alone": False,
                                        "tree": item.get("tree"), "branch": item.get("branch"), "folder": item.get("run")}
-            self._update(item["key"], note="running on {}, started before the hub restarted".format(item.get("runner")))
+            self._update(item["key"], note="running on {}, started before the hub restarted".format(hub_usage.agent_of(item)))
             return
         if item.get("bundle") and item.get("base_sha"):  # never started again: its commits are judged as they are
             self._finish_bundle(item, self._bundle_run(item), False, cut="the hub stopped while it ran")
@@ -3197,7 +3197,7 @@ class Supervisor:
         queue measures room. Claude's work goes to Codex on its Opus model first, then agy on its Neon; Codex's or
         agy's to Claude on Opus; a run built by more than one program to the program that built fewest of them.
         None while no such agent has room: the review waits up to COUNTER_WAIT, then (or at once on the owner's
-        Review now) it runs where it can, its note saying it is not a counter-review. Returns {name, inst, kind,
+        Review now, or when none of them can have room before that wait ends) it runs where it can, its note saying it is not a counter-review. Returns {name, inst, kind,
         model (a tier or a model id), counter, built, note}."""
         with self.hub._lock:
             installed = {k: dict(v) for k, v in (self.hub._data.get("installed") or {}).items()}
@@ -3248,7 +3248,11 @@ class Supervisor:
         others = ", ".join(hub_agents.PROGRAM_NAMES.get(k, k) for k in wanted)
         why = ("no other program than {} is installed".format(made) if not wanted else
                "{} had no room{}".format(others, ": " + "; ".join(dict.fromkeys(whys)) if whys else ""))
-        if not now and clock - since < hub_agents.COUNTER_WAIT:
+        # each of them out past the wait's end (at its limit, signed out, no sandbox): waiting would change nothing
+        out = bool(wanted) and all((e.get("limited_until") or 0) > since + hub_agents.COUNTER_WAIT
+                                   or e.get("login") == "expired" or e.get("no_sandbox")
+                                   for e in installed.values() if hub_agents.driver_for(e).kind in wanted)
+        if not now and not out and clock - since < hub_agents.COUNTER_WAIT:
             note = "the review waits for another program than {}, which built the work: {}; from {} it runs where it " \
                    "can, not a counter-review".format(made, why, hub_usage._hm(since + hub_agents.COUNTER_WAIT))
             for item, _, _ in entries:
@@ -3256,7 +3260,8 @@ class Supervisor:
                     self._update(item["key"], note=note)
             return None
         if now and clock - since < hub_agents.COUNTER_WAIT:
-            why += "; the owner asked for the review now"
+            why += "; the owner asked for the review now" if now else "; none of them can within {} minutes".format(
+                hub_agents.COUNTER_WAIT // 60)
         else:
             why += "; it waited {} minutes".format(hub_agents.COUNTER_WAIT // 60)
         name, inst = self.runner._review_agent({"agent": entries[0][0].get("runner")})
@@ -3529,12 +3534,13 @@ class Supervisor:
         for i in running:
             if i.get("runner") == hub_state.CHAT_RUNNER:  # a chat's ticket spends none of the pool's accounts
                 continue
-            inst = self.hub._data["installed"].get(i.get("runner")) or {}
+            name = hub_usage.agent_of(i)
+            inst = self.hub._data["installed"].get(name) or {}
             run = self.procs.get(i["key"]) or {}
             u, u0 = inst.get("usage"), run.get("u0")
             # only a worker alone on its account owns the rise; overlapped ones still owe their whole cost
             rise = u["five_hour"] - u0["five_hour"] if run.get("alone") and u and u0 and hub_usage._same_window(u, u0) else 0.0
-            l = load.setdefault(i.get("runner"), [0, 0.0])
+            l = load.setdefault(name, [0, 0.0])
             l[0] += 1
             l[1] += max(0.0, hub_usage._cost(inst, hub_usage.size_of(inst, i.get("model")))[0] - rise)
         for name in self.fixing.values():  # a merge fixer is a worker of its account
@@ -3870,6 +3876,7 @@ class Supervisor:
             running = [i for i in q["items"] if i["state"] == "running"]
             # not judged yet: no longer holds anything, but a research or gate ticket holds until judged
             landed = {i["key"] for i in q["items"] if sbqueue.frees_next(i, by.get(i["key"]))}  # a wave member waits for its own review first (ticket 275)
+            held_at = {i["key"]: i for i in q["items"] if i.get("wave_held")}
             load, par = self._load(running), {}
             busy = {}  # repo -> the paths of each worktree ticket running in it; None for one in the checkout itself
             aside = {}  # repo -> those a merge fixer has now: their files stay taken, their place is free (ticket 344)
@@ -3965,7 +3972,8 @@ class Supervisor:
                         paused_held(item["key"]) or tool_held(item["key"], repo))
                 if not hub_providers.usable_project(t.get("repo")):
                     return "its map's repo is not a folder here: {}".format(t.get("repo") or "none"), False
-                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):
+                if any(k not in landed or sbqueue.unlanded(held_at.get(k) or {}, item["key"])
+                       for k in (sbqueue._blocker_key(t, b, rows) for b in t["blocked_by_open"])):
                     return "a blocker is queued ahead of it", True  # it waits for it (one that landed does not hold it)
                 return "", False
 
@@ -4163,6 +4171,7 @@ class Supervisor:
             running = [i for i in items if i["state"] == "running"]
             held = [i for i in items if i["state"] in hub_base.BUSY]  # a repo is held while its tickets are checked or land too
             landed = {i["key"] for i in items if sbqueue.frees_next(i, by.get(i["key"]))}
+            held_at = {i["key"]: i for i in items if i.get("wave_held")}
             load, par, repos = self._load(running), {}, {}
 
             def at_once(repo: str | None) -> int:
@@ -4187,7 +4196,7 @@ class Supervisor:
 
             def ahead(t: Row) -> str | None:  # a blocker still in the queue that has not landed
                 return next((k for k in (sbqueue._blocker_key(t, b, list(by.values())) for b in t["blocked_by_open"])
-                             if k in keys and k not in landed), None)
+                             if k in keys and (k not in landed or sbqueue.unlanded(held_at.get(k) or {}, sbqueue.key(t)))), None)
             for i in items:
                 if i["state"] != "queued":
                     if i.pop("waits", None) is not None:

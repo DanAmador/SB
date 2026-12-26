@@ -862,6 +862,11 @@ def _tier(model: str | None) -> str:
     return "opus" if "opus" in m else ("haiku" if "haiku" in m or "hydrogen" in m else "sonnet")
 
 
+def agent_of(item: Mapping[str, Any]) -> str | None:
+    """The agent an item's process runs on: its Unity stage's own when that is not its builder's (hub_unity.integrator_for)."""
+    return (item.get("integrate") or {}).get("agent") or item.get("runner")
+
+
 def size_of(agent: Mapping[str, Any] | None, asked: str | None) -> str:
     """The tier work asked for as `asked` counts at on `agent`, for its cost and rank: the tier itself (none: sonnet);
     for a full model name, the biggest tier `agent` runs that model for, and only failing that a guess from the name."""

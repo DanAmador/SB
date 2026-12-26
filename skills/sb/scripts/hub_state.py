@@ -4115,7 +4115,7 @@ class Hub:
             if not hidden:
                 inst.pop("hidden", None)
                 return
-            if any(i["state"] in hub_base.BUSY and i.get("runner") == name for i in q["items"]):
+            if any(i["state"] in hub_base.BUSY and name in (i.get("runner"), hub_usage.agent_of(i)) for i in q["items"]):
                 raise ValueError("{} runs a ticket now: hide it once that ends".format(name))
             left = [n for n in hub_usage.pool(q) if n != name]
             if not left:

@@ -95,7 +95,9 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
      for each In Play line the exact command, its probe script (committed or in the run folder, and compiled), the
      number expected and the minutes it plays.
   2. **The integrator plays it on the checkout.** Once the work lands, the hub keeps the lock `unity:<repo>` and
-     starts an integrator (Opus, `templates/integrate.md`) in the checkout. Its brief holds the
+     starts an integrator (Opus, `templates/integrate.md`) in the checkout. It runs on the account that built the
+     ticket, or, when that one is at its limit, signed out or cannot run one, on the pool's account with the most room
+     (`integrator_for`; the stage's `agent`). With none left nothing is launched: the ticket waits for an integrator. Its brief holds the
      Done when, that section (or says it is missing) and the changed files, so its first command is the compile,
      through the hub. It then plays the Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
      `VERDICT: works|broken|no unity`. Its turn ends 40 minutes after its own start for one ticket, plus 15 minutes
@@ -325,7 +327,9 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
 - **Feature reviews** (`sbmap mapset <map> gate=feature`, ticket 375; `gate=ticket` or empty turns it off): on such a
   map no ticket waits for a review, and one review judges a feature. Its queued tickets form no wave: each lands once
   its checks and its Unity turn pass, and the next starts then, also while the review of the one before it runs. A
-  wave formed earlier ends as one. A feature is a bundle; tickets outside a bundle form one, in the order they
+  wave formed earlier ends as one. On any map, a chain is no wave when an open ticket of another map waits on one of
+  its tickets before the last, and a held ticket frees only its own wave (`sbqueue.waves`, `unlanded`, `AcrossMapsTest`):
+  its work is on no branch another ticket starts from. A feature is a bundle; tickets outside a bundle form one, in the order they
   landed. Its review starts when none of its tickets is queued or at work, at six landed (`FEATURE_TICKETS`), three
   hours after its first landed (`FEATURE_AFTER`), or when the run ends, and takes six at most. A failed or skipped
   ticket holds nothing. The map runs one feature's review at a time, the oldest landing first. `review_hold` then
