@@ -38,8 +38,13 @@ heads; an arrow that a longer way already says is left out. Maps no arrow touche
 jobs of a project, which have no map, share a card. Pointing at a card lights its arrows and fades the rest. A
 click opens the map: its tickets by steps, alone, with **All maps** to go back up. The open map is `fm=<map>` in
 the page link, so a reload, Back and a shared link keep it; a link with an open ticket (`t=`) opens on that
-ticket's map. An ended run in History has the same two layers. The cards are worked out in
-`packages/web/src/lib/mapCards.ts`. Vertical and Horizontal (Settings) draw every ticket at once, as before.
+ticket's map. In an opened map, a ticket that waits for tickets of other maps has a dashed tag above it ("From
+Level editor"), and one they wait for has a tag below it ("To Release"), each with a short dashed arrow. With more
+than one map the tag names the first and says "+2"; its hover text lists every ticket by map. A click opens that
+map with the linked ticket picked. Picking a ticket lights its whole path, counted through other maps too, and
+fades the other arrows and tags. An ended run in History has the same two layers. The cards are worked out in
+`packages/web/src/lib/mapCards.ts`, the opened map in `nightGraphLayers.ts`. Vertical and Horizontal (Settings)
+draw every ticket at once, as before.
 
 **Phone page.** `python3 scripts/sbhub_lan.py serve` (port 8766, every interface; the `sb-hub-lan` entry in
 `.claude/launch.json`) serves the same page read-only to a phone on the WiFi: `sbhub_lan.py url` prints its

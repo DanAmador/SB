@@ -5,7 +5,7 @@
  */
 import { itemMapKey } from "./board.ts";
 import { directLinks, layoutLayers, type Link } from "./layers.ts";
-import { APART, collator, groupOf, PAD, type LayerEdge, type LayerFrame } from "./nightGraphLayers.ts";
+import { APART, collator, groupOf, nameOf, PAD, type LayerEdge, type LayerFrame } from "./nightGraphLayers.ts";
 import { cardsOf, COL_GAP, countsLine, GAP, HEAD, JOBS, projectOf, tally, type NightFrame, type NightInput, type NightMemo } from "./nightGraph.ts";
 import { statusKind, type StatusKind } from "./status.ts";
 
@@ -52,11 +52,6 @@ export interface MapCardGraph {
   line: string;
   memo: NightMemo;
 }
-
-const nameOf = (map: string): string => {
-  const s = (map.split("/").pop() ?? map).replaceAll("-", " ");
-  return s.charAt(0).toUpperCase() + s.slice(1);
-};
 
 /** How one map waits for another, over all their tickets. */
 interface Pair {

@@ -2,13 +2,15 @@
  * The run's graph by steps, the default layout: a frame per project, and in it a row per step. Step 1 waits for no
  * other ticket of the run, each next step for the one above it (lib/layers.ts places the boxes and the arrows).
  * Tickets nothing links stand apart below. The time is told, not drawn to scale: each step says from when to when it
- * ran, each box its own start and end, and what is queued about when it starts. Pure: no React, no DOM.
+ * ran, each box its own start and end, and what is queued about when it starts. In one opened map a ticket linked to
+ * another map's wears a tag that names it: above the box for what it waits for, below for what waits for it, and its
+ * row makes the room. Pure: no React, no DOM.
  */
 import type { QueueItem } from "@sb-hub/contract";
 import { itemMapKey } from "./board.ts";
 import { directLinks, layoutLayers, type Link, type Point } from "./layers.ts";
 import { NODE_W } from "./map.ts";
-import { BAND_TOP, cardsOf, clock, COL_GAP, countsLine, DAY_LONG, dayOf, GAP, HEAD, phaseOf, projectOf, queueRows, stageBands, tally, took, usualOf, weekday, type NightBox, type NightFrame, type NightInput, type NightMemo } from "./nightGraph.ts";
+import { BAND_TOP, cardsOf, clock, COL_GAP, countsLine, DAY_LONG, dayOf, GAP, HEAD, JOBS, phaseOf, projectOf, queueRows, stageBands, tally, took, usualOf, weekday, type NightBox, type NightFrame, type NightInput, type NightMemo } from "./nightGraph.ts";
 
 /** A box here: its title's two lines, its map, its times and its state. */
 export const LAYER_H = 112;
@@ -22,6 +24,18 @@ export const APART = 40;
 const LOOSE_ACROSS = 4;
 /** Seconds a weekday alone names a day for. */
 const WEEK = 6 * 24 * 3600;
+export const TAG_H = 20;
+/** A tag above its box is within the box's width; one below starts right of the arrow that leaves the box, and reaches into the gap between two boxes. */
+export const TAG_FROM_W = 180;
+export const TAG_TO_W = 112;
+/** How far above its box a tag starts, leaving the heads of the arrows into the box clear; and how far below. */
+export const TAG_UP = 36;
+export const TAG_DOWN = 8;
+/** How far right of its box's middle a tag below it starts. */
+export const TAG_ASIDE = 12;
+/** What a row adds above and below itself for its tags. */
+const TAG_TOP = TAG_UP;
+const TAG_FOOT = TAG_DOWN + TAG_H + 2;
 
 export interface LayerBox extends NightBox {
   /** Its map's name; "" when the frame shows one map only. */
@@ -60,12 +74,36 @@ export interface LayerEdge {
   /** What it comes from is not done: the ticket it points at still waits. */
   holds: boolean;
 }
+/** A ticket's link to other maps: "From Level editor +2". */
+export interface LayerTag {
+  id: string;
+  side: "from" | "to";
+  /** The box it hangs on. */
+  ticket: string;
+  /** The first of the maps, by its short name, and how many maps more. */
+  name: string;
+  more: number;
+  /** Every linked ticket, a line per map. */
+  hover: string;
+  /** What a click opens: the first linked ticket, its map's card (groupOf) and its project. */
+  target: string;
+  map: string;
+  project: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
 export interface LayerGraph {
   frames: NightFrame[];
   columns: LayerFrame[];
   steps: LayerStep[];
   boxes: LayerBox[];
   edges: LayerEdge[];
+  /** Only in an opened map. */
+  tags: LayerTag[];
+  /** Every link of the run, those through maps not drawn too: what a picked ticket's path is counted on. */
+  links: Link[];
   line: string;
   memo: NightMemo;
 }
@@ -74,6 +112,12 @@ export const collator = new Intl.Collator("en", { numeric: true });
 
 /** The card a ticket belongs to on the maps layer: its map, or its project's jobs. */
 export const groupOf = (i: QueueItem): string => (i.kind === "job" ? `jobs:${projectOf(i)}` : itemMapKey(i));
+
+/** A map's short name: "Home page" for sb-workflow/home-page. */
+export const nameOf = (map: string): string => {
+  const s = (map.split("/").pop() ?? map).replaceAll("-", " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
 
 export interface LayerInput extends NightInput {
   /** The one map opened from its card (groupOf): only its tickets are drawn, hidden or not; the clock still counts the whole run's. */
@@ -109,6 +153,55 @@ export function layerGraph(input: LayerInput): LayerGraph {
   const steps: LayerStep[] = [];
   const boxes: LayerBox[] = [];
   const edges: LayerEdge[] = [];
+  // what links each drawn ticket to other maps, over the whole run, hidden maps too
+  const runLinks = all.flatMap((i) => after(i.key).map((a): Link => [a, i.key]));
+  const everyByKey = new Map(all.map((i) => [i.key, i]));
+  const mapIndex = (i: QueueItem): number => mapOrder.indexOf(itemMapKey(i));
+  const ports = new Map<string, Partial<Record<LayerTag["side"], QueueItem[]>>>();
+  if (only !== undefined) {
+    for (const link of runLinks) {
+      const [from, to] = [everyByKey.get(link[0]), everyByKey.get(link[1])];
+      if (from === undefined || to === undefined || groupOf(from) === groupOf(to)) continue;
+      for (const [side, mine, other] of [["from", to, from], ["to", from, to]] as const) {
+        if (!keys.has(mine.key)) continue;
+        const its = ports.get(mine.key) ?? {};
+        its[side] = [...(its[side] ?? []), other];
+        ports.set(mine.key, its);
+      }
+    }
+  }
+  const tags: LayerTag[] = [];
+  const tag = (ticket: string, side: LayerTag["side"], bx: number, y: number): void => {
+    const linkedTo = [...(ports.get(ticket)?.[side] ?? [])].sort((a, b) => mapIndex(a) - mapIndex(b) || collator.compare(a.key, b.key));
+    const [first] = linkedTo;
+    if (first === undefined) return;
+    const by = new Map<string, QueueItem[]>();
+    for (const i of linkedTo) by.set(groupOf(i), [...(by.get(groupOf(i)) ?? []), i]);
+    const called = (i: QueueItem): string => (i.kind === "job" ? JOBS : nameOf(itemMapKey(i)));
+    tags.push({
+      id: `${side}:${ticket}`, side, ticket, name: called(first), more: by.size - 1,
+      hover: [...by.values()].map((its) => `${its[0] === undefined ? "" : called(its[0])}: ${its.map((i) => cardOf(i).title).join("; ")}`).join("\n"),
+      target: first.key, map: groupOf(first), project: projectOf(first),
+      ...(side === "from" ? { x: bx, y: y - TAG_UP, w: TAG_FROM_W } : { x: bx + NODE_W / 2 + TAG_ASIDE, y: y + LAYER_H + TAG_DOWN, w: TAG_TO_W }),
+      h: TAG_H,
+    });
+  };
+  /** The room a row of these tickets makes for its tags. */
+  const roomOf = (its: readonly string[]): { top: number; foot: number } => ({
+    top: its.some((k) => ports.get(k)?.from !== undefined) ? TAG_TOP : 0,
+    foot: its.some((k) => ports.get(k)?.to !== undefined) ? TAG_FOOT : 0,
+  });
+  /** How far down each row moves for the room of the rows above it and its own, and what all rows add. */
+  const shifts = (rooms: readonly { top: number; foot: number }[]): { down: number[]; all: number } => {
+    let above = 0;
+    const down = rooms.map((r) => {
+      const d = above + r.top;
+      above = d + r.foot;
+      return d;
+    });
+    return { down, all: above };
+  };
+
   let x = 0;
   for (const p of cols) {
     // in the order of their names, never of the queue: a ticket that starts or moves up in line keeps its place
@@ -128,6 +221,8 @@ export function layerGraph(input: LayerInput): LayerGraph {
       // the strip down the box's edge: its stages' shares of its run
       const inside = LAYER_H - 2 * BAND_TOP;
       const bands = phase === "next" || from === null ? null : stageBands(i, 0, inside, (t) => (inside * (t - ((to ?? now) - secs))) / secs, now);
+      tag(key, "from", bx, y);
+      tag(key, "to", bx, y);
       boxes.push({
         ...card, phase, row, lane: 0, x: bx, y, h: LAYER_H, ...(bands !== null && { bands }),
         mapTitle: several ? (frames.find((f) => f.map === card.map)?.title ?? "").replace(/^Map: /, "") : "",
@@ -148,20 +243,36 @@ export function layerGraph(input: LayerInput): LayerGraph {
     const inSteps = mine.filter((i) => linked.has(i.key)).map((i) => i.key);
     const own = new Set(inSteps);
     const l = layoutLayers(inSteps, links.filter(([a, b]) => own.has(a) && own.has(b)), { w: NODE_W, h: LAYER_H });
-    for (const [r, top] of l.rows.entries()) step(`${p}:${String(r + 1)}`, `Step ${String(r + 1)}`, inSteps.filter((k) => l.at.get(k)?.layer === r), HEAD + top, LAYER_H);
-    for (const [k, at] of l.at) place(k, left + at.x, HEAD + at.y, at.layer);
-    for (const e of l.edges) edges.push({ id: `${e.from}>${e.to}`, from: e.from, to: e.to, across: false, holds: !over(e.from), points: e.points.map((q) => ({ x: left + q.x, y: HEAD + q.y })) });
+    const rows = l.rows.map((_, r) => inSteps.filter((k) => l.at.get(k)?.layer === r));
+    const rooms = rows.map(roomOf);
+    const { down, all: added } = shifts(rooms);
+    for (const [r, top] of l.rows.entries()) step(`${p}:${String(r + 1)}`, `Step ${String(r + 1)}`, rows[r] ?? [], HEAD + top + (down[r] ?? 0), LAYER_H);
+    for (const [k, at] of l.at) place(k, left + at.x, HEAD + at.y + (down[at.layer] ?? 0), at.layer);
+    for (const e of l.edges) {
+      const points = e.points.map((q, n): Point => {
+        // its two ends stay on their boxes; a turn between two rows goes below the tags of the row above it
+        const end = n === 0 ? e.from : n === e.points.length - 1 ? e.to : null;
+        const r = end === null ? l.rows.findLastIndex((top) => top <= q.y) : (l.at.get(end)?.layer ?? 0);
+        return { x: left + q.x, y: HEAD + q.y + (down[r] ?? 0) + (end === null ? (rooms[r]?.foot ?? 0) : 0) };
+      });
+      edges.push({ id: `${e.from}>${e.to}`, from: e.from, to: e.to, across: false, holds: !over(e.from), points });
+    }
 
     const loose = mine.filter((i) => !linked.has(i.key)).map((i) => i.key);
     let w = l.w;
-    let bottom = HEAD + l.h;
+    let bottom = HEAD + l.h + added;
     if (loose.length > 0) {
       const fits = Math.floor((l.w + GAP) / (NODE_W + GAP));
       const across = Math.min(loose.length, Math.max(LOOSE_ACROSS, fits));
       const top = inSteps.length > 0 ? bottom + APART : HEAD;
-      for (const [n, k] of loose.entries()) place(k, left + (n % across) * (NODE_W + GAP), top + Math.floor(n / across) * (LAYER_H + GAP), l.rows.length + Math.floor(n / across));
-      const h = Math.ceil(loose.length / across) * (LAYER_H + GAP) - GAP;
-      step(`${p}:loose`, "No links", loose, top, h);
+      const count = Math.ceil(loose.length / across);
+      const under = shifts(Array.from({ length: count }, (_, m) => roomOf(loose.slice(m * across, (m + 1) * across))));
+      for (const [n, k] of loose.entries()) {
+        const m = Math.floor(n / across);
+        place(k, left + (n % across) * (NODE_W + GAP), top + m * (LAYER_H + GAP) + (under.down[m] ?? 0), l.rows.length + m);
+      }
+      const h = count * (LAYER_H + GAP) - GAP + under.all;
+      step(`${p}:loose`, loose.some((k) => ports.has(k)) ? "No links here" : "No links", loose, top, h);
       w = Math.max(w, across * (NODE_W + GAP) - GAP);
       bottom = top + h;
     }
@@ -175,5 +286,5 @@ export function layerGraph(input: LayerInput): LayerGraph {
     if (from === undefined || to === undefined || projectOf(from) === projectOf(to)) continue;
     edges.push({ id: `${a}>${b}`, from: a, to: b, across: true, holds: !over(a), points: null });
   }
-  return { frames, columns, steps, boxes, edges, line: countsLine(tally(scoped)), memo: { cols, lanes: new Map() } };
+  return { frames, columns, steps, boxes, edges, tags, links: runLinks, line: countsLine(tally(scoped)), memo: { cols, lanes: new Map() } };
 }

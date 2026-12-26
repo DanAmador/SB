@@ -1,7 +1,8 @@
 /**
  * The run's graph, what Everything (or a project) shows where a map's own graph would. It opens on a card per map with
  * arrows between them (lib/mapCards.ts); a card opens that map's tickets: a row per step, each ticket below what it
- * waits for, its times on its box (lib/nightGraphLayers.ts). The open map is the link's `fm`. With the Vertical
+ * waits for, its times on its box (lib/nightGraphLayers.ts). A dashed tag on a box names the other map it is linked
+ * to and opens it. The open map is the link's `fm`. With the Vertical
  * setting it is a timeline instead: oldest at the top, the now line, the rows still to come dashed, one Done box.
  * Map chips above it show or hide each map. Below 768 px it is a list grouped by map. It reads the queue the page
  * already polls, so a box changes in place when its ticket does.
@@ -19,9 +20,9 @@ import { setLink, useLink } from "@/lib/link.ts";
 import { liveItems } from "@/lib/night.ts";
 import { NODE_H, NODE_W, type MapNode } from "@/lib/map.ts";
 import { atOnceOf, CLOCK_W, DONE_ID, focusOf, frozenInfo, HEAD, infoOf, nightGraph, spanOf, stageTip, type NightBox, type NightDone, type NightFold, type NightFoldable, type NightFrame, type NightMemo } from "@/lib/nightGraph.ts";
-import { roundedPath, chainOf, type Link, type Point } from "@/lib/layers.ts";
+import { roundedPath, chainOf, type Point } from "@/lib/layers.ts";
 import { mapCardGraph, nearCards, CARD_H, CARD_W, type MapCard, type MapEdge } from "@/lib/mapCards.ts";
-import { groupOf, LAYER_H, layerGraph, STEP_W, type LayerBox, type LayerEdge, type LayerStep } from "@/lib/nightGraphLayers.ts";
+import { groupOf, LAYER_H, layerGraph, STEP_W, TAG_ASIDE, TAG_DOWN, TAG_H, TAG_UP, type LayerBox, type LayerEdge, type LayerStep, type LayerTag } from "@/lib/nightGraphLayers.ts";
 import { useGraphLayout } from "@/lib/layout.ts";
 import { useWheelZoom } from "@/lib/wheel.ts";
 import { cn } from "@/lib/utils";
@@ -194,7 +195,33 @@ function RunBox(p: NodeProps<Node<RunData>>): React.JSX.Element {
     </>
   );
 }
-const nodeTypes = { box: RunBox, clock: Clock, head: Head, now: Now, done: Done, fold: Fold, step: Step, card: Card, apart: Apart };
+/** The other map a ticket comes from or leads to, with a short dashed arrow into the ticket or out of it; a click opens that map with the linked ticket picked. */
+function Tag({ data }: NodeProps<Node<{ t: LayerTag; dim: boolean; open: (t: LayerTag) => void }>>): React.JSX.Element {
+  const { t } = data;
+  const from = t.side === "from";
+  const word = from ? "From" : "To";
+  return (
+    <div className={cn("relative flex size-full items-center", data.dim && "opacity-25")}>
+      <svg aria-hidden className="pointer-events-none absolute top-0 left-0 overflow-visible text-muted-foreground" width={1} height={1} fill="none" stroke="currentColor" strokeWidth={1.5}>
+        {/* from: down into the box's left corner; to: down out of the box's middle, then across */}
+        <path d={from ? `M10 ${String(TAG_H)}V${String(TAG_UP - 5)}` : `M${String(-TAG_ASIDE)} ${String(-TAG_DOWN)}V${String(TAG_H / 2)}H-5`} strokeDasharray="4 3" />
+        <path d={from ? `M6 ${String(TAG_UP - 6)}L10 ${String(TAG_UP)}L14 ${String(TAG_UP - 6)}z` : `M-6 ${String(TAG_H / 2 - 4)}L0 ${String(TAG_H / 2)}L-6 ${String(TAG_H / 2 + 4)}z`} fill="currentColor" stroke="none" />
+      </svg>
+      <button
+        type="button"
+        data-testid="map-tag"
+        title={t.hover}
+        aria-label={`${word} ${t.name}${t.more > 0 ? ` and ${String(t.more)} more` : ""}: open it`}
+        onClick={() => { data.open(t); }}
+        className="nopan pointer-events-auto inline-flex h-full max-w-full items-center gap-1 rounded-md border border-dashed border-muted-foreground/60 bg-card px-1.5 text-[11px] leading-none text-muted-foreground hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <span className="truncate">{`${word} ${t.name}`}</span>
+        {t.more > 0 && <span className="shrink-0 font-semibold">{`+${String(t.more)}`}</span>}
+      </button>
+    </div>
+  );
+}
+const nodeTypes = { tag: Tag, box: RunBox, clock: Clock, head: Head, now: Now, done: Done, fold: Fold, step: Step, card: Card, apart: Apart };
 const edgeTypes = { way: Way };
 /** Where a step's box takes and gives its arrows, said outright: they draw at once, before any box is measured. */
 const HANDLES = [
@@ -543,7 +570,8 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
     if (drawn.is === "timeline") return null;
     if (drawn.is === "cards") return nearCards(drawn.g.edges, over);
     const id = drawn.g.boxes.some((b) => b.id === over) ? over : picked;
-    const links = drawn.g.edges.map((e): Link => [e.from, e.to]);
+    // the path runs through other maps too, so it counts every link of the run, not only the arrows drawn
+    const links = drawn.g.links;
     return links.some((l) => l.includes(id)) ? chainOf(links, id) : null;
   }, [drawn, over, picked]);
 
@@ -565,6 +593,13 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
     const n = boxNode(b, NODE_W, LAYER_H);
     return { ...n, handles: HANDLES, data: { ...n.data, about: <About b={b} worker={n.data.worker} /> } };
   };
+  // the linked ticket's map opens with it picked; one of another project than the sidebar's pick takes the pick along
+  const openTag = (t: LayerTag): void => {
+    setLink({ fm: t.map, t: t.target, ...(scope.project !== "" && scope.project !== t.project && { project: t.project }) });
+  };
+  const tagNode = (t: LayerTag): Node => ({
+    id: t.id, type: "tag", position: { x: t.x, y: t.y }, width: t.w, height: t.h, data: { t, dim: chain !== null && !chain.has(t.ticket), open: openTag }, ...fixed, style: { pointerEvents: "none" },
+  });
   const cardNode = (c: MapCard): Node<CardData> => ({
     id: c.id, type: "card", position: { x: c.x, y: c.y }, width: CARD_W, height: CARD_H, handles: CARD_HANDLES, draggable: false, connectable: false, selectable: false, focusable: false, style: { pointerEvents: "all" },
     data: { c, hue: c.hue, dim: chain !== null ? !chain.has(c.id) : over !== c.id && lit !== null && !c.bars.flat().some((b) => lit.has(b.key)) },
@@ -577,6 +612,7 @@ export function NightGraphDown({ items: given, title, frozen, empty, ...rest }: 
     ...drawn.g.columns.map((c): Node => headNode(c.project, c.ids, c.x, c.w, c.h)),
     ...drawn.g.steps.map((s): Node => ({ id: `step:${s.id}`, type: "step", position: { x: s.x, y: s.y }, width: s.w, height: s.h, data: { s }, zIndex: -1, style: { pointerEvents: "none" }, ...fixed })),
     ...drawn.g.boxes.map(stepBox),
+    ...drawn.g.tags.map(tagNode),
   ] : [
     ...drawn.g.columns.map((c): Node => {
       const its = drawn.g.boxes.filter((b) => b.project === c.project);

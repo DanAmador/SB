@@ -160,6 +160,47 @@ test.describe("the run opens on one card per map", () => {
     expect(errors).toEqual([]);
   });
 
+  for (const scheme of ["light", "dark"] as const) {
+    test(`a tag names the other map a ticket comes from or leads to; no tag covers a box or a tag; a click opens that map with the linked ticket picked (${scheme}); screenshots`, async ({ page, request }) => {
+      test.slow();
+      const { default: AxeBuilder } = await import("@axe-core/playwright");
+      await request.post("/api/__many");
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await page.goto("/next/?view=run&fm=shop%2Fbasket");
+      const g = page.getByTestId("night-graph");
+      const tag = (name: string) => g.getByTestId("map-tag").filter({ hasText: name });
+      await expect(tag("From Catalogue")).toHaveAttribute("title", "Catalogue: catalogue, part 5");
+      await expect(tag("To Orders")).toHaveCount(1);
+      await expect(tag("To Payments")).toHaveCount(1);
+      await expect(g.getByTestId("map-tag")).toHaveCount(3);
+      await page.waitForTimeout(800);
+      const rects = await g.locator('[data-testid="map-tag"], .react-flow__node-box').evaluateAll((els) => els.map((e) => ({ tag: e.getAttribute("data-testid") === "map-tag", r: e.getBoundingClientRect().toJSON() as DOMRect })));
+      const covered = rects.flatMap((a, n) => rects.slice(n + 1).filter((b) => (a.tag || b.tag) && a.r.left < b.r.right && b.r.left < a.r.right && a.r.top < b.r.bottom && b.r.top < a.r.bottom));
+      expect(covered).toEqual([]);
+      await page.screenshot({ path: test.info().outputPath(`tags-${scheme}.png`) });
+      const r = await new AxeBuilder({ page }).analyze();
+      expect(r.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
+
+      // part 4 is on the way to what Payments waits for, not on the way to Orders
+      await box(page, "basket, part 4").locator("button").first().click();
+      await expect(tag("To Orders").locator("..")).toHaveClass(/opacity-25/);
+      await expect(tag("To Payments").locator("..")).not.toHaveClass(/opacity-25/);
+      await expect(tag("From Catalogue").locator("..")).not.toHaveClass(/opacity-25/);
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: test.info().outputPath(`tags-picked-${scheme}.png`) });
+
+      await tag("From Catalogue").click();
+      await expect(page).toHaveURL(/fm=shop%2Fcatalogue/);
+      await expect(page).toHaveURL(/t=shop%2Fcatalogue%235/);
+      await expect(g.getByTestId("open-map")).toContainText("The catalogue every shop page reads");
+      await expect(page.getByTestId("docked-ticket")).toContainText("catalogue, part 5");
+      await expect(tag("To Basket")).toHaveCount(1);
+      await expect(g.locator(".in-chain").first()).toBeAttached();
+      await page.goBack();
+      await expect(g.getByTestId("open-map")).toContainText("The basket keeps what you put in it");
+    });
+  }
+
   test("a link with an open ticket opens on that ticket's map, and closing the ticket stays there", async ({ page }) => {
     await page.goto("/next/?view=run&t=other%2Fsite%233");
     const g = page.getByTestId("night-graph");
