@@ -5,6 +5,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { addLinks, type QueueItem, type State } from "@sb-hub/contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLink } from "@/lib/link.ts";
+import { groupOf } from "@/lib/nightGraphLayers.ts";
 import { Board } from "./Board.tsx";
 
 const read = (path: string): unknown => JSON.parse(readFileSync(join(import.meta.dirname, path), "utf8")) as unknown;
@@ -45,7 +46,8 @@ const app = (more: Record<string, unknown> = {}): string[] => {
     if (input.startsWith("/api/trail")) return Promise.resolve(json(body("trail.json")));
     return Promise.resolve(input.startsWith("/api/state") ? json(stateWith(more)) : json({ ok: false }, 404));
   }));
-  setLink({ view: "run", rt: "flow" });
+  // the run opens on a card per map: the running ticket's box is inside its map
+  setLink({ view: "run", rt: "flow", fm: groupOf(recorded()) });
   render(<QueryClientProvider client={new QueryClient()}><Board /></QueryClientProvider>);
   return asked;
 };
