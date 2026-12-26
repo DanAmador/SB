@@ -174,13 +174,16 @@
       },
       "runs": {},
       "seeded": true,
-      "version": 37
+      "shares": {
+        "/fixture/repo": 60
+      },
+      "version": 38
     }
   },
   "contentType": "application/json",
   "request": {
     "key": "job:tttttttttttt:1",
-    "version": 36
+    "version": 37
   },
   "route": "POST /api/queue/remove_job",
   "status": 200

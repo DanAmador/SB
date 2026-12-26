@@ -1,0 +1,15 @@
+{
+  "body": {
+    "error": "a share must be a whole number from 0 to 100: /fixture/repo",
+    "ok": false
+  },
+  "contentType": "application/json",
+  "request": {
+    "shares": {
+      "/fixture/repo": 101
+    },
+    "version": null
+  },
+  "route": "POST /api/queue/shares",
+  "status": 400
+}

@@ -170,6 +170,8 @@ def _reason(waits: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
     """What a queued item waits on, for the record: a usage share creeping up is the same reason."""
     return None if not waits else (waits.get("kind"), waits.get("with"), re.sub(r"\d+%", "%", str(waits.get("text"))))
 
+STAGE_WAITING = 2  # this many built tickets or bundles of a repo waiting for its stage hold back new work there
+
 
 class Supervisor:
     """Runs tonight's queue, one pass per `tick()` (every TICK_EVERY s from `serve`; tests call it).
@@ -242,6 +244,9 @@ class Supervisor:
         # the board's quiet rows leave on their own every CLEAR_QUIET_EVERY (ticket 252), counted from the hub's start
         self.quiet_at = float(hub.now())
         self.idle_unsaid: dict[str, int] = {}  # _set_waits: queued, nothing running, no reason -> calls in a row
+        # (began, ended, account) of each builder session of the last days -> its repo, and the write of history.db it has
+        self.built: dict[tuple[float, float, Any], str] = {}
+        self.built_as_of: int | None = None
         self._hub_fields()
 
     def _hub_fields(self) -> None:
@@ -3680,6 +3685,46 @@ class Supervisor:
         return hub_git.paths_overlap(hub_git.claim_paths(repo, hub_git.held_paths(a, a.get("paths"))),
                                      hub_git.claim_paths(repo, hub_git.held_paths(b, b.get("paths"))))
 
+    def _stage_full(self, items: Sequence[Item], by: Mapping[str, Row]) -> dict[str | None, str]:
+        """{repo: why} of each repo where STAGE_WAITING tickets or bundles are built and wait for their turn in its stage
+        (the game's, in Unity): nothing new is built there, what is begun goes on (ticket 377)."""
+        waiting: dict[str | None, list[str]] = {}
+        for i in items:
+            repo = (by.get(i["key"]) or {}).get("repo") or i.get("repo")
+            if i["kind"] == "ticket" and repo and self.kinds.of(repo).waits_turn(i):
+                waiting.setdefault(repo, []).append(i["key"])
+        return {r: "{} built tickets wait for their turn in {} ({}): nothing new is built here until one has it".format(
+            len(ks), self.kinds.of(r).name.capitalize(), ", ".join(ks)) for r, ks in waiting.items() if len(ks) >= STAGE_WAITING}
+
+    def _built(self) -> tuple[dict[str, float], float]:
+        """({repo: minutes its builders worked in the last SHARE_DAYS days}, the minutes one of them takes). A builder is
+        a ticket's or a job's worker: no review, integrator or fixer, and no chat. One at work now counts what it has
+        worked, and at least what one takes. A bundle's session, kept on each of its tickets, counts once. history.db is
+        read again when something was added to it."""
+        now = self.hub.now()
+        since = now - sbqueue.SHARE_DAYS * 86400
+        items: list[Any] = []
+        if self.built_as_of != self.hub.history.writes:
+            self.built_as_of = self.hub.history.writes  # before the read: a write during it is read at the next pass
+            items = self.hub.history.ended_since(since)
+        with self.hub._lock:
+            queue = self.hub._data["queue"]["items"]
+            for i in [*items, *self.hub._past_live(), *queue]:
+                for s in i.get("sessions") or ():
+                    if s.get("kind") == "worker" and i.get("repo") and s.get("ended") and s.get("at"):
+                        self.built[(s["at"], s["ended"], s.get("account"))] = str(i["repo"])
+            working = [(str(i["repo"]), now - (i.get("started") or now)) for i in queue
+                       if i["state"] == "running" and i.get("repo") and not i.get("integrate") and not i.get("integrate_only")
+                       and i.get("runner") != hub_state.CHAT_RUNNER]
+        self.built = {k: r for k, r in self.built.items() if k[1] > since}
+        spans = [(r, (end - max(at, since)) / 60) for (at, end, _), r in self.built.items()]
+        typical = sum(m for _, m in spans) / len(spans) if spans else 0.0
+        typical = typical or float(sbqueue.BUILD_MINUTES)
+        out: dict[str, float] = {}
+        for repo, m in spans + [(r, max(secs / 60, typical)) for r, secs in working]:
+            out[repo] = out.get(repo, 0.0) + m
+        return out, typical
+
     @staticmethod
     def _wave_before(item: Item) -> str | None:
         """The key of the ticket before `item` in its wave, or None for the first."""
@@ -3778,6 +3823,7 @@ class Supervisor:
         if rows is None:
             return
         by = {sbqueue.key(t): t for t in rows}
+        minutes, typical = self._built()
         # the hub's own claim left by a release that failed is no claim against its own queued item
         mine = {k: ({**t, "status": "open", "claimed_by": None} if hub_run._hub_holds(t) else t) for k, t in by.items()}
         picks, changed = [], False
@@ -3858,115 +3904,176 @@ class Supervisor:
                 l[1] += need
             split = []  # (bundle item, key, why): a bundle's ticket that cannot run with it goes back alone
             befores: dict[str, Item] = {}
-            for item in q["items"]:
-                if item["state"] != "queued" or (item.get("not_before") or 0) > now or self.hub._waits_start(item):
-                    continue
+            begun = {i["key"] for i in q["items"] if i["state"] == "queued" and sbqueue.begun(i, by.get(i["key"]), q["items"], by)}
+            full = self._stage_full(q["items"], by)
+
+            def repo_at(item: Item) -> str | None:
+                return (by.get(item["key"]) or {}).get("repo") or item.get("repo")
+
+            def gate(item: Item) -> tuple[Row | None, str | None, str, dict[str, Any], float] | None:
+                """(its row, its repo, its agent, the agent's entry, its need), or None while anything but its own row holds it."""
                 if holds and str(item.get("repo") or (by.get(item["key"]) or {}).get("repo")) in holds:
-                    continue  # its repo is held (ticket 223): nothing new starts there until Retry or a restart
-                before = befores[item["key"]] = dict(item)  # what goes back in the queue when its launch raises
-                try:  # one item that raises here never holds the others, nor another repo
-                    if restarts and (item.get("integrate_only") or rebuild.mine(
-                            item.get("repo") or (by.get(item["key"]) or {}).get("repo") or os.sep)):
-                        continue  # the hub restarts first
-                    if item["kind"] == "job":
-                        if busy.get(item.get("repo")):
-                            continue
-                        name, inst, need = self._pick(q, item, None, load, now)
-                        if name is None:
-                            if item.get("resume"):  # its last try's work is in the tree: nothing else goes first
-                                busy.setdefault(item.get("repo"), []).append(None)
-                            continue
-                        item.update(state="running", runner=name, started=now, ended=None, note="starting", **self._fell_of(item))
-                        take(name, need)
-                        busy.setdefault(item.get("repo"), []).append(None)
-                        picks.append((dict(item), None, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue]  # _pick returns an entry whenever it returns a name
-                        changed = True
-                        continue
-                    t = by.get(item["key"])
-                    repo = (t or {}).get("repo") or item.get("repo")
-                    if t is not None and hub_git.parked_hold(q["items"], item["key"], t.get("paths")):
-                        continue  # its files meet a parked ticket's unlanded work: it waits for that one, and only it does
-                    if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
-                        continue  # its repo's build is broken outside any ticket: nothing new starts on it
-                    if hub_undo.undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
-                        continue  # its map's landing, or one its paths touch, could not be backed out: it waits for you
-                    if item.get("integrate_only") and self.kinds.down(q, repo):
-                        continue  # a pass on main is an integrator: none starts while the repo's tool does not answer
-                    if self._after_retry(first.get(repo), goes(first.get(repo)), item, by):
-                        continue  # a failed ticket its map waits on goes again before anything else of its repo
-                    if t is not None and sbqueue.layer_of(t):
-                        if self._layer_hold(t, q["items"], by):
-                            continue  # a lower layer first, another layer at work, or its layer's limit
-                    elif t is not None and not room(t.get("repo"), hub_git.bundle_paths(item, t, by)):
-                        continue  # its repo is busy: it is not about to start, so it is not judged yet
-                    name, inst, need = self._pick(q, item, t, load, now)
+                    return None  # its repo is held (ticket 223): nothing new starts there until Retry or a restart
+                if restarts and (item.get("integrate_only") or rebuild.mine(
+                        item.get("repo") or (by.get(item["key"]) or {}).get("repo") or os.sep)):
+                    return None  # the hub restarts first
+                if item["kind"] == "job":
+                    if busy.get(item.get("repo")):
+                        return None
+                    name, inst, need = self._pick(q, item, None, load, now)
                     if name is None:
-                        if item.get("resume") and t is not None and not item.get("tree"):
-                            busy.setdefault(t.get("repo"), []).append(None)  # its last try's work is in the checkout
-                        continue  # no agent has room for it now (the first pass noted why)
-                    skip, gone = None, None
-                    if t is None:
-                        gone, why = hub_run.closed_note(item["key"])
-                        skip = "no longer open: " + (why or "resolved or out of scope since it was queued")
-                    else:
-                        state, reason = sbqueue.classify(mine[item["key"]], live, rows)
-                        if state == "blocked" and tool_held(item["key"], repo):
-                            continue  # the map waits for its repo's tool: nothing is skipped
-                        if state != "ready":
-                            skip = "{}: {}".format(state, reason)
-                        elif not hub_providers.usable_project(t.get("repo")):
-                            skip = "its map's repo is not a folder here: {}".format(t.get("repo") or "none")
-                    if skip:
-                        item.update(state="skipped", note=skip, ended=now, **({"title": t["title"] if t else gone} if t or gone else {}))
-                        changed = True
-                        continue
-                    if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                        continue  # a blocker is queued ahead of it: it waits for it (one that landed does not hold it)
-                    members = None
-                    if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
-                        members, apart = self._bundle_ready(item, by, mine, live, landed, rows)
-                        split.extend((item, item["bundle"]["name"], k, why) for k, why in apart)
-                        if len(members) < 2:
-                            item.pop("bundle", None)
-                            members = None
-                        else:
-                            item["bundle"] = {"name": item["bundle"]["name"], "keys": [sbqueue.key(m) for m in members]}
-                    model = item.get("model") or (max((m.get("tier") or "sonnet" for m in members), key=hub_usage._tier_rank)
-                                                  if members else t.get("tier")) or "sonnet"  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
-                    layer = sbqueue.layer_of(t)
-                    if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
-                        tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
-                        paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
-                    elif layer or item.get("wave") or parallel(t["repo"]) > 1 or self.kinds.of(t["repo"]).stage(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                            item.get("finish") and item.get("branch") and Path(str(item.get("tree") or "/dev/null")).is_dir()) or (
-                            item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
-                            (item.get("resume") or item.get("tries") or item.get("asks")) and item.get("branch") and Path(
-                                str(item.get("tree") or "/dev/null")).is_dir()) or (
-                            hub_agents.driver_for(inst).needs_worktree(inst or {})) or hub_relay.machine_for(
-                            self.hub.home, (t or {}).get("repo")):  # its own worktree; a later
-                        # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
-                        # ticket that failed, which goes on from its commit, and one the owner sent on
-                        # with Finish it from its kept worktree, and any later try whose worktree is there (it holds the
-                        # work so far: its other computer may be switched off by now); a sandboxed agy worker's checkout .git is
-                        # read-only, so its ticket always gets one, and so does one another computer runs (hub_relay)
-                        tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
-                                        else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                        paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
-                        prior = next((i for i in q["items"] if i["key"] == self._wave_before(item) and i["state"] == "landed"
-                                      and i.get("wave_held") and i.get("tree")), None) if item.get("wave") else None
-                        if prior:  # a wave member's first try starts from the tip of the ticket before it
-                            item["wave_after"] = prior["tree"]
-                    else:
-                        tree, branch, paths = None, None, None
-                    item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                                model=model, started=now, ended=None, note="starting", **self._fell_of(item), tree=tree, branch=branch,
-                                paths=paths, layer=layer, **hub_run.frozen_of(t))
+                        if item.get("resume"):  # its last try's work is in the tree: nothing else goes first
+                            busy.setdefault(item.get("repo"), []).append(None)
+                        return None
+                    return None, item.get("repo"), name, inst or {}, need
+                t = by.get(item["key"])
+                repo = repo_at(item)
+                if t is not None and hub_git.parked_hold(q["items"], item["key"], t.get("paths")):
+                    return None  # its files meet a parked ticket's unlanded work: it waits for that one, and only it does
+                if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
+                    return None  # its repo's build is broken outside any ticket: nothing new starts on it
+                if hub_undo.undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
+                    return None  # its map's landing, or one its paths touch, could not be backed out: it waits for you
+                if item.get("integrate_only") and self.kinds.down(q, repo):
+                    return None  # a pass on main is an integrator: none starts while the repo's tool does not answer
+                if self._after_retry(first.get(repo), goes(first.get(repo)), item, by):
+                    return None  # a failed ticket its map waits on goes again before anything else of its repo
+                if repo in full and item["key"] not in begun:
+                    return None  # enough of its repo is built and waits for its stage: nothing new is built there
+                if t is not None and sbqueue.layer_of(t):
+                    if self._layer_hold(t, q["items"], by):
+                        return None  # a lower layer first, another layer at work, or its layer's limit
+                elif t is not None and not room(t.get("repo"), hub_git.bundle_paths(item, t, by)):
+                    return None  # its repo is busy: it is not about to start, so it is not judged yet
+                name, inst, need = self._pick(q, item, t, load, now)
+                if name is None:
+                    if item.get("resume") and t is not None and not item.get("tree"):
+                        busy.setdefault(t.get("repo"), []).append(None)  # its last try's work is in the checkout
+                    return None  # no agent has room for it now (the first pass noted why)
+                return t, repo, name, inst or {}, need
+
+            def unfit(item: Item, t: Row, repo: str | None) -> tuple[str, bool]:
+                """(why its own row keeps it from running, whether that only makes it wait), or ("", False)."""
+                state, reason = sbqueue.classify(mine[item["key"]], live, rows)
+                if state != "ready":  # blocked while the map waits for its repo's tool: nothing is skipped
+                    return "{}: {}".format(state, reason), state == "blocked" and tool_held(item["key"], repo)
+                if not hub_providers.usable_project(t.get("repo")):
+                    return "its map's repo is not a folder here: {}".format(t.get("repo") or "none"), False
+                if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):
+                    return "a blocker is queued ahead of it", True  # it waits for it (one that landed does not hold it)
+                return "", False
+
+            def could(item: Item) -> bool:  # it can start now; one that raises is counted when it is tried
+                try:
+                    got = gate(item)
+                    return got is not None and (item["kind"] == "job" or got[0] is not None and not unfit(item, got[0], got[1])[0])
+                except Exception:
+                    return False
+
+            def start(item: Item) -> bool:
+                nonlocal changed
+                got = gate(item)
+                if got is None:
+                    return False
+                t, repo, name, inst, need = got
+                if item["kind"] == "job":
+                    item.update(state="running", runner=name, started=now, ended=None, note="starting", **self._fell_of(item))
                     take(name, need)
-                    busy.setdefault(t["repo"], []).append(hub_git.held_paths(t, paths) if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
-                    picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportGeneralTypeIssues]  # t is set (skipped above when None); _pick returns an entry with a name
+                    busy.setdefault(item.get("repo"), []).append(None)
+                    picks.append((dict(item), None, name, dict(inst)))
                     changed = True
+                    return True
+                if t is None:
+                    gone, why = hub_run.closed_note(item["key"])
+                    item.update(state="skipped", note="no longer open: " + (why or "resolved or out of scope since it was queued"),
+                                ended=now, **({"title": gone} if gone else {}))
+                    changed = True
+                    return False
+                skip, waits = unfit(item, t, repo)
+                if skip:
+                    if not waits:
+                        item.update(state="skipped", note=skip, ended=now, title=t["title"])
+                        changed = True
+                    return False
+                members = None
+                if item.get("bundle"):  # each mate is judged now, as the lead was: one that cannot run goes alone
+                    members, apart = self._bundle_ready(item, by, mine, live, landed, rows)
+                    split.extend((item, item["bundle"]["name"], k, why) for k, why in apart)
+                    if len(members) < 2:
+                        item.pop("bundle", None)
+                        members = None
+                    else:
+                        item["bundle"] = {"name": item["bundle"]["name"], "keys": [sbqueue.key(m) for m in members]}
+                model = item.get("model") or (max((m.get("tier") or "sonnet" for m in members), key=hub_usage._tier_rank)
+                                              if members else t.get("tier")) or "sonnet"  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
+                layer = sbqueue.layer_of(t)
+                if members:  # a bundle runs in a worktree of its own; each ticket lands from its own one (ticket 117)
+                    tree, branch = hub_git.bundle_tree(self.hub.home, t)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
+                    paths = hub_git.bundle_paths(item, t, by)  # pyright: ignore[reportArgumentType]  # t is non-None when members is set
+                elif layer or item.get("wave") or parallel(t["repo"]) > 1 or self.kinds.of(t["repo"]).stage(t["repo"]) or item.get("from_chat") or (  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                        item.get("finish") and item.get("branch") and Path(str(item.get("tree") or "/dev/null")).is_dir()) or (
+                        item.get("from_bundle") and item.get("tree") and item.get("branch")) or (
+                        (item.get("resume") or item.get("tries") or item.get("asks")) and item.get("branch") and Path(
+                            str(item.get("tree") or "/dev/null")).is_dir()) or (
+                        hub_agents.driver_for(inst).needs_worktree(inst or {})) or hub_relay.machine_for(
+                        self.hub.home, (t or {}).get("repo")):  # its own worktree; a later
+                    # try keeps it, and so does one a chat left, which goes on from the chat's work, and a bundle's
+                    # ticket that failed, which goes on from its commit, and one the owner sent on
+                    # with Finish it from its kept worktree, and any later try whose worktree is there (it holds the
+                    # work so far: its other computer may be switched off by now); a sandboxed agy worker's checkout .git is
+                    # read-only, so its ticket always gets one, and so does one another computer runs (hub_relay)
+                    tree, branch = ((item["tree"], item["branch"]) if item.get("tree") and item.get("branch")
+                                    else hub_git.tree_of(self.hub.home, t["repo"], t["map"], t["num"]))  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                    paths = list(t.get("paths") or [])  # pyright: ignore[reportOptionalMemberAccess]  # t is set here: a ticket with no row was skipped above
+                    prior = next((i for i in q["items"] if i["key"] == self._wave_before(item) and i["state"] == "landed"
+                                  and i.get("wave_held") and i.get("tree")), None) if item.get("wave") else None
+                    if prior:  # a wave member's first try starts from the tip of the ticket before it
+                        item["wave_after"] = prior["tree"]
+                else:
+                    tree, branch, paths = None, None, None
+                item.update(state="running", runner=name, repo=t["repo"], map=t["map"], title=t["title"],  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                            model=model, started=now, ended=None, note="starting", **self._fell_of(item), tree=tree, branch=branch,
+                            paths=paths, layer=layer, **hub_run.frozen_of(t))
+                take(name, need)
+                busy.setdefault(t["repo"], []).append(hub_git.held_paths(t, paths) if tree and not layer else None)  # pyright: ignore[reportOptionalSubscript]  # t is set here: a ticket with no row was skipped above
+                picks.append((dict(item), {**t, "members": members} if members else t, name, dict(inst)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportGeneralTypeIssues]  # t is set (skipped above when None); _pick returns an entry with a name
+                changed = True
+                return True
+
+            def attempt(item: Item) -> bool:  # one item that raises here never holds the others, nor another repo
+                before = befores[item["key"]] = dict(item)  # what goes back in the queue when its launch raises
+                try:
+                    return start(item)
                 except Exception as e:  # counted against its repo once the lock is free
                     fails.append((before.get("repo") or (by.get(before["key"]) or {}).get("repo"), before["key"], e))
+                    return False
+            line = [i for i in q["items"] if i["state"] == "queued" and (i.get("not_before") or 0) <= now
+                    and not self.hub._waits_start(i)]
+            # who goes first (ticket 377): what is begun already; then, for each free builder, the repo furthest below its
+            # share of the building time, of those with something that can start; inside a repo the list's own order
+            lanes: dict[str | None, list[Item]] = {}
+            for item in line:
+                if item["key"] in begun:
+                    if attempt(item) and not item.get("integrate_only"):
+                        minutes[str(repo_at(item))] = minutes.get(str(repo_at(item)), 0.0) + typical
+                else:
+                    lanes.setdefault(repo_at(item), []).append(item)
+            rest: list[Item] = []  # what cannot start in this pass: a start only takes room, so none is asked twice
+            while True:
+                for repo, lane in list(lanes.items()):
+                    while lane and not could(lane[0]):
+                        rest.append(lane.pop(0))
+                    if not lane:
+                        del lanes[repo]
+                if not lanes:
+                    break
+                shares = sbqueue.shares_of([str(r) for r in lanes], q.get("shares"), lambda r: self.kinds.of(r).stage(r))
+                behind = sbqueue.furthest_behind(shares, minutes)
+                if attempt(next(lane for r, lane in lanes.items() if str(r) == behind).pop(0)):
+                    minutes[behind] = minutes.get(behind, 0.0) + typical  # so one pass does not give it every builder
+            place = {i["key"]: n for n, i in enumerate(line)}
+            for item in sorted(rest, key=lambda i: place[i["key"]]):
+                attempt(item)  # it starts nothing: one that is no longer open, or not ready, leaves the line and says so
             for bundled, name, k, why in split:  # after its bundle, each as a single item, judged at the next pass
                 q["items"].insert(q["items"].index(bundled) + 1, self._single(bundled, k, "queued", why, name=name))
                 changed = True
@@ -4062,6 +4169,7 @@ class Supervisor:
             changed = False
             keys = {x["key"] for x in items}
 
+            full = self._stage_full(items, by)
             first = self._retry_first(items, by)
             # a retry that waits for a place (or for nothing) goes next; one held by anything else holds its files alone
             goes = {k: ((next(i for i in items if i["key"] == k).get("waits") or {}).get("kind") or "limit") == "limit"
@@ -4106,6 +4214,8 @@ class Supervisor:
                     w = ("files", pk, "shares {} with {}, which is parked: its work has not landed".format(shared, pk))
                 elif i["kind"] == "ticket" and self._after_retry(first.get(repo), goes.get(first.get(repo) or "", False), i, by):
                     w = ("after", first[repo], "comes after the next try of {}, which its map waits on".format(first[repo]))
+                elif i["kind"] == "ticket" and repo in full and not sbqueue.begun(i, t, items, by):
+                    w = ("unity", None, full[repo])
                 elif t is not None and sbqueue.layer_of(t):
                     w = self._layer_hold(t, items, by)
                 elif here and i["kind"] == "ticket" and any(r.get("layer") for r in here):

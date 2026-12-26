@@ -921,6 +921,16 @@ class UnityKind(hub_kinds.PlainKind):
     def stage_wait(self, other: str) -> str:
         return "{}: {} {}".format(UNITY_WAIT, other, STAGE_WAIT)
 
+    def waits_turn(self, item: Mapping[str, Any]) -> bool:
+        """A pass on main still queued, a landing that waits for the Editor, or that landing while its checks run
+        again (it has no turn yet, and the stage before says what it waited for)."""
+        state, stages = item.get("state"), item.get("stages") or []
+        if state == "queued":
+            return bool(item.get("integrate_only"))
+        if state == "checking" and len(stages) > 1 and stages[-2].get("state") == "recheck":
+            return UNITY_WAIT in (stages[-2].get("note") or "")
+        return state == "recheck" and UNITY_WAIT in (item.get("note") or "")
+
     def review_pass(self, repo: str | Path, review: str) -> bool:
         """Short only for live Unity evidence, its code fine: the integrator plays it on main, no worker codes it again."""
         return sbqueue.review_needs_unity(review)

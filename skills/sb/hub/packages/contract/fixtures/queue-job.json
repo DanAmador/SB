@@ -170,7 +170,10 @@
       },
       "runs": {},
       "seeded": true,
-      "version": 33
+      "shares": {
+        "/fixture/repo": 60
+      },
+      "version": 34
     }
   },
   "contentType": "application/json",

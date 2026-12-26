@@ -323,8 +323,11 @@
       },
       "runs": {},
       "seeded": true,
+      "shares": {
+        "/fixture/repo": 60
+      },
       "stop_at": 1794549600.0,
-      "version": 46
+      "version": 47
     },
     "seen": [],
     "tickets_read": {

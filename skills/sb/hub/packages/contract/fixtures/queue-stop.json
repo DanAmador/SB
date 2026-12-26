@@ -188,14 +188,17 @@
       },
       "runs": {},
       "seeded": true,
-      "version": 38
+      "shares": {
+        "/fixture/repo": 60
+      },
+      "version": 39
     }
   },
   "contentType": "application/json",
   "request": {
     "key": "repo/one#2",
     "reason": "It edits the wrong checkout.",
-    "version": 37
+    "version": 38
   },
   "route": "POST /api/queue/stop",
   "status": 200

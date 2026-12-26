@@ -24,13 +24,16 @@
           },
           "runs": {},
           "seeded": true,
-          "version": 48
+          "shares": {
+            "/fixture/repo": 60
+          },
+          "version": 49
         }
       },
       "code": 200,
       "created": 1794528060.0,
       "ended": 1794528060.0,
-      "id": 36,
+      "id": 38,
       "kind": "queue/pause",
       "payload": {
         "paused": false

@@ -89,7 +89,10 @@
       },
       "runs": {},
       "seeded": true,
-      "version": 58
+      "shares": {
+        "/fixture/repo": 60
+      },
+      "version": 59
     },
     "queued": [],
     "waves": [

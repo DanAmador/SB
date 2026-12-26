@@ -64,6 +64,7 @@ class History:
         self.path = Path(path)
         self._lock = threading.Lock()
         self._db: sqlite3.Connection | None = None
+        self.writes = 0  # how often finished records were added: a reader that kept its answer reads again when it moved
         self._nights: list[Record] | None = None  # nights() kept until the next write: the page asks every 2 s
 
     def _conn(self) -> sqlite3.Connection:
@@ -153,6 +154,7 @@ class History:
                 raise
             finally:
                 self._nights = None
+                self.writes += 1
 
     def put_aged(self, rows: Mapping[tuple[str, str], str]) -> None:
         """Keep a live run's aged items: (night, key) -> the item's JSON. Raises when the file cannot be written."""
@@ -236,6 +238,11 @@ class History:
 
     def all_items(self) -> list[Record]:
         return self.items()
+
+    def ended_since(self, since: float) -> list[Record]:
+        """Every item that ended at or after `since` (one with no end of its own: its night's)."""
+        return [json.loads(b) for (b,) in self._read(
+            "SELECT json FROM items WHERE COALESCE(ended, night_ended, 0) >= ?", (since,))]
 
     def cleared(self, since: float = 0, offset: int = 0, limit: int = 100) -> tuple[list[Record], int]:
         """(one page of the items cleared off the list that ended at or after `since`, newest first; how many there

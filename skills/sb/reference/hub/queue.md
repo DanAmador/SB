@@ -155,6 +155,18 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   third try and later run on its agent's Opus-tier model, whatever the agent.
 - **Order**, fixed: map by map in the maps' order; inside a map after its blockers, then the ticket that frees
   the most queued tickets (directly or through others), then priority S→F, then map order and number.
+- **Each project's share of the building time** (ticket 377): a free builder takes, first match wins: (1) what is
+  begun: a retry, a fix ticket, work that is there already, the hub's own jobs, and the rest of a chain or bundle one
+  of whose tickets has started (`sbqueue.begun`); (2) the project furthest below its share of the builder minutes of the
+  last 7 days (`Supervisor._built`: the `worker` sessions, so no check, review, integrator or fixer; one at work counts
+  at least what one takes on average); (3) inside that project, the order above. Shares are percents. With none
+  saved the game (a Unity project) has 50 and every other project an equal part of the rest (`sbqueue.shares_of`). Only
+  projects with a ticket that could start now count; the part of the others goes to them. No builder sits idle to keep a
+  share. `POST /api/queue/shares {shares: {repo: percent}, version}` replaces the whole set (`queue.shares` in
+  state.json, kept over a restart); one you leave out shares what is left, so nothing is left for it at 100;
+  `{}` goes back to the defaults. Every limit, file and account rule still holds a ticket as before.
+  Two of a Unity project's tickets or bundles that are built and wait for their turn in Unity hold back its new
+  tickets (wait kind `unity`), even when nothing else can start; what is begun there goes on.
 - **Queue a goal**: `queue add <map> +<NNN>` (`POST /api/queue/route {key}`, MCP `sb_queue(route=key)`) queues
   the ticket and every open ticket it still needs, in any map. Queue this map (`POST /api/queue/map`) pulls in
   other maps' blockers the same way. A ticket that cannot run is left out with why, as is every ticket behind it,
@@ -458,6 +470,7 @@ Commands (`scripts/sbhub.py`):
 | `queue land [<map> <NNN>... \| <map#N>...]` | land finished work still on its branch, with no worker: these tickets', or every open ticket's that waits; prints the order and what it left out with why |
 | `queue pause\|resume` | hold or release the queue |
 | `queue agents <name>...` | the night's pool, in preference order |
+| `queue shares [<project>=<percent>...\|default]` | each project's part of the building time now; with projects, set them all (the ones left out share the rest); `default` goes back |
 | `queue job --project P --agent A [--model M] [--name N] (--prompt T \| --prompt-file F)` | a one-off job |
 | `review-now [--map M]` | start the review of every map with landed, unreviewed tickets (or of M alone), now |
 | `agents [--scan]` | installed agents and each one's model per tier; `--scan` finds `~/.claude*` configs, `agy` and `~/.codex*` |

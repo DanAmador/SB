@@ -24,7 +24,10 @@
       },
       "runs": {},
       "seeded": true,
-      "version": 50
+      "shares": {
+        "/fixture/repo": 60
+      },
+      "version": 51
     },
     "removed": [
       "repo/one#4"

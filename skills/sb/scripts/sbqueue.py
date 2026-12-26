@@ -275,6 +275,57 @@ def feature_of(t):
     return (t or {}).get("bundle") or LOOSE
 
 
+# ---- shares (ticket 377): each repo gets its part of the building time, so a free builder takes the project furthest
+# behind. `shares` are percents saved in the queue ({repo: n}); what they leave open is filled in here ----
+GAME_SHARE = 50  # a repo whose work needs a turn in its tool after landing (the game, in Unity), when none was saved
+SHARE_DAYS = 7  # how far back the builders' minutes count
+BUILD_MINUTES = 30  # what a builder that just started counts for while no session of those days says how long one takes
+
+
+def shares_of(repos, saved=None, game=lambda repo: False):
+    """{repo: percent}, 100 in all, for the `repos` that count now. One in `saved` has its number, another game has
+    GAME_SHARE, every other one an equal part of what is left; the part of a saved repo that does not count now goes to
+    the others in proportion."""
+    saved = saved or {}
+    out = {r: float(saved[r]) for r in repos if r in saved}
+    left = max(0.0, 100.0 - sum(saved.values()))
+    games = [r for r in repos if r not in saved and game(r)]
+    others = [r for r in repos if r not in saved and r not in games]
+    for group, part in ((games, min(float(GAME_SHARE), left) if games else 0.0), (others, None)):
+        part = left if part is None else part
+        out.update({r: part / len(group) for r in group})
+        left -= part if group else 0.0
+    total = sum(out.values())
+    return {r: 100.0 * out[r] / total if total else 100.0 / len(out) for r in repos}
+
+
+def furthest_behind(shares, minutes):
+    """The repo of `shares` furthest below its share of the builder `minutes` these repos had; ties: the larger share,
+    then the first."""
+    total = sum(minutes.get(r, 0.0) for r in shares)
+    return max(shares, key=lambda r: (round(shares[r] - (100.0 * minutes.get(r, 0.0) / total if total else 0.0), 6), shares[r]))
+
+
+def begun(item, t, items, by):
+    """True when queued `item`, of ticket row `t`, goes before any share: a later try, work that is there already (it
+    was built, or a chat or an answer left it), the hub's own job, a fix ticket, or the rest of a chain or bundle one of
+    whose tickets has started. `items` is the queue, `by` {key: row} the open tickets."""
+    if any(item.get(f) for f in ("tries", "resume", "retry", "redo", "asks", "finish", "integrate_only", "from_bundle",
+                                 "from_chat", "hub", "close_off")) or (t or {}).get("fixes"):
+        return True
+    if t is None:
+        return False
+    states = {i["key"]: i.get("state") for i in items}
+    mates = [k for k in item.get("wave") or () if k != item["key"]]
+    if any(states[k] in HOLDING + ("asks", "done") if k in states else k not in by for k in mates):
+        return True
+    if any(states.get(_blocker_key(t, b, list(by.values()))) in HOLDING for b in t.get("blocked_by_open") or ()):
+        return True
+    return bool(t.get("bundle")) and any(
+        states[k] in HOLDING + ("asks",) and k != item["key"] and k in by and by[k]["map"] == t["map"]
+        and by[k].get("bundle") == t["bundle"] for k in states)
+
+
 # ---- waves (ticket 275): the queued tickets of one map linked by blocked-by into one chain land together. Each is
 # built on the work of the one before and checked alone, but none lands until the chain's last has passed its checks;
 # each has its own review, started when its own work is done. A member that passed its checks and waits for the rest

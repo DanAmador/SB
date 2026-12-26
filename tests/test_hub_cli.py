@@ -231,6 +231,24 @@ class SlowAnswerTest(unittest.TestCase):
         self.assertEqual(self.queue(port, "rm", ["repo/one", "1"]), (0, "took out repo/one#1" + late))
         self.assertEqual(hub.state()["queue"]["items"], [])
 
+    def test_queue_shares_shows_the_parts_sets_them_by_the_projects_name_and_goes_back_to_the_defaults(self):
+        hub, port, _ = self.serve(0)
+
+        def shares(*rest):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = sbhub.cmd_queue(argparse.Namespace(port=port, action="shares", rest=list(rest), by=None, agent=None))
+            return code, out.getvalue()
+        self.assertEqual(self.queue(port, "add", ["repo/one", "1"])[0], 0)
+        self.assertEqual(shares(), (0, "shares of the building time, the defaults:\n  r: 100% now\n"))
+        with mock.patch.object(sbhub.hub_providers, "usable_project", lambda repo: True):  # /r is no folder here
+            self.assertEqual(shares("R=40"), (0, "shares of the building time, as you set them:\n  r: 100% now, set to 40\n"))
+            self.assertEqual(hub.state()["queue"]["shares"], {"/r": 40})
+            self.assertEqual(shares("r=140")[0], 1)
+        self.assertEqual(shares("nope=40"), (1, "sbhub: no project here has the name: nope\n"))
+        self.assertEqual(shares("default")[0], 0)
+        self.assertNotIn("shares", hub.state()["queue"])
+
     def test_a_write_that_never_arrived_says_so(self):
         out = sbhub._read_back(self.serve(0)[1], 0, {}, lambda q: False, "queued x")
         self.assertEqual(out, 1)

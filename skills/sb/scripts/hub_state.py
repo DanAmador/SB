@@ -226,6 +226,7 @@ class Queue(TypedDict):
     stop_at: NotRequired[float | None]
     final_review: NotRequired[bool]
     note: NotRequired[str]
+    shares: NotRequired[dict[str, int]]  # repo -> its percent of the building time; absent: the defaults (sbqueue.shares_of)
 
 
 class Ok(TypedDict):
@@ -4040,6 +4041,26 @@ class Hub:
                 inst["max"] = n
         return self._queue_write(version, change)
 
+    def queue_shares(self, shares: Mapping[str, int], version: int | None) -> QueueReply:
+        """Set the percent of the building time of each repo named, in place of all that was set; one not named takes
+        its part of the rest (sbqueue.shares_of). {} goes back to the defaults."""
+        if not isinstance(shares, Mapping):
+            raise ValueError("shares must name repos and their percents")
+        for repo, n in shares.items():
+            if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 100:
+                raise ValueError("a share must be a whole number from 0 to 100: {}".format(repo))
+            if not hub_providers.usable_project(repo):
+                raise ValueError("repo is not a folder here: {}".format(repo))
+        if sum(shares.values()) > 100:
+            raise ValueError("the shares add up to {}, more than 100".format(sum(shares.values())))
+
+        def change(q: Queue, rows: list[dict[str, Any]]) -> None:
+            if shares:
+                q["shares"] = dict(shares)
+            else:
+                q.pop("shares", None)
+        return self._queue_write(version, change)
+
     def queue_agent(self, name: str) -> QueueReply:
         """The one agent that runs tonight's items unless an item names its own (a pool of one)."""
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
@@ -4349,6 +4370,7 @@ EVENT_KINDS: dict[str, Callable[[Hub, dict[str, Any]], Mapping[str, Any]]] = {
     "queue/move_map": lambda h, d: h.queue_move_map(d["map"], d["to"], d["version"]),
     "queue/pause": lambda h, d: h.queue_pause(d["paused"]),
     "queue/parallel": lambda h, d: h.queue_parallel(d["repo"], d["n"], d["version"]),
+    "queue/shares": lambda h, d: h.queue_shares(d["shares"], d["version"]),
     "queue/agent_max": lambda h, d: h.queue_agent_max(d["name"], d["n"], d["version"]),
     "queue/agent_hide": lambda h, d: h.queue_agent_hide(d["name"], d["hidden"], d["version"]),
     "queue/agent": lambda h, d: h.queue_agent(d["name"]),

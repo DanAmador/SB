@@ -547,6 +547,49 @@ def _queue_route(port: int, key: str, a: argparse.Namespace) -> int:
     return 0 if out["queued"] else 1
 
 
+def _queue_shares(port: int, rest: list[str], rows: Any) -> int:
+    """queue shares [<project>=<percent>... | default]: show each project's part of the building time, or set them all."""
+    q = call(port, "/api/state")[1].get("queue")
+    if not q:
+        print("sbhub: not running", file=sys.stderr)
+        return 2
+    saved = q.get("shares") or {}
+    tickets = {sbqueue.key(t): t.get("repo") for t in rows if isinstance(t, dict)} if isinstance(rows, list) else {}
+    queued = {i.get("repo") or tickets.get(i["key"]) for i in q["items"] if i["state"] == "queued"}
+    if rest:
+        known = sorted({r for r in [*saved, *queued, *tickets.values()] if r})
+        new: dict[str, int] = {}
+        for word in rest if rest != ["default"] else []:
+            name, _, n = word.rpartition("=")
+            if not name or not n.isdigit():
+                print("usage: queue shares [<project>=<percent>... | default]", file=sys.stderr)
+                return 1
+            folder = os.path.abspath(os.path.expanduser(name))
+            found = [r for r in known if r == folder or Path(r).name.lower() == name.lower()]
+            if len(found) != 1 and not os.path.isdir(folder):
+                print("sbhub: {}: {}".format("which one? name its folder" if found else "no project here has the name",
+                                             ", ".join(found) or name), file=sys.stderr)
+                return 1
+            new[found[0] if len(found) == 1 else folder] = int(n)
+        code, out = cli_event(port, "queue/shares", {"shares": new, "version": None})
+        late = _read_back(port, code, out, lambda q: (q.get("shares") or {}) == new, "saved the shares")
+        if late is not None:
+            return late
+        if code == 0:
+            print("sbhub: not running", file=sys.stderr)
+            return 2
+        if not out.get("ok"):
+            print(out.get("error") or "not done (hub answered {})".format(code), file=sys.stderr)
+            return 1
+        saved = new
+    now = sbqueue.shares_of(sorted(r for r in queued if r), saved, sbqueue.is_unity_repo)
+    print("shares of the building time, {}:".format("as you set them" if saved else "the defaults"))
+    for repo in sorted({*now, *saved}):
+        print("  {}: {}{}".format(Path(repo).name, "{:.0f}% now".format(now[repo]) if repo in now else "nothing queued",
+                                  ", set to {}".format(saved[repo]) if repo in saved else ""))
+    return 0
+
+
 def cmd_queue(a: argparse.Namespace) -> int:
     port, act, rest = a.port, a.action, a.rest
     if act == "event" and len(rest) == 1 and rest[0].isdigit():  # one inbox row: what was asked and what came of it
@@ -638,6 +681,8 @@ def cmd_queue(a: argparse.Namespace) -> int:
     if code == 0:
         print("sbhub: not running", file=sys.stderr)
         return 2
+    if act == "shares":
+        return _queue_shares(port, rest, rows)
     if act == "show":
         state = call(port, "/api/state")[1]
         if "queue" not in state:
@@ -728,6 +773,7 @@ def cmd_queue(a: argparse.Namespace) -> int:
         code, out = cli_event(port, "queue/agents", {"names": rest, "version": None})
     else:
         print("usage: queue [add|rm <map> <NNN>...|land [<ticket>...]|stop <map> <NNN> <why...>|pause|resume|agent <name>|agents <name>...|"
+              "shares [<project>=<percent>...|default]|"
               "event <id>]",
               file=sys.stderr)
         return 1

@@ -7,7 +7,7 @@
   "request": {
     "key": "repo/one#2",
     "reason": "",
-    "version": 37
+    "version": 38
   },
   "route": "POST /api/queue/stop",
   "status": 400

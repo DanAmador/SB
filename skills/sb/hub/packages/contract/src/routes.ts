@@ -81,6 +81,7 @@ const QUEUE_ROUTES = {
   "POST /api/queue/move_map": post(s.QueueMoveMapBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/pause": post(s.QueuePauseBody, { 200: s.QueueAnswer }),
   "POST /api/queue/parallel": post(s.QueueParallelBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
+  "POST /api/queue/shares": post(s.QueueSharesBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/agent": post(s.QueueAgentBody, { 200: s.QueueAnswer }),
   "POST /api/queue/agents": post(s.QueueAgentsBody, { 200: s.QueueAnswer, 409: s.QueueStale }),
   "POST /api/queue/agent_max": post(s.QueueAgentMaxBody, { 200: s.QueueAnswer, 409: s.QueueStale }),

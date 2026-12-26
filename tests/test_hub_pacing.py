@@ -25,6 +25,8 @@ from test_hub_runner import START, TEMPLATES, RunnerCase, git  # noqa: E402
 import sbhub  # noqa: E402
 from sbhub import Hub, Supervisor  # noqa: E402
 import hub_run  # noqa: E402
+import hub_unity  # noqa: E402
+import hub_usage  # noqa: E402
 
 R = datetime(2026, 11, 13, 4, 20).timestamp()  # the 5-hour window's reset, 3 h 20 after START
 
@@ -78,6 +80,63 @@ class PacingCase(RunnerCase):
 
     def running(self):
         return {k: i for k, i in self.items().items() if i["state"] == "running"}
+
+
+class UnityTurnTest(PacingCase):
+    """Ticket 377: two game tickets that are built and wait for their Unity turn hold back new game work."""
+    MAPS = (("repo/game", "game", ("A", "a/"), ("B", "b/"), ("C", "c/"), ("D", "d/")), ("repo/one", "repoA", ("A", "one/")))
+
+    def waits_for_unity(self, key):
+        """A built ticket whose landing found the Editor taken, through the hub's own way of writing that down."""
+        with self.hub._lock:
+            item = next(i for i in self.hub._data["queue"]["items"] if i["key"] == key)
+            item.update(state="landing", repo=str(self.game), commit="abc1234")
+        res = hub_run.TicketRun.result(dict(item), "recheck", "could not land yet: {}: {}".format(
+            hub_unity.UNITY_WAIT, hub_unity.OWNER_IN_UNITY_NOTE), None, None)
+        self.assertTrue(self.sup.kinds.of(self.game).applied(self.sup, dict(item), res, str(self.game)))
+        self.assertEqual(self.state_of(key), "recheck")
+
+    def test_no_new_game_ticket_starts_while_two_wait_for_unity_and_another_project_starts_instead(self):
+        self.game = self.repos["repo/game"]
+        (self.game / "ProjectSettings").mkdir()
+        (self.game / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
+        git(self.game, "config", "sb.parallel", "4")
+        self.mode = "hang"
+        self.hub.queue_set(["repo/game#1", "repo/game#2", "repo/game#3", "repo/game#4", "repo/one#5"],
+                           self.hub.state()["queue"]["version"])
+        with self.hub._lock:
+            next(i for i in self.hub._data["queue"]["items"] if i["key"] == "repo/game#4")["tries"] = 1  # a later try
+        names = ["main", "spare", "third", "fourth"]  # room for every ticket: only the turn can hold one
+        with self.hub._lock:
+            for n in names[2:]:
+                self.hub._data["installed"][n] = {**self.inst("main"), "dir": str(self.root / (".claude-" + n))}
+        self.hub.queue_agents(names, None)
+        self.waits_for_unity("repo/game#1")
+        self.waits_for_unity("repo/game#2")
+        go(self.hub)
+        self.until(lambda: len(self.launched) == 2)
+        self.sup.tick()
+        self.assertEqual({x["key"] for x in self.launched}, {"repo/one#5", "repo/game#4"})  # what is begun goes on
+        waits = self.items()["repo/game#3"]["waits"]
+        self.assertEqual(waits["kind"], "unity")
+        self.assertIn("2 built tickets wait for their turn in Unity", waits["text"])
+        with self.hub._lock:  # one has its turn: the third starts
+            next(i for i in self.hub._data["queue"]["items"] if i["key"] == "repo/game#2").update(state="landing", note="")
+        self.until(lambda: "repo/game#3" in {x["key"] for x in self.launched}, 30)
+
+
+class BuiltMinutesTest(LightCase):
+    """Ticket 377: the builders' minutes behind each project's share."""
+    def test_a_bundles_session_counts_once_a_review_does_not_and_one_at_work_counts_what_one_takes(self):
+        now = self.clock()
+        with self.hub._lock:
+            self.hub._data["queue"]["items"] = [self.item("r/a#1", repo="/a", state="done", ended=now),
+                                                self.item("r/a#2", repo="/a", state="done", ended=now),
+                                                self.item("r/b#3", repo="/b", state="running", started=now - 60)]
+        for kind, start, end in (("worker", now - 40 * 60, now), ("review", now - 90 * 60, now),
+                                 ("worker", now - 9 * 86400, now - 8 * 86400)):  # the last: before the 7 days
+            self.hub.keep_session(["r/a#1", "r/a#2"], hub_usage.session_record(kind, {}, start, end, "main", "sonnet"))
+        self.assertEqual(self.sup._built(), ({"/a": 40, "/b": 40}, 40))
 
 
 class FitUnits:

@@ -11,7 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from helpers import VaultCase  # noqa: E402
+from helpers import VaultCase, go  # noqa: E402
+from test_hub_runner import TEMPLATES, RunnerCase  # noqa: E402
 import hub_base  # noqa: E402
 import hub_git  # noqa: E402
 import hub_unity  # noqa: E402
@@ -19,6 +20,11 @@ import hub_usage  # noqa: E402
 import sbqueue  # noqa: E402
 from sbqueue import (brief, bundle_brief, chains, classify, key, live_keys, map_list, map_queueable, move, order,  # noqa: E402
                      stuck_maps, stuck_on, verdict)
+
+
+def tearDownModule():
+    for k in list(TEMPLATES):  # built here for these maps
+        TEMPLATES.pop(k).cleanup()
 
 
 def T(num, **kw):
@@ -242,6 +248,104 @@ class MoveTest(unittest.TestCase):
     def test_free_move(self):
         ts = [T(1), T(2), T(3)]
         self.assertEqual(move(["r/m#1", "r/m#2", "r/m#3"], "r/m#3", 0, ts), ["r/m#3", "r/m#1", "r/m#2"])
+
+
+class SharesTest(unittest.TestCase):
+    """Ticket 377: how much of the building time each project gets, and which one is furthest behind."""
+    def shares(self, repos, saved=None):
+        return sbqueue.shares_of(repos, saved, lambda r: r == "/game")
+
+    def test_the_game_has_50_and_every_other_project_an_equal_part_of_the_rest(self):
+        self.assertEqual(self.shares(["/game", "/b", "/c"]), {"/game": 50, "/b": 25, "/c": 25})
+        self.assertEqual(self.shares(["/b", "/c"]), {"/b": 50, "/c": 50})  # no game counts: they share it all
+        self.assertEqual(self.shares(["/game"]), {"/game": 100})
+        self.assertEqual(self.shares(["/game", "/b", "/c"], {"/b": 40}), {"/game": 50, "/b": 40, "/c": 10})
+
+    def test_the_part_of_a_project_that_does_not_count_goes_to_the_others(self):
+        saved = {"/game": 60, "/b": 30, "/c": 10}
+        self.assertEqual(self.shares(["/game", "/b", "/c"], saved), saved)
+        self.assertEqual(self.shares(["/b", "/c"], saved), {"/b": 75, "/c": 25})
+        self.assertEqual(self.shares(["/b", "/c"], {"/b": 0, "/c": 0}), {"/b": 50, "/c": 50})  # nothing to go by: equal
+
+    def test_the_project_furthest_below_its_share_of_the_minutes_is_next(self):
+        shares = self.shares(["/game", "/b", "/c"])
+        self.assertEqual(sbqueue.furthest_behind(shares, {}), "/game")  # nobody built yet: the largest share
+        self.assertEqual(sbqueue.furthest_behind(shares, {"/game": 100, "/b": 40, "/c": 60}), "/b")
+        self.assertEqual(sbqueue.furthest_behind(shares, {"/game": 90, "/b": 60, "/c": 60}), "/game")
+        self.assertEqual(sbqueue.furthest_behind(shares, {"/game": 1, "/b": 1, "/c": 0, "/gone": 900}), "/c")
+
+    def test_a_retry_a_fix_ticket_and_the_rest_of_a_chain_or_bundle_are_begun_and_a_plain_ticket_is_not(self):
+        rows = [T(1, blocked_by=[]), T(2, blocked_by=[1], blocked_by_open=[1]), T(3, bundle="pair"), T(4, bundle="pair"),
+                T(5, fixes=[9]), T(6)]
+        by = {key(t): t for t in rows}
+
+        def is_begun(n, states=None, **fields):
+            states = states or {}
+            items = [item(key(t), states.get(t["num"], "queued")) for t in rows]
+            it = next(i for i in items if i["key"] == "r/m#{}".format(n))
+            it.update(fields)
+            return sbqueue.begun(it, by[it["key"]], items, by)
+        self.assertEqual([n for n in range(1, 7) if is_begun(n)], [5])  # only the fix ticket
+        self.assertTrue(is_begun(6, tries=1))
+        self.assertTrue(is_begun(2, {1: "landed"}))
+        self.assertFalse(is_begun(2, {1: "failed"}))
+        self.assertTrue(is_begun(4, {3: "running"}))
+        wave = ["r/m#1", "r/m#6"]
+        self.assertFalse(is_begun(6, wave=wave))
+        self.assertTrue(is_begun(6, {1: "running"}, wave=wave))
+        self.assertTrue(is_begun(6, wave=["r/m#77", "r/m#6"]))  # the one before it is done and left the open tickets
+
+
+class SharesStartTest(RunnerCase):
+    """Ticket 377: what a free builder takes, over real runs: each project's first ticket is built by a worker that takes
+    some minutes, so the time that counts is what the hub itself wrote down. One builder at a time."""
+    MAPS = (("repo/game", "game", ("A", "a/"), ("B", "b/"), ("C", "c/")), ("repo/two", "two", ("A", "a/"), ("B", "b/")),
+            ("repo/three", "three", ("A", "a/"), ("B", "b/")))
+
+    def setUp(self):
+        super().setUp()
+        self.hub.queue_agent_max("main", 1, None)
+
+    def queue(self, *keys):
+        self.hub.queue_set(list(keys), self.hub.state()["queue"]["version"])
+        go(self.hub)
+
+    def built(self, **minutes):
+        """Ticket 1 of each named project, built by a worker that took so many minutes; then `game` is the game."""
+        for name, n in minutes.items():
+            k = "repo/{}#{}".format(name, {"game": 1, "two": 4, "three": 6}[name])  # the numbers run on over the maps
+            self.queue(k)
+            self.until(lambda: self.state_of(k) == "running")
+            self.clock.t += n * 60
+            self.until(lambda: self.state_of(k) == "done")
+        got = {Path(r).name: round(m) for r, m in self.sup._built()[0].items()}
+        self.assertEqual(got, minutes)  # the worker's time alone: no check, landing or review
+        (self.repos["repo/game"] / "ProjectSettings").mkdir()
+        (self.repos["repo/game"] / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.5.5f1\n")
+        self.launched.clear()
+
+    def next_start(self, *keys):
+        self.queue(*keys)
+        self.until(lambda: self.launched)
+        return self.launched[0]["key"]
+
+    def test_the_project_furthest_below_its_share_starts_with_the_game_at_50_and_two_others_at_25(self):
+        self.built(game=10, two=6, three=4)
+        # the list's own order would take the game, whose map is first: it is at its 50, two at 30, three at 20 of 25
+        self.assertEqual(self.next_start("repo/game#2", "repo/two#5", "repo/three#7"), "repo/three#7")
+
+    def test_game_work_starts_above_its_share_when_nothing_else_can_start_and_a_fix_goes_before_any_share(self):
+        self.built(game=15, three=1)
+        three = str(self.repos["repo/three"])  # queued, but its repo is held: it cannot start
+        self.sup._hold_repo(three, "start", {"error": "x", "since": self.clock(), "passes": 3, "seen": 0}, None)
+        self.assertEqual(self.next_start("repo/game#2", "repo/three#7"), "repo/game#2")
+        self.until(lambda: self.state_of("repo/game#2") not in ("running", "queued"))
+        self.sup._lift_holds([three], "you")
+        self.launched.clear()
+        self.sb("new", "repo/game", "--title", "Fix A", "--why", "Because.", "--done-when", "1. Command: the test works.",
+                "--paths", "d/", "--fixes", "1", "--no-sync")  # as the hub writes one after a review
+        self.hub._fresh_tickets()
+        self.assertEqual(self.next_start("repo/three#7", "repo/two#5", "repo/game#3", "repo/game#8"), "repo/game#8")
 
 
 class BriefTest(unittest.TestCase):
