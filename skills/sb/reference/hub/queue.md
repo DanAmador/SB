@@ -16,6 +16,11 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   reads fail, else null), the page shows "Ticket list from 20:50, trying again", `sbhub queue` prints the same and
   the log gets one line when it starts and one when it ends. `queue add` looks a ticket the list lacks up by its
   map alone (`sbmap tickets --json --map M --open`); when that fails too it says how old the list is.
+- **A paused map** (`sbmap mapset <map> status=paused`; `status=open` reopens it) is not offered: its tickets are
+  not on the page, and `queue add`, a map's Queue button and a route refuse them, saying how to reopen it. What the
+  queue already had when the map was paused finishes as normal. A ticket elsewhere that waits on one of them still
+  waits, and says the map is paused. `sbmap tickets` leaves them out too unless `--paused` (which the hub passes)
+  marks them `map_paused`. `sbmap maps` and `status` still show the map.
 - **Ready** only when the ticket's type is `task`, `research` or `prototype`, it has a `Done when`,
   it has checks (its own or its map's), and every blocker is resolved or queued ahead of it. Else it
   shows on the page with its reason: `blocked`, `waits for you` (grilling, architecture),

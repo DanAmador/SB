@@ -1079,6 +1079,7 @@ export const TicketRow = z.strictObject({
   /** On the fix ticket a feature's review left (ticket 376): the tickets that review is finished with. Absent on every
    * other ticket. */
   fixes: z.array(z.number().int()).optional(),
+  map_paused: z.literal(true).optional(),
   /** Who can tell it is done: "tests" (a worker's checks) or "owner" (a ticket the owner checks; never run). */
   check: z.enum(["tests", "owner"]),
   has_done_when: z.boolean(),

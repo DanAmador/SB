@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "
 from helpers import SBMAP, HubCase, rewrite_done_when  # noqa: E402
 import sbqueue  # noqa: E402
 from sbhub import Hub  # noqa: E402
+from test_hub_runner import RunnerCase, go  # noqa: E402
 
 MAP = "repo/ready"
 GOOD = "1. Command: `python3 -m unittest tests.test_x` passes.\n2. Owner: it feels right."
@@ -186,6 +187,83 @@ class HubQueueTest(unittest.TestCase):
         rows = {r["num"]: r for r in h.tickets()}
         self.assertTrue(rows[1]["queued"])
         self.assertNotEqual(rows[1]["state"], "not ready")  # a queued ticket keeps its own state on the board
+
+
+class PausedMapTest(unittest.TestCase):
+    """A map with status=paused is not offered for the queue (ticket 378), on the rows sbmap prints as it stands."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.sb = make_vault(root / "Vault")
+        env = mock.patch.dict(os.environ, {"SB_VAULT": str(root / "Vault")})  # a route is read by the hub's own sbmap
+        env.start()
+        self.addCleanup(env.stop)
+        self.h = Hub(root / "hub", run=lambda: self.sb("tickets", "--json", "--paused"))
+
+    def test_its_tickets_are_left_out_and_come_back_when_it_is_reopened(self):
+        before = rows_of(self.sb)
+        self.sb("mapset", MAP, "status=paused")
+        self.assertEqual(rows_of(self.sb), [])
+        self.assertEqual(json.loads(self.sb("tickets", "--json", "--open", "--map", MAP)), [])
+        marked = json.loads(self.sb("tickets", "--json", "--paused"))
+        self.assertEqual([(r["num"], r["map_paused"]) for r in marked], [(r["num"], True) for r in before])
+        self.assertEqual(self.h.tickets(fresh=True), [])
+        why = "its map {0} is paused: reopen it with `sbmap mapset {0} status=open`".format(MAP)
+        out = self.h.queue_set([MAP + "#1"], self.h.state()["queue"]["version"])
+        self.assertEqual(out["left_out"], [{"key": MAP + "#1", "reason": why}])
+        with self.assertRaisesRegex(ValueError, "is paused: reopen it"):
+            self.h.queue_map(MAP, self.h.state()["queue"]["version"])
+        with self.assertRaisesRegex(ValueError, "is paused: reopen it"):
+            self.h.queue_route(MAP + "#1")
+        self.assertEqual(self.h.state()["queue"]["items"], [])
+        self.assertIn("paused", self.sb("maps"))
+        self.assertIn("status: paused", self.sb("status", MAP))
+
+        self.sb("mapset", MAP, "status=open")
+        self.assertEqual(rows_of(self.sb), before)
+        self.assertEqual([t["num"] for t in self.h.tickets(fresh=True)], [r["num"] for r in before])
+        self.h.queue_set([MAP + "#1"], self.h.state()["queue"]["version"])
+        self.assertEqual([i["key"] for i in self.h.state()["queue"]["items"]], [MAP + "#1"])
+
+
+class PausedMeanwhileTest(RunnerCase):
+    """A real hub with fake workers: what the queue has when a map is paused (ticket 378)."""
+    MAPS = (("repo/one", "repoA", ("A", "one/"), ("B", "two/")), ("repo/two", "repoB", ("C", "three/")))
+
+    def pause(self, status="paused"):
+        self.sb("mapset", "repo/one", "status=" + status)
+        self.hub.tickets(fresh=True)
+
+    def test_a_running_and_a_queued_ticket_still_land(self):
+        self.only(1, 2)
+        self.until(lambda: self.state_of("repo/one#1") == "running")
+        self.pause()
+        self.assertEqual(sorted(t["num"] for t in self.hub.tickets() if t["map"] == "repo/one"), [1, 2])
+        self.hub.queue_set(["repo/one#1", "repo/one#2"], self.hub.state()["queue"]["version"])  # keeps what it has
+        self.until(lambda: all(self.state_of(k) in ("landed", "review", "done", "failed", "skipped")
+                               for k in ("repo/one#1", "repo/one#2")))
+        for k in ("repo/one#1", "repo/one#2"):
+            self.assertIn(self.state_of(k), ("landed", "review", "done"), self.items()[k]["note"])
+
+    def test_a_ticket_waiting_on_a_paused_one_waits_and_says_so(self):
+        self.sb("block", "repo/two", "3", "1", "--no-sync")
+        self.hub.queue_add(["repo/two#3"])
+        self.pause()
+        go(self.hub)
+        for _ in range(5):
+            self.sup.tick()
+        item = self.items()["repo/two#3"]
+        self.assertEqual(item["state"], "queued", item["note"])
+        self.assertEqual(item["waits"]["text"], "comes after repo/one#1, whose map repo/one is paused")
+        row = next(t for t in self.hub.tickets() if t["map"] == "repo/two")
+        self.assertEqual(row["reason"], "after A, whose map repo/one is paused")
+        self.assertEqual(self.launched, [])
+
+        self.pause("open")
+        self.hub.queue_add(["repo/one#1"])
+        self.until(lambda: self.state_of("repo/two#3") in ("landed", "review", "done"))
 
 
 if __name__ == "__main__":

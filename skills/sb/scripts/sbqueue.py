@@ -108,9 +108,17 @@ def classify(t, queued, tickets=()):
         return "not ready", "no done-when"
     # no check commands on any layer: it still runs, and the Opus review of its Done when is its only check
     for b in t["blocked_by_open"]:
-        if _blocker_key(t, b, tickets) not in queued:
-            return "blocked", f"after {_title(t, b, tickets)}"
+        k = _blocker_key(t, b, tickets)
+        if k not in queued:
+            paused = next((o for o in tickets if o.get("map_paused") and key(o) == k), None)
+            return "blocked", "after {}{}".format(_title(t, b, tickets), ", whose map {} is paused".format(
+                paused["map"]) if paused else "")
     return "ready", "ready"
+
+
+def paused_words(t):
+    """Why ticket row `t`, of a paused map, is not queued, and how the map is reopened."""
+    return "its map {0} is paused: reopen it with `sbmap mapset {0} status=open`".format(t["map"])
 
 
 def _title(t, b, tickets):
@@ -487,7 +495,7 @@ def before(tickets, goals):
 
 # how a ticket behind a root that cannot be queued words what the root is
 BEHIND = {"claimed": "is claimed", "waits for you": "waits for you", "not ready": "is not ready",
-          "blocked": "is blocked"}
+          "blocked": "is blocked", "paused": "is in a paused map"}
 
 
 def queueable(tickets, keys, live):
@@ -503,6 +511,8 @@ def queueable(tickets, keys, live):
         t = by.get(k)
         if t is None:
             state, reason = "", "not in the open ticket list"
+        elif t.get("map_paused"):
+            state, reason = "paused", paused_words(t)
         else:
             state, reason = classify(t, inside, tickets)
             if state == "ready" and own_reasons(t):

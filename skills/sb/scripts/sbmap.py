@@ -4079,9 +4079,10 @@ def gate_of(m, t):
     return "ticket" if t.props.get("gate") == "ticket" else "feature"
 
 
-def queue_rows(m):
-    """The open and claimed tickets of map `m`, as the facts a queue decides on; none for a closed map."""
-    if m.archived or m.status == "resolved":
+def queue_rows(m, paused=False):
+    """The open and claimed tickets of map `m`, as the facts a queue decides on; none for a closed map, and none for
+    a paused one (status=paused) unless `paused`, which marks each row `map_paused`."""
+    if m.archived or m.status == "resolved" or (m.status == "paused" and not paused):
         return []
     m.read_tickets()
     rows = []
@@ -4117,6 +4118,7 @@ def queue_rows(m):
             "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body) + names_no_paths(t),
             **({"gate": gate_of(m, t)} if gate_of(m, t) else {}),
             **({"fixes": [int(n) for n in t.props["fixes"]]} if t.props.get("fixes") else {}),
+            **({"map_paused": True} if m.status == "paused" else {}),
             "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
     return rows
 
@@ -4124,7 +4126,8 @@ def queue_rows(m):
 def cmd_tickets(args):
     """Every open or claimed ticket of every open map, as the facts a queue decides on; with --map, one map
     (closed or not) with all its tickets, resolved and out of scope included; with --map and --open, that map's
-    rows of the first list alone. Notes are read through a NoteCache: a run opens only those that changed."""
+    rows of the first list alone. A paused map's tickets are in neither list unless --paused asks for them, as the
+    hub does for those already in its queue. Notes are read through a NoteCache: a run opens only those that changed."""
     global NOTES
     if "--json" not in args:
         sys.exit("sbmap: tickets needs --json")
@@ -4137,13 +4140,13 @@ def cmd_tickets(args):
             if m is None:
                 sys.exit(f"sbmap: no map {want}")
             if "--open" in args:
-                out = queue_rows(m)
+                out = queue_rows(m, "--paused" in args)
             else:
                 m.read_tickets()
                 out = map_tickets(m)
         else:
             repo = opt(args, "--repo")
-            out = [r for m in maps if not repo or belongs(m, repo) for r in queue_rows(m)]
+            out = [r for m in maps if not repo or belongs(m, repo) for r in queue_rows(m, "--paused" in args)]
         print(json.dumps(out, indent=1))
     finally:
         NOTES.save()

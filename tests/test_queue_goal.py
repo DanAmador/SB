@@ -215,6 +215,26 @@ class Command(Goal):
         self.assertIn("queued 0", r.stdout.splitlines())
         self.assertEqual(self.queued(), [])
 
+    def test_add_on_a_paused_map_queues_nothing_and_names_the_reason(self):
+        self.sb("mapset", "r/one", "status=paused")
+        port = self.serve()
+        why = "its map r/one is paused: reopen it with `sbmap mapset r/one status=open`"
+        r = self.cli(port, "r/one", self.num(self.goal))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(why, r.stdout + r.stderr)
+        r = self.cli(port, "r/one", "+" + self.num(self.goal))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(why, r.stdout + r.stderr)
+        self.assertEqual(self.queued(), [])
+
+    def test_a_route_leaves_out_a_paused_blocker_and_what_is_behind_it(self):
+        self.sb("mapset", "r/three", "status=paused")
+        out = self.hub.queue_route(self.goal)
+        self.assertEqual(self.queued(), [])
+        why = {x["key"]: x["reason"] for x in out["left_out"]}
+        self.assertIn("paused: its map r/three is paused", why[self.deep])
+        self.assertIn("which is in a paused map", why[self.goal])
+
     def test_a_plus_beside_other_numbers_is_refused(self):
         r = self.cli(self.serve(), "r/one", "+1", "2")
         self.assertEqual(r.returncode, 1)

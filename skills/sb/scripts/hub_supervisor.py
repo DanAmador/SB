@@ -3849,11 +3849,13 @@ class Supervisor:
                     return False
                 root, why = sbqueue.stuck_on(k, mine, live, q["items"])
                 return why != "failed" or self.kinds.unreached(next((i.get("note") for i in q["items"] if i["key"] == root), ""))
+            def paused_held(k: str) -> bool:  # it waits on a ticket of a paused map: it waits until the map is reopened
+                return bool((mine.get(sbqueue.stuck_on(k, mine, live, q["items"])[0]) or {}).get("map_paused"))
             for m, ks in stuck.items():
                 for k in ks:
                     root, why = sbqueue.stuck_on(k, mine, live, q["items"])
-                    if tool_held(k, repo_of(next(i for i in q["items"] if i["key"] == k))):
-                        continue  # its repo's tool does not answer: the map waits for it, it is not stuck
+                    if paused_held(k) or tool_held(k, repo_of(next(i for i in q["items"] if i["key"] == k))):
+                        continue  # its repo's tool does not answer, or its blocker is paused: it waits, it is not stuck
                     title = (by.get(root) or {}).get("title") or next(
                         (i.get("title") for i in q["items"] if i["key"] == root and i.get("title")), "")
                     item = next(i for i in q["items"] if i["key"] == k)
@@ -3957,7 +3959,8 @@ class Supervisor:
                 """(why its own row keeps it from running, whether that only makes it wait), or ("", False)."""
                 state, reason = sbqueue.classify(mine[item["key"]], live, rows)
                 if state != "ready":  # blocked while the map waits for its repo's tool: nothing is skipped
-                    return "{}: {}".format(state, reason), state == "blocked" and tool_held(item["key"], repo)
+                    return "{}: {}".format(state, reason), state == "blocked" and (
+                        paused_held(item["key"]) or tool_held(item["key"], repo))
                 if not hub_providers.usable_project(t.get("repo")):
                     return "its map's repo is not a folder here: {}".format(t.get("repo") or "none"), False
                 if any(sbqueue._blocker_key(t, b, rows) not in landed for b in t["blocked_by_open"]):
@@ -4176,6 +4179,10 @@ class Supervisor:
             goes = {k: ((next(i for i in items if i["key"] == k).get("waits") or {}).get("kind") or "limit") == "limit"
                     for k in first.values()}
 
+            def paused_ahead(t: Row, queued: set[str]) -> Row | None:  # a blocker of a paused map the queue lacks
+                before = (by.get(sbqueue._blocker_key(t, b, list(by.values())) or "") for b in t["blocked_by_open"])
+                return next((o for o in before if o and o.get("map_paused") and sbqueue.key(o) not in queued), None)
+
             def ahead(t: Row) -> str | None:  # a blocker still in the queue that has not landed
                 return next((k for k in (sbqueue._blocker_key(t, b, list(by.values())) for b in t["blocked_by_open"])
                              if k in keys and k not in landed), None)
@@ -4208,6 +4215,8 @@ class Supervisor:
                     w = ("build", None, hub_undo.undo_hold(q, repo, i["key"], t.get("paths") if t is not None else None)[1])  # pyright: ignore[reportOptionalSubscript]  # undo_hold is truthy on the test just above
                 elif i.get("integrate_only") and (down := self.kinds.down(q, repo)):
                     w = ("unity", None, down)  # "unity": the board's name for this wait
+                elif t is not None and (o := paused_ahead(t, keys)) is not None:
+                    w = ("after", sbqueue.key(o), "comes after {}, whose map {} is paused".format(sbqueue.key(o), o["map"]))
                 elif t is not None and ahead(t):
                     w = ("after", ahead(t), "comes after {}, which has not landed".format(ahead(t)))
                 elif t is not None and hub_git.parked_hold(items, i["key"], t.get("paths")):

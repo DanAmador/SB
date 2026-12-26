@@ -1995,7 +1995,7 @@ class Hub:
         try:
             if run is None:
                 run = self._run or (lambda: subprocess.run(
-                    [sys.executable, str(hub_base.SBMAP), "tickets", "--json"], capture_output=True, text=True,
+                    [sys.executable, str(hub_base.SBMAP), "tickets", "--json", "--paused"], capture_output=True, text=True,
                     timeout=hub_base.TICKETS_TIMEOUT, check=True, env=hub_base.sbmap_env(self.home)).stdout)
             rows = run()
             rows = json.loads(rows) if isinstance(rows, (str, bytes)) else rows
@@ -2073,7 +2073,8 @@ class Hub:
         for name in sorted({sbqueue.map_of(k) for k in keys if "#" in k}):
             if ".." in name or not self.MAP_NAME.fullmatch(name):
                 continue
-            rc, out, err = hub_base.sbmap_call("tickets", "--json", "--open", "--map", name, home=self.home)
+            rc, out, err = hub_base.sbmap_call("tickets", "--json", "--open", "--paused", "--map", name,
+                                               home=self.home)
             try:
                 rows = json.loads(out) if rc == 0 else None
             except ValueError:
@@ -2118,12 +2119,13 @@ class Hub:
 
     def tickets(self, run: TicketsReader | None = None, fresh: bool = False) -> list[dict[str, Any]]:  # sbmap's rows
         """Open tickets with `state`/`reason` (sbqueue.classify) and `queued`. Reading them never ticks one:
-        only the owner's own ticks queue a ticket."""
+        only the owner's own ticks queue a ticket. A paused map's ticket is listed only while the queue has it live."""
         rows = self._open_tickets(run, fresh) or []
         with self._lock:
             live = self._live_keys()
         queued = {sbqueue.key(t) for t in rows} & live
-        return [self._judged(t, live, rows, sbqueue.key(t) in queued) for t in rows]
+        return [self._judged(t, live, rows, sbqueue.key(t) in queued) for t in rows
+                if not t.get("map_paused") or sbqueue.key(t) in queued]
 
     @staticmethod
     def _judged(t: TicketRow, live: set[str], rows: Sequence[TicketRow], queued: bool) -> dict[str, Any]:
@@ -2192,10 +2194,11 @@ class Hub:
 
     @staticmethod
     def _only_ready(keys: list[str], held: set[str], rows: Sequence[TicketRow],
-                    left_out: list[dict[str, str]] | None = None) -> list[str]:
+                    left_out: list[dict[str, str]] | None = None, live: set[str] | None = None) -> list[str]:
         """`keys` without each ticket new to the queue that is not ready (sbqueue.not_ready: its own reasons, or a
         not-ready ticket in front of it), each named in `left_out` as {key, reason}. A ticket already queued or at
-        work (`held`) stays where it is, whatever it reads now (ticket 246); a key with no row is judged as before."""
+        work (`held`) stays where it is, whatever it reads now (ticket 246); a key with no row is judged as before.
+        A paused map's ticket is left out unless the queue has it already (`live`, bundle mates too)."""
         by = {sbqueue.key(t): t for t in rows}
         left = [] if left_out is None else left_out
         out: set[str] = set()
@@ -2205,7 +2208,8 @@ class Hub:
             for k in keys:
                 if k in held or k not in by or k in out:
                     continue
-                reasons = sbqueue.not_ready(by[k], rows, held | (set(keys) - out - {k}))
+                reasons = [sbqueue.paused_words(by[k])] if by[k].get("map_paused") and k not in (live or ()) else \
+                    sbqueue.not_ready(by[k], rows, held | (set(keys) - out - {k}))
                 if reasons:
                     out.add(k)
                     left.append({"key": k, "reason": sbqueue.not_ready_words(reasons)})
@@ -2229,7 +2233,7 @@ class Hub:
         keys = sbqueue.bundle_mates(rows, keys, at_work, alone)
         have = {i["key"]: i for i in q["items"] if i["kind"] == "ticket"}
         before = [i["key"] for i in q["items"] if i["kind"] == "ticket" and i["state"] == "queued"]
-        keys = self._only_ready(keys, set(before) | at_work, rows, left_out)
+        keys = self._only_ready(keys, set(before) | at_work, rows, left_out, self._live_keys())
         want = set(keys)
         again = lambda i: i["kind"] == "ticket" and (
             i["state"] == "queued" or i["state"] in ("failed", "skipped") and i["key"] in want)
@@ -2715,6 +2719,9 @@ class Hub:
 
         def change(q: Queue, rows: list[dict[str, Any]]) -> None:
             mine = [sbqueue.key(t) for t in rows if t["map"] == name]
+            paused = next((t for t in rows if t["map"] == name and t.get("map_paused")), None)
+            if paused:
+                raise ValueError("map {} was not queued: {}".format(name, sbqueue.paused_words(paused)))
             if not mine:
                 raise ValueError("no open ticket in map {}".format(name))
             self._queue_closure(q, rows, sbqueue.before(rows, mine), left, agent)
@@ -2762,6 +2769,7 @@ class Hub:
         if not rows.keys() >= set(keys):  # a ticket written a moment ago is in the route before it is in the cached list
             rows = {sbqueue.key(t): t for t in self.tickets(fresh=True)}
         if goal not in rows:
+            self._refuse_paused(goal, self._open_tickets() or [])
             raise ValueError("{} is not an open ticket".format(goal))
         with self._lock:
             live = self._live_keys()
@@ -2781,6 +2789,13 @@ class Hub:
         return {**route, "waves": [[node(n) for n in w] for w in route["waves"]],
                 "would_add": len([k for k in take if k not in held])}
 
+    @staticmethod
+    def _refuse_paused(goal: str, rows: Sequence[TicketRow]) -> None:
+        """ValueError when `goal` is a ticket of a paused map, saying how to reopen it."""
+        for t in rows:
+            if t.get("map_paused") and sbqueue.key(t) == goal:
+                raise ValueError("{} was not queued: {}".format(goal, sbqueue.paused_words(t)))
+
     def queue_route(self, key: str, agent: str | None = None, account: str | None = None) -> QueueRouteReply:
         """Queue goal ticket `key` (`<map>#<num>`) and every open ticket it still needs, across maps (`sbmap route`),
         in wave order. It takes no version, as queue_add. A ticket that cannot be queued is in `left_out` with why,
@@ -2793,6 +2808,10 @@ class Hub:
             raise ValueError("tickets unavailable")
         if goal not in {sbqueue.key(t) for t in rows}:
             raise ValueError("{} is not an open ticket".format(goal))
+        with self._lock:
+            live = self._live_keys()
+        if goal not in live:
+            self._refuse_paused(goal, rows)
         waves, keys = self._route_keys(route)
         left: list[dict[str, str]] = []
         had: set[str] = set()

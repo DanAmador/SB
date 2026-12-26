@@ -212,8 +212,8 @@ def sbmap_proc(*args):
 
 
 def open_tickets_json():
-    """`sbmap tickets --json` as Hub._fetch runs it (check=True: a failure raises)."""
-    r = sbmap_proc("tickets", "--json")
+    """`sbmap tickets --json --paused` as Hub._fetch runs it (check=True: a failure raises)."""
+    r = sbmap_proc("tickets", "--json", "--paused")
     r.check_returncode()
     return r.stdout
 
