@@ -454,8 +454,10 @@ class ContractFixturesTest(unittest.TestCase):
         self.record("run-unknown", "/api/run?key=nope", status=404)
         self.record("media-vault", "/api/media?key={}&name=two.png".format(quote("repo/one#7")))
         self.record("tickets", "/api/tickets")
+        self.sb("spend", "repo/one", "002", "run_minutes=12.5", "tries=1")  # one note with worked minutes
         mp = self.record("map", "/api/map?map=repo/one")
         self.assertIn("done", {t["state"] for t in mp["tickets"]})
+        self.assertIn(12.5, [t["run_minutes"] for t in mp["tickets"]])
         self.record("map-unknown", "/api/map?map=repo/nowhere", status=404)
         self.sb("comment", "repo/one", "003", "--text", "Look at the queue first.")
         self.record("ticket", "/api/ticket?key=" + quote("repo/one#3"))
