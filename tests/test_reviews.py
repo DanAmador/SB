@@ -8,10 +8,13 @@ fixtures/reviews/coderabbit-comment.md with the wording replaced); each comment'
 
 FeatureReviewTest (ticket 375): what one review holds, and when it starts, on a map set `gate=feature`. The rows are
 the ones sbmap makes from a real vault with that setting; the queue and the review start are the hub's own, in memory.
+
+FeatureFixTest (ticket 376): the one fix ticket that review leaves.
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,8 +22,9 @@ from pathlib import Path
 from unittest import mock
 
 from helpers import VaultCase
-from test_hub_runner import ReviewUnitCase, sbmap_in_process
+from test_hub_runner import ReviewUnitCase, _Proc, sbmap_in_process
 import hub_base
+import sbmap
 import sbqueue
 
 MAP = "repo/stack"
@@ -427,6 +431,258 @@ class FeatureReviewTest(ReviewUnitCase):
     def two_off(self):
         with mock.patch.dict(os.environ, self.env()):
             self.sb("mapset", "repo/two", "gate=")
+
+
+class FeatureFixTest(ReviewUnitCase):
+    """What a feature's review found becomes one fix ticket, first in line (ticket 376). Every sbmap command is run for
+    real on a vault of its own (repo/one, gate=feature: 1-3 the bundle "door", 4 and 5 in none), the review files are
+    written as a review writes them, and the judging and the queue are the hub's own; only the review's process and the
+    repo's git are not there."""
+    LINES = {1: ["- the door opens: not met. door/a.py:3 still reads the owner's ruling from a phone, \\n and all",
+                 "- it closes again: not met. No test closes it 2. times"],
+             2: ["- the handle turns: not met. handle/b.py:9 turns it the wrong way"]}
+    FIT = "- #2 and #3 both add a `size` setting, with different defaults: keep the one in door/a.py"
+    FINE = "- They fit together: nothing to change."
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.made = Path(tmp.name).resolve()
+        with mock.patch.dict(os.environ, {"SB_VAULT": str(cls.made), "HOME": str(cls.made), "PATH": "/usr/bin:/bin"}):
+            (cls.made / "wayfinder").mkdir()
+            FeatureReviewTest.sb("init", ONE, "--title", ONE, "--why", "W.", "--destination", "D.", "--repo", str(cls.made))
+            for n in range(1, 6):
+                FeatureReviewTest.sb("new", ONE, "--title", "Part {}".format(n), "--why", "B.", "--done-when",
+                                     "1. Command: test_a passes.\n2. Command: test_b passes.", "--paths",
+                                     "p{}/,shared.py".format(n), "--no-sync")
+            for n in (1, 2, 3):
+                FeatureReviewTest.sb("set", ONE, str(n), "bundle=door", "position={}".format(n), "--no-sync")
+            FeatureReviewTest.sb("mapset", ONE, "gate=feature")
+
+    def setUp(self):
+        super().setUp()
+        vault = self.home / "Vault"
+        shutil.copytree(self.made, vault)
+        env = mock.patch.dict(os.environ, {"SB_VAULT": str(vault), "PATH": "/usr/bin:/bin"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.broken = ()  # the sbmap commands that fail
+        self.fit = None
+        self.sup.runner.sbmap = self.sup.sbmap = self.real_sbmap
+        self.sup.runner.close = self.real_sbmap_resolve
+        self.sup.runner.rebuild_after = lambda *a: None
+        for name in ("release", "row"):  # the hub's own again
+            delattr(self.sup.runner, name)
+        self.hub._fetch = lambda run=None: self.read()
+        self.hub._fresh_tickets()
+
+    def read(self):
+        return json.loads(FeatureReviewTest.sb("tickets", "--json"))
+
+    def real_sbmap(self, *a):
+        self.said.append(a)
+        return (1, "", "sbmap: the disk is full") if a[0] in self.broken else sbmap_in_process(*a)
+
+    def real_sbmap_resolve(self, m, nnn, *a):
+        at = a.index("--commit") if "--commit" in a else len(a)  # the repo has no git here
+        return self.real_sbmap("resolve", m, nnn, *a[:at], *a[at + 4:])
+
+    def review_start(self, entries, play=None, agent=None):
+        return {**super().review_start(entries, play, agent), "fit": self.fit}
+
+    def claim(self, *nums):
+        for n in nums:
+            FeatureReviewTest.sb("claim", ONE, str(n), "--by", "hub main", "--no-sync")
+
+    def review(self, short, *nums, fit=None):
+        """A review of the landed `nums` has started, and its files are written: `short` {number: its open lines}."""
+        self.claim(*nums)
+        if fit:
+            path = self.home / "review-fit.md"
+            path.write_text(fit + "\n", encoding="utf-8")
+            self.fit = str(path)
+        self.landed(ONE, *nums)
+        for n in nums:  # as a run leaves it
+            self.sup._update("{}#{}".format(ONE, n), run=str(self.home), log=str(self.home / "{}.log".format(n)))
+        self.sup._start_reviews()
+        self.write(short, *nums)
+
+    def write(self, short, *nums):
+        for n in nums:
+            lines = short.get(n)
+            (self.home / "{}-review.md".format(n)).write_text("\n".join(
+                ["It is judged.", "", *(lines or ["- test_a passes: met. Ran it.", "- test_b passes: met. Ran it."]), "",
+                 "Verdict: " + ("partly" if lines else "finished"), ""]), encoding="utf-8")
+
+    def end(self, m=ONE):
+        """The review's process ended: the hub judges it at its next look."""
+        self.sup.reviews[m]["p"] = _Proc(0)
+        with mock.patch.object(self.sup.hub.__class__, "keep_session"), mock.patch.object(self.sup, "_consume"), \
+                mock.patch.object(self.sup, "_start_reviews"), mock.patch("hub_agents._kill_group"):
+            self.sup._reviews()
+
+    def open(self):
+        return {r["num"]: r for r in self.read()}
+
+    def queued(self):
+        with self.hub._lock:
+            return [int(i["key"].rsplit("#", 1)[1]) for i in self.hub._data["queue"]["items"] if i["state"] == "queued"]
+
+    def note(self, n):
+        return next((Path(os.environ["SB_VAULT"]) / "wayfinder" / ONE / "issues").glob("**/{:03d} *.md".format(n))).read_text(
+            encoding="utf-8")
+
+    def written(self):
+        return [a for a in self.said if a[0] == "new"]
+
+    def test_two_short_tickets_and_a_fit_line_make_one_ticket_first_in_line_that_is_ready(self):
+        self.add(ONE + "#5", "queued")
+        self.review(self.LINES, 1, 2, 3, fit=self.FIT)
+        self.end()
+        rows = self.open()
+        self.assertEqual(sorted(rows), [4, 5, 6])  # one new ticket; the short ones and the met one are closed
+        fix = rows[6]
+        self.assertEqual((fix["title"], fix["tier"], fix["gate"], fix["fixes"], fix["paths"]),
+                         ("Fix what the review of door found", "opus", "ticket", [1, 2, 3],
+                          ["p1/", "p2/", "p3/", "shared.py"]))
+        items = fix["done_when"].splitlines()
+        self.assertEqual(items, ["{}. {}".format(n, i) for n, i in enumerate(sbqueue.done_items(fix["done_when"]), 1)])
+        self.assertEqual(len(items), 3)
+        for item, lines in zip(items, (*self.LINES.values(), [self.FIT])):
+            for line in lines:
+                self.assertIn(line, item)
+        self.assertEqual(self.queued(), [6, 5])
+        code, out, err = sbmap_in_process("ready", ONE, "6", "--json")
+        self.assertEqual((code, json.loads(out)[0]["ready"], json.loads(out)[0]["not_ready"]), (0, True, []), err)
+        for n in (1, 2):
+            item, text = self.item("{}#{}".format(ONE, n)), self.note(n)
+            self.assertEqual((item["state"], item["verdict"], "redo" in item), ("done", "partly", False))
+            self.assertIn("moved to #6", item["note"])
+            self.assertIn("status: Project.Finished", text)
+            self.assertIn("review: partly", text)
+            self.assertIn("Its open lines moved to #6", text)
+            self.assertNotIn("judged it finished", text)
+        self.assertEqual(self.item(ONE + "#3")["verdict"], "finished")
+        self.assertNotIn("moved to #", self.note(3))
+
+    def test_a_ticket_that_cannot_be_written_or_queued_leaves_each_short_one_its_second_try(self):
+        def refuse(*a, **kw):
+            raise ValueError("the night is stopping: queue again once it has ended")
+        for why in ("write", "queue"):
+            with self.subTest(why):
+                self.setUp()
+                if why == "write":
+                    self.broken = ("new",)
+                else:
+                    self.hub.queue_add = refuse
+                self.review(self.LINES, 1, 2, 3, fit=self.FIT)
+                self.end()
+                self.assertEqual(sorted(self.open()), [1, 2, 4, 5])  # the met one alone is closed; no fix ticket is left open
+                self.assertEqual(sorted(self.queued()), [1, 2])
+                for n in (1, 2):
+                    self.assertEqual(self.item("{}#{}".format(ONE, n))["redo"]["findings"], self.LINES[n])
+                    self.assertNotIn("moved to #", self.note(n))
+
+    def test_a_ticket_that_was_written_but_not_read_back_is_taken_off(self):
+        self.review(self.LINES, 1, 2, 3)
+        real, broke = self.read, []
+
+        def once():
+            if self.written() and not broke:
+                broke.append(1)
+                return None
+            return real()
+        self.read = once
+        self.end()
+        self.read = real
+        self.assertEqual(sorted(self.open()), [1, 2, 4, 5])
+        self.assertIn("status: Project.Dropped", self.note(6))
+
+    def test_nothing_to_fix_makes_no_ticket(self):
+        self.review({}, 1, 2, 3, fit=self.FINE)
+        self.end()
+        self.assertEqual((sorted(self.open()), self.written()), ([4, 5], []))
+
+    def test_a_fit_line_alone_makes_one_and_every_met_ticket_closes(self):
+        self.review({}, 1, 2, 3, fit=self.FINE + "\n" + self.FIT)
+        self.end()
+        fix = self.open()[6]
+        self.assertEqual((fix["paths"], fix["fixes"]), (["p2/", "p3/", "shared.py"], [1, 2, 3]))
+        self.assertIn(self.FIT, fix["done_when"])
+        self.assertNotIn("nothing to change", fix["done_when"])
+        self.assertEqual({self.item(k)["verdict"] for k in (ONE + "#1", ONE + "#2", ONE + "#3")}, {"finished"})
+
+    def test_a_ticket_with_no_verdict_is_reviewed_again_and_stays_out_of_it(self):
+        self.review(self.LINES, 1, 2, 3)
+        (self.home / "2-review.md").unlink()
+        self.end()
+        self.assertEqual(self.open()[6]["fixes"], [1, 3])
+        self.assertEqual(self.state_of(ONE + "#2"), "recheck")
+
+    def test_a_restart_in_the_middle_writes_it_once_and_judges_from_the_same_files(self):
+        for at in ("_queue_first", "_judge_reviewed"):  # written, not queued yet; queued, nothing closed yet
+            with self.subTest(at):
+                self.setUp()
+                self.review(self.LINES, 1, 2, 3, fit=self.FIT)
+                with self.hub._lock:
+                    for i in self.hub._data["queue"]["items"]:
+                        i["review_run"].update(pid=2 ** 22 + 7, pid_start="Mon Dec 1 00:00:00 2026")  # no such process
+                with mock.patch.object(self.sup, at, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    self.end()
+                self.assertEqual(sorted(self.open()), [1, 2, 3, 4, 5, 6])
+                self.sup.reviews.clear()
+                self.assertEqual(self.sup._start_reviews(), [])  # the next hub's first look
+                self.end()
+                self.assertEqual(len(self.started), 1)  # no second review of the same work
+                self.assertEqual((sorted(self.open()), len(self.written()), self.queued()), ([4, 5, 6], 1, [6]))
+                self.assertEqual({self.item("{}#{}".format(ONE, n))["state"] for n in (1, 2, 3)}, {"done"})
+
+    def test_a_dead_review_with_no_fix_ticket_is_started_afresh(self):
+        self.review(self.LINES, 1, 2, 3)
+        with self.hub._lock:
+            for i in self.hub._data["queue"]["items"]:
+                i["review_run"].update(pid=2 ** 22 + 7, pid_start="Mon Dec 1 00:00:00 2026")
+        self.sup.reviews.clear()
+        self.sup._start_reviews()
+        self.assertEqual(len(self.started), 2)
+
+    def test_a_fix_ticket_judged_short_gets_todays_second_try_and_makes_none(self):
+        self.review(self.LINES, 1, 2, 3)
+        self.end()
+        self.claim(6)
+        fix = ONE + "#6"
+        self.sup._update(fix, state="landed", landed_at=self.clock.t, commit="d" * 40, checked="")
+        self.sup._start_reviews()
+        self.assertEqual(self.keys_started()[-1], [fix])
+        open_line = "- what the review left open on #1 now holds: not met. door/a.py:3 is as it was"
+        self.write({6: [open_line]}, 6)
+        self.end(fix)
+        self.assertEqual((sorted(self.open()), len(self.written())), ([4, 5, 6], 1))
+        self.assertEqual((self.state_of(fix), self.item(fix)["redo"]["findings"]), ("queued", [open_line]))
+
+    def test_a_map_without_the_setting_keeps_its_second_tries(self):
+        FeatureReviewTest.sb("mapset", ONE, "gate=")
+        self.hub._fresh_tickets()
+        self.review(self.LINES, 1, 2, 3, fit=self.FIT)
+        self.end()
+        self.assertEqual((sorted(self.open()), self.written(), sorted(self.queued())), ([1, 2, 4, 5], [], [1, 2]))
+
+    def test_tickets_outside_a_bundle_on_a_stack_give_one_on_the_top_layer_of_theirs(self):
+        rows = [{"num": n, "title": "T", "paths": ["a"], "layer": layer, "stack": ["low", "mid", "top"]}
+                for n, layer in ((1, "mid"), (2, "low"), (3, "top"))]
+        new = sbqueue.fix_ticket(sbqueue.LOOSE, rows, [(rows[0], "c" * 40, ["- x: not met. y"], "r")],
+                                 [("- #2 repeats #1", {1, 2})])
+        self.assertEqual((new["title"], new["layer"]), ("Fix what the review of the tickets outside a bundle found", "mid"))
+
+    def test_lines_only_the_editor_can_show_ask_for_play(self):
+        row = {"num": 1, "title": "T", "paths": ["a"]}
+        new = sbqueue.fix_ticket("door", [row], [(row, None, ["- In Play: it opens: not met. it stays shut"], "r")], [])
+        self.assertEqual(len(sbqueue.play_lines(new["done_when"])), 1)
+
+    def test_both_programs_cut_an_item_at_the_same_words(self):
+        self.assertEqual(sbqueue.REVIEW_SAID, sbmap.REVIEW_SAID)
 
 
 if __name__ == "__main__":

@@ -2261,13 +2261,15 @@ class TicketRun:
     def resolve(self, item: Mapping[str, Any], run: Mapping[str, Any], sha: str | None, reason: str = "",
                 checks: Sequence[CheckRecord] = (), review: str | None = None,
                 look: Sequence[str] | None = None, look_lines: Sequence[str] | None = None,
-                reviewed: str | None = None) -> RunResult:
+                reviewed: str | None = None, moved: tuple[str, int] | None = None) -> RunResult:
         """Resolve the ticket with its commit. A close that timed out every time leaves it `landed` and `unclosed`,
         never failed. `look`: the review's item lines only the owner can see (not played yet,
         not shown, an Owner item): it resolves as landed, waiting for the owner's look, and goes on the night's
-        checklist note (result field `look`) with `look_lines` (sbqueue.look_lines; default: its In Play lines)."""
+        checklist note (result field `look`) with `look_lines` (sbqueue.look_lines; default: its In Play lines).
+        `moved`: (verdict, number), a ticket judged short whose open lines are in that fix ticket (ticket 376)."""
         key, t = item["key"], run["t"]
-        judged: Judged = {"verdict": "finished", "review": review} if review else {}
+        judged: Judged = {"verdict": moved[0] if moved else "finished", "review": review} if review else {}
+        gone = "; its open lines moved to #{}".format(moved[1]) if moved else ""
         note = checklist_path(run["folder"], self.hub.now()) if look and run.get("folder") else None
 
         def looked(res: RunResult) -> RunResult:  # resolved: a ticket left to play goes on the night's checklist, and says so on its item
@@ -2297,7 +2299,10 @@ class TicketRun:
         tail = "Model: {} on agent {} (try {}). Worker's report: {}/{}.md; its log: {}.".format(
             item.get("model"), run["agent"], (item.get("tries") or 0) + 1, Path(run["log"]).parent, int(t["num"]),
             run["log"])
-        if review and look:
+        if review and moved:
+            tail += " The review judged it {}: its open lines moved to #{}, which fixes them ({}).{}".format(
+                *moved, review, " What only you can judge is on the night's checklist {}.".format(note) if look else "")
+        elif review and look:
             tail += (" The review met every item it could judge and left {} for your look ({}): it is {}, on the "
                      "night's checklist {}.").format("one line" if len(look) == 1 else
                                                      "{} lines".format(len(look)), review, LOOK, note)
@@ -2307,7 +2312,7 @@ class TicketRun:
             tail += " ({}.)".format(reviewed[:1].upper() + reviewed[1:])
         nnn = "{:03d}".format(int(t["num"]))
         # the second pass's verdict as properties a board shows; none given: sbmap marks a task `skipped`
-        judged_by = ["--review", "met", "--review-file", review] if review else []
+        judged_by = ["--review", moved[0] if moved else "met", "--review-file", review] if review else []
         # the report's `## Learned` lines go on the ticket, where the wiki's backlog finds them
         judged_by += ["--learned-from", str(Path(run["log"]).parent / "{}.md".format(int(t["num"])))]
         if not sha:  # research that needed no commit: its findings are the report
@@ -2319,7 +2324,7 @@ class TicketRun:
                 return {**self.fail(item, run, "the report is written, but sbmap resolve failed: " + (err or out), None,
                                     checks), **judged}
             return looked(self.result(item, "done", "resolved: {}, findings in the report".format(
-                "no change needed" if reason.startswith("no change needed") else "research"), run, None, checks,
+                "no change needed" if reason.startswith("no change needed") else "research") + gone, run, None, checks,
                 **judged))
         ran = ("every check exited 0 ({n} of {n}): {}".format(listed, n=len(t["checks"])) if t["checks"] else
                "it has no check commands, so the Opus review of its Done when was its only check")
@@ -2336,7 +2341,7 @@ class TicketRun:
         if rc != 0:
             return {**self.fail(item, run, "checks passed, but sbmap resolve failed: " + (err or out), sha, checks),
                     **judged}
-        return looked(self.result(item, "done", "resolved, commit " + sha[:9], run, sha, checks, **judged))
+        return looked(self.result(item, "done", "resolved, commit " + sha[:9] + gone, run, sha, checks, **judged))
 
     # ---- the second pass: an Opus session judges the landed work against the ticket's Done when ----
 
@@ -2436,7 +2441,9 @@ class TicketRun:
             fit.unlink(missing_ok=True)
         brief = sbqueue.review_brief(sections, t0["repo"], unity=play, fit=fit,
                                      programs=agent.get("note") if agent else None,
-                                     digest=t0.get("digest_path"))
+                                     digest=t0.get("digest_path"),
+                                     feature=sbqueue.feature_of(t0) if t0.get("gate") == "feature"
+                                     and not item0.get("wave_held") else None)
         log = str(folder / ("{}-review.log".format(int(t0["num"])) if len(entries) == 1 else "review.log"))
         try:
             start = os.path.getsize(log)
@@ -2472,13 +2479,15 @@ class TicketRun:
                 "fit": str(fit) if fit else None, "model": model, "note": agent.get("note") if agent else None}
 
     def review_end(self, item: Mapping[str, Any], run: Mapping[str, Any], sha: str | None, checked: str,
-                   checks: Sequence[CheckRecord], rv: Mapping[str, Any] | None, over: bool = False) -> RunResult:
+                   checks: Sequence[CheckRecord], rv: Mapping[str, Any] | None, over: bool = False,
+                   moved: int | None = None) -> RunResult:
         """The result once the second pass ended: `finished` resolves the ticket with its commit; `partly` and `not
         met` leave it open and claimed by nobody, with the findings as a comment and the commit where it landed
         (result `failed`, naming the verdict); a review that crashed, ran past its limit or wrote no verdict
         could not run: `recheck`, the commit and the claim stay and only the review runs again. A review stopped at its
         limit still judges each ticket whose file it had finished: the file is removed when a review starts
-        (review_start) and its verdict is its last line."""
+        (review_start) and its verdict is its last line. `moved`: the fix ticket that holds this one's open lines
+        already (Supervisor._fix_ticket): judged short it closes, its comment naming that ticket, with no second try."""
         t = run["t"]
         path = ((rv or {}).get("files") or {}).get(item["key"]) or self.review_file(run, t)
         try:
@@ -2514,6 +2523,14 @@ class TicketRun:
                                 look_lines=sbqueue.look_lines(t, judged), reviewed=(rv or {}).get("note"))
         if verdict == "finished":
             return self.resolve(item, run, sha, checked, checks, review=path, reviewed=(rv or {}).get("note"))
+        if moved:
+            self.sbmap("comment", t["map"], "{:03d}".format(int(t["num"])), "--text",
+                       "The sb hub's review judged this ticket {} against its Done when. Its open lines moved to #{}, one "
+                       "fix ticket for all this review found:\n  {}\n  Review: {}".format(
+                           verdict, moved, "\n  ".join(not_met or findings), path))
+            return self.resolve(item, run, sha, checked, checks, review=path, look=look or None,
+                                look_lines=sbqueue.look_lines(t, judged) if look else None,
+                                reviewed=(rv or {}).get("note"), moved=(verdict, moved))
         # partly or not met: one more try with the findings (`redo`), then a third and last one told the tickets
         # around it (REDOS_MAX); after that, the ticket waits for the owner. Either way the findings go on the ticket
         # and no commit is reverted.

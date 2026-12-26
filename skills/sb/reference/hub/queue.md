@@ -310,6 +310,19 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   ticket still waits for its verdict. Review this map now starts the oldest feature at once and the others after it,
   one by one (a restart forgets those not started). The ticket rows carry `gate` on such a map only. Tests:
   `FeatureReviewTest` (test_reviews.py), `FeatureMapTest` (test_wave.py), test_hub_review_now.py.
+- **The fix ticket** (ticket 376): what a feature's review found becomes one ticket on the map, first in the queue
+  (`Supervisor._fix_ticket`, `sbqueue.fix_ticket`), when a ticket of it is judged short or `review-fit.md` names a
+  change. It has one Done when item per short ticket and one for the fit lines, each line word for word after
+  `The review wrote: ` (what is quoted there asks for nothing itself: no "a phone" makes it not ready), the paths of
+  the tickets named, tier smart, `gate=ticket`, on a stack the top layer of those tickets, and `fixes`, the tickets
+  its review is finished with. It is written and queued before any ticket closes. Then the met ones resolve as ever,
+  and a short one resolves with `review: partly` or `not met` and a comment naming the fix ticket; its lines only the
+  owner can judge go on the checklist and never into the fix ticket. When it cannot be written or queued it is taken
+  off (out of scope) and each short ticket gets the review's tries above. A ticket with no verdict, one that needs a
+  Unity pass and no edit, and one whose review lists no open line stay out of it and go their usual way. A hub that
+  restarts in the middle finds the open ticket by its `fixes` and judges the rest from the review files already
+  written: no second ticket, no second review. The fix ticket is reviewed alone and has the usual tries, so it never
+  leaves another. Tests: `FeatureFixTest` (test_reviews.py), test_review_labels.py.
 - **In Play lines**: a Done when item that starts `In Play` is checked in the Unity Editor. The worker's brief
   lists it as "played by the review, leave it" and the worker is not judged on it. A map's review whose tickets
   have such lines takes the repo's Unity lock (`unity:<repo>`, held by `sb-hub review <map>`) before it starts,

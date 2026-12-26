@@ -63,6 +63,8 @@ REVIEW_WRONG = """The menu is wrong.
 
 Verdict: partly
 """
+DONE_THREE = DONE_PICTURE + "\n3. Owner: the owner plays a round and says it feels right."
+REVIEW_THREE = REVIEW_WRONG.replace("\n\nVerdict", "\n- Owner plays a round and says it feels right: yours. Play one.\n\nVerdict")
 
 
 class JudgeFindingsTest(unittest.TestCase):
@@ -107,6 +109,13 @@ class JudgeFindingsTest(unittest.TestCase):
             self.assertIn(words, brief)
         self.assertNotIn("In Play", brief)  # no In Play line: no In Play rule
         self.assertIn("`In Play:`", sbqueue.review_brief(["x"], "/repo", unity={"lock": "u", "held": True}))
+        self.assertNotIn("seams", brief)  # an ordinary map's
+
+    def test_a_features_brief_says_the_seams_count_as_much_as_each_line(self):
+        brief = " ".join(sbqueue.review_brief(["x", "y"], "/repo", fit="/run/review-fit.md", feature="door").split())
+        for words in ("The seams between its tickets count as much as each ticket's own lines", "the same thing built twice",
+                      "names that disagree", "one ticket undoing another", "into one fix ticket"):
+            self.assertIn(words, brief)
 
 
 class ReviewLabelsRunTest(RunnerCase):
@@ -126,7 +135,7 @@ class ReviewLabelsRunTest(RunnerCase):
 
     def assert_landed(self, item, words):
         self.assertEqual(item["state"], "done", item.get("note"))
-        self.assertEqual(len(self.launched), 1)  # no one more try
+        self.assertEqual([x["key"] for x in self.launched].count(item["key"]), 1)  # no one more try
         self.assertNotIn("redo", item)
         self.assertNotIn(1, self.open_tickets())  # resolved
         self.assertIn(sbhub.LOOK, item["note"])
@@ -154,6 +163,25 @@ class ReviewLabelsRunTest(RunnerCase):
 
     def test_a_review_that_names_wrong_code_still_asks_one_more_try(self):
         self.assert_rerun(self.run_one(DONE_PICTURE, None, REVIEW_WRONG), "one/menu.py:3 still returns the old label")
+
+    def test_on_a_feature_map_the_owners_line_goes_on_the_note_and_never_into_the_fix_ticket(self):
+        self.sb("mapset", "repo/one", "gate=feature")
+        item = self.run_one(DONE_THREE, None, REVIEW_THREE)
+        text = self.assert_landed(item, "Owner plays a round and says it feels right (yours)")
+        self.assertIn("A screenshot of the menu in the run folder (not shown)", text)
+        self.assertNotIn("old label", text)
+        self.assertEqual(item["verdict"], "partly")
+        fix = next(r for r in self.open_tickets().values() if r.get("fixes"))
+        self.assertEqual(fix["fixes"], [1])
+        self.assertIn("- It works.: not met. one/menu.py:3 still returns the old label", fix["done_when"])
+        for words in ("Owner", "round", "screenshot"):
+            self.assertNotIn(words, fix["done_when"])
+
+    def test_on_a_feature_map_a_review_that_leaves_only_owner_lines_makes_no_fix_ticket(self):
+        self.sb("mapset", "repo/one", "gate=feature")
+        item = self.run_one(DONE_OWNER, None, REVIEW_OWNER)
+        self.assert_landed(item, "Owner plays a round and says it feels right (yours)")
+        self.assertFalse([r for r in self.open_tickets().values() if r.get("fixes")])
 
     def test_real_card_combos_1181_lands_with_the_owners_playtest_on_the_note(self):
         # the queue's ready rule leaves out a Done when that is not a numbered list: its five clauses, numbered

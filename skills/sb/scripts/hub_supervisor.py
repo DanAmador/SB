@@ -2931,7 +2931,8 @@ class Supervisor:
     def _adopt_reviews(self) -> None:
         """A review an earlier hub started that still runs (its pid and start time are on its items, ticket 141) is
         held again as this hub's, like an adopted worker: waited for and judged when it ends, never started twice.
-        One whose process is gone is started afresh by _start_reviews."""
+        One whose process is gone is started afresh by _start_reviews, unless its fix ticket is written already
+        (ticket 376): its files hold what that ticket was made from, so it is judged from them, as one that ended."""
         with self.hub._lock:
             q = self.hub._data["queue"]
             covered = {k for rv in self.reviews.values() for k in rv["keys"]}
@@ -2945,7 +2946,8 @@ class Supervisor:
         for (pid, started), items in runs.items():
             m = items[0]["review_run"].get("unit") or (
                 items[0]["key"] if items[0].get("wave_held") else sbqueue.map_of(items[0]["key"]))
-            if m in self.reviews or not started or hub_agents._proc_start(pid) != started:
+            if m in self.reviews or not started or hub_agents._proc_start(pid) != started and not self._fix_of(
+                    [i["key"] for i in items], self.hub._fresh_tickets() or []):
                 continue  # never adopt a pid ps cannot tie to the review: it may be another process by now
             r = items[0]["review_run"]
             lock = next(((k, v["by"]) for k, v in locks.items() if v.get("by") == hub_run.REVIEW_BY + m), None)
@@ -3255,12 +3257,103 @@ class Supervisor:
 
     def _review_end(self, rv: Review, over: bool) -> None:
         """Each ticket the ended second pass held is judged from its own review file; then how they fit together
-        goes on the run board and on each ticket it names (`_fit_end`)."""
+        goes on the run board and on each ticket it names (`_fit_end`). A feature's review first writes what it found
+        as one fix ticket (`_fix_ticket`), so nothing closes before its open lines are in the queue."""
         try:
-            self._judge_reviewed(rv, over)
+            moved = self._fix_ticket(rv, over)
+        except Exception as e:  # not written or not queued: each short ticket gets its own second try
+            moved = {}
+            print("sb hub queue: fix ticket for {}: {}: {}".format(sbqueue.map_of(rv["keys"][0]), type(e).__name__, e),
+                  file=sys.stderr, flush=True)
+        try:
+            self._judge_reviewed(rv, over, moved)
         finally:
             if not over:
                 self._fit_end(rv)
+
+    @staticmethod
+    def _fix_of(keys: Collection[str], rows: Iterable[Row]) -> Row | None:
+        """The open fix ticket a review of any of these tickets left (its row's `fixes`), or None."""
+        nums = {int(k.rsplit("#", 1)[1]) for k in keys}
+        return next((t for t in rows if t["map"] in {sbqueue.map_of(k) for k in keys}
+                     and nums & set(t.get("fixes") or ())), None)
+
+    def _fix_ticket(self, rv: Review, over: bool) -> dict[str, int]:
+        """What the ended review of a feature found (a `gate=feature` map, ticket 376), written as ONE ticket on the
+        map and put first in the queue: {short ticket's key -> the fix ticket's number} for each whose open lines it
+        holds. {} when nothing is to be fixed or it could not be written or queued: those get today's second try. The
+        fix ticket is `gate=ticket`, so its own review never comes here. It names the tickets its review is finished
+        with (`fixes`): a restart in the middle finds it by them and writes no second one. A ticket with no verdict (its review
+        runs again), one sent to a pass on main (its code needs no edit) and one with no line to move stay out."""
+        rows = self.hub._fresh_tickets()
+        if rows is None:
+            return {}
+        by = {sbqueue.key(t): t for t in rows}
+        with self.hub._lock:
+            items = {i["key"]: dict(i) for i in self.hub._data["queue"]["items"]
+                     if i["key"] in rv["keys"] and i["state"] == "review" and not i.get("wave_held")}
+        reviewed: list[Row] = []
+        short: list[tuple[Row, str | None, list[str], str]] = []
+        for key in rv["keys"]:
+            t, item, path = by.get(key), items.get(key), rv["files"].get(key)
+            if not (t and item and path) or t.get("gate") != "feature" or sbqueue.feature_of(t) is None:
+                continue
+            try:
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            lines = sbqueue.short_lines(text, t.get("done_when"))
+            if sbqueue.review_verdict(text) is None or lines is not None and (
+                    not lines or self.kinds.of(t["repo"]).review_pass(t["repo"], text)):
+                continue
+            reviewed.append(t)
+            if lines:
+                short.append((t, item.get("commit"), lines, path))
+        try:
+            fit = [] if over or not rv.get("fit") else sbqueue.fit_changes(
+                Path(rv["fit"]).read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            fit = []
+        if not reviewed or not (short or fit):
+            return {}
+        m = reviewed[0]["map"]
+        keys = [sbqueue.key(t) for t in reviewed]
+        fix = self._fix_of(keys, rows)
+        if fix is None:
+            new = sbqueue.fix_ticket(sbqueue.feature_of(reviewed[0]), reviewed, short, fit)
+            said = self.sbmap("new", m, "--title", new["title"], "--why", new["why"], "--question", new["question"],
+                              "--done-when", new["done_when"], "--paths", ",".join(new["paths"]), "--tier", "smart",
+                              "--gate", "ticket", "--fixes", ",".join(str(int(t["num"])) for t in reviewed),
+                              *(("--layer", new["layer"]) if new["layer"] else ()), "--literal", "--not-a-duplicate",
+                              "--no-sync")
+            fix = self._fix_of(keys, self.hub._fresh_tickets() or [])  # read back: a slow sbmap may have written it
+            try:
+                if fix is None:
+                    raise OSError("the fix ticket could not be read back: " + hub_base.firstline(said[2] or said[1]))
+                self._queue_first(sbqueue.key(fix))
+            except Exception:  # left open it would be built beside the second tries of the same lines
+                num = fix["num"] if fix else Path(said[1].strip()).name[:3] if said[0] == 0 else None  # `new` prints its file
+                if num:
+                    self.sbmap("set", m, "{:03d}".format(int(num)), "status=out-of-scope")
+                raise
+        else:
+            self._queue_first(sbqueue.key(fix))
+        return {sbqueue.key(t): int(fix["num"]) for t, _, lines, _ in short
+                if all(l in fix["done_when"] for l in lines)}
+
+    def _queue_first(self, key: str) -> None:
+        """Queue this ticket ahead of all that is queued; one already on the list and past waiting stays as it is.
+        ValueError when the queue does not take it."""
+        def state() -> str | None:
+            with self.hub._lock:
+                return next((i["state"] for i in self.hub._data["queue"]["items"] if i["key"] == key), None)
+        if state() is None:
+            out = self.hub.queue_add([key])
+            if state() is None:
+                raise ValueError("{} was not queued: {}".format(key, "; ".join(
+                    x["reason"] for x in out.get("left_out") or []) or "no reason given"))
+        if state() == "queued":
+            self._update(key, front=True)
 
     def _fit_end(self, rv: Review) -> None:
         """A map review's fit file (sbqueue.FIT): its lines go on the map's run board under one heading, and each
@@ -3290,7 +3383,7 @@ class Supervisor:
                            "The Opus review of the map's tickets together found:\n  {}\n  Review: {}".format(
                                "\n  ".join(lines), rv["fit"]))
 
-    def _judge_reviewed(self, rv: Review, over: bool) -> None:
+    def _judge_reviewed(self, rv: Review, over: bool, moved: Mapping[str, int]) -> None:
         for key in rv["keys"]:
             with self.hub._lock:
                 item = next((dict(i) for i in self.hub._data["queue"]["items"]
@@ -3305,7 +3398,7 @@ class Supervisor:
                 continue
             run = self._review_run(item, row)
             res = self.runner.review_end(item, run, item.get("commit"), item.get("checked") or "",
-                                         item.get("checks") or [], rv, over)
+                                         item.get("checks") or [], rv, over, moved.get(key))
             self._apply(item, res)
             if res["state"] == "done" and res["commit"]:  # after a second try, both tries' changes count
                 self.runner.rebuild_after(row["repo"], (item.get("redo") or {}).get("base") or item.get("base_sha"),

@@ -90,6 +90,10 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         Semantra on PATH, refused while an open ticket of the repo reads the
                                         same (add to it with comment, or pass --not-a-duplicate); without
                                         --paths, `paths` is guessed with sem (`paths_from: sem`)
+                            [--gate ticket] [--layer <branch>] [--fixes 1,2] [--literal]
+                                        for the hub's fix ticket after a feature's review: reviewed alone, on
+                                        that stack layer, naming the tickets it closes that review for; with
+                                        --literal a `\\n` in a text stays as it is, no line break
     sbmap.py paths    <map> --guess     guesses `paths` (`paths_from: sem`) for every open ticket of the map
                                         that has none: its backticked file paths, and the files of its
                                         backticked names that `sem find` sees in at most 3 places
@@ -230,7 +234,7 @@ SHAPES = {  # mermaid node shape per ticket type
 TICKET_KEYS = ["wayfinder", "operonId", "number", "title", "why", "project", "aliases", "status", "type",
                "priority", "tier", "check", "ruling", "created", "filed_during", "completed", "review", "review_note",
                "map", "blocked_by", "claimed_by", "bundle", "bundle_position",
-               "paths", "paths_from", "names", "layer", "gate", "repo", "commit", "ref", "pr", "github", "tags"]
+               "paths", "paths_from", "names", "layer", "gate", "fixes", "repo", "commit", "ref", "pr", "github", "tags"]
 MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "gate", "github", "tags"]
 # Operon's priorities are letters, S highest, C its default; sbmap takes either the letter or a word
 OPERON_PRIORITIES = ("S", "A", "B", "C", "D", "E", "F")
@@ -2020,6 +2024,17 @@ def cmd_paths(args):
             print(f"{t.id}: paths not guessed: {why_none}")
 
 
+GATES = ("ticket",)  # what a ticket's own `gate` takes
+
+
+def in_stack(m, layer):
+    """`layer`, a branch of the map's stack (or empty: none); any other name exits."""
+    stack = stack_of(m)
+    if layer and stack and layer not in stack:
+        sys.exit(f"sbmap: layer {layer} is not in the map's stack ({', '.join(stack)})")
+    return layer
+
+
 def cmd_new(args):
     m = load(args[0])
     title = opt(args, "--title") or sys.exit("sbmap: --title is required")
@@ -2058,8 +2073,16 @@ def cmd_new(args):
     if names:
         props["names"] = names
 
-    q_text = question.replace("\\n", "\n").strip() if question else ""
-    dw_text = done_when.replace("\\n", "\n").strip() if done_when else ""
+    if opt(args, "--gate"):
+        props["gate"] = one_of("gate", opt(args, "--gate"), GATES)
+    if opt(args, "--layer"):
+        props["layer"] = in_stack(m, opt(args, "--layer"))
+    if opt(args, "--fixes"):
+        props["fixes"] = split_list(opt(args, "--fixes"))
+
+    broken = "\n" if "--literal" not in args else "\\n"
+    q_text = question.replace("\\n", broken).strip() if question else ""
+    dw_text = done_when.replace("\\n", broken).strip() if done_when else ""
     refuse_done_when(dw_text)
     why_none = None
     if not props.get("paths"):
@@ -2274,10 +2297,7 @@ def cmd_set(args):
             v = split_checks(v)
         if k == "layer":
             v = v.strip()  # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]
-            stack = stack_of(m)
-            if v and stack and v not in stack:
-                sys.exit(f"sbmap: layer {v} is not in the map's stack ({', '.join(stack)})")
-            if not v:
+            if not in_stack(m, v):
                 props.pop("layer", None)
                 continue
         if k == "gate":
@@ -2285,7 +2305,7 @@ def cmd_set(args):
             if not v:
                 props.pop("gate", None)
                 continue
-            one_of("gate", v, ("ticket",))
+            one_of("gate", v, GATES)
         props[k] = v
     curr_wf = OPERON_TO_WF_STATUS.get(str(props.get("status", "")).lower(), str(props.get("status", "")).lower())
     if curr_wf != "claimed":
@@ -3551,6 +3571,15 @@ _TICKET_REF = re.compile(r"#\d+\b|\bticket\s+#?\d+\b|\b[\w-]+/[\w-]+(?:/|#|\s+)\
 _RULING = re.compile(r"^\s*(?:[-*+]\s+)?[*_]*R:[*_]*\s*\S")
 
 
+REVIEW_SAID = "The review wrote: "  # ahead of a review's own lines in a fix ticket's item (sbqueue.REVIEW_SAID)
+
+
+def asked(item):
+    """What a Done when item asks, without the review lines a fix ticket quotes in it: they say what was found, so a
+    word in them ("a phone", "10 minutes") asks for nothing."""
+    return item.split(REVIEW_SAID, 1)[0]
+
+
 def list_items(text):
     """A `## Done when` as [(number, text)] and the lines that sit outside its numbered list: a line under an item
     (indented, a sub-bullet, or wrapped) goes on with it; text before the first item or a top-level bullet is outside."""
@@ -3659,7 +3688,7 @@ def play_minutes(items):
         who = _PROVER.match(text)
         if not who or who.group(1).lower() != "in play" or _PROVER.match(text[who.end():]):
             continue
-        body = text[who.end():].strip()
+        body = asked(text)[who.end():].strip()
         base = sum(_parse_num(m.group("flag") or m.group("word")) for m in _PLAY_MINS.finditer(body))
         if base:
             prev_base = base
@@ -3753,7 +3782,7 @@ def not_ready(body):
             reasons.append(f"Done when {n} names two who prove it; give exactly one")
         if who and who.group(1).lower() == "command":
             for name, pat in NIGHT_LACKS:
-                if re.search(pat, text, re.I):
+                if re.search(pat, asked(text), re.I):
                     reasons.append(f"Done when {n} asks a command for {name}, which the night does not have")
         if (_VS_MAIN.search(text) or _VS_TICKET.search(text)) and _A_NUMBER.search(text) and not _TICKET_REF.search(text):
             reasons.append(f"Done when {n} compares a number with main or another ticket but names no ticket "
@@ -4087,6 +4116,7 @@ def queue_rows(m):
             "map_title": m.title, "map_order": i, "claimed_by": t.claimed_by or None,
             "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body) + names_no_paths(t),
             **({"gate": gate_of(m, t)} if gate_of(m, t) else {}),
+            **({"fixes": [int(n) for n in t.props["fixes"]]} if t.props.get("fixes") else {}),
             "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
     return rows
 
