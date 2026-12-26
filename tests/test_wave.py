@@ -106,6 +106,14 @@ class WaveTest(WaveCase):
         self.assertEqual([t for i, t in enumerate(trail) if t not in trail[:i]], ["001", "002", "003"])  # in order
         self.assertEqual((trail.count("001"), trail.count("003")), (1, 1))  # the first is not rerun
 
+    def test_a_partly_that_lists_no_line_short_does_not_pass_the_wave(self):
+        self.chain()
+        odd = self.write_review("odd.md", "- It works.: met", "Verdict: partly")
+        self.verdicts = {ONE + "#2": [odd]}
+        self.only(1, 2, 3)
+        self.until(lambda: self.item(2).get("redo") or self.item(2).get("state") == "done")
+        self.assertEqual((self.item(2).get("redo") or {}).get("verdict"), "partly")
+
     def test_a_failed_second_keeps_the_first_held_and_and_once_nothing_is_behind_it_the_first_lands(self):
         self.chain()
         bad = self.write_review("bad.md", "- It works.: not met. two/done.txt:1 holds the old text", "Verdict: not met")

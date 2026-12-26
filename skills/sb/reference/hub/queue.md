@@ -318,9 +318,9 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   ruling) is never judged: the review writes it `yours`, and it always goes on the checklist note with "(yours)",
   met or not. A `Command:` or unlabelled item that asks for a picture, a film or a recording, whose code is right
   and only the proof is missing or unclear, is `not shown` and is treated like `not played yet`: the ticket lands as
-  **landed, waits for your look** and the line goes on the same note with "(not shown)". An older review's `not met`
-  on such an item counts as `not shown` when its reason names no code file. A rerun is asked only for a `not met`
-  that names code that is wrong (a file and what is wrong in it); `sbqueue.judge_findings` sorts the lines. A
+  **landed, waits for your look** and the line goes on the same note with "(not shown)". A line the
+  review calls `not met` asks a rerun, whatever its item asks for and with or without its colon; only one marked
+  `Capture only` (an older review's word) counts as `not shown`. `sbqueue.judge_findings` sorts the lines. A
   ticket queued again after it landed that way (reopened, queued afresh) gets a worker brief that lists those lines
   as "left for the owner, not yours": no worker is sent after a picture, film or Owner item again.
 - **The wiki in and out**: every worker brief carries "What the wiki already knows" for its ticket (`sbmap wiki

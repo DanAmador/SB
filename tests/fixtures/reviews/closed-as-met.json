@@ -1,0 +1,112 @@
+[
+ {
+  "ticket": "2294",
+  "done_when": "1. Command: x a.cs x.\n2. In Play: x.\n3. Command: x.",
+  "review": "- x, not met. x a.cs x.\n- In Play, x, not played yet. x a.cs x.\n- x, met. x the owner ruling.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2293",
+  "done_when": "1. Command: x.\n2. In Play: x.\n3. Command: x.",
+  "review": "- x, not met. x a.cs x.\n- In Play, x, not played yet. x.\n- x, met. x the owner ruling.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2264",
+  "done_when": "1. Command: x.\n2. In Play: x.\n3. Owner: x.",
+  "review": "- x — not met. x a.cs x.\n- x — not played yet. x a.cs x.\n- x — yours. x.\n\nVerdict: not met"
+ },
+ {
+  "ticket": "2276",
+  "done_when": "1. Picture: x in playx, x.\n2. Command: x.\n3. In Play: x.\n4. Owner: x.",
+  "review": "- Picture, x — not met. x a.cs x–x a.cs x–x a.cs x–x a.cs x–x a.cs x–x a.cs x–x a.cs x–x a.cs x–x a.cs x capture. x images x.\n- Command, x — met. x,x.\n- In Play, x — not played yet. x a.cs x–x.\n- Owner, x — yours. x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2290",
+  "done_when": "1. Command: x\n2. Picture: x picture x\n3. In Play: x",
+  "review": "- x met. x,x.\n- x picture not met. x capture x a.cs x–x capture x a.cs x.\n- In Play, x: not played yet\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2291",
+  "done_when": "1. Command: x\n2. Picture: x picture x\n3. In Play: x",
+  "review": "- x met. x,x.\n- x picture not met. x capture. x a.cs x–x a.cs x.\n- In Play, x: not played yet\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2039",
+  "done_when": "1. Command: x films x clips x clip x.\n2. In Play: x.\n3. Command: x.",
+  "review": "- x film — not met. x clips x frame x frames, x clip x a.cs x.\n- x — not played yet.\n- x — met. x a.cs x owner ruling.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2275",
+  "done_when": "1. Picture: x.\n2. Command: x a.cs x.\n3. Owner: x.",
+  "review": "- x pictures — met. x captures x frame x.\n- x — not met. x a.cs x.\n- x — yours. x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2273",
+  "done_when": "1. In Play: x.\n2. Picture: x the recording x.\n3. Owner: x.",
+  "review": "- x — not played yet.\n- x — not met. x a.cs x.\n- x — yours. x.\n\nVerdict: not met"
+ },
+ {
+  "ticket": "2061",
+  "done_when": "1. Command: x.\n2. Command: x, --x.\n3. Picture: x.",
+  "review": "- x — met. x,x,x owner ruling.\n- x — not shown. x frame x.\n- x pictures — not met. x pictures x captures x a.cs x picture x a.cs x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2280",
+  "done_when": "1. Command: x a.cs x.\n2. Command: x a.cs x.\n3. Command: x a.cs x.\n4. In Play: x.",
+  "review": "- x — met. x a.cs x–x a.cs x–x a.cs x–x,x–x.\n- x — not met x a.cs x–x,x–x a.cs x–x a.cs x–x.\n- x — met. x a.cs x–x a.cs x.\n- x in Play x — not played yet. x.\n- x.\n- x owner ruling.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2281",
+  "done_when": "1. Command: x a.cs x.\n2. Command: x a.cs x.\n3. Command: x a.cs x.\n4. In Play: x.",
+  "review": "- x — not met. x a.cs x–x a.cs x–x,x–x.\n- x — met. x a.cs x–x a.cs x–x,x–x.\n- x — met. x a.cs x–x.\n- x in Play — not played yet. x.\n- x.\n- x owner ruling.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "1080",
+  "done_when": "1. Picture: x;\n2. Command: x;\n3. Picture: x.\n4. Command: x.",
+  "review": "- x — not shown. x.\n- x — not shown. x a.cs x.\n- x — not met. x a.cs x–x.\n- x — met. x owner ruling.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "1488",
+  "done_when": "1. Command: x.\n2. Owner: x.\n3. Picture: x clips x, filmed x picture x frame.\n4. In Play: x.",
+  "review": "- x — met. x owner ruling.\n- x — yours. x.\n- x clips x — not met. x a.cs x clips x a.cs xframe, x clips x image. x image x not shown. x\n- x — not played yet. x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "1966",
+  "done_when": "1. Command: x.\n2. Picture: x.\n3. In Play: x.\n4. Owner: x.",
+  "review": "- met: x.\n- met: x in Play x.\n- not met: x a.cs x met x.\n- yours: x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2026",
+  "done_when": "1. Command: x a.cs x.\n2. In Play: x.\n3. In Play: x.",
+  "review": "- x: met. x.\n- x: not played yet x, not met: a.cs x.\n- x: not played yet x. Not met: x a.cs x.\n- x: yours.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "1633",
+  "done_when": "1. Picture: x.\n2. Command: x.\n3. In Play: x.",
+  "review": "- Picture x: not met. x.\n  - x a.cs x.\n  - x pictures x.\n  - x. In Play x.\n- x: met. x.\n- In Play x: met, x command, x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2335",
+  "done_when": "1. Command: x.\n2. In Play: x.\n3. Picture: x frames x.",
+  "review": "- x: met. x.\n- x: met. x in Play: x not shown: x.\n- x frames x: not met, x picture. x frames x picture x frame x in Play x picture x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2304",
+  "done_when": "1. Command: x a.cs x.\n2. Command: x.\n3. Picture: x.",
+  "review": "- x a.cs x: met. x clip x a.cs x clip x.\n- x: met. x.\n- Pictures x: not met. x pictures x pictures x picture x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "1033",
+  "done_when": "1. Command: x.\n2. Picture: Screenshot x.\n3. In Play: x.",
+  "review": "- x: met. x a.cs x.\n- Picture x: not met. x pictures x owner:\n- In Play, x: met. x.\n- x.\n- x a.cs x.\n- x.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2361",
+  "done_when": "1. Picture: x frame x.\n2. In Play: x.\n3. Command: x.",
+  "review": "- Picture, x frame x: not met. x.\n  - x a.cs x.\n  - x. Pictures: x.\n  - x frame.\n  - x.\n- In Play, x: met. x. Picture: x.\n- x: met. x.\n  - x, not played.\n\nVerdict: partly"
+ },
+ {
+  "ticket": "2225",
+  "done_when": "1. Command: x.\n2. Command: x.\n3. In Play: x.\n4. In Play: x.",
+  "review": "- x: met. x in Play.\n- x: met. x.\n- In Play x: met. x. xframe x.\n  - x.\n  - x.\n  - x.\n  - x frame x framex; x frames x.\n  - x.\n- In Play x: met.\n  - x.\n  - x.\n  - x.\n- The owner's ruling x: not met. x.\n  - x a.cs x.\n  - x a.cs x.\n  - x a.cs x.\n  - x.\n- x.\n- x.\n- x.\n- x frame x.\n- x a.cs x.\n- x.\n- Not shown: x screenshot x film x.\n- x.\n\nVerdict: partly"
+ }
+]

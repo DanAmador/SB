@@ -1229,7 +1229,7 @@ def not_played(findings):
 # played by the review, else `not played yet`. `Owner:` (or an item only the owner can do: their playtest, their
 # ruling): never judged, it always goes on the checks-to-play note as yours. A `Command:` or unlabelled item that asks
 # for a picture, a film or a recording whose code is right and only the proof is missing is `not shown`: the ticket
-# lands and the line goes on the same note. A rerun is asked only for a `not met` that names code that is wrong.
+# lands and the line goes on the same note. A `not met` always asks a rerun.
 NOT_SHOWN = "not shown"  # the review's word for a picture, film or recording it could not see: neither met nor not met
 YOURS = "yours"  # the review's word for an Owner item: never judged
 OWNER = re.compile(r"^Owner\s*[:,]\s*", re.I)
@@ -1238,24 +1238,32 @@ OWNER_ASK = re.compile(r"\b(?:the\s+)?owner(?:'s|s')?\s+(?:own\s+)?(?:playtest|p
                        r"ok|okay|confirm\w*|decid\w*)\b", re.I)
 PROOF = re.compile(r"\b(?:screenshots?|screen\s?shots?|pictures?|photos?|images?|films?|filmed|filming|videos?|clips?|"
                    r"gifs?|frames?|captures?|captured|ui_shot|(?:a|the|screen|video)\s+recording)\b", re.I)
-# a file of code the review names as wrong: a source or project file, never a picture or a film
-CODE_FILE = re.compile(r"[\w./-]+\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|cs|hlsl|shader|cginc|compute|uss|uxml|java|kt|go|rs|"
-                       r"c|cc|cpp|h|hpp|swift|rb|php|sh|json|ya?ml|toml|asset|prefab|unity|asmdef|css|scss|html|"
-                       r"vue|svelte|sql)\b", re.I)
-_STATUS = re.compile(r":\s*\**\s*(not met|not played(?: yet)?|not shown|yours|met)\b", re.I)
+# An item line's status: the first of its words set off as one. After a colon any of them is; `not met`, `partly met` and
+# `not played yet` also with a mark on one side (`the picture not met. Why`), the plain ones (`met`, `yours`, `rows that
+# were not shown before`) only with a mark on both. With none set off, a bare `not met` or `not played yet` still counts.
+_END = r"(?=\s*\**\s*(?:$|[.,;:(\u2014\u2013-]))"
+_MARK = r"(?:^|[,;.]|\s[\u2014\u2013-])\s*\**\s*"
+_SURE = r"(not met|partly met|not played yet)\b"
+_STATUS = re.compile(r":\s*\**\s*(not met|partly met|not played(?: yet)?|not shown|yours|met)\b|" + _MARK + _SURE + r"|\b" + _SURE + _END
+                     + "|" + _MARK + r"(met|yours|not shown|not played)\b" + _END, re.I)
+_BARE = re.compile(r"\b" + _SURE, re.I)
+_SHORT = re.compile(r"\b(?:not|partly) met\b", re.I)
+_CAPTURE_ONLY = re.compile(r"\bcapture only\b", re.I)  # an older review's word for `not shown`
+_OWNER_TODO = re.compile(r"\bowner(?:'s|s')?\s+(?:own\s+)?(?:playtest|play|look|approval|sign[- ]?off)\b", re.I)  # still theirs to do
 _LABEL = re.compile(r"^[A-Z][\w ]{0,24}:\s*")  # `Command: `, `Real data: `: a label ahead of the item's words
 
 
 def finding_parts(line):
     """(head, status, rest) of a review's item line `- <item in a few words>: <status>[. why]`: status is one of
-    met / not met / not played yet / not shown / yours (lowercase; an older `not played` reads as not played yet),
+    met / not met (`partly met` too) / not played yet (an older `not played` too) / not shown / yours (lowercase),
     None when the line names none."""
     text = re.sub(r"^\s*-\s*", "", line or "")
-    m = _STATUS.search(text)
+    m = _STATUS.search(text) or _BARE.search(text)
     if not m:
         return text.strip(), None, ""
-    status = m.group(1).lower()
-    return text[:m.start()].strip(), NOT_PLAYED if status.startswith("not played") else status, text[m.end():].strip()
+    status = next(g for g in m.groups() if g).lower()
+    status = NOT_PLAYED if status.startswith("not played") else "not met" if status == "partly met" else status
+    return text[:m.start()].rstrip(" *:,;\u2014\u2013-"), status, text[m.end():].strip()
 
 
 def item_kind(item):
@@ -1271,12 +1279,15 @@ def item_kind(item):
     return "proof" if PROOF.search(item) else "command"
 
 
-def judge_findings(findings, done_when=None):
+def judge_findings(findings, done_when=None, text=None):
     """Sort a review's item lines by what the hub does with them: {look, not_met, owner, not_shown, not_played}.
     `look`: lines that land with the ticket and go on the owner's checks-to-play note (not played yet, not shown, and
-    every Owner item, met or not); `not_met`: lines that ask one more try. A proof item `not met` whose reason names no
-    code file is `not shown` (an older review wrote `not met. Capture only.`). Each line is matched with its Done-when
-    item when the review wrote one line per item, else read from its own head."""
+    every Owner item, met or not); `not_met`: lines that ask one more try. The reviewer's `not met` stands: only one
+    marked `Capture only` is `not shown`, and only an Owner item, or a line on what the owner has still to do (their
+    playtest, their look), is the owner's. Each line is matched with its Done-when item when the review wrote one line
+    per item, else read from its own head. When the review's whole `text` ends `partly` or `not met` and no item line is
+    read as short, every other line of it that says `not met` is one: a fault told in a paragraph, under an item, or
+    behind another status (`not played yet for the gun. Not met: a second Back closes nothing`)."""
     items = done_items(done_when)
     changed = [l for l in findings if CHANGED.search(l)]  # named, never a finding by itself (ticket 275)
     findings = [l for l in findings if l not in changed]  # not an item's line: it must not shift the pairing
@@ -1285,12 +1296,15 @@ def judge_findings(findings, done_when=None):
     for line, item in zip(findings, paired):
         head, status, rest = finding_parts(line)
         kinds = {item_kind(item), item_kind(head)} if item else {item_kind(head)}
-        if status == YOURS or "owner" in kinds and "play" not in kinds:
+        owners = "owner" in kinds and "play" not in kinds
+        if owners and status == "not met":
+            owners = bool(OWNER.match(item or "") or OWNER.match(head) or _OWNER_TODO.search(head))
+        if status == YOURS or owners:
             out["owner"].append(line)
         elif status == NOT_PLAYED:
             out["not_played"].append(line)
         elif status == NOT_SHOWN or (status == "not met" and "proof" in kinds and "play" not in kinds
-                                     and not CODE_FILE.search(rest)):
+                                     and _CAPTURE_ONLY.search(rest)):
             out["not_shown"].append(line)
         elif status == "not met":
             out["not_met"].append(line)
@@ -1298,6 +1312,11 @@ def judge_findings(findings, done_when=None):
         else:
             continue
         out["look"].append(line)
+    if review_verdict(text) in ("partly", "not met") and not out["not_met"]:
+        read = {l for l in findings if finding_parts(l)[1] == "not met"}  # sorted above: capture only, or the owner's
+        rest = [l.strip() for l in text.splitlines() if _SHORT.search(l) and not review_verdict(l) and not CHANGED.search(l)]
+        out["not_met"] = ["- " + re.sub(r"^[-*#>\s]+", "", l) for l in rest if l not in read]
+        out["look"] = [l for l in out["look"] if l not in out["not_met"]]
     return out
 
 
@@ -1306,7 +1325,8 @@ def look_lines(t, judged):
     not play them (as the ticket writes them), each not shown line `(not shown)` and each Owner item `(yours)`."""
     lines = list(play_lines(t.get("done_when"))) if judged["not_played"] else []
     for line, word in [(l, NOT_SHOWN) for l in judged["not_shown"]] + [(l, YOURS) for l in judged["owner"]]:
-        head = OWNER.sub("", finding_parts(line)[0]).rstrip(" .:")
+        head, _, rest = finding_parts(line)
+        head = OWNER.sub("", head or rest.lstrip(" *:.,")).rstrip(" .:")
         lines.append("{} ({})".format(head, word))
     return lines
 
@@ -1324,8 +1344,10 @@ def review_needs_unity(text):
 
 
 def review_findings(text):
-    """The review's `- ` lines, one per Done-when item, for the ticket's comment."""
-    return [l.strip() for l in (text or "").splitlines() if l.strip().startswith("- ")]
+    """The review's `- ` lines, one per Done-when item, for the ticket's comment. A `- ` line set in under an item is
+    its evidence, not an item, unless the whole list is set in."""
+    lines = [l.rstrip() for l in (text or "").splitlines() if l.strip().startswith("- ")]
+    return [l for l in lines if l.startswith("- ")] or [l.strip() for l in lines]
 
 
 def _under(f, paths):

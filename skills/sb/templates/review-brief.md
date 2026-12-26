@@ -28,6 +28,10 @@ One line per item of the ticket's Done when, in its order, each starting `- `: t
 show, not what the report says: a claim the report makes and the change does not bear out is not met. A report
 that says "No change needed" is met only when its evidence shows the Done when already holds.
 
+Write each item exactly as `- <item in a few words>: <status>. <why>`, with a colon before the status: the hub reads
+that line. Only item lines start with `- `. Put the evidence on the item's own line, or under it on lines that start
+with two spaces.
+
 Judge each item by its label:
 
 - `Command:`, or no label: `met` or `not met`, as above.

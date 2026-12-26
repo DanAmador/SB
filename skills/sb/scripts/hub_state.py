@@ -3835,7 +3835,7 @@ class Hub:
                    if c and hub_git._git_run(repo, "merge-base", "--is-ancestor", c, onto)[0] == 0]
         commit = last.get("commit")
         fails.append({"model": last.get("model") or "sonnet", "why": hub_base.firstline(why)[:300], "commit": commit})
-        missing = sbqueue.judge_findings(findings, t.get("done_when"))["not_met"] or findings
+        missing = sbqueue.judge_findings(findings, t.get("done_when"), text)["not_met"] or findings
         return {
             "redo": {"commit": commit, "verdict": verdict, "findings": missing, "review": _keep_review(str(path)),
                      "base": old.get("base") or last.get("base_sha"), "n": hub_usage.redo_n(old) + 1,

@@ -2497,9 +2497,9 @@ class TicketRun:
             return {**self.result(item, "recheck", "review could not run: " + why, run, sha, checks, review=path),
                     "checked": checked}
         findings = sbqueue.review_findings(text)
-        judged = sbqueue.judge_findings(findings, t.get("done_when"))
+        judged = sbqueue.judge_findings(findings, t.get("done_when"), text)
         look, not_met, changed = judged["look"], judged["not_met"], judged["changed"]
-        if item.get("wave_held") and not not_met and (verdict == "finished" or changed or look or findings):
+        if item.get("wave_held") and not not_met and (verdict == "finished" or changed or look):
             # the work works and is clean: the chain goes on, whatever the plan did meanwhile; nothing lands yet, the
             # ticket waits for the last of its wave and is resolved with it (ticket 275)
             note = "the Opus review found it works{}; it waits, held in its wave, for the rest of it to land".format(
