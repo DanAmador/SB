@@ -60,7 +60,7 @@ class CodexModelsTest(unittest.TestCase):
     def test_the_page_sees_the_models_a_codex_account_runs(self):
         shown = hub_usage.shown_installed({"codex": self.agent, "main": {"kind": "claude", "models": {"sonnet": "s"}}})
         self.assertEqual(shown["codex"]["models"]["sonnet"], "gpt-6.2-sol")
-        self.assertEqual(shown["main"], {"kind": "claude", "models": {"sonnet": "s"}})
+        self.assertEqual(shown["main"], {"kind": "claude", "models": {"haiku": "haiku", "sonnet": "s", "opus": "opus"}})
         self.assertNotIn("models", self.agent)
 
 

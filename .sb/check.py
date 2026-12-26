@@ -52,7 +52,7 @@ ALWAYS = "agents_page typed"  # the layout page's section names, and the types a
 # a script, or a folder of prompts: the tests/test_<name>.py files its behaviour shows in. Keep each to a minute or two
 # (python3 tests/run_parallel.py --times t.tsv <files>); a script left out runs the whole suite.
 REACHES = {
-    "skills/sb/scripts/hub_agents.py": "hub_drivers harness_cost start_crash hub_relay",
+    "skills/sb/scripts/hub_agents.py": "hub_models hub_drivers harness_cost start_crash hub_relay",
     "skills/sb/scripts/hub_base.py": "contract_keys hub_log hub_pacing ticket_list_cache",
     "skills/sb/scripts/hub_bwrap.py": "hub_bwrap",
     "skills/sb/scripts/hub_cli.py": "hub_cli run_ticket hub_land_all hub_editors",
@@ -76,7 +76,7 @@ REACHES = {
     "skills/sb/scripts/hub_supervisor.py": "contract_keys tick_steps hub_rows hub_pacing hub_kinds hub_integrator",
     "skills/sb/scripts/hub_undo.py": "hub_undo hub_unity_checks",
     "skills/sb/scripts/hub_unity.py": "hub_unity_checks hub_unity_down hub_unity_dialog hub_unity_stage",
-    "skills/sb/scripts/hub_usage.py": "hub_codex_models hub_charge hub_pacing hub_window",
+    "skills/sb/scripts/hub_usage.py": "hub_models hub_codex_models hub_charge hub_pacing hub_window",
     "skills/sb/scripts/sbhub_lan.py": "hub_lan",
     "skills/sb/scripts/sbhub_mcp.py": "hub_mcp",
     "skills/sb/scripts/sbhub_widget_bridge.js": "hub_mcp",

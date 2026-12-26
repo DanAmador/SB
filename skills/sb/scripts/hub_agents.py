@@ -26,7 +26,7 @@ class ScannedAgent(TypedDict):
     dir: str | None
     model: str | None
     limited_until: float | None
-    models: NotRequired[dict[str, str]]  # none for Codex: it follows its account's model list
+    models: NotRequired[dict[str, str]]  # the owner's picks only (hub_usage.models_of); a scan finds none
 
 
 class LogSpend(TypedDict):
@@ -273,7 +273,7 @@ class ClaudeDriver(AgentDriver):
             if not ((d / ".credentials.json").is_file() or hub_providers._signed_in(d / ".claude.json")):
                 continue
             found["main" if d.name == ".claude" else d.name[len(".claude-"):]] = {
-                "kind": "claude", "dir": str(d), "model": None, "limited_until": None, "models": dict(self.models)}
+                "kind": "claude", "dir": str(d), "model": None, "limited_until": None}
         return found
 
     def command(self, agent: Mapping[str, Any], brief: str, repo: str | os.PathLike[str], model: str,
@@ -411,8 +411,7 @@ class AgyDriver(AgentDriver):
     def scan(self, home: Path, which: Callable[[str], str | None]) -> dict[str, ScannedAgent]:
         if not which("agy"):
             return {}
-        return {"agy": {"kind": "agy", "dir": None, "model": None, "limited_until": None,
-                        "models": dict(self.models)}}
+        return {"agy": {"kind": "agy", "dir": None, "model": None, "limited_until": None}}
 
     def fit(self, name: str, inst: Mapping[str, Any], tier: str, load: Mapping[str, Sequence[float]],
             now: float) -> tuple[tuple[float, ...] | None, float, str]:
@@ -490,27 +489,41 @@ class AgyDriver(AgentDriver):
         return (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
                 int(u.get("cache_read_tokens") or 0), 0.0)
 
-    def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
-        """Check `agy` auth and quota via `agy usage --json` (zero LLM tokens), falling back to `agy models`."""
+    def _agy(self, cwd: str | os.PathLike[str], *args: str) -> subprocess.CompletedProcess[str]:
+        """`agy <args>` run to its end outside any ticket (its hooks reach no hub), with no model call."""
         env = {**os.environ, "SB_HUB_PORT": "1"}
         for k in ("SB_HUB_AGENT", "SB_HUB_PARENT"):
             env.pop(k, None)
-        exe = hub_usage._exe("agy", env)
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+        return subprocess.run([hub_usage._exe("agy", env), *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, errors="replace", timeout=hub_usage.PROBE_TIMEOUT)
+
+    def probe(self, agent: Mapping[str, Any], cwd: str | os.PathLike[str]) -> str:
+        """Check `agy` auth and quota via `agy usage --json` (zero LLM tokens), falling back to `agy models`."""
         try:
-            Path(cwd).mkdir(parents=True, exist_ok=True)
-            r = subprocess.run([exe, "usage", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, errors="replace", timeout=hub_usage.PROBE_TIMEOUT)
+            r = self._agy(cwd, "usage", "--json")
             out = (r.stdout + "\n" + r.stderr).strip()
             if r.returncode == 0 and hub_usage.agy_quota_reading(r.stdout, hub_usage.model_for(agent, "sonnet")):
                 return "AGY_USAGE_OK\n" + r.stdout.strip()
             if hub_usage.logged_out(out):
                 return out
-            r = subprocess.run([exe, "models"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, errors="replace", timeout=hub_usage.PROBE_TIMEOUT)
+            r = self._agy(cwd, "models")
         except (OSError, subprocess.SubprocessError):
             return ""
         out = (r.stdout + "\n" + r.stderr).strip()
         return ("AGY_MODELS_OK\n" + out) if r.returncode == 0 and out else out
+
+    def list_models(self, cwd: str | os.PathLike[str]) -> tuple[list[str], str | None]:
+        """(the names `agy models` prints, why there are none or None). It asks Google, so never on a request."""
+        try:
+            r = self._agy(cwd, "models")
+        except FileNotFoundError:
+            return [], "agy is not installed on this computer"
+        except (OSError, subprocess.SubprocessError) as e:
+            return [], "`agy models` did not run: {}".format(hub_base.firstline(str(e)))
+        names = hub_usage.agy_listed(r.stdout) if r.returncode == 0 else []
+        said = (r.stderr.strip() or r.stdout.strip()).rpartition("\n")[2].strip()  # after "Fetching available models..."
+        return names, None if names else "`agy models` gave no list{}".format(": " + said if said else "")
 
     def probe_ok(self, text: str) -> bool:
         return isinstance(text, str) and (text.startswith("AGY_USAGE_OK\n") or text.startswith("AGY_MODELS_OK\n"))

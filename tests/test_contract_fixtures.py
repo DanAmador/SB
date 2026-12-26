@@ -326,6 +326,14 @@ class ContractFixturesTest(unittest.TestCase):
 
         # the installed agents and the pool
         r("agents_scan", {})
+        self.sup.agy_list_on = True  # as `serve` runs it, on the output of `agy models`
+        listed = (Path(__file__).resolve().parent / "fixtures" / "agy" / "models.txt").read_text()
+        with mock.patch.object(sbhub.hub_agents.AgyDriver, "_agy", return_value=subprocess.CompletedProcess([], 0, listed, "")):
+            self.sup._agy_list()
+            self.sup.agy_listing.join(10)
+        self.sup.agy_list_on = False
+        models = self.record("agents-models", "/api/agents/models")["accounts"]
+        self.assertEqual((models["agy"]["offered"][0], models["codex"]["offered"]), ("gemini-4-neon-high", []))
         r("agents_model", {"name": "agy", "tier": "opus", "model": None})  # back to Antigravity's own Opus model
         r("queue_agent", {"name": "main"})
         v = self.hub.state()["queue"]["version"]

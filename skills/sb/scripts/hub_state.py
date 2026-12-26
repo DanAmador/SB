@@ -379,6 +379,23 @@ class FreshReply(TypedDict):
     carried: int
 
 
+class SizeModel(TypedDict):
+    model: str
+    picked: bool  # the owner's saved pick; False: the newest
+
+
+class AccountModels(TypedDict):
+    kind: str
+    offered: list[str]  # best first
+    why: str | None  # why `offered` is empty
+    sizes: dict[str, SizeModel]  # by tier: haiku, sonnet, opus
+
+
+class ModelsReply(TypedDict):
+    ok: bool
+    accounts: dict[str, AccountModels]
+
+
 class InstalledReply(TypedDict):
     ok: bool
     installed: dict[str, dict[str, Any]]  # hub_agents.ScannedAgent entries with their models, made JSON
@@ -734,8 +751,10 @@ class Hub:
         for a in self._data["agents"].values():  # a row saved with a state the board does not know
             if isinstance(a, dict) and a.get("state") not in (None, *AGENT_STATES):
                 a.update(agent_state(a))
-        for e in self._data["installed"].values():
-            e.setdefault("models", hub_usage.models_of(e))  # an entry from before per-agent models
+        if not self._data.get("picks_only"):  # a state from before `models` held only the owner's picks (ticket 367)
+            for e in self._data["installed"].values():
+                hub_usage.picks_only(e)
+            self._data["picks_only"] = True
         for i in self._data["queue"].get("items") or []:  # an item an older hub saved with no start time at all
             if isinstance(i, dict):
                 i.setdefault("started", None)
@@ -1838,8 +1857,8 @@ class Hub:
                 t = time.monotonic()
                 # finished history is not live work: nights and cleared items have routes of their own (ticket 243)
                 out = json.loads(json.dumps({k: v if k != "queue" else {f: x for f, x in v.items() if f != "cleared"}
-                                             for k, v in self._data.items() if k not in ("nights", "inbox_applied", "usage_sampled")}))
-                out["installed"] = hub_usage.shown_installed(out.get("installed") or {})  # Codex: the models it runs
+                                             for k, v in self._data.items() if k not in ("nights", "inbox_applied", "usage_sampled", "picks_only")}))
+                out["installed"] = hub_usage.shown_installed(out.get("installed") or {})
                 charge = out.setdefault("charge", {})
                 for k, v in out["agents"].items():
                     v["agent"] = k
@@ -3087,23 +3106,20 @@ class Hub:
             return {"ok": True}
 
     def agents_model(self, name: str, tier: str, model: str | None) -> InstalledReply:
-        """Agent `name` runs `model` for `tier` from now on; None puts back its kind's model (MODELS)."""
+        """Agent `name` runs `model` for `tier` from now on; None follows the newest again (hub_usage.models_of)."""
         if tier not in hub_usage.TIERS:
-            raise ValueError("unknown tier: {} (sonnet or opus)".format(tier))
+            raise ValueError("unknown tier: {} (haiku, sonnet or opus)".format(tier))
         with self._lock:
             e = self._data["installed"].get(name)
             if e is None:
                 raise ValueError("unknown agent: {}".format(name))
-            if e.get("kind") == "codex":  # a pin, or (None) back to following the account's model list
-                pins = {t: m for t, m in (e.get("models") or {}).items() if t != tier}
-                if model:
-                    pins[tier] = model
-                if pins:
-                    e["models"] = pins
-                else:
-                    e.pop("models", None)
+            picks = {t: m for t, m in (e.get("models") or {}).items() if t != tier}
+            if model:
+                picks[tier] = model
+            if picks:
+                e["models"] = picks
             else:
-                e["models"] = {**hub_usage.models_of(e), tier: model or hub_usage.MODELS.get(e.get("kind"), hub_usage.MODELS["claude"])[tier]}
+                e.pop("models", None)
             self._save()
             return {"ok": True, "installed": json.loads(json.dumps(hub_usage.shown_installed(self._data["installed"])))}
 
@@ -4168,6 +4184,26 @@ class Hub:
         repos = {str(r) for r in [*(t.get("repo") for t in self.tickets()), *(i["repo"] for i in items)] if r}
         return hub_devices.listing(self.home, installed, items, repos)
 
+    def agents_models(self) -> ModelsReply:
+        """GET /api/agents/models: per account, the model it runs for each tier and whether that is a saved pick
+        (else the newest), and the names it may be set to, best first (hub_usage.offered). It runs no program: `agy
+        models` is read in the background (Supervisor._agy_list)."""
+        with self._lock:
+            installed = {n: dict(e) for n, e in self._data["installed"].items()}
+        try:
+            agy = json.loads((self.home / hub_usage.AGY_LIST).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            agy = {}
+        ran = hub_events.models_seen(self.home)
+        seen = {m for n, ms in ran.items() if (installed.get(n) or {}).get("kind") == "claude" for m in ms}
+        out: dict[str, AccountModels] = {}
+        for name, e in installed.items():
+            runs, picks = hub_usage.models_of(e), e.get("models") or {}
+            names, why = hub_usage.offered(e, agy, seen)
+            out[name] = {"kind": e.get("kind") or "claude", "offered": names, "why": why,
+                         "sizes": {t: {"model": runs[t], "picked": picks.get(t) == runs[t]} for t in hub_usage.TIERS}}
+        return {"ok": True, "accounts": out}
+
     def agents_scan(self, home: str | Path | None = None,
                     which: Callable[[str], str | None] = shutil.which) -> dict[str, dict[str, Any]]:  # ScannedAgent + models
         """Find the installed agents and merge them into `installed`; hand-edited entries are kept.
@@ -4187,9 +4223,7 @@ class Hub:
         with self._lock:
             inst = self._data["installed"]
             for name, entry in found.items():
-                e = inst.setdefault(name, entry)
-                if entry["kind"] != "codex":  # a Codex account follows its own model list (hub_usage.codex_picks)
-                    e.setdefault("models", dict(hub_usage.MODELS.get(entry["kind"], hub_usage.MODELS["claude"])))
+                inst.setdefault(name, entry)
             q = self._data["queue"]
             claudes = sorted(n for n, e in inst.items() if e.get("kind") == "claude" and not e.get("hidden"))
             if q["agent"] is None and claudes:

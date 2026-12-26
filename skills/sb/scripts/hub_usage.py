@@ -10,7 +10,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TypedDict
@@ -99,6 +99,8 @@ DEFAULT_COST = {"haiku": 0.05, "sonnet": 0.15, "opus": 0.30}  # share of a 5-hou
 WINDOW = 5 * 3600
 SAME_WINDOW = 600  # two readings whose reset times are this close belong to one window
 PROBE_TIMEOUT = 90
+AGY_LIST_EVERY = 3600  # `agy models` is run this often at most, in the background
+AGY_LIST = "agy-models.json"  # in the hub's home: its last reading, {at, names, why}
 BRAKE_TEXT = "Usage is at 95%: commit what passes now with the ticket's trailer, write your report, and stop."
 BRAKE_JOB_TEXT = "Usage is at 95%: commit what passes now, write your result, and stop."
 NEED_CAP = 0.60  # no item is judged to need more of a window than this: a big learned cost never blocks for good
@@ -110,7 +112,7 @@ REDOS_MAX = 2  # tries the Opus review may ask for after the first: the second, 
 OPUS_FROM = 3  # ...the first tries on the ticket's own tier, this one and later on its agent's Opus-tier model
 NO_SESSION = ("codex",)  # agents that keep no resumable session: never resumed, never the integrator
 TIERS = ("haiku", "sonnet", "opus")  # what a ticket and a queue item ask for; each agent runs its own model for each
-# the model each kind of agent runs for a tier; an installed entry keeps its own copy in `models` (`agents --model`).
+# the model each kind of agent runs for a tier; an installed entry's `models` holds only the owner's picks over it.
 # Codex's are only the fallback for an account whose model list cannot be read: it follows that list (codex_picks).
 MODELS = {"claude": {"haiku": "haiku", "sonnet": "sonnet", "opus": "opus"},
           "agy": {"haiku": "gemini-4-hydrogen-medium", "sonnet": "gemini-4-neon-medium", "opus": "claude-opus-5-5-high"},
@@ -163,9 +165,9 @@ def codex_picks(home: str | os.PathLike[str] | None) -> dict[str, str]:
 
 
 def models_of(agent: Mapping[str, Any]) -> dict[str, str]:
-    """The {tier: model} an installed agent runs: its own `models` over its kind's MODELS. A Codex account follows
-    its model list (codex_picks): its own `models` are pins set with `agents --model`, and a pin the list no longer
-    offers gives way to the pick, so a model OpenAI drops or retires never fails a ticket."""
+    """The {tier: model} an installed agent runs: its own `models` (the owner's picks, `agents --model`) over its
+    kind's MODELS. A Codex account follows its model list (codex_picks), and a pick the list no longer offers gives
+    way to it, so a model OpenAI drops or retires never fails a ticket."""
     kind = agent.get("kind") or "claude"
     own = dict(agent.get("models") or {})
     if kind != "codex":
@@ -178,10 +180,47 @@ def models_of(agent: Mapping[str, Any]) -> dict[str, str]:
 
 
 def shown_installed(inst: Mapping[str, Any]) -> dict[str, Any]:
-    """`installed` as the page reads it: a Codex account with no pins of its own (models follow its list) shows the
-    models it runs, since the page's contract wants them."""
-    return {n: ({**e, "models": models_of(e)} if isinstance(e, Mapping) and e.get("kind") == "codex" else e)
-            for n, e in inst.items()}
+    """`installed` as the page reads it: each account with the model it runs for every tier, picked or not."""
+    return {n: ({**e, "models": models_of(e)} if isinstance(e, Mapping) else e) for n, e in inst.items()}
+
+
+def picks_only(agent: dict[str, Any]) -> None:
+    """An entry an older hub saved held a model for every tier: only those that differ from the newest stay, as picks."""
+    follows = codex_picks(agent.get("dir")) if agent.get("kind") == "codex" else {}
+    follows = follows or MODELS.get(agent.get("kind") or "claude", MODELS["claude"])
+    picks = {t: m for t, m in (agent.pop("models", None) or {}).items() if m != follows.get(t)}
+    if picks:
+        agent["models"] = picks
+
+
+def agy_listed(text: str) -> list[str]:
+    """The model names in the output of `agy models`, in its order: a line is `<name><tab><label>`, or a name alone."""
+    names = (line.split("\t")[0].strip() for line in text.splitlines())
+    return list(dict.fromkeys(n for n in names if re.fullmatch(r"[a-z0-9][\w.-]*", n)))
+
+
+def claude_offered(seen: Iterable[str]) -> list[str]:
+    """What a Claude account may be set to run, best first: opus, sonnet and haiku (Claude Code runs its newest of
+    each), each followed by the full names in `seen` of that line, newest first; then any other Claude name seen."""
+    def version(name: str) -> list[int]:
+        return [int(n) for n in re.findall(r"\d+", name) if len(n) < 6]  # a date in the name is not its version
+    full = sorted({n for n in seen if n.startswith("claude-")}, key=lambda n: (version(n), n), reverse=True)
+    lines = [[t, *(n for n in full if t in n)] for t in reversed(TIERS)]
+    known = [n for line in lines for n in line]
+    return known + [n for n in full if n not in known]
+
+
+def offered(agent: Mapping[str, Any], agy: Mapping[str, Any], seen: Iterable[str]) -> tuple[list[str], str | None]:
+    """(the models `agent` may be set to run, best first; why the list is empty, or None). `agy` is the hub's last
+    reading of `agy models` ({names, why}), `seen` the full names Claude accounts ran (hub_events.models_seen)."""
+    kind = agent.get("kind") or "claude"
+    if kind == "claude":
+        return claude_offered(seen), None
+    if kind == "codex":
+        names = codex_offered(agent.get("dir"))
+        return names, None if names else "Codex's model list ({}) is missing, empty or cannot be read".format(CODEX_LIST)
+    names = list(agy.get("names") or [])
+    return names, None if names else str(agy.get("why") or "the hub has not read Antigravity's model list yet")
 
 
 def model_for(agent: Mapping[str, Any], tier: str | None) -> str:
@@ -821,6 +860,15 @@ def _tier_rank(tier: str | None) -> int:
 def _tier(model: str | None) -> str:
     m = str(model or "")
     return "opus" if "opus" in m else ("haiku" if "haiku" in m or "hydrogen" in m else "sonnet")
+
+
+def size_of(agent: Mapping[str, Any] | None, asked: str | None) -> str:
+    """The tier work asked for as `asked` counts at on `agent`, for its cost and rank: the tier itself (none: sonnet);
+    for a full model name, the biggest tier `agent` runs that model for, and only failing that a guess from the name."""
+    if not asked or asked in TIERS:
+        return asked or "sonnet"
+    runs = models_of(agent or {})
+    return next((t for t in reversed(TIERS) if runs.get(t) == asked), None) or _tier(asked)
 
 
 def _same_window(a: UsageReading, b: UsageReading) -> bool:

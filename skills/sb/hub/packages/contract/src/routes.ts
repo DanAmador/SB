@@ -18,6 +18,7 @@ const post = <B extends z.ZodType, A extends Answers>(body: B, answers: A) => ({
 const OTHER_ROUTES = {
   "GET /api/state": json({ 200: s.State }),
   "GET /api/phone": json({ 200: s.PhoneAnswer }),
+  "GET /api/agents/models": json({ 200: s.AgentsModelsAnswer }),
   "GET /api/devices": json({ 200: s.DevicesAnswer }),
   "GET /api/trail": json({ 200: s.Trail, 404: s.ApiError }),
   "GET /api/nights": json({ 200: s.NightsAnswer }),

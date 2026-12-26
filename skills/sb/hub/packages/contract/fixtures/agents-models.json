@@ -1,0 +1,122 @@
+{
+  "body": {
+    "accounts": {
+      "agy": {
+        "kind": "agy",
+        "offered": [
+          "gemini-4-neon-high",
+          "gemini-4-neon-xhigh",
+          "gemini-4-neon-medium",
+          "gemini-4-neon-low",
+          "gemini-4-carbon-medium",
+          "gemini-4-carbon-high",
+          "gemini-4-carbon-low",
+          "gemini-4-argon-medium",
+          "gemini-4-argon-high",
+          "gemini-4-argon-low",
+          "gemini-4-hydrogen-high",
+          "gemini-4-hydrogen-xhigh",
+          "gemini-4-hydrogen-medium",
+          "gemini-4-hydrogen-low",
+          "gemini-pro-orchestrator-neon",
+          "gemini-pro-orchestrator",
+          "gemini-pro-orchestrator-argon",
+          "gemini-3.8-flash-high",
+          "gemini-3.8-flash-medium",
+          "gemini-3.8-flash-low",
+          "claude-opus-5-5-low",
+          "claude-opus-5-5-medium",
+          "claude-opus-5-5-high",
+          "claude-sonnet-5-5-low",
+          "claude-sonnet-5-5-medium",
+          "claude-sonnet-5-5-high",
+          "gpt-oss-120b-medium"
+        ],
+        "sizes": {
+          "haiku": {
+            "model": "gemini-4-hydrogen-medium",
+            "picked": false
+          },
+          "opus": {
+            "model": "claude-opus-5-5-high",
+            "picked": false
+          },
+          "sonnet": {
+            "model": "gemini-4-neon-medium",
+            "picked": false
+          }
+        },
+        "why": null
+      },
+      "codex": {
+        "kind": "codex",
+        "offered": [],
+        "sizes": {
+          "haiku": {
+            "model": "gpt-6-luna",
+            "picked": false
+          },
+          "opus": {
+            "model": "gpt-6.3-astra",
+            "picked": false
+          },
+          "sonnet": {
+            "model": "gpt-6.2-sol",
+            "picked": false
+          }
+        },
+        "why": "Codex's model list (models_cache.json) is missing, empty or cannot be read"
+      },
+      "main": {
+        "kind": "claude",
+        "offered": [
+          "opus",
+          "sonnet",
+          "haiku"
+        ],
+        "sizes": {
+          "haiku": {
+            "model": "haiku",
+            "picked": false
+          },
+          "opus": {
+            "model": "opus",
+            "picked": false
+          },
+          "sonnet": {
+            "model": "sonnet",
+            "picked": false
+          }
+        },
+        "why": null
+      },
+      "spare": {
+        "kind": "claude",
+        "offered": [
+          "opus",
+          "sonnet",
+          "haiku"
+        ],
+        "sizes": {
+          "haiku": {
+            "model": "haiku",
+            "picked": false
+          },
+          "opus": {
+            "model": "opus",
+            "picked": false
+          },
+          "sonnet": {
+            "model": "sonnet",
+            "picked": false
+          }
+        },
+        "why": null
+      }
+    },
+    "ok": true
+  },
+  "contentType": "application/json",
+  "route": "GET /api/agents/models",
+  "status": 200
+}

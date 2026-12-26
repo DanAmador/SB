@@ -144,8 +144,13 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   its own model for a tier (`agents`): Claude `sonnet`/`opus`, Antigravity `gemini-4-neon-medium`/
   `claude-opus-5-5-high`. A Codex account follows the model list Codex fetches for its own sign-in
   (`<CODEX_HOME>/models_cache.json`): per tier the newest model of one line, `-sol` for Sonnet, `-astra` for Opus,
-  `-luna` for Haiku, skipping hidden and retiring ones, so a new model is used with no code change. A pin set with
-  `agents --model` holds while the list offers it, and gives way to the pick once it does not. A failed ticket's
+  `-luna` for Haiku, skipping hidden and retiring ones, so a new model is used with no code change. A pick set with
+  `agents --model` holds while the list offers it, and gives way to the newest once it does not. An entry's `models`
+  in state.json holds picks only, for every kind; with none it follows the newest. `GET /api/agents/models` lists, per
+  account, the model per tier, whether it is a pick, and the names on offer, best first (Claude: `opus`, `sonnet`,
+  `haiku` and the full names in `events.jsonl`; Codex: its list; Antigravity: `agy models`, read once an hour into
+  `agy-models.json`), or an empty list with `why`. A ticket's cost and rank use the tier it asked for, never the
+  model's name (`hub_usage.size_of`). A failed ticket's
   third try and later run on its agent's Opus-tier model, whatever the agent.
 - **Order**, fixed: map by map in the maps' order; inside a map after its blockers, then the ticket that frees
   the most queued tickets (directly or through others), then priority S→F, then map order and number.
@@ -223,7 +228,7 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   run, the hub adds each run's tokens to the agent's `tokens` (today's totals, second passes run on agy
   included; the last run's; and the average per finished ticket, its worker alone), the Models tab shows
   them, and each ticket's tokens go on its note with the rest of its spend (agy names no dollar cost).
-  `SB_HUB_AGY_USAGE=0` turns the token totals off. With no reading to pace by, an agy agent takes up to
+  `SB_HUB_AGY_USAGE=0` turns the token totals and the hourly `agy models` off. With no reading to pace by, an agy agent takes up to
   `MAX_PER_AGENT` workers at once (as does any account, unless its limit on the Models tab says 1 to 8:
   `/api/queue/agent_max`, kept as `max` on its entry) and is ranked as `AgyDriver.fit` says. Its quota stop, `RESOURCE_EXHAUSTED (code
   429): Individual quota reached ... Resets in 95h53m12s`, parks it until now plus that time (an hour when
@@ -427,7 +432,7 @@ Commands (`scripts/sbhub.py`):
 | `queue job --project P --agent A [--model M] [--name N] (--prompt T \| --prompt-file F)` | a one-off job |
 | `review-now [--map M]` | start the review of every map with landed, unreviewed tickets (or of M alone), now |
 | `agents [--scan]` | installed agents and each one's model per tier; `--scan` finds `~/.claude*` configs, `agy` and `~/.codex*` |
-| `agents --model NAME:TIER=MODEL` | the model an agent runs for a tier, e.g. `agy:opus=claude-opus-5-5-medium`; `agy:opus=` puts back its default; for Codex, empty puts that tier back on its model list |
+| `agents --model NAME:TIER=MODEL` | the model an agent runs for a tier, e.g. `agy:opus=claude-opus-5-5-medium`; `agy:opus=` follows the newest again |
 
 In chat: `sb_queue(add=["<map>#<num>"], remove=[…])` returns the queue as a few lines;
 `sb_board`'s text carries `queue: N queued, M running, ends about HH:MM`.

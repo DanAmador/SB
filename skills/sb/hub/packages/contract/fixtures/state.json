@@ -101,6 +101,11 @@
         "kind": "claude",
         "limited_until": null,
         "model": null,
+        "models": {
+          "haiku": "haiku",
+          "opus": "opus",
+          "sonnet": "sonnet"
+        },
         "probed": 1794528000.0
       },
       "spare": {
@@ -108,6 +113,11 @@
         "kind": "claude",
         "limited_until": null,
         "model": null,
+        "models": {
+          "haiku": "haiku",
+          "opus": "opus",
+          "sonnet": "sonnet"
+        },
         "probed": 1794528000.0
       }
     },

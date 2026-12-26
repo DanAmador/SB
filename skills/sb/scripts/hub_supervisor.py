@@ -191,6 +191,8 @@ class Supervisor:
         # (agent entry) -> (ok, why): whether its sandbox starts (its driver's sandbox_ok); tests hand in their own
         self.sandbox_ok: Callable[[Mapping[str, Any]], tuple[bool, str]] = lambda e: hub_agents.driver_for(e).sandbox_ok(e)
         self.agy_usage = os.environ.get("SB_HUB_AGY_USAGE") != "0"  # total agy workers' tokens for the board
+        # `agy models` is read for the page's list of models: `serve` turns it on; tests of other things never run it
+        self.agy_list_on, self.agy_listing = False, None
         self.idle_usage = os.environ.get("SB_HUB_IDLE_USAGE") != "0"  # probe the pool with nothing to start
         self.close_off = True  # the daily morning close-off job (tests of other things turn it off)
         # item key -> {p, t (the ticket row it started from), agent, inst, base, log, start, pos (log read up to),
@@ -453,6 +455,7 @@ class Supervisor:
             step(self._reviews)  # and one a recheck asked for starts at once
             step(self._probe)
             step(self._codex_usage)
+            step(self._agy_list)
             step(self._sandbox_checks)
             # a redo or retry the steps above queued for a stopping night never starts. Skipped _start when this
             # settle failed: a stopping night's queued items would start, the one thing the settle is there to stop
@@ -979,9 +982,9 @@ class Supervisor:
             if inst is None:
                 return
             if u1 is u0:
-                inst["pending"] = {"tier": hub_usage._tier(model), "u0": u0}
+                inst["pending"] = {"tier": hub_usage.size_of(inst, model), "u0": u0}
             elif hub_usage._same_window(u0, u1):  # pyright: ignore[reportArgumentType]  # u1 is set with u0 (_consume)
-                self._add_cost(inst, hub_usage._tier(model), u1["five_hour"] - u0["five_hour"])  # pyright: ignore[reportOptionalSubscript]  # u1 is set with u0 (_consume)
+                self._add_cost(inst, hub_usage.size_of(inst, model), u1["five_hour"] - u0["five_hour"])  # pyright: ignore[reportOptionalSubscript]  # u1 is set with u0 (_consume)
             self.hub._save()
 
     def _watch(self) -> None:
@@ -1051,6 +1054,27 @@ class Supervisor:
         th = threading.Thread(target=self._probe_run, args=(todo,), daemon=True)
         self.probing = [x for x in self.probing if x.is_alive()] + [th]
         th.start()
+
+    def _agy_list(self) -> None:
+        """Every AGY_LIST_EVERY, with an Antigravity account installed, `agy models` is read on a thread of its own and
+        kept in the hub's home, a failed reading as an empty list with why. A restart keeps the pace."""
+        if not self.agy_list_on or (self.agy_listing and self.agy_listing.is_alive()):
+            return
+        with self.hub._lock:
+            if not any(e.get("kind") == "agy" for e in self.hub._data["installed"].values()):
+                return
+        now, f = self.hub.now(), self.hub.home / hub_usage.AGY_LIST
+        try:
+            if 0 <= now - json.loads(f.read_text(encoding="utf-8"))["at"] < hub_usage.AGY_LIST_EVERY:
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # never read, or not whole: read it now
+
+        def read() -> None:
+            names, why = hub_agents.AgyDriver().list_models(self.hub.home / "probe")
+            hub_rebuild.write_json(f, {"at": now, "names": names, "why": why})
+        self.agy_listing = threading.Thread(target=read, daemon=True)
+        self.agy_listing.start()
 
     def _codex_usage(self) -> None:
         """Each installed Codex account's usage, read from its session files (codex_usage) at most once per
@@ -3104,8 +3128,7 @@ class Supervisor:
                 inst = installed.get(n)
                 if not inst or hub_agents.driver_for(inst).kind != kind or not hub_agents.driver_for(inst).can_review:
                     continue
-                tier = hub_usage._tier(hub_usage.model_for(inst, hub_agents.REVIEW_TIER.get(kind, "opus")))
-                score, _, why = self._fit(n, inst, tier, load, clock)
+                score, _, why = self._fit(n, inst, hub_agents.REVIEW_TIER.get(kind, "opus"), load, clock)
                 if score is not None and (best is None or score > best[0]):
                     best = (score, n, inst)
                 elif score is None:
@@ -3328,7 +3351,7 @@ class Supervisor:
             rise = u["five_hour"] - u0["five_hour"] if run.get("alone") and u and u0 and hub_usage._same_window(u, u0) else 0.0
             l = load.setdefault(i.get("runner"), [0, 0.0])
             l[0] += 1
-            l[1] += max(0.0, hub_usage._cost(inst, hub_usage._tier(i.get("model")))[0] - rise)
+            l[1] += max(0.0, hub_usage._cost(inst, hub_usage.size_of(inst, i.get("model")))[0] - rise)
         for name in self.fixing.values():  # a merge fixer is a worker of its account
             l = load.setdefault(name, [0, 0.0])
             l[0] += 1
@@ -3397,7 +3420,7 @@ class Supervisor:
                                    "of the pool".format(", ".join(sorted(off)))
         if pin:
             inst = self.hub._data["installed"].get(pin)
-            score, need, why = self._fit(pin, inst, hub_usage._tier(model), load, now)
+            score, need, why = self._fit(pin, inst, hub_usage.size_of(inst, model), load, now)
             if score is not None:
                 return pin, inst, need
             if not isinstance(why, hub_usage._Hard):  # busy, or short of room only by the item's own estimate: it waits
@@ -3409,7 +3432,7 @@ class Supervisor:
         best = None
         for name in names:
             inst = self.hub._data["installed"].get(name)
-            score, need, why = self._fit(name, inst, hub_usage._tier(model), load, now)
+            score, need, why = self._fit(name, inst, hub_usage.size_of(inst, model), load, now)
             if score is not None:
                 if best is None or score > best[0]:
                     best = (score, name, inst, need)

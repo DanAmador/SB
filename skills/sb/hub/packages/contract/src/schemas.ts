@@ -1361,7 +1361,7 @@ export const QueueItemAgentBody = z.strictObject({ key: z.string(), name: z.stri
 /** `<run key>@<ended>`: one ended run, once. */
 export const RunSeenBody = z.strictObject({ key: z.string().min(1) });
 export const AgentsDismissBody = z.strictObject({ agent: z.string() });
-/** One agent's model for one tier; null puts back its kind's model. */
+/** One agent's model for one tier; null follows the newest again. */
 export const AgentsModelBody = z.strictObject({ name: z.string(), tier: z.enum(["haiku", "sonnet", "opus"]), model: z.string().min(1).nullable() });
 export const EmptyBody = z.strictObject({});
 export const RestartBody = z.strictObject({ force: z.boolean().optional() });
@@ -1517,6 +1517,22 @@ export const ClearQuietAnswer = z.strictObject({ ok: z.literal(true), cleared: z
 export const ReviewNowBody = z.strictObject({ map: z.string().min(1).optional() });
 /** POST /api/review/now: the maps whose review it started (none while each already runs one). */
 export const ReviewNowAnswer = z.strictObject({ ok: z.literal(true), started: z.array(z.string()) });
+const SizeModel = z.strictObject({ model: z.string(), picked: z.boolean() });
+/** GET /api/agents/models: per account, the model it runs for each size (`picked`: the owner's saved pick; else the
+ * newest) and the names it may be set to, best first. `offered` is empty when the list could not be read; `why` says so. */
+export const AgentsModelsAnswer = z.strictObject({
+  ok: z.literal(true),
+  accounts: z.record(
+    z.string(),
+    z.strictObject({
+      kind: z.enum(["claude", "agy", "codex"]),
+      offered: z.array(z.string()),
+      why: z.string().nullable(),
+      sizes: z.strictObject({ haiku: SizeModel, sonnet: SizeModel, opus: SizeModel }),
+    }),
+  ),
+});
+export type AgentsModelsAnswer = z.infer<typeof AgentsModelsAnswer>;
 export const ScanAnswer = z.strictObject({ ok: z.literal(true), installed: z.record(z.string(), Installed) });
 /** `waits` is there when the restart went to the hub's own safe restart (a queue runs, no force): what it waits for
  * now, or null when it builds the page and restarts now. Without it the hub ends at once. */

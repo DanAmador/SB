@@ -227,6 +227,8 @@ def make_handler(hub: hub_state.Hub, on_restart: Callable[[], None] | None = Non
                     self.send(404, {"ok": False, "error": "no such night"})
             elif path == "/api/phone":
                 self.send(200, sbhub_lan.phone_info(), headers=[("Cache-Control", "no-store")])
+            elif path == "/api/agents/models":
+                self.send(200, hub.agents_models(), headers=[("Cache-Control", "no-store")])
             elif path == "/api/devices":
                 self.send(200, hub.devices(), headers=[("Cache-Control", "no-store")])
             elif path == "/api/event":
@@ -576,6 +578,7 @@ def serve(port: int) -> int:
         supervisor = hub_supervisor.Supervisor(hub, port=server.server_address[1])
         hub_bwrap.sweep()  # boxes a killed agy run left
         supervisor.check_async = True  # checks and landing on a thread of their own: the loop is never held up
+        supervisor.agy_list_on = supervisor.agy_usage  # `agy models`, once an hour, for the page's list (ticket 367)
         supervisor.tidy_on = supervisor.tidy_async = True  # the hourly tidy of old work folders (ticket 251)
         if (hub_run._vault() / "wayfinder").is_dir():
             supervisor.note_path = hub_run._vault() / "wayfinder" / "runs" / "hub-now.md"  # pyright: ignore[reportAttributeAccessIssue]  # Supervisor.note_path is None in untyped hub_supervisor

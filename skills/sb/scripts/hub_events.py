@@ -19,6 +19,7 @@ import fcntl
 import json
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -158,6 +159,39 @@ def read(home: str | os.PathLike[str], ticket: str | None = None, since: float |
             continue
         out.append(e)
     return out
+
+
+_SEEN: dict[str, tuple[int, int, dict[str, set[str]]]] = {}  # file -> (its inode, bytes read, account -> models)
+_SEEN_LOCK = threading.Lock()
+
+
+def models_seen(home: str | os.PathLike[str]) -> dict[str, set[str]]:
+    """{account: the full model names its sessions ran}, from the whole record; a later call reads only what was added."""
+    f = path(home)
+    with _SEEN_LOCK:
+        try:
+            with f.open("rb") as fh:
+                st = os.fstat(fh.fileno())
+                inode, at, seen = _SEEN.get(str(f)) or (st.st_ino, 0, {})
+                if inode != st.st_ino or st.st_size < at:  # another file under that name
+                    at, seen = 0, {}
+                fh.seek(at)
+                data = fh.read()
+        except OSError:
+            return {}
+        data = data[:data.rfind(b"\n") + 1]  # a line still being written waits for the next call
+        for text in data.splitlines():
+            if b'"model"' not in text:
+                continue
+            try:
+                e = json.loads(text)
+                account, model = e.get("account"), e.get("model")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(account, str) and isinstance(model, str):
+                seen.setdefault(account, set()).add(model)
+        _SEEN[str(f)] = (st.st_ino, at + len(data), seen)
+        return {a: set(m) for a, m in seen.items()}
 
 
 def words(e: Mapping[str, Any]) -> str:
