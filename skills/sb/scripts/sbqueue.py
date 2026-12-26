@@ -261,6 +261,20 @@ def frees_on_landing(t):
     return t is None or t.get("type") not in JUDGED_FIRST
 
 
+# ---- features (ticket 375): on a map set `gate=feature` (its rows carry `gate`) one review judges a feature's landed
+# tickets together, and what comes after a landed ticket never waits for that review ----
+JUDGED_ALONE = ("research", "architecture")  # on such a map these are judged at once, each in a review of its own
+LOOSE = "tickets outside a bundle"  # the feature of a ticket with no bundle
+
+
+def feature_of(t):
+    """The feature ticket row `t` of a `gate=feature` map is reviewed with: its bundle's name, or LOOSE (also with no
+    row). None for one judged alone, at once: a research or architecture ticket, or one with its own `gate=ticket`."""
+    if t is not None and (t.get("gate") == "ticket" or t.get("type") in JUDGED_ALONE):
+        return None
+    return (t or {}).get("bundle") or LOOSE
+
+
 # ---- waves (ticket 275): the queued tickets of one map linked by blocked-by into one chain land together. Each is
 # built on the work of the one before and checked alone, but none lands until the chain's last has passed its checks;
 # each has its own review, started when its own work is done. A member that passed its checks and waits for the rest
@@ -576,8 +590,9 @@ _ITEM = re.compile(r"^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)")
 
 
 def _numbered(text):
-    """One line written as `1. a 2. b 3. c`, cut at each next number in turn; any other line whole."""
-    if not re.match(r"\s*1[.)]\s", text):
+    """One line written as `1. a 2. b 3. c`, cut at each next number in turn; any other line whole, a fix ticket's
+    item too (the review lines it quotes may hold any number)."""
+    if REVIEW_SAID in text or not re.match(r"\s*1[.)]\s", text):
         return [text]
     cuts, n = [0], 2
     while True:
@@ -1167,6 +1182,69 @@ Needs: unity-pass
 The hub then sends the ticket to its integrator, who plays it on main, instead of a worker who would code it again."""
 
 
+# ahead of the review's lines in the fit section when the review is of a feature (`gate=feature`, ticket 376)
+FIT_FIX = """
+
+On this map each of these lines becomes work: the hub writes them, word for word, into one fix ticket that is built
+next. So write a line only for a place that needs a change, in full on its one line, and none for what is fine."""
+
+SEAMS = """This is one feature, `{}`, reviewed as a whole. The seams between its tickets count as much as each ticket's own lines:
+look for the same thing built twice, names that disagree, and one ticket undoing another. One that breaks a ticket's
+Done when is `not met` there; any other goes in the file on how the tickets fit together, when one is named below."""
+
+REVIEW_SAID = "The review wrote: "  # ahead of a review's own lines in a fix ticket's item (the same as sbmap.REVIEW_SAID)
+
+
+def short_lines(text, done_when):
+    """What a review that judged its ticket short left open, its lines word for word: the not met ones, else (none
+    said so) each line that does not say `met`. None when it fell short of nothing: finished, no verdict, or only
+    lines for the owner (TicketRun.review_end judges the same way)."""
+    findings = review_findings(text)
+    judged = judge_findings(findings, done_when, text)
+    if review_verdict(text) not in ("partly", "not met") or not judged["not_met"] and (judged["look"] or judged["changed"]):
+        return None
+    return judged["not_met"] or [l for l in findings if finding_parts(l)[1] != "met"]
+
+
+def fit_changes(text):
+    """The lines of a feature review's fit file that ask for a change, as fit_findings gives them."""
+    return [(l, nums) for l, nums in fit_findings(text) if not re.search(r"\bnothing to change\b", l, re.I)]
+
+
+def fix_ticket(feature, rows, short, fit):
+    """The one ticket that fixes what a feature's review found (ticket 376), as `sbmap new` takes it: {title, why,
+    question, done_when, paths, layer}. `rows`: the reviewed tickets; `short`: [(row, its commit, the lines left open,
+    its review file)]; `fit`: fit_changes' lines. One Done when item per short ticket and one for the fit lines, each
+    line word for word after REVIEW_SAID, all on the item's own line."""
+    named = {n for _, nums in fit for n in nums} | {int(t["num"]) for t, _, _, _ in short}
+    of = [t for t in rows if int(t["num"]) in named] or list(rows)
+    items, told = [], []
+    for t, commit, lines, review in short:
+        n = int(t["num"])
+        play = all(PLAY.match(finding_parts(l)[0]) for l in lines)
+        items.append("{} what the review left open on #{} now holds{}. {}{}".format(
+            "In Play:" if play else "Command:", n, "" if play else ", proved by the test or file each line names",
+            REVIEW_SAID, " ".join(lines)))
+        told.append("- #{} {}: {}; review: {}".format(n, t.get("title"), "commit " + commit[:9] if commit else
+                                                      "no commit", review))
+    if fit:
+        items.append("Command: the tickets of this feature fit together where the review says they do not, proved by a "
+                     "test for each line. {}{}".format(REVIEW_SAID, " ".join(l for l, _ in fit)))
+    whole = "the " + feature if feature == LOOSE else feature
+    stack = stack_of(of[0])
+    layers = [b for b in stack if b in {layer_of(t) for t in of}]
+    return {
+        "title": "Fix what the review of {} found".format(whole),
+        "why": "The review of {} as a whole found work left open. This one ticket fixes all of it, so the tickets it "
+               "came from are not each built again.".format(whole),
+        "question": "The tickets below are built and landed: change what is there, build nothing again. Read a "
+                    "ticket with `sbmap show`, and its review file for the lines that were met.\n\n" + "\n".join(
+                        told or ["- #{} {}".format(int(t["num"]), t.get("title")) for t in of]),
+        "done_when": "\n".join("{}. {}".format(n, i) for n, i in enumerate(items, 1)),
+        "paths": sorted({p for t in of for p in t.get("paths") or ()}),
+        "layer": layers[-1] if layers else None}  # the top one: every layer below is merged into it
+
+
 def fit_findings(text):
     """The `- ` lines of a map review's fit file, each with the ticket numbers it names (`#12`, `#012`):
     [(line, {12, ...})]."""
@@ -1189,7 +1267,7 @@ needing, each with one line on what it is, then the traps workers hit. Keep what
 digest{old}, drop what no longer is. Each worker of this map starts with it."""
 
 
-def review_brief(sections, repo, unity=None, fit=None, programs=None, digest=None):
+def review_brief(sections, repo, unity=None, fit=None, programs=None, digest=None, feature=None):
     """The second pass's prompt for one map's run: templates/review-brief.md with each landed ticket's
     `review_section` in it, one review file per ticket. `unity`: {lock, by, hold} when a ticket has In Play lines and
     the review plays them one held command at a time (`hold`, the `sbhub.py hold` line each Editor command goes after,
@@ -1199,7 +1277,8 @@ def review_brief(sections, repo, unity=None, fit=None, programs=None, digest=Non
     review writes how the tickets fit together to (FIT; the hub passes it for two tickets or more). `programs`: the
     hub's note naming the program that built the work and the one this review runs on (ticket 290). A `unity` with
     `why` (and no `hold`): the review does not play, for that reason.
-    `digest`: the map's digest.md path, which the review writes or rewrites (ticket 288)."""
+    `digest`: the map's digest.md path, which the review writes or rewrites (ticket 288). `feature`: the feature this
+    review judges on a `gate=feature` map, whose seams count too (SEAMS, ticket 376)."""
     sections = list(sections)
     play = ""
     if unity:
@@ -1214,7 +1293,8 @@ def review_brief(sections, repo, unity=None, fit=None, programs=None, digest=Non
               "play_label": PLAY_LABEL if unity else "",
               "digest": DIGEST_ASK.format(path=digest, max=DIGEST_MAX, old=" (it is there when the file exists)")
               if digest else "",
-              "fit": FIT.format(count=len(sections), path=fit) if fit else "",
+              "fit": FIT.format(count=len(sections), path=fit) + (FIT_FIX if feature else "") if fit else "",
+              "seams": SEAMS.format(feature) if feature else "",
               "unity_rules": "\n" + UNITY_RULES if is_unity_repo(repo) else "",
               "programs": PROGRAMS.format(programs) if programs else ""}
     return _fill(REVIEW_TEMPLATE, values)
@@ -1269,7 +1349,7 @@ def finding_parts(line):
 def item_kind(item):
     """`play`, `owner`, `proof` (asks for a picture, a film or a recording) or `command`, by a Done-when item's label
     and words, or a review line's head when the item is not known."""
-    item = (item or "").strip()
+    item = (item or "").split(REVIEW_SAID, 1)[0].strip()  # a fix ticket's quoted lines are no ask of its own
     if PLAY.match(item):
         return "play"
     if PICTURE.match(item):
@@ -1314,7 +1394,7 @@ def judge_findings(findings, done_when=None, text=None):
         out["look"].append(line)
     if review_verdict(text) in ("partly", "not met") and not out["not_met"]:
         read = {l for l in findings if finding_parts(l)[1] == "not met"}  # sorted above: capture only, or the owner's
-        rest = [l.strip() for l in text.splitlines() if _SHORT.search(l) and not review_verdict(l) and not CHANGED.search(l)]
+        rest = [l.strip() for l in (text or "").splitlines() if _SHORT.search(l) and not review_verdict(l) and not CHANGED.search(l)]
         out["not_met"] = ["- " + re.sub(r"^[-*#>\s]+", "", l) for l in rest if l not in read]
         out["look"] = [l for l in out["look"] if l not in out["not_met"]]
     return out

@@ -93,8 +93,9 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
      starts an integrator (Opus, `templates/integrate.md`) in the checkout. Its brief holds the
      Done when, that section (or says it is missing) and the changed files, so its first command is the compile,
      through the hub. It then plays the Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
-     `VERDICT: works|broken|no unity`. Its turn, a ticket's or a bundle's, ends 40 minutes after its own start
-     (`INTEGRATE_LIMIT`), also across a hub restart. Its brief names 25 minutes, at most 15 of them in Play, the
+     `VERDICT: works|broken|no unity`. Its turn ends 40 minutes after its own start for one ticket, plus 15 minutes
+     per further ticket a bundle landed (`integrate_limit`), also across a hub restart. Its brief names 25 minutes
+     plus 12 per further ticket (`integrate_minutes`), at most 15 of them in Play, the
      shortest checks first; a longer check is played in part, and a bug the ticket did not cause goes under
      `## Found on the way` in its report.
   3. **The hub judges when it ends.**
@@ -171,7 +172,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   a clean folder never pays for this. Then `sbmap resolve`. Anything else stays open with the reason
   as a comment (no colour codes; of a failed check's output its last 6 lines, the run's report named for the
   rest); the commit is left in place; the repo's next ticket still runs.
-- **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails (a Unity stage past 40). A new queue
+- **Workers**: one per repo at a time; a worker past 90 minutes is killed and fails (a Unity stage past 40, plus 15 per
+  further ticket in a bundle). A new queue
   starts **paused**: nothing runs until the owner (or `tonight`) resumes it.
   A worker whose log has not grown for 20 minutes (`WORKER_SILENT`) is hung: it is killed and tried again like one
   past its time limit, its note saying "wrote nothing for 20 minutes".
@@ -302,6 +304,31 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   each line on the tickets it names (`#<num>`). It closes and reopens nothing. No review starts while the hub
   rebuilds its own code. A review running when the hub stops is started afresh, once, by the next hub, even on a
   busy map.
+- **Feature reviews** (`sbmap mapset <map> gate=feature`, ticket 375; `gate=ticket` or empty turns it off): on such a
+  map no ticket waits for a review, and one review judges a feature. Its queued tickets form no wave: each lands once
+  its checks and its Unity turn pass, and the next starts then, also while the review of the one before it runs. A
+  wave formed earlier ends as one. A feature is a bundle; tickets outside a bundle form one, in the order they
+  landed. Its review starts when none of its tickets is queued or at work, at six landed (`FEATURE_TICKETS`), three
+  hours after its first landed (`FEATURE_AFTER`), or when the run ends, and takes six at most. A failed or skipped
+  ticket holds nothing. The map runs one feature's review at a time, the oldest landing first. `review_hold` then
+  carries `feature`, and its counts are that feature's tickets alone. Research and architecture tickets, and one with
+  its own `gate=ticket` (`sbmap set`), are judged at once, each alone, beside the others; what waits on a research
+  ticket still waits for its verdict. Review this map now starts the oldest feature at once and the others after it,
+  one by one (a restart forgets those not started). The ticket rows carry `gate` on such a map only. Tests:
+  `FeatureReviewTest` (test_reviews.py), `FeatureMapTest` (test_wave.py), test_hub_review_now.py.
+- **The fix ticket** (ticket 376): what a feature's review found becomes one ticket on the map, first in the queue
+  (`Supervisor._fix_ticket`, `sbqueue.fix_ticket`), when a ticket of it is judged short or `review-fit.md` names a
+  change. It has one Done when item per short ticket and one for the fit lines, each line word for word after
+  `The review wrote: ` (what is quoted there asks for nothing itself: no "a phone" makes it not ready), the paths of
+  the tickets named, tier smart, `gate=ticket`, on a stack the top layer of those tickets, and `fixes`, the tickets
+  its review is finished with. It is written and queued before any ticket closes. Then the met ones resolve as ever,
+  and a short one resolves with `review: partly` or `not met` and a comment naming the fix ticket; its lines only the
+  owner can judge go on the checklist and never into the fix ticket. When it cannot be written or queued it is taken
+  off (out of scope) and each short ticket gets the review's tries above. A ticket with no verdict, one that needs a
+  Unity pass and no edit, and one whose review lists no open line stay out of it and go their usual way. A hub that
+  restarts in the middle finds the open ticket by its `fixes` and judges the rest from the review files already
+  written: no second ticket, no second review. The fix ticket is reviewed alone and has the usual tries, so it never
+  leaves another. Tests: `FeatureFixTest` (test_reviews.py), test_review_labels.py.
 - **In Play lines**: a Done when item that starts `In Play` is checked in the Unity Editor. The worker's brief
   lists it as "played by the review, leave it" and the worker is not judged on it. A map's review whose tickets
   have such lines takes the repo's Unity lock (`unity:<repo>`, held by `sb-hub review <map>`) before it starts,
@@ -348,8 +375,10 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
   was made for after a Stop or a restart was not reached and costs no try. Each step is saved on the item
   (`bundle.done`), so a restart in the middle never lands or starts a ticket twice. Every ticket then is a queue item
   of its own with its share of the run's spend: by the worker's turns between its commits (else evenly), written with
-  `sbmap spend` when it ends. Stack-layer tickets and Unity projects never bundle (their landings have stages a bundle
-  does not run); the map's one Opus review judges the landed tickets with the rest of its run.
+  `sbmap spend` when it ends. Stack-layer tickets never bundle (their landings have stages a bundle does not run).
+  Unity projects do bundle: their passing commits land together under the repo's Unity lock, compile once on the last
+  commit, and share one integrator turn (`integrate_limit` and `integrate_minutes`, counting the tickets that landed).
+  The map's one Opus review judges the landed tickets with the rest of its run.
 - **Stack layers** (ticket 194): for work on a stack of branches, each merged into the next, built and landed
   layer by layer without touching the main folder.
   - **Set it up**: the map's stack, bottom to top: `sbmap mapset <map> stack="layer-a,layer-b,layer-c"`. Each

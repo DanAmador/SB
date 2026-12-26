@@ -2,6 +2,7 @@
 The hub runs for real (Supervisor.tick by hand, a real temp vault through sbmap, temp git repos, tests/fake_worker.py
 as the worker and the reviewer); nothing here starts a model."""
 import json
+import os
 import re
 import subprocess
 import time
@@ -50,6 +51,57 @@ class WaveCase(RunnerCase):
         f = self.root / name
         f.write_text("# Review\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
         return "file:" + str(f)
+
+
+class FeatureMapTest(WaveCase):
+    """Ticket 375: on a map set `gate=feature` a chain is no wave. Without the setting WaveTest below shows the wave."""
+
+    def test_a_chain_lands_ticket_by_ticket_with_no_review_between_and_one_review_holds_all_three(self):
+        self.sb("mapset", ONE, "gate=feature")
+        self.chain()
+        start, seen = self.head(), {}
+
+        def landed(n):
+            def look():
+                if self.item(n).get("state") != "landed":
+                    return False
+                seen[n] = (list(self.trailers()), len(self.reviewed), bool(self.item(n).get("wave")))
+                return True
+            return look
+
+        self.only(1, 2, 3)
+        self.until(landed(1))
+        self.assertNotEqual(self.head(), start)
+        self.until(landed(2))
+        self.until(lambda: self.item(3).get("state") in ("landed", "review", "done"))
+        self.assertEqual(seen, {1: (["001"], 0, False), 2: (["001", "002"], 0, False)})
+        self.until(lambda: all(self.item(n).get("state") == "done" for n in (1, 2, 3)))
+        self.assertEqual(self.trailers(), ["001", "002", "003"])
+        self.assertEqual([x["keys"] for x in self.reviewed], [[ONE + "#1", ONE + "#2", ONE + "#3"]])
+
+    def test_the_next_ticket_starts_while_the_one_before_it_is_in_review(self):
+        os.environ["FAKE_REVIEW_SLEEP"] = "30"
+        self.addCleanup(os.environ.pop, "FAKE_REVIEW_SLEEP", None)
+        self.verdicts = {ONE + "#1": "slow"}
+        self.sb("mapset", ONE, "gate=feature")
+        self.sb("set", ONE, "1", "gate=ticket", "--no-sync")
+        self.sb("block", ONE, "002", "1", "--no-sync")
+        self.only(1, 2)
+        self.until(lambda: self.item(2).get("state") in ("landed", "review"))
+        self.assertEqual(self.item(1).get("state"), "review")  # judged alone, at once, and nobody waited for it
+        self.assertEqual(self.reviewed[0]["keys"], [ONE + "#1"])
+
+    def test_a_wave_formed_before_the_setting_ends_as_one(self):
+        self.chain()
+        start = self.head()
+        self.only(1, 2, 3)
+        self.until(self.held(1))
+        self.sb("mapset", ONE, "gate=feature")
+        self.until(self.held(2))
+        self.assertEqual((self.head(), self.trailers()), (start, []))
+        self.until(lambda: all(self.item(n).get("state") == "done" for n in (1, 2, 3)))
+        self.assertEqual(self.trailers(), ["001", "002", "003"])
+        self.assertEqual([x["keys"] for x in self.reviewed], [[ONE + "#1"], [ONE + "#2"], [ONE + "#3"]])
 
 
 class WaveTest(WaveCase):

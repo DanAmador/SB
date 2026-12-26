@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from test_hub_runner import SCRIPT, TEMPLATES, RunnerCase, free_port, go, sbhub
+import sbqueue
 
 
 def tearDownModule():
@@ -112,6 +113,41 @@ class ReviewNowCase(RunnerCase):
             since = self.sup.counter_waits["repo/one"]
             self.assertEqual(self.hold("repo/one#1"), {"counter_until": since + 1800})
             self.assertEqual(self.reviewed, [])
+
+    def test_a_feature_maps_review_starts_by_hand_and_a_restarted_hub_adopts_the_running_one(self):
+        self.sb("mapset", "repo/one", "gate=feature")
+        self.only(1, 2, 3)
+        self.until(lambda: self.state_of("repo/one#1") == "landed" and self.state_of("repo/one#2") == "running")
+        self.sup.tick()
+        self.assertEqual((self.hold("repo/one#1"), self.reviewed), ({"feature": sbqueue.LOOSE, "running": 1, "queued": 1}, []))
+        self.assertEqual(sbhub.call(self.serve(), "/api/review/now", {"map": "repo/one"}, timeout=70),
+                         (200, {"ok": True, "started": ["repo/one"]}))
+        self.assertEqual([x["keys"] for x in self.reviewed], [["repo/one#1"]])
+        self.adopted("repo/one", "repo/one#1")
+
+    def test_a_restarted_hub_adopts_the_review_a_ticket_has_to_itself(self):
+        self.modes = {}
+        self.sb("mapset", "repo/one", "gate=feature")
+        self.sb("set", "repo/one", "1", "gate=ticket", "--no-sync")
+        self.only(1)
+        self.until(lambda: self.state_of("repo/one#1") == "review")
+        self.adopted("repo/one#1", "repo/one#1")
+
+    def adopted(self, unit, key):
+        """The hub dies while the review `unit` of ticket `key` runs: the next one takes that review over."""
+        rv = self.sup.reviews[unit]
+        self.sup.reviews.clear()  # the old hub died without killing its review
+        self.addCleanup(rv["p"].wait, timeout=30)
+        self.addCleanup(rv["p"].terminate)
+        hub = sbhub.Hub(self.root / "hub", now=self.clock, launcher=self.launcher)
+        sup = sbhub.Supervisor(hub, port=4321)
+        sup.close_off = False
+        self.addCleanup(sup.stop)
+        sup.tick()
+        self.assertEqual(len(self.reviewed), 1)  # no second one
+        self.assertEqual((sup.reviews[unit]["adopted"], sup.reviews[unit]["p"].pid, sup.reviews[unit]["keys"]),
+                         (True, rv["p"].pid, [key]))
+        self.assertEqual({i["key"]: i["state"] for i in hub.state()["queue"]["items"]}[key], "review")
 
 
 if __name__ == "__main__":

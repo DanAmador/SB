@@ -1,8 +1,18 @@
 import json
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from helpers import VaultCase
+
+SCRIPTS = str(Path(__file__).resolve().parents[1] / "skills" / "sb" / "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+import hub_undo  # noqa: E402
+from sbhub import Hub, Supervisor  # noqa: E402
+from test_hub_unity_stage import StageCase  # noqa: E402
 
 MAP = "monorepo/bundles"
 
@@ -125,6 +135,93 @@ class Bundles(VaultCase):
             (umap + "#1", {"name": "first", "keys": [umap + "#1", umap + "#2"]}),
             (umap + "#3", {"name": "second", "keys": [umap + "#3", umap + "#4", umap + "#5"]}),
         ])
+
+
+class BundleUnityLimitTest(StageCase):
+    """Ticket 374: a bundle's Unity turn gets 40 minutes for the first landed ticket plus 15 per further landed
+    ticket, also across a hub restart; its brief names 25 + 12*(n-1) minutes and its ran-past note names the limit."""
+
+    def _start_bundle(self, total, landed=None):
+        landed = total if landed is None else landed
+        b = {"keys": ["game/m#{}".format(n) for n in range(1, total + 1)], "name": "pack"}
+        item = self.add(runner="claude", state="checking", bundle=b)
+        members = [{"key": "game/m#{}".format(n), "t": self.ticket(n), "before": "a" * 40, "sha": "b" * 40}
+                   for n in range(1, landed + 1)]
+        self.kind.integrate_bundle(self.sup, item, {}, b, members, {
+            **self.landing(), "folder": str(self.folder), "log": str(self.folder / "1-integrate.log"),
+            "members": [{"key": m["key"], "before": m["before"], "sha": m["sha"], "checks": [], "reason": ""}
+                        for m in members]})
+        return item
+
+    def test_a_three_ticket_bundle_is_ended_at_70_minutes_not_40(self):
+        self._start_bundle(total=3)
+        self.assertIn("within about 49 minutes", " ".join(self.briefs[0].split()))
+        p = self.sup.procs["game/m#1"]["p"]
+        self.clock.t += 40 * 60 + 1  # past a single ticket's 40 minutes: still running
+        self.sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 30 * 60 - 1  # exactly 70 minutes: still running
+        self.sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 1  # 70 minutes + 1s: stopped
+        self.sup._reap()
+        self.assertEqual(self.judged, [("game/m#1", True)])
+        self.assertIsNotNone(p.poll())
+        reverted = []
+        with mock.patch.object(hub_undo, "tidy_stage"), \
+             mock.patch.object(hub_undo, "stage_commits", return_value=[]), \
+             mock.patch.object(hub_undo, "revert_landing",
+                               lambda repo, before, sha, why, own=None: (reverted.append(why) or None, None)), \
+             mock.patch.object(self.sup, "_fan_out"):
+            self.kind.bundle_stage_ended(self.sup, self.item(), {}, over=True)
+        self.assertEqual(len(reverted), 1)
+        self.assertIn("the integrator ran past 70 minutes", reverted[0])
+
+    def test_a_three_ticket_bundle_keeps_its_70_minute_limit_after_a_hub_restart(self):
+        self._start_bundle(total=3)
+        p = self.sup.procs["game/m#1"]["p"]
+        self.clock.t += 30 * 60
+        again = Hub(self.root / "hub", now=self.clock)  # reads what the first hub saved
+        self.addCleanup(again.inbox.close)
+        again._fresh_tickets = lambda: []
+        sup = Supervisor(again, port=4321)
+        sup.close_off = False
+        self.addCleanup(sup.stop)
+        self.watch(sup)
+        sup._reap()  # adopts the live integrator
+        self.assertTrue(sup.procs["game/m#1"]["adopted"])
+        self.clock.t += 15 * 60  # 45 minutes from start (past 40): still running
+        sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 25 * 60  # 70 minutes from start: still running
+        sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 1  # 70 minutes + 1s: stopped
+        sup._reap()
+        self.assertEqual(self.judged, [("game/m#1", True)])
+        self.assertIsNotNone(p.poll())
+
+    def test_a_bundle_where_only_some_tickets_landed_counts_those_that_landed(self):
+        self._start_bundle(total=3, landed=2)
+        self.assertIn("within about 37 minutes", " ".join(self.briefs[0].split()))
+        p = self.sup.procs["game/m#1"]["p"]
+        self.clock.t += 55 * 60
+        self.sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 1
+        self.sup._reap()
+        self.assertEqual(self.judged, [("game/m#1", True)])
+        self.assertIsNotNone(p.poll())
+        reverted = []
+        with mock.patch.object(hub_undo, "tidy_stage"), \
+             mock.patch.object(hub_undo, "stage_commits", return_value=[]), \
+             mock.patch.object(hub_undo, "revert_landing",
+                               lambda repo, before, sha, why, own=None: (reverted.append(why) or None, None)), \
+             mock.patch.object(self.sup, "_fan_out"):
+            self.kind.bundle_stage_ended(self.sup, self.item(), {}, over=True)
+        self.assertEqual(len(reverted), 1)
+        self.assertIn("the integrator ran past 55 minutes", reverted[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -528,7 +528,8 @@ SAMPLES = {
     "redo": {"commit": None, "verdict": "partly", "findings": ["- not met"], "review": None, "base": None,
              "unity_pass": True, "finish": True},
     "review_run": {"pid": 4242, "pid_start": "Thu Dec  3 06:00:00 2026", "agent": "review-repo-one-1", "log": "/tmp/r.log",
-                   "start": 0, "limit": 1800, "fit": None, "at": 1_800_000_000.0, "tree": None, "repo": "/repo/one"},
+                   "start": 0, "limit": 1800, "fit": None, "at": 1_800_000_000.0, "tree": None, "repo": "/repo/one",
+                   "unit": "repo/one#1"},  # judged alone on a map set gate=feature (ticket 375)
     "orphaned_from": ["chat-a"],
     "from_chat": True,
     "from_bundle": "pair",

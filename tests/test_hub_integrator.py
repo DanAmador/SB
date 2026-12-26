@@ -521,5 +521,42 @@ class CompileOnceTest(UnityPlayCase):
         self.assertIn("- `echo other line ran`: exit 0", after)
 
 
+from test_hub_unity_stage import StageCase
+
+
+class StageLimitAndBriefTest(StageCase):
+    """Ticket 374: a single ticket's Unity turn still ends at 40 minutes, and each brief names its own time
+    (25 minutes for one ticket, plus 12 per further ticket in a bundle)."""
+
+    def test_a_single_tickets_turn_still_ends_at_40_minutes_and_each_brief_names_its_own_time(self):
+        import hub_base
+        import hub_unity
+        self.assertEqual([hub_base.integrate_limit(n) for n in (1, 2, 3, 4)], [40 * 60, 55 * 60, 70 * 60, 85 * 60])
+        self.assertEqual([hub_unity.integrate_minutes(n) for n in (1, 2, 3, 4)], [25, 37, 49, 61])
+        item = self.add(runner="claude", state="checking")
+        self.kind.start_stage(self.sup, item, {"t": self.ticket(1), "run": str(self.folder), "base": "a" * 40,
+                                               "commit": "b" * 40, "integrate": self.landing()})
+        self.assertIn("within about 25 minutes", " ".join(self.briefs[0].split()))
+        p = self.sup.procs["game/m#1"]["p"]
+        self.clock.t += 40 * 60
+        self.sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 1
+        self.sup._reap()
+        self.assertEqual(self.judged, [("game/m#1", True)])
+        self.assertIsNotNone(p.poll())
+        for n, expected in ((2, 37), (3, 49)):
+            with self.hub._lock:
+                self.hub._data["queue"]["items"].clear()
+            b = {"keys": ["game/m#{}".format(i) for i in range(1, n + 1)], "name": "b{}".format(n)}
+            b_item = self.add(runner="claude", state="checking", bundle=b)
+            members = [{"key": "game/m#{}".format(i), "t": self.ticket(i), "before": "a" * 40, "sha": "b" * 40}
+                       for i in range(1, n + 1)]
+            self.kind.integrate_bundle(self.sup, b_item, {}, b, members, {
+                **self.landing(), "folder": str(self.folder), "log": str(self.folder / "1-integrate.log"),
+                "members": [{"key": m["key"]} for m in members]})
+            self.assertIn("within about {} minutes".format(expected), " ".join(self.briefs[-1].split()))
+
+
 if __name__ == "__main__":
     unittest.main()

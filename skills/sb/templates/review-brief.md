@@ -6,6 +6,7 @@ You are the second pass on {count} ticket{s} of an unattended night run, in {rep
 hub checked that its commit carries the ticket's name and that every check exited 0. You decide, ticket by ticket,
 whether the work meets the ticket's Done when. Only your verdict closes a ticket. Judge each ticket on its own
 commits; a later ticket may build on an earlier one.
+{seams}
 {programs}
 
 Change no code, commit nothing, resolve, claim or comment on no ticket, and run nothing that writes to the

@@ -284,6 +284,12 @@ WORKER_LIMIT = 90 * 60  # a worker still running after this long has its process
 # a stage after the landing (Unity's: one ticket's or a bundle's) has a shorter limit of its own, from its own start: it
 # holds the repo's one Editor. On 2026-12-25 one ticket's stages held it for 4 of 7 hours.
 INTEGRATE_LIMIT = 40 * 60
+INTEGRATE_EACH = 15 * 60  # added for each further ticket a bundle plays in one turn
+
+
+def integrate_limit(n: int = 1) -> int:
+    """Seconds a Unity stage playing `n` tickets may run before it is killed: 40 minutes for one, plus 15 per further ticket."""
+    return INTEGRATE_LIMIT + INTEGRATE_EACH * max(0, n - 1)
 # a worker whose log has not grown for this long is hung (a command waiting for a key, a dead connection): it is
 # killed like one past WORKER_LIMIT and tried again. No tool call of a worker may run longer than 10 minutes, so
 # 20 minutes of nothing is never honest work. On 2026-12-01 an agy worker sat 90 minutes on a y/N prompt.
@@ -362,6 +368,9 @@ REVIEW_BASE, REVIEW_EACH = 10 * 60, 5 * 60  # a map's second pass may run 10 min
 # a busy map's second pass does not wait for its run to end (ticket 295): it starts once this many landed tickets wait
 # for it, or once the first of them has waited this long
 REVIEW_AFTER_TICKETS, REVIEW_AFTER = 4, 60 * 60
+# on a map set `gate=feature` one review holds one feature (ticket 375): at most this many tickets, started at that many
+# landed or this long after the first of them landed, when tickets of the feature are still queued or at work
+FEATURE_TICKETS, FEATURE_AFTER = 6, 3 * 60 * 60
 
 
 def review_limit(n: int) -> int:
