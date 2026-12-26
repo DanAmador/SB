@@ -3933,7 +3933,7 @@ class Supervisor:
                     return None  # its files meet a parked ticket's unlanded work: it waits for that one, and only it does
                 if ((q.get("builds") or {}).get(str(repo)) or {}).get("held"):
                     return None  # its repo's build is broken outside any ticket: nothing new starts on it
-                if hub_undo.undo_hold(q, repo, item["key"], t.get("paths") if t is not None else None):
+                if hub_undo.undo_hold(q, repo or "", item["key"], t.get("paths") if t is not None else None):
                     return None  # its map's landing, or one its paths touch, could not be backed out: it waits for you
                 if item.get("integrate_only") and self.kinds.down(q, repo):
                     return None  # a pass on main is an integrator: none starts while the repo's tool does not answer
