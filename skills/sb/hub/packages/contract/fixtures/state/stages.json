@@ -8,23 +8,13 @@
    "kind": "claude",
    "limited_until": null,
    "model": null,
-   "models": {
-    "haiku": "haiku",
-    "opus": "opus",
-    "sonnet": "sonnet"
-   },
    "probed": 1794528000.0
   },
   "spare": {
    "dir": "/tmp/sb/.claude-spare",
    "kind": "claude",
    "limited_until": null,
-   "model": null,
-   "models": {
-    "haiku": "haiku",
-    "opus": "opus",
-    "sonnet": "sonnet"
-   }
+   "model": null
   }
  },
  "locks": {},
@@ -42,6 +32,7 @@
    "state": "live"
   }
  ],
+ "picks_only": true,
  "questions": {},
  "queue": {
   "agent": "main",

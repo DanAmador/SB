@@ -14,13 +14,23 @@
    "kind": "claude",
    "limited_until": null,
    "model": null,
+   "models": {
+    "haiku": "haiku",
+    "opus": "opus",
+    "sonnet": "sonnet"
+   },
    "probed": 1794546000.0
   },
   "spare": {
    "dir": "/tmp/sb/.claude-spare",
    "kind": "claude",
    "limited_until": null,
-   "model": null
+   "model": null,
+   "models": {
+    "haiku": "haiku",
+    "opus": "opus",
+    "sonnet": "sonnet"
+   }
   }
  },
  "locks": {},
