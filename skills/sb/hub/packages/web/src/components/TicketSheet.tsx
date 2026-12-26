@@ -27,6 +27,7 @@ import { SteerBlock } from "./SteerBlock.tsx";
 import { AccountPicker } from "./AccountPicker.tsx";
 import { useBoard } from "./context.tsx";
 import { WhatHappened } from "./WhatHappened.tsx";
+import { TicketLinks } from "./TicketLinks.tsx";
 import { FinishActions, GoodEnough, LandAgain, OutcomeStep } from "./EndedRuns.tsx";
 
 /** The ticket's last queue item: on the line, else the cleared one that ended last. Exported for its test. */
@@ -157,6 +158,15 @@ export function TicketPanel({ itemKey }: { itemKey: string }): React.JSX.Element
         )}
       </SheetHeader>
       <div className="flex flex-col gap-5 px-6 py-5">
+        <TicketLinks
+          itemKey={itemKey}
+          itemOf={(key) => lastItem(state.queue.items, state.queue.cleared, key)}
+          badgeOf={(key, mt, status) => {
+            const closed = (mt?.status ?? status) === "resolved";
+            const known = sheetBadge(ix.byKey.get(key) ?? null, lastItem(state.queue.items, state.queue.cleared, key), ix, liveOf(state), closed);
+            return known ?? (mt !== undefined ? { words: mt.state, tone: "muted" } : null);
+          }}
+        />
         {i && (
           <Block title="In the queue">
             <p className="flex flex-wrap gap-1 empty:hidden">

@@ -55,6 +55,22 @@ test("a box opens its ticket beside the graph; another box switches it; the arro
   await expect(dock(page).getByTestId("crew")).toBeVisible();
 });
 
+test("a row under Needs from another map opens that ticket, picked in its own map's flow", async ({ page }) => {
+  await page.goto("/next/?view=run&t=other%2Fsite%233");
+  const g = page.getByTestId("night-graph");
+  const ticket = page.getByTestId("docked-ticket");
+  await expect(g.getByTestId("open-map")).toContainText("The shop site");
+  const row = ticket.getByRole("region", { name: "Needs" }).getByRole("button", { name: "Wait on the shop's fonts" }); // the board map's title for its ticket 7
+  await expect(row).toContainText("Board"); // the other map's name
+  await row.click();
+  await expect(page).toHaveURL(/t=demo%2Fboard%237/);
+  await expect(page).toHaveURL(/fm=demo%2Fboard/);
+  await expect(g.getByTestId("open-map")).toContainText("The demo board");
+  await expect(g.locator('.react-flow__node[data-id="demo/board#7"]')).toHaveClass(/outline-3/);
+  await expect(g.locator('.react-flow__node[data-id="demo/board#7"]')).toBeInViewport();
+  await expect(ticket.getByRole("region", { name: "Unblocks" }).getByRole("button", { name: "Write the shop's copy" })).toBeVisible();
+});
+
 test("on a narrower screen a box opens the sheet, and the agents fold above the graph", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 800 });
   await page.goto(BOARD);
