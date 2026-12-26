@@ -129,6 +129,8 @@ Bases see the whole route. It answers what an agent should never compute or type
                                         (one of the map's stack; empty: none) on a ticket
                                         and names=a,b (as --names; empty drops it) and gate=ticket (on a
                                         gate=feature map this ticket is reviewed alone; empty drops it)
+                                        and unity=build (its Unity turn makes a full build of the project:
+                                        90 minutes, not 40; empty drops it)
     sbmap.py claim    <map> <NNN> --by "<session or harness/model>" [--no-sync]
     sbmap.py block    <map> <NNN> <refs, comma separated: numbers, map folder names, or none> [--no-sync]
                                         a map is every open or claimed ticket of it; a link that closes a
@@ -234,7 +236,7 @@ SHAPES = {  # mermaid node shape per ticket type
 TICKET_KEYS = ["wayfinder", "operonId", "number", "title", "why", "project", "aliases", "status", "type",
                "priority", "tier", "check", "ruling", "created", "filed_during", "completed", "review", "review_note",
                "map", "blocked_by", "claimed_by", "bundle", "bundle_position",
-               "paths", "paths_from", "names", "layer", "gate", "fixes", "repo", "commit", "ref", "pr", "github", "tags"]
+               "paths", "paths_from", "names", "layer", "gate", "unity", "fixes", "repo", "commit", "ref", "pr", "github", "tags"]
 MAP_KEYS = ["wayfinder", "project", "status", "aliases", "repo", "stack", "gate", "github", "tags"]
 # Operon's priorities are letters, S highest, C its default; sbmap takes either the letter or a word
 OPERON_PRIORITIES = ("S", "A", "B", "C", "D", "E", "F")
@@ -2025,6 +2027,7 @@ def cmd_paths(args):
 
 
 GATES = ("ticket",)  # what a ticket's own `gate` takes
+UNITY_TURNS = ("build",)  # what a ticket's `unity` takes: its Unity turn makes a full build, so it gets 90 minutes
 
 
 def in_stack(m, layer):
@@ -2306,6 +2309,12 @@ def cmd_set(args):
                 props.pop("gate", None)
                 continue
             one_of("gate", v, GATES)
+        if k == "unity":
+            v = v.strip()  # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]  # a key=value argument is text
+            if not v:
+                props.pop("unity", None)
+                continue
+            one_of("unity", v, UNITY_TURNS)
         props[k] = v
     curr_wf = OPERON_TO_WF_STATUS.get(str(props.get("status", "")).lower(), str(props.get("status", "")).lower())
     if curr_wf != "claimed":
@@ -4128,6 +4137,7 @@ def queue_rows(m, paused=False):
             "bundle": t.bundle, "position": t.position, "not_ready": not_ready(t.body) + names_no_paths(t),
             **({"gate": gate_of(m, t)} if gate_of(m, t) else {}),
             **({"fixes": [int(n) for n in t.props["fixes"]]} if t.props.get("fixes") else {}),
+            **({"unity": "build"} if t.props.get("unity") == "build" else {}),
             **({"map_paused": True} if m.status == "paused" else {}),
             "created": str(t.props.get("created") or "")[:10] or None})  # the queue holds older ones to less
     return rows

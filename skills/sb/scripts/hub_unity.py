@@ -313,12 +313,20 @@ INTEGRATE = Path(__file__).resolve().parents[1] / "templates" / "integrate.md"
 INTEGRATE_MODEL = "sonnet"  # a ticket's first Unity stage (ticket 196)...
 INTEGRATE_RETRY_MODEL = "opus"  # ...and every stage after one of its stages failed (`unity` on its fails)
 INTEGRATE_MINUTES = 25  # the time a single-ticket brief names; the hub ends it at hub_base.integrate_limit(1)
+INTEGRATE_BUILD_MINUTES = 75  # the same for a ticket marked `unity=build`: it makes a full build of the project
 INTEGRATE_EACH_MINUTES = 12  # added to the brief's time for each further ticket a bundle plays
 
 
-def integrate_minutes(n: int = 1) -> int:
-    """Minutes an integrator's brief names for `n` tickets: 25 for one, plus 12 per further ticket."""
-    return INTEGRATE_MINUTES + INTEGRATE_EACH_MINUTES * max(0, n - 1)
+def integrate_minutes(n: int = 1, build: bool = False) -> int:
+    """Minutes an integrator's brief names for `n` tickets: 25 for one, 75 with a full build, plus 12 per further ticket."""
+    return (INTEGRATE_BUILD_MINUTES if build else INTEGRATE_MINUTES) + INTEGRATE_EACH_MINUTES * max(0, n - 1)
+
+
+def makes_build(t: Mapping[str, Any]) -> bool:
+    """The ticket says its Unity turn makes a full build (`unity=build`), so that turn gets more time."""
+    return t.get("unity") == "build"
+
+
 UNITY_WAIT = "waits for Unity"  # a recheck note: another ticket is in its Unity stage; not a try, not counted
 UNITY_POLL = 2 * 60
 STAGE_WAIT = "is in its Unity stage"  # ...the words of stage_wait: what Hub._wake_waiting looks for
@@ -775,7 +783,7 @@ def bundle_integrate_brief(name: str, members: Sequence[Mapping[str, Any]], repo
     return sbqueue._fill(INTEGRATE, {
         "name": name, "count": str(len(members)), "repo_name": Path(str(repo)).name, "repo": str(repo),
         "before": before[:12], "sha": sha[:12], "lock": unity_lock(repo), "tickets": "\n\n".join(parts),
-        "minutes": str(integrate_minutes(len(members))), "map": first_t["map"], "out": str(out),
+        "minutes": str(integrate_minutes(len(members), any(makes_build(m["t"]) for m in members))), "map": first_t["map"], "out": str(out),
     }, form="bundle")
 
 
@@ -1004,7 +1012,7 @@ class UnityKind(hub_kinds.PlainKind):
                 return {**runner.result(item, "integrate", "{}; its Unity stage runs again".format(flood), run,
                                       stage["sha"], checks), "integrate": stage, "t": t}
         if verdict in ("broken", "no unity"):
-            why = ("the integrator " + hub_usage.ran_past(hub_base.integrate_limit(1)) if over else
+            why = ("the integrator " + hub_usage.ran_past(hub_base.integrate_limit(1, bool(stage.get("build")))) if over else
                    "the integrator could not make it work in Unity" if verdict == "broken" else NO_UNITY)
             err = hub_undo.undo_landing(landing, why)
             if err and verdict == "no unity" and not over and hub_undo.main_backed_out(landing):  # Unity was out of reach
@@ -1072,7 +1080,8 @@ class UnityKind(hub_kinds.PlainKind):
         nothing is marked played (ticket 257): one with In Play lines waits for an integrator (TicketRun.integrated)."""
         key, t = item["key"], res["t"]
         num, folder = int(t["num"]), Path(res["run"])
-        stage = {**res["integrate"], "folder": str(folder), "log": str(folder / "{}-integrate.log".format(num))}
+        stage = {**res["integrate"], "folder": str(folder), "log": str(folder / "{}-integrate.log".format(num)),
+                 **({"build": True} if makes_build(t) else {})}
         try:
             start = os.path.getsize(stage["log"])
         except OSError:
@@ -1099,7 +1108,7 @@ class UnityKind(hub_kinds.PlainKind):
                 landed=landed, lock=unity_lock(repo),
                 sbmap="python3 " + shlex.quote(str(hub_base.SBMAP)), map=t["map"], num3=nnn,
                 done_when=(t.get("done_when") or "(none written)") + handed_over(report, repo, spans),
-                minutes=integrate_minutes(1),
+                minutes=integrate_minutes(1, makes_build(t)),
                 report=report, out=folder / "{}-integrate.md".format(num),
                 compiled="{} {} compiled --file {} --".format(  # the hub's own Python: a bare python3 may be older
                     shlex.quote(sys.executable), shlex.quote(str(hub_base.SBHUB)),
@@ -1386,6 +1395,7 @@ class UnityKind(hub_kinds.PlainKind):
                 "members": [{"key": c["key"], "before": c["before"], "sha": c["sha"],
                              "checks": c["checks"], "reason": c["reason"],
                              "not_judged": c.get("not_judged")} for c in candidates],
+                **({"build": True} if any(makes_build(c["t"]) for c in candidates) else {}),
             }
             self.integrate_bundle(sup, item, run, b, candidates, stage)
             return
@@ -1456,7 +1466,7 @@ class UnityKind(hub_kinds.PlainKind):
         hub_undo.tidy_stage(repo, stage, folder / "{}-unity-leftovers.patch".format(lead_num))
         head = hub_git._git(repo, "rev-parse", "HEAD") or stage["sha"]
         if over:
-            why_over = "the integrator " + hub_usage.ran_past(hub_base.integrate_limit(len(members)))
+            why_over = "the integrator " + hub_usage.ran_past(hub_base.integrate_limit(len(members), bool(stage.get("build"))))
             whole_v: str | None = "broken"
             verdicts: dict[str, tuple[str | None, str]] = {k: ("broken", why_over) for k in member_keys}
         else:

@@ -1076,6 +1076,8 @@ export const TicketRow = z.strictObject({
   /** On a map set `gate=feature` (ticket 375): it is reviewed with its feature, or alone when it says `gate=ticket`
    * itself. Absent on every other map. */
   gate: z.enum(["feature", "ticket"]).optional(),
+  /** Its Unity turn makes a full build of the project, so it may take 90 minutes, not 40 (`unity=build`). */
+  unity: z.enum(["build"]).optional(),
   /** On the fix ticket a feature's review left (ticket 376): the tickets that review is finished with. Absent on every
    * other ticket. */
   fixes: z.array(z.number().int()).optional(),

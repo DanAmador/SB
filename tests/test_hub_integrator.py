@@ -545,6 +545,24 @@ class StageLimitAndBriefTest(StageCase):
         self.sup._reap()
         self.assertEqual(self.judged, [("game/m#1", True)])
         self.assertIsNotNone(p.poll())
+
+    def test_a_ticket_that_makes_a_full_build_gets_90_minutes_and_its_brief_says_75(self):
+        import hub_base
+        import hub_unity
+        self.assertEqual([hub_base.integrate_limit(n, True) for n in (1, 2)], [90 * 60, 105 * 60])
+        self.assertEqual([hub_unity.integrate_minutes(n, True) for n in (1, 2)], [75, 87])
+        item = self.add(runner="claude", state="checking")
+        self.kind.start_stage(self.sup, item, {"t": {**self.ticket(1), "unity": "build"}, "run": str(self.folder),
+                                               "base": "a" * 40, "commit": "b" * 40, "integrate": self.landing()})
+        self.assertIn("within about 75 minutes", " ".join(self.briefs[0].split()))
+        p = self.sup.procs["game/m#1"]["p"]
+        self.clock.t += 90 * 60
+        self.sup._reap()
+        self.assertEqual((self.judged, p.poll()), ([], None))
+        self.clock.t += 1
+        self.sup._reap()
+        self.assertEqual(self.judged, [("game/m#1", True)])
+        self.assertIsNotNone(p.poll())
         for n, expected in ((2, 37), (3, 49)):
             with self.hub._lock:
                 self.hub._data["queue"]["items"].clear()

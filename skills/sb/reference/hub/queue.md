@@ -99,7 +99,8 @@ the vault. Only the running hub writes the queue (`$SB_HUB_HOME/state.json`); CL
      Done when, that section (or says it is missing) and the changed files, so its first command is the compile,
      through the hub. It then plays the Play checks, fixes what is broken and commits, then writes `<num>-integrate.md`, which ends in
      `VERDICT: works|broken|no unity`. Its turn ends 40 minutes after its own start for one ticket, plus 15 minutes
-     per further ticket a bundle landed (`integrate_limit`), also across a hub restart. Its brief names 25 minutes
+     per further ticket a bundle landed (`integrate_limit`), also across a hub restart. A ticket marked `unity=build`
+     (`sbmap set <map> <NNN> unity=build`: its turn makes a full build) gets 90 minutes, and 75 in its brief. Its brief names 25 minutes
      plus 12 per further ticket (`integrate_minutes`), at most 15 of them in Play, the
      shortest checks first; a longer check is played in part, and a bug the ticket did not cause goes under
      `## Found on the way` in its report.

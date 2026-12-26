@@ -284,12 +284,16 @@ WORKER_LIMIT = 90 * 60  # a worker still running after this long has its process
 # a stage after the landing (Unity's: one ticket's or a bundle's) has a shorter limit of its own, from its own start: it
 # holds the repo's one Editor. On 2026-12-25 one ticket's stages held it for 4 of 7 hours.
 INTEGRATE_LIMIT = 40 * 60
+INTEGRATE_BUILD = 90 * 60  # the first ticket's time when a ticket of the turn is marked `unity=build`: it makes a full build
 INTEGRATE_EACH = 15 * 60  # added for each further ticket a bundle plays in one turn
 
 
-def integrate_limit(n: int = 1) -> int:
-    """Seconds a Unity stage playing `n` tickets may run before it is killed: 40 minutes for one, plus 15 per further ticket."""
-    return INTEGRATE_LIMIT + INTEGRATE_EACH * max(0, n - 1)
+def integrate_limit(n: int = 1, build: bool = False) -> int:
+    """Seconds a Unity stage playing `n` tickets may run before it is killed: 40 minutes for one, 90 when one of them
+    makes a full build (`build`), plus 15 per further ticket."""
+    return (INTEGRATE_BUILD if build else INTEGRATE_LIMIT) + INTEGRATE_EACH * max(0, n - 1)
+
+
 # a worker whose log has not grown for this long is hung (a command waiting for a key, a dead connection): it is
 # killed like one past WORKER_LIMIT and tried again. No tool call of a worker may run longer than 10 minutes, so
 # 20 minutes of nothing is never honest work. On 2026-12-01 an agy worker sat 90 minutes on a y/N prompt.
